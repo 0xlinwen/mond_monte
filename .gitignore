@@ -1,0 +1,13 @@
+# .env files with secrets
+.env
+.venv/
+.venv311/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Database files
+*.db
+*.session
