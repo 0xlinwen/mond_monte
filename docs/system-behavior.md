@@ -107,7 +107,7 @@ Fair value may come from:
 - An external oracle.
 - A proprietary Signal that blends multiple venues, oracle prices, and stale-data filters.
 
-The fair value calculator also produces `isValid`, a boolean indicating whether fair value is safe to use. If `isValid = false`, the Strategy should enter `Stopped`.
+The fair value calculator also produces `is_valid`, a boolean indicating whether fair value is safe to use. If `is_valid = false`, the Strategy should enter `Stopped`.
 
 If fair value crosses the prevailing bid or ask by more than a configured sanity threshold, the Strategy should warn and stop trading. This indicates that either fair value or market data may be wrong.
 
@@ -197,7 +197,7 @@ Outward rounding protects requested edge. A bid rounded upward pays more than in
 
 ### Submit Versus Maintain Edges
 
-Fair value can move slightly around tick boundaries. If the bot cancels and replaces every time the ideal submit price changes by one tick, it can create excessive churn.
+Fair value can move slightly around tick boundaries. If the bot cancels and submits a new order every time the ideal submit price changes by one tick, it can create excessive churn.
 
 To avoid this, Quoters use separate submit and maintain thresholds:
 
@@ -307,7 +307,7 @@ The two primary kinds of Subscribers are:
 - Signals.
 - Actors.
 
-A Signal is a Subscriber that outputs a single value. It may also maintain internal state. A Signal has its own subscription list containing Subscribers that depend on it.
+A Signal is a Subscriber that outputs a single value and an `is_valid` boolean. The value is only safe to consume when `is_valid = true`. A Signal may also maintain internal state. A Signal has its own subscription list containing Subscribers that depend on it.
 
 Humans write code for new Signal types and add those definitions to this repo. Each Signal definition lives in a separate file. Signal families are registered by name.
 
@@ -326,9 +326,10 @@ When one Signal depends on another Signal, it refers to the dependency by the de
 A Subscriber may implement:
 
 ```text
-onBookUpdate
-onTradeUpdate
-onDependentSignalUpdate
+on_book_update
+on_trade_update
+on_dependent_signal_update
+on_signal_valid_update
 ```
 
 The base Subscriber implementation is a no-op for each method. Specific Signals and Actors override only the callbacks they need.
@@ -339,7 +340,9 @@ During initialization, each Subscriber declares its dependencies. The system use
 
 This ordering ensures that upstream Signals update before downstream Subscribers that depend on them. It also ensures that each Subscriber needs to be recomputed at most once per market data event.
 
-Signals maintain a dirty bit. If a Signal changes, its dirty bit is set to true. At the end of a Feed callback, the system walks subscribers in topological order and calls `onDependentSignalUpdate` for any Subscriber whose dependencies are dirty.
+Signals maintain separate dirty state for value changes and validity changes. If a Signal's value changes, its value dirty bit is set to true. If a Signal's `is_valid` boolean changes, its validity dirty bit is set to true.
+
+At the end of a Feed callback, the system walks subscribers in topological order. It calls `on_dependent_signal_update` for any Subscriber whose dependency values changed. It calls `on_signal_valid_update` for any Subscriber whose dependency validity changed. This lets downstream Signals and Actors update their own validity and internal state even when the upstream value did not change.
 
 Actors are typically near the end of the topological order. They usually depend on high-level Signals, and nothing usually depends on Actors.
 
@@ -482,7 +485,7 @@ An action record should be written for every order action:
 - Submit a passive limit order.
 - Cancel a passive limit order.
 - Submit an IOC order.
-- Cancel or replace orders as part of a batch.
+- Cancel orders as part of a batch.
 
 The goal is to reconstruct the decision context at the moment of action. Each action record should include:
 
@@ -491,7 +494,7 @@ The goal is to reconstruct the decision context at the moment of action. Each ac
 - Actor ID.
 - Actor type: `Quoter` or `Aggressor`.
 - Strategy state: `Normal`, `ReducePosition`, or `Stopped`.
-- Action type: `submit`, `cancel`, `replace`, or `ioc_submit`.
+- Action type: `submit`, `cancel`, or `ioc_submit`.
 - Order identifier, if known.
 - Side.
 - Price.
@@ -499,7 +502,7 @@ The goal is to reconstruct the decision context at the moment of action. Each ac
 - Order type and time-in-force.
 - Strategy position at action time.
 - Value of the Signal used as fair value by the Actor.
-- Fair value `isValid`.
+- Fair value `is_valid`.
 - Book best bid, best bid quantity, best ask, and best ask quantity at action time.
 
 
@@ -522,7 +525,7 @@ The goal is to measure execution quality and post-trade edge using the relevant 
 - Fee amount
 - Strategy position after the fill
 - Fair value for the relevant Actor at fill time.
-- Fair value `isValid` at fill time.
+- Fair value `is_valid` at fill time.
 - Book best bid, best bid quantity, best ask, and best ask quantity at fill time.
 
 Fill edge should be computed with the same sign convention as order-generation edge:

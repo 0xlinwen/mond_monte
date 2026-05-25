@@ -97,7 +97,7 @@ Responsibilities:
 - Instantiate Signals from JSON.
 - Resolve Signal dependencies by ID.
 - Build and topologically sort the valuation graph.
-- Propagate dirty Signal updates after Feed events.
+- Propagate dirty Signal value and validity updates after Feed events.
 - Expose current Signal values and `is_valid`.
 
 ### `actors`
@@ -133,7 +133,7 @@ Responsibilities:
 
 - Accept `OrderIntent`s from the Strategy runtime.
 - Produce stable client order IDs.
-- Route limit, cancel, replace, and IOC requests to venue adapters.
+- Route limit, cancel, and IOC requests to venue adapters.
 - Track live order state.
 - Match acknowledgements, rejects, cancels, and fills back to Actors.
 - Emit execution events for Strategy state updates and post-trade persistence.
@@ -288,7 +288,9 @@ trait Signal {
     fn on_book_update(&mut self, ctx: &SignalContext, event: &BookEvent) -> SignalUpdate;
     fn on_trade_update(&mut self, ctx: &SignalContext, event: &TradeEvent) -> SignalUpdate;
     fn on_signal_update(&mut self, ctx: &SignalContext) -> SignalUpdate;
+    fn on_signal_valid_update(&mut self, ctx: &SignalContext) -> SignalUpdate;
     fn value(&self) -> SignalValue;
+    fn is_valid(&self) -> bool;
 }
 ```
 
@@ -297,6 +299,7 @@ trait Actor {
     fn id(&self) -> &ActorId;
     fn dependencies(&self) -> ActorDependencies;
     fn on_valuation_update(&mut self, ctx: &ActorContext) -> Vec<OrderIntent>;
+    fn on_signal_valid_update(&mut self, ctx: &ActorContext) -> Vec<OrderIntent>;
     fn on_order_event(&mut self, ctx: &ActorContext, event: &OrderEvent) -> Vec<OrderIntent>;
 }
 ```
@@ -342,11 +345,12 @@ Per market data event:
 
 1. Update the relevant Feed.
 2. Invoke direct Feed subscribers.
-3. Mark changed Signals dirty.
+3. Mark changed Signal values and validity states dirty.
 4. Walk the topological order.
 5. Recompute downstream Signals whose dependencies are dirty.
-6. Run Actors whose valuation dependencies changed.
-7. Clear dirty flags.
+6. Call `on_signal_valid_update` on dependent Signals and Actors when dependency validity changes.
+7. Run Actors whose valuation dependencies changed.
+8. Clear dirty flags.
 
 Each Signal should be recomputed at most once for a single upstream event.
 
@@ -389,12 +393,11 @@ Example intents:
 ```text
 SubmitLimit
 Cancel
-Replace
 SubmitIoc
 CancelAllForActor
 ```
 
-The Strategy runtime receives intents, applies global risk gates, and forwards accepted intents to the OrderManager. Rejected intents should be logged with a reason, but they should not create post-trade action records unless they reached the point where an exchange action was attempted.
+The Strategy runtime receives intents, applies global risk gates, and forwards accepted intents to the OrderManager. Rejected intents should be logged with a reason, but they should not create post-trade action records unless they reached the point where an exchange action was attempted. A price change for an existing passive order should be represented as `Cancel` followed by `SubmitLimit`, not as a separate replace action.
 
 ### Quoter
 
@@ -408,7 +411,7 @@ Flow:
 4. Convert edges to raw prices.
 5. Round prices outward to valid ticks.
 6. Compare desired orders to existing live orders.
-7. Submit, maintain, replace, or cancel according to submit and maintain edges.
+7. Submit, maintain, or cancel according to submit and maintain edges.
 8. Emit intents that survive Actor-level checks.
 
 In `ReducePosition`, a long Strategy may only quote asks and a short Strategy may only quote bids. Order quantity must be clipped to avoid overshooting flat unless explicit overfill tolerance is added.
