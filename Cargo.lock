@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "algo-mm-actors"
+version = "0.1.0"
+dependencies = [
+ "algo-mm-core",
+ "algo-mm-valuation",
+]
+
+[[package]]
 name = "algo-mm-config"
 version = "0.1.0"
 dependencies = [
