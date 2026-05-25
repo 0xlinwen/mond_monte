@@ -118,7 +118,7 @@ Strategy runtime and risk state.
 
 Responsibilities:
 
-- Own Strategy state: baseline base inventory, current balances, relative position, PnL, high-water mark, and mode.
+- Own Strategy state: Strategy-relative position, realized quote PnL, starting position, high-water mark, short-exposure limits, and mode.
 - Own all Actors for one Strategy.
 - Apply PnL monitor transitions.
 - Gate Actor output according to `Normal`, `ReducePosition`, and `Stopped`.
@@ -247,6 +247,8 @@ Strategy JSON:
 ```text
 actors
 signals
+starting_position
+max_short_position
 pnl_monitor_params
 ```
 
@@ -274,6 +276,12 @@ Actor validation rules:
 - Each Actor valuation reference must point to a valid Signal ID.
 - `quantity`, `max_position`, and `baseline_edge_bps` must be non-negative.
 - Quoters require `prop_maintain`; Aggressors must not require it.
+
+Strategy validation rules:
+
+- `starting_position` is optional and defaults to `0`.
+- `max_short_position` is optional. If present, it must be non-negative.
+- `drawdown_reduce` and `drawdown_shutdown` must be finite, non-negative values.
 
 Rust may optionally recompute deterministic Signal IDs from canonicalized parameters and reject mismatches. This is useful for catching hand-edited JSON errors. If this check is implemented, dependency fields that reference other Signals by ID must be treated as canonical parameter values.
 
@@ -356,14 +364,31 @@ Each Signal should be recomputed at most once for a single upstream event.
 
 ## 7. Strategy State And Position Accounting
 
-The Strategy stores baseline base inventory separately from current balances.
+The Strategy stores Strategy-relative position directly. It does not need to model account base inventory as part of Strategy behavior.
+
+By default:
 
 ```text
-StrategyPosition = CurrentBaseBalance - BaseBaseline
-StrategyEquity = QuoteBalance + StrategyPosition * FairValue
+StrategyPosition = 0
+PnL = 0
 ```
 
-All Actor position logic uses `StrategyPosition`, not raw base balance.
+If the Strategy JSON specifies `starting_position`, then the Strategy starts with that position and records the launch fair value as the starting mark.
+
+```text
+InitialPositionValue = starting_position * LaunchFairValue
+PnL = RealizedQuotePnL + StrategyPosition * FairValue - InitialPositionValue
+```
+
+All Actor position logic uses `StrategyPosition`, not raw account balance.
+
+The Strategy may also enforce a Strategy-level `max_short_position`:
+
+```text
+ShortExposure = max(0, WorkingOfferQuantity - StrategyPosition)
+```
+
+New sell orders must not push `ShortExposure` above `max_short_position`.
 
 State transitions:
 
@@ -371,7 +396,7 @@ State transitions:
 - `ReducePosition` allows only orders that reduce absolute position.
 - `Stopped` allows no new orders and should cancel live passive orders.
 
-The PnL monitor updates the high-water mark and drawdown after balance, position, or fair value changes.
+The PnL monitor updates the high-water mark and drawdown after fill, position, or fair value changes.
 
 Drawdown parameters:
 

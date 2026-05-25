@@ -88,6 +88,7 @@ class StrategyDefinitionTests(unittest.TestCase):
                         "signals": [coinbase.id, okx.id],
                     },
                 ],
+                "starting_position": 0,
                 "pnl_monitor_params": {
                     "drawdown_reduce": 500,
                     "drawdown_shutdown": 1500,
@@ -148,10 +149,14 @@ class StrategyDefinitionTests(unittest.TestCase):
         payload = Strategy(
             actors=[quoter],
             pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1500},
+            starting_position=-500,
+            max_short_position=10_000,
         ).to_dict()
 
         self.assertEqual([signal["id"] for signal in payload["signals"]], [midpoint.id])
         self.assertEqual(payload["actors"][0]["valuation"], midpoint.id)
+        self.assertEqual(payload["starting_position"], -500)
+        self.assertEqual(payload["max_short_position"], 10_000)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,10 @@ pub struct StrategyConfig {
     pub actors: Vec<ActorConfig>,
     #[serde(default)]
     pub signals: Vec<SignalConfig>,
+    #[serde(default)]
+    pub starting_position: Option<f64>,
+    #[serde(default)]
+    pub max_short_position: Option<f64>,
     pub pnl_monitor_params: PnlMonitorParams,
 }
 
@@ -30,6 +34,18 @@ impl StrategyConfig {
             &self.actors,
             &signal_graph.signal_ids,
             registry,
+            &mut errors,
+        );
+        validate_optional_number(
+            self.starting_position,
+            "starting_position",
+            AllowNegative::Yes,
+            &mut errors,
+        );
+        validate_optional_number(
+            self.max_short_position,
+            "max_short_position",
+            AllowNegative::No,
             &mut errors,
         );
         validate_pnl_monitor_params(&self.pnl_monitor_params, &mut errors);
@@ -445,6 +461,30 @@ fn validate_pnl_monitor_params(params: &PnlMonitorParams, errors: &mut Vec<Valid
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AllowNegative {
+    Yes,
+    No,
+}
+
+fn validate_optional_number(
+    value: Option<f64>,
+    path: &str,
+    allow_negative: AllowNegative,
+    errors: &mut Vec<ValidationError>,
+) -> Option<f64> {
+    let value = value?;
+    if !value.is_finite() {
+        errors.push(ValidationError::new(path, "must be finite"));
+        return None;
+    }
+    if allow_negative == AllowNegative::No && value < 0.0 {
+        errors.push(ValidationError::new(path, "must be non-negative"));
+        return None;
+    }
+    Some(value)
+}
+
 fn validate_samplers(
     samplers: &[SamplerConfig],
     registry: &ValidationRegistry,
@@ -752,7 +792,9 @@ mod tests {
       "pnl_monitor_params": {
         "drawdown_reduce": 500,
         "drawdown_shutdown": 1500
-      }
+      },
+      "starting_position": 0,
+      "max_short_position": 500000
     }
     "#;
 
@@ -857,6 +899,27 @@ mod tests {
         assert_validation_message_contains(
             StrategyConfig::from_json(&json),
             "drawdown_reduce must be less than or equal to drawdown_shutdown",
+        );
+    }
+
+    #[test]
+    fn parses_strategy_starting_position_and_max_short_position() {
+        let config = StrategyConfig::from_json(VALID_STRATEGY).unwrap();
+
+        assert_eq!(config.starting_position, Some(0.0));
+        assert_eq!(config.max_short_position, Some(500_000.0));
+    }
+
+    #[test]
+    fn rejects_negative_max_short_position() {
+        let json = VALID_STRATEGY.replace(
+            "\"max_short_position\": 500000",
+            "\"max_short_position\": -1",
+        );
+
+        assert_validation_message_contains(
+            StrategyConfig::from_json(&json),
+            "max_short_position: must be non-negative",
         );
     }
 

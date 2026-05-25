@@ -6,30 +6,39 @@ A Strategy trades one base asset, also called the risk asset, against one quote 
 
 ## 1. Position Model And Objective
 
-The Strategy is tied to an account with a baseline amount of the base asset. That baseline base inventory is the Strategy's neutral inventory, or flat position.
+The Strategy tracks its own position in base units. This Strategy position is independent of the raw base token balance in the account that runs the Strategy.
 
-The Strategy starts with base inventory because there is no short selling on a spot DEX. The Strategy can sell base that the account already owns, but it cannot create an unbounded synthetic short. The baseline base inventory therefore defines the maximum short position the Strategy can take. If the account starts with 500,000 MON, the most short the Strategy can become is `-500,000 MON`, which corresponds to selling all baseline MON inventory.
-
-From here on, all references to position, long, short, flat, max long, and max short are relative to baseline base inventory, not relative to zero base tokens in the account.
-
-Example starting account:
+By default, the Strategy starts flat:
 
 ```text
-Base baseline: 500,000 MON
-Quote balance: 100,000 USDC
+StrategyPosition = 0
 ```
 
-The Strategy is flat when the account still has 500,000 MON. Position is measured as:
+If the Strategy should consider itself launched with an existing position, the Strategy JSON can specify:
 
 ```text
-StrategyPosition = CurrentBaseBalance - BaseBaseline
+starting_position
 ```
 
 Examples:
 
-- If `CurrentBaseBalance = 500,000 MON`, then `StrategyPosition = 0 MON`; the Strategy is flat.
-- If `CurrentBaseBalance = 450,000 MON`, then `StrategyPosition = -50,000 MON`; the Strategy is short 50,000 MON.
-- If `CurrentBaseBalance = 550,000 MON`, then `StrategyPosition = +50,000 MON`; the Strategy is long 50,000 MON.
+- If `starting_position = 0`, the Strategy starts flat.
+- If `starting_position = -50,000 MON`, the Strategy starts short 50,000 MON.
+- If `starting_position = +50,000 MON`, the Strategy starts long 50,000 MON.
+
+The account's actual base inventory is an implementation detail. In practice, the process must still ensure that the account has enough base tokens to support spot DEX selling. The Strategy-level risk control is `max_short_position`: the maximum number of base units the Strategy may be short after accounting for current position and working offer-side orders.
+
+Short exposure is measured as:
+
+```text
+ShortExposure = max(0, WorkingOfferQuantity - StrategyPosition)
+```
+
+where `WorkingOfferQuantity` is the total base quantity across working sell orders. New sell orders must not cause:
+
+```text
+ShortExposure > max_short_position
+```
 
 The Strategy's objective is to grow quote asset over time while controlling base inventory risk. It tries to do this by making positive expected value trades:
 
@@ -66,7 +75,7 @@ A Strategy may have multiple Actors. An Actor is an execution component that rea
 
 Each Actor reads:
 
-- Strategy position, measured relative to baseline base inventory.
+- Strategy position.
 - Strategy state.
 - Fair value and fair value validity.
 - PnL and drawdown state.
@@ -354,46 +363,26 @@ The PnL monitor is a Strategy component that detects when the Strategy is losing
 
 ### PnL Calculation
 
-Strategy equity is measured in quote units:
+Strategy PnL starts at zero when the process launches. The Strategy tracks realized quote PnL from fills and marks its current base position to fair value.
+
+If `starting_position` is nonzero, the Strategy records the launch fair value as the initial mark for that starting position. This makes PnL equal to zero at launch while still allowing future fair value changes in the starting position to affect PnL.
 
 ```text
-StrategyEquity = QuoteBalance + StrategyPosition * FairValue
+InitialPositionValue = starting_position * LaunchFairValue
+PnL = RealizedQuotePnL + StrategyPosition * FairValue - InitialPositionValue
 ```
 
-where `StrategyPosition` is measured relative to the baseline base balance and may be positive or negative.
+Examples:
 
-This marks open positions to fair value.
+- If `starting_position = 0` and no fills have occurred, `PnL = 0`.
+- If `starting_position = -50,000 MON`, `LaunchFairValue = 5.00`, and current `FairValue = 5.50`, then the marked PnL from the starting short is `-25,000 USDC`.
+- If the Strategy sells 1,000 MON at 5.60 with zero fee, realized quote PnL increases by `5,600 USDC`, and Strategy position decreases by `1,000 MON`.
 
-Example:
-
-```text
-BaseBaseline = 500,000 MON
-CurrentBaseBalance = 450,000 MON
-StrategyPosition = -50,000 MON
-QuoteBalance = 1,280,000 USDC
-FairValue = 5.50 USDC
-```
-
-Then:
+The high-water mark is the maximum observed Strategy PnL since launch or since the operator reset the high-water mark.
 
 ```text
-StrategyEquity = 1,280,000 + (-50,000 * 5.50)
-StrategyEquity = 1,005,000 USDC
-```
-
-The short base position is an open liability. If the Strategy is short 50,000 MON, it must eventually buy back 50,000 MON to return to flat. Marking that open short at fair value makes PnL comparable through time.
-
-PnL can be measured relative to starting equity:
-
-```text
-PnL = StrategyEquity - StartingStrategyEquity
-```
-
-The high-water mark is the maximum observed Strategy equity or PnL, depending on the UI convention. The requirement is consistency: drawdown must be measured against the same metric used for the high-water mark.
-
-```text
-HighWaterMark = max(HighWaterMark, CurrentPnLOrEquity)
-Drawdown = HighWaterMark - CurrentPnLOrEquity
+HighWaterMark = max(HighWaterMark, CurrentPnL)
+Drawdown = HighWaterMark - CurrentPnL
 ```
 
 The human operator can reset the high-water mark from the UI. Resetting the high-water mark acknowledges the current PnL state as the new reference point for future drawdown checks.
@@ -440,6 +429,8 @@ It has these top-level keys:
 
 - `actors`: a list of Actor configs.
 - `signals`: a generated list of Signal configs referenced by Actor valuations.
+- `starting_position`: optional Strategy starting position in base units. Defaults to `0`.
+- `max_short_position`: optional absolute maximum short exposure in base units, measured across Strategy position and working offer-side orders.
 - `pnl_monitor_params`: PnL monitor parameters.
 
 In the Python helper library, `Strategy` is constructed from Actors and PnL monitor parameters. It does not take an explicit `signals` parameter. The top-level `signals` list is derived from the Signal dependencies referenced by Actor valuations.
@@ -638,8 +629,10 @@ aggressor = Aggressor(
 )
 
 strategy = Strategy(
-    actors = [quoter, aggressor],
-    pnl_monitor_params = {'drawdown_reduce': 500, 'drawdown_shutdown': 1500}
+    actors=[quoter, aggressor],
+    starting_position=0,
+    max_short_position=500_000,
+    pnl_monitor_params={'drawdown_reduce': 500, 'drawdown_shutdown': 1500},
 )
 json_str = strategy.to_json()  # this can be run with the binary
 ```

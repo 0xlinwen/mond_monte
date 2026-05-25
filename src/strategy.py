@@ -13,14 +13,20 @@ JsonObject = dict[str, Any]
 class Strategy:
     actors: Sequence[Actor]
     pnl_monitor_params: Mapping[str, int | float]
+    starting_position: int | float = 0
+    max_short_position: int | float | None = None
 
     def to_dict(self) -> JsonObject:
         signal_objects = self._signal_closure()
-        return {
+        payload: JsonObject = {
             "actors": [actor.to_json() for actor in self.actors],
             "signals": [signal.to_json() for signal in signal_objects],
+            "starting_position": self.starting_position,
             "pnl_monitor_params": dict(self.pnl_monitor_params),
         }
+        if self.max_short_position is not None:
+            payload["max_short_position"] = self.max_short_position
+        return payload
 
     def to_json(self, *, indent: int | None = 2) -> str:
         return json.dumps(self.to_dict(), indent=indent)
