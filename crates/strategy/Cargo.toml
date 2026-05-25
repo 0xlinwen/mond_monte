@@ -1,0 +1,15 @@
+[package]
+name = "algo-mm-strategy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "algo_mm_strategy"
+path = "src/lib.rs"
+
+[dependencies]
+algo-mm-actors.workspace = true
+algo-mm-core.workspace = true
+algo-mm-valuation.workspace = true
