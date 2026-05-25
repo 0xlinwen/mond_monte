@@ -1,0 +1,650 @@
+# Strategy Behavior
+
+This document describes the intended behavior of the market-making Strategy. The Strategy trades one base asset, also called the risk asset, against one quote asset, usually USDC.
+
+## 1. Position Model And Objective
+
+The Strategy is tied to an account with a baseline amount of the base asset. That baseline base inventory is the Strategy's neutral inventory, or flat position.
+
+The Strategy starts with base inventory because there is no short selling on a spot DEX. The Strategy can sell base that the account already owns, but it cannot create an unbounded synthetic short. The baseline base inventory therefore defines the maximum short position the Strategy can take. If the account starts with 500,000 MON, the most short the Strategy can become is `-500,000 MON`, which corresponds to selling all baseline MON inventory.
+
+From here on, all references to position, long, short, flat, max long, and max short are relative to baseline base inventory, not relative to zero base tokens in the account.
+
+Example starting account:
+
+```text
+Base baseline: 500,000 MON
+Quote balance: 100,000 USDC
+```
+
+The Strategy is flat when the account still has 500,000 MON. Position is measured as:
+
+```text
+StrategyPosition = CurrentBaseBalance - BaseBaseline
+```
+
+Examples:
+
+- If `CurrentBaseBalance = 500,000 MON`, then `StrategyPosition = 0 MON`; the Strategy is flat.
+- If `CurrentBaseBalance = 450,000 MON`, then `StrategyPosition = -50,000 MON`; the Strategy is short 50,000 MON.
+- If `CurrentBaseBalance = 550,000 MON`, then `StrategyPosition = +50,000 MON`; the Strategy is long 50,000 MON.
+
+The Strategy's objective is to grow quote asset over time while controlling base inventory risk. It tries to do this by making positive expected value trades:
+
+- It sells base above fair value.
+- It buys base below fair value.
+- It skews future orders based on inventory so it is biased toward returning to flat.
+
+If the Strategy is long base, it prefers trades that sell base. If the Strategy is short base, it prefers trades that buy base. The Strategy should not try to maximize base exposure; base is the risk being managed, and quote is the asset the Strategy is trying to accumulate.
+
+## 2. Strategy States
+
+A Strategy can be in one of these states:
+
+- `Normal`
+- `ReducePosition`
+- `Stopped`
+
+In `Normal`, the Strategy may place orders that increase or decrease positional risk.
+
+In `ReducePosition`, the Strategy may only place orders that reduce positional risk. If it is long, it may only sell. If it is short, it may only buy. Orders should be sized down when needed to avoid overshooting through flat.
+
+In `Stopped`, the Strategy places no orders until a human operator manually re-enables it.
+
+Two paused states may be added later:
+
+- `NormalPaused`
+- `ReducePositionPaused`
+
+These paused states are intended for transient errors. A Strategy would move from `Normal` to `NormalPaused`, or from `ReducePosition` to `ReducePositionPaused`, while the transient error is present, then return to its prior active state when the error clears. For the initial system, these paused states are disabled: error cases move the Strategy to `Stopped`, requiring human re-enable.
+
+## 3. Actors
+
+A Strategy may have multiple Actors. An Actor is an execution component that reads shared Strategy-level state and decides whether to place orders.
+
+Each Actor reads:
+
+- Strategy position, measured relative to baseline base inventory.
+- Strategy state.
+- Fair value and fair value validity.
+- PnL and drawdown state.
+- Valuation-layer health.
+
+There are two kinds of Actors:
+
+- A `Quoter` sends limit orders, typically passive.
+- An `Aggressor` sends IOC orders.
+
+All Actors share the same Strategy position. If one Actor buys or sells and changes `StrategyPosition`, every other Actor reacts to the new position. For example, a fill from one Quoter changes the skew used by all other Quoters and Aggressors.
+
+Quoters and Aggressors differ in how they express desired trades:
+
+- Quoters place resting passive orders and therefore need submit, cancel, and maintain logic.
+- Aggressors place immediate-or-cancel orders and therefore have no concept of maintaining an existing order.
+
+## 4. Fair Value And Edge
+
+Fair value is the Strategy's estimate of the true exchange rate between base and quote. All orders are derived from fair value, and open positions are marked to fair value for PnL.
+
+Fair value should be expressed in quote units per one base unit:
+
+```text
+FairValue = quote asset amount / 1 base asset
+```
+
+Example:
+
+```text
+FairValue(MON/USDC) = 5.50
+```
+
+Fair value may come from:
+
+- A static/manual value for testing.
+- The midpoint of the current Kuru orderbook.
+- An external oracle.
+- A proprietary Signal that blends multiple venues, oracle prices, and stale-data filters.
+
+The fair value calculator also produces `isValid`, a boolean indicating whether fair value is safe to use. If `isValid = false`, the Strategy should enter `Stopped`.
+
+If fair value crosses the prevailing bid or ask by more than a configured sanity threshold, the Strategy should warn and stop trading. This indicates that either fair value or market data may be wrong.
+
+Edge is the difference between fair value and a tradable price. Positive edge means the trade is favorable relative to fair value.
+
+For buying:
+
+```text
+BuyEdgeBps = (FairValue / BuyPrice - 1) * 10,000
+```
+
+For selling:
+
+```text
+SellEdgeBps = (SellPrice / FairValue - 1) * 10,000
+```
+
+Example:
+
+```text
+FairValue = 5.505
+BuyPrice = 5.500
+```
+
+Buying at 5.500 has positive edge because the Strategy buys below fair value. Selling at 5.500 has negative edge because the Strategy sells below fair value.
+
+## 5. Quoters: Passive Order Generation
+
+Quoters are Actors that express desired trades as resting limit orders. Multiple Quoters can create layered liquidity at different sizes and edges, often called a wedding cake of quotes.
+
+Each Quoter has these parameters:
+
+```text
+Quantity
+BaselineEdgeBps
+MaxPosition
+PropSkewEntry
+PropSkewExit
+PropMaintain
+```
+
+Parameter meanings:
+
+- `Quantity` is the passive order size in base units.
+- `BaselineEdgeBps` is the edge the Quoter asks for when the Strategy is flat.
+- `MaxPosition` is the inventory scale over which skew reaches its maximum effect.
+- `PropSkewEntry` controls how much the Quoter widens the side that would increase position.
+- `PropSkewExit` controls how much the Quoter tightens the side that would reduce position.
+- `PropMaintain` controls how much edge the Strategy is willing to give up before canceling an existing passive order.
+
+For each Quoter:
+
+```text
+PropOfMaxPosition = clamp(StrategyPosition / MaxPosition, -1, 1)
+AbsPropOfMaxPosition = abs(PropOfMaxPosition)
+```
+
+When the Strategy is long, bids increase the long position and asks reduce it:
+
+```text
+BidEdgeBps = BaselineEdgeBps * (1 + AbsPropOfMaxPosition * PropSkewEntry)
+AskEdgeBps = BaselineEdgeBps * (1 - AbsPropOfMaxPosition * PropSkewExit)
+```
+
+When the Strategy is short, asks increase the short position and bids reduce it:
+
+```text
+BidEdgeBps = BaselineEdgeBps * (1 - AbsPropOfMaxPosition * PropSkewExit)
+AskEdgeBps = BaselineEdgeBps * (1 + AbsPropOfMaxPosition * PropSkewEntry)
+```
+
+The Quoter then generates one bid and one ask:
+
+```text
+RawBidPrice = FairValue * (1 - BidEdgeBps / 10,000)
+RawAskPrice = FairValue * (1 + AskEdgeBps / 10,000)
+```
+
+Prices are rounded outward to the nearest valid tick:
+
+```text
+BidPrice = round_down_to_tick(RawBidPrice)
+AskPrice = round_up_to_tick(RawAskPrice)
+```
+
+Outward rounding protects requested edge. A bid rounded upward pays more than intended. An ask rounded downward sells cheaper than intended.
+
+### Submit Versus Maintain Edges
+
+Fair value can move slightly around tick boundaries. If the bot cancels and replaces every time the ideal submit price changes by one tick, it can create excessive churn.
+
+To avoid this, Quoters use separate submit and maintain thresholds:
+
+```text
+BidSubmitEdgeBps = BidEdgeBps
+AskSubmitEdgeBps = AskEdgeBps
+
+BidCancelEdgeBps = BidEdgeBps * (1 - PropMaintain)
+AskCancelEdgeBps = AskEdgeBps * (1 - PropMaintain)
+```
+
+New orders are submitted at the submit edge. Existing orders are kept as long as their edge remains at least as good as the cancel edge.
+
+For bids, an existing bid can be maintained if it is not too high relative to fair value. For asks, an existing ask can be maintained if it is not too low relative to fair value.
+
+## 6. Aggressors: IOC Order Generation
+
+Aggressors are Actors that express desired trades as immediate-or-cancel orders. They never leave resting liquidity on the book. If an Aggressor sends an order, the order should execute immediately against available liquidity or cancel the unfilled remainder.
+
+Aggressors have a similar parameter structure to Quoters, but omit `PropMaintain` because there is no resting order to maintain:
+
+```text
+Quantity
+BaselineEdgeBps
+MaxPosition
+PropSkewEntry
+PropSkewExit
+```
+
+Parameter meanings:
+
+- `Quantity` is the maximum IOC size in base units.
+- `BaselineEdgeBps` is the edge required when the Strategy is flat.
+- `MaxPosition` is the inventory scale over which skew reaches its maximum effect.
+- `PropSkewEntry` controls how much the Aggressor widens the requirement for trades that increase position.
+- `PropSkewExit` controls how much the Aggressor tightens the requirement for trades that reduce position.
+
+For each Aggressor:
+
+```text
+PropOfMaxPosition = clamp(StrategyPosition / MaxPosition, -1, 1)
+AbsPropOfMaxPosition = abs(PropOfMaxPosition)
+```
+
+When the Strategy is long, buys increase position and sells reduce it:
+
+```text
+RequiredBuyEdgeBps = BaselineEdgeBps * (1 + AbsPropOfMaxPosition * PropSkewEntry)
+RequiredSellEdgeBps = BaselineEdgeBps * (1 - AbsPropOfMaxPosition * PropSkewExit)
+```
+
+When the Strategy is short, sells increase position and buys reduce it:
+
+```text
+RequiredBuyEdgeBps = BaselineEdgeBps * (1 - AbsPropOfMaxPosition * PropSkewExit)
+RequiredSellEdgeBps = BaselineEdgeBps * (1 + AbsPropOfMaxPosition * PropSkewEntry)
+```
+
+The Aggressor converts the required edge into maximum buy and minimum sell prices:
+
+```text
+AggressorBuyPrice = FairValue * (1 - RequiredBuyEdgeBps / 10,000)
+AggressorSellPrice = FairValue * (1 + RequiredSellEdgeBps / 10,000)
+```
+
+The Aggressor then compares those prices to executable book liquidity:
+
+- If `AggressorBuyPrice` is greater than or equal to an available ask price, send an IOC buy.
+- If `AggressorSellPrice` is less than or equal to an available bid price, send an IOC sell.
+- If neither condition is true, do nothing.
+
+Aggressors must respect Strategy state:
+
+- In `Normal`, an Aggressor may buy or sell if the edge requirement is met.
+- In `ReducePosition`, an Aggressor may only trade in the direction that reduces absolute `StrategyPosition`.
+- In `Stopped`, an Aggressor sends no orders unless a separate emergency policy explicitly allows it.
+
+## 7. Valuation Layer
+
+The valuation layer contains Feeds, Signals, and the event loop that propagates updates through the dependency graph.
+
+### Feeds
+
+A Feed is associated with a single exchange-instrument tuple, such as `(Coinbase, MON/USD)`.
+
+A Feed has:
+
+- A bid side.
+- An ask side.
+- One or more book update subscription lists.
+- One or more trade update subscription lists.
+
+Each side has price levels numbered from `0` to `n`. Each level may contain multiple orders. If the upstream source does not expose order granularity, the level contains one aggregate order with the full level size.
+
+When new market data arrives, the Feed determines what changed. If the update includes book changes, the Feed calls `onBookUpdate` on book subscribers. If the update includes trade changes, the Feed calls `onTradeUpdate` on trade subscribers.
+
+Feed subscriber lists are topologically sorted according to the dependency graph described below.
+
+### Signals And Subscribers
+
+A Subscriber can subscribe to zero or more Feeds and zero or more Signals.
+
+When a Subscriber is constructed, it declares the Feeds and Signals it depends on. For each Feed dependency, it subscribes to book updates, trade updates, or both. For each Signal dependency, it subscribes to notifications when that Signal changes.
+
+The two primary kinds of Subscribers are:
+
+- Signals.
+- Actors.
+
+A Signal is a Subscriber that outputs a single value. It may also maintain internal state. A Signal has its own subscription list containing Subscribers that depend on it.
+
+Humans write code for new Signal types and add those definitions to this repo. Each Signal definition lives in a separate file. Signal families are registered by name.
+
+Each Signal takes a JSON parameter set that controls its behavior. Example Signal parameters include `instrument`, `num_levels`, and `ema_length`. When a Signal initializes, it reads its JSON parameter set and makes the appropriate Feed or Signal subscriptions.
+
+Every Signal has an `id` specified in JSON. The ID takes this form:
+
+```text
+SignalName:<deterministic_identifier>
+```
+
+In the Python helper library, the deterministic identifier is generated from a hash of the Signal's parameters after recursively converting them to a sorted JSON representation. Constructing the same Signal twice with the same parameters must produce the same ID, even if the parameter dictionary was written in a different key order. Changing any parameter should produce a different ID.
+
+When one Signal depends on another Signal, it refers to the dependency by the dependency Signal's `id`. Nested Signal objects in Python are therefore serialized as ID references in JSON. The referenced Signal definitions must also appear in the top-level `signals` list of the Strategy or DataCapture spec.
+
+A Subscriber may implement:
+
+```text
+onBookUpdate
+onTradeUpdate
+onDependentSignalUpdate
+```
+
+The base Subscriber implementation is a no-op for each method. Specific Signals and Actors override only the callbacks they need.
+
+### Event Loop And Dependency Graph
+
+During initialization, each Subscriber declares its dependencies. The system uses those declarations to build a dependency graph and topologically sort subscribers.
+
+This ordering ensures that upstream Signals update before downstream Subscribers that depend on them. It also ensures that each Subscriber needs to be recomputed at most once per market data event.
+
+Signals maintain a dirty bit. If a Signal changes, its dirty bit is set to true. At the end of a Feed callback, the system walks subscribers in topological order and calls `onDependentSignalUpdate` for any Subscriber whose dependencies are dirty.
+
+Actors are typically near the end of the topological order. They usually depend on high-level Signals, and nothing usually depends on Actors.
+
+## 8. PnL Monitor
+
+The PnL monitor is a Strategy component that detects when the Strategy is losing money relative to its high-water mark. It accounts for both realized quote gains/losses and the marked value of open base inventory.
+
+### PnL Calculation
+
+Strategy equity is measured in quote units:
+
+```text
+StrategyEquity = QuoteBalance + StrategyPosition * FairValue
+```
+
+where `StrategyPosition` is measured relative to the baseline base balance and may be positive or negative.
+
+This marks open positions to fair value.
+
+Example:
+
+```text
+BaseBaseline = 500,000 MON
+CurrentBaseBalance = 450,000 MON
+StrategyPosition = -50,000 MON
+QuoteBalance = 1,280,000 USDC
+FairValue = 5.50 USDC
+```
+
+Then:
+
+```text
+StrategyEquity = 1,280,000 + (-50,000 * 5.50)
+StrategyEquity = 1,005,000 USDC
+```
+
+The short base position is an open liability. If the Strategy is short 50,000 MON, it must eventually buy back 50,000 MON to return to flat. Marking that open short at fair value makes PnL comparable through time.
+
+PnL can be measured relative to starting equity:
+
+```text
+PnL = StrategyEquity - StartingStrategyEquity
+```
+
+The high-water mark is the maximum observed Strategy equity or PnL, depending on the UI convention. The requirement is consistency: drawdown must be measured against the same metric used for the high-water mark.
+
+```text
+HighWaterMark = max(HighWaterMark, CurrentPnLOrEquity)
+Drawdown = HighWaterMark - CurrentPnLOrEquity
+```
+
+The human operator can reset the high-water mark from the UI. Resetting the high-water mark acknowledges the current PnL state as the new reference point for future drawdown checks.
+
+### Drawdown Modes
+
+The Strategy has two drawdown parameters:
+
+```text
+Drawdown_Reduce
+Drawdown_Shutdown
+```
+
+`Drawdown_Reduce` is the smaller threshold. When drawdown from the high-water mark is greater than or equal to `Drawdown_Reduce`, the Strategy enters `ReducePosition`.
+
+`Drawdown_Shutdown` is the larger threshold. When drawdown from the high-water mark is greater than or equal to `Drawdown_Shutdown`, the Strategy enters `Stopped`.
+
+Required parameter relationship:
+
+```text
+0 <= Drawdown_Reduce <= Drawdown_Shutdown
+```
+
+If both values are zero, drawdown controls are disabled. In production, shutdown should always be enabled.
+
+`ReducePosition` prevents the Strategy from increasing risk while still allowing it to work back toward flat:
+
+- If long, it may place asks but not bids.
+- If short, it may place bids but not asks.
+- If flat, it should generally place no new orders until the operator resets the mode or PnL recovers according to the configured policy.
+
+`Stopped` means:
+
+- The Strategy places no new passive orders.
+- The Strategy sends no IOC orders unless a separate emergency policy explicitly allows it.
+- Existing live orders should be canceled.
+- Human review is required before resuming.
+
+## 9. Strategy Config
+
+A Strategy config is a JSON file that fully specifies the Strategy.
+
+It has these top-level keys:
+
+- `actors`: a list of Actor configs.
+- `signals`: a list of Signal configs.
+- `pnl_monitor_params`: PnL monitor parameters.
+
+An Actor config has these fields:
+
+- `type`: `Quoter` or `Aggressor`.
+- `instrument`: the instrument the Actor trades.
+- `quantity`: order size in base units.
+- `max_position`: maximum intended long or short Strategy position, in base units.
+- `baseline_edge_bps`: edge required when the Strategy is flat.
+- `prop_skew_entry`: skew applied to trades that increase position.
+- `prop_skew_exit`: skew applied to trades that reduce position.
+
+If the Actor is a `Quoter`, it also has:
+
+- `prop_maintain`: edge-maintenance threshold for resting orders.
+
+A Signal config has these fields:
+
+- `id`: unique Signal identifier of the form `SignalName:<deterministic_identifier>`.
+- `type`: name of the Signal family.
+- Additional Signal-specific parameters passed to Signal initialization.
+
+`pnl_monitor_params` has these fields:
+
+- `drawdown_reduce`: reduce-position drawdown threshold, in dollars.
+- `drawdown_shutdown`: shutdown drawdown threshold, in dollars.
+
+## 10. Post-Trade Analysis Data
+
+The Strategy should save enough data to reconstruct why it acted and how fills performed relative to the information available at the time. This data is separate from operational logs. Operational logs explain what the system is doing now; post-trade analysis data supports later analysis of edge quality, adverse selection, fill quality, Actor behavior, and PnL attribution.
+
+There are two kinds of post-trade analysis data:
+
+- Action data.
+- Fill data.
+
+### Action Data
+
+Action data records what the Strategy saw when it submitted or canceled an order.
+
+An action record should be written for every order action:
+
+- Submit a passive limit order.
+- Cancel a passive limit order.
+- Submit an IOC order.
+- Cancel or replace orders as part of a batch.
+
+The goal is to reconstruct the decision context at the moment of action. Each action record should include:
+
+- Timestamp.
+- Strategy ID.
+- Actor ID.
+- Actor type: `Quoter` or `Aggressor`.
+- Strategy state: `Normal`, `ReducePosition`, or `Stopped`.
+- Action type: `submit`, `cancel`, `replace`, or `ioc_submit`.
+- Order identifier, if known.
+- Side.
+- Price.
+- Quantity.
+- Order type and time-in-force.
+- Strategy position at action time.
+- Value of the Signal used as fair value by the Actor.
+- Fair value `isValid`.
+- Book best bid, best bid quantity, best ask, and best ask quantity at action time.
+
+
+### Fill Data
+
+Fill data records what the Strategy saw when an order received a fill.
+
+The goal is to measure execution quality and post-trade edge using the relevant Actor's view at fill time. Each fill record should include:
+
+- Timestamp.
+- Strategy ID.
+- Actor ID for the Actor that owned the filled order.
+- Actor type: `Quoter` or `Aggressor`.
+- Order identifier.
+- Transaction hash of the fill
+- Fill side.
+- Fill price.
+- Fill quantity.
+- Remaining order quantity after the fill, if applicable.
+- Fee amount
+- Strategy position after the fill
+- Fair value for the relevant Actor at fill time.
+- Fair value `isValid` at fill time.
+- Book best bid, best bid quantity, best ask, and best ask quantity at fill time.
+
+Fill edge should be computed with the same sign convention as order-generation edge:
+
+```text
+BuyFillEdgeBps = (FairValueAtFill / FillPrice - 1) * 10,000
+SellFillEdgeBps = (FillPrice / FairValueAtFill - 1) * 10,000
+```
+
+## 11. Data Capture
+
+To aid in training strategies, the system also includes a module for generating datasets. This allows the user to capture the values of
+any number of Signals at any kinds of sampling points.
+
+A DataCapture spec is a json with several params:
+- samplers
+- signals
+- feeds
+
+This produces a dataset with len(signals) columns, with one row each time any of the samplers fires. The dataset is written in hdf5.
+
+Samplers include:
+- BookSampler (takes an instrument and a param called bbo_only - if True, this causes the sampler to only fire on quantity changes on the best bid or offer)
+- TradeSampler (takes an instrument and a param called min_quantity - if nonzero, this filters to only fire on trades of a certain size)
+- ClockSampler (takes a param called interval_ms)
+
+
+## 12. Languages
+
+The system - both for running a strategy and for doing data captures - should be written in rust.
+
+There is also a python library for preparing jsons for DataCapture or for Strategies. Here is an example script that should work:
+
+DataCapture:
+
+```python
+from data_capture import DataCaptureSpec, Capturer
+from signals import SizeForPrice
+
+sizes = [1000, 5000, 10000]
+sfps = [SizeForPrice(instrument='COINBASE.MONUSD', target_qty=x) for x in sizes]
+
+samplers = [
+    {
+        'type': 'BookSampler',
+        'instrument': 'COINBASE.MONUSD',
+        'bbo_only': True,
+    },
+    {
+        'type': 'TradeSampler',
+        'instrument': 'COINBASE.MONUSD',
+        'min_quantity': 1000,
+    }
+]
+
+
+dc = DataCaptureSpec(signals=sfps, samplers=samplers, start_ts=..., end_ts=...)
+data = Capturer.capture_data(dc)  # this invokes the binary
+
+signal_1 = data.signals[0]
+```
+
+The generated DataCapture JSON includes deterministic Signal IDs:
+
+```json
+{
+  "signals": [
+    {
+      "id": "SizeForPrice:...",
+      "type": "SizeForPrice",
+      "instrument": "COINBASE.MONUSD",
+      "target_qty": 1000
+    }
+  ]
+}
+```
+
+Strategy formulation:
+
+```python
+from actors import Quoter, Aggressor
+from signals import SizeForPrice, Midpoint, LinearCombination
+
+instr = 'KURU.MONUSDC'
+
+weights = [0.8, 0.2]
+signals = [SizeForPrice(instrument='COINBASE.MONUSD', target_qty=10000), Midpoint(instrument='OKX.MONUSDT')]
+fair_value = LinearCombination(weights=weights, signals=signals)
+
+quoter = Quoter(
+    valuation=fair_value,
+    instrument=instr,
+    quantity=1000,
+    max_position=100_000,
+    baseline_edge_bps=2,
+    prop_skew_entry=0.5,
+    prop_skew_exit=0.25,
+    prop_maintain=0.3,
+)
+aggressor = Aggressor(
+    valuation=fair_value,
+    instrument=instr,
+    quantity=1000,
+    max_position=100_000,
+    baseline_edge_bps=1,
+    prop_skew_entry=0.3,
+    prop_skew_exit=0.15,
+)
+
+strategy = Strategy(
+    actors = [quoter, aggressor],
+    pnl_monitor_params = {'drawdown_reduce': 500, 'drawdown_shutdown': 1500}
+)
+json_str = strategy.to_json()  # this can be run with the binary
+```
+
+In the generated JSON, `fair_value` contains references to the dependency Signal IDs rather than inline nested Signal definitions:
+
+```json
+{
+  "id": "LinearCombination:...",
+  "type": "LinearCombination",
+  "weights": [0.8, 0.2],
+  "signals": [
+    "SizeForPrice:...",
+    "Midpoint:..."
+  ]
+}
+```
