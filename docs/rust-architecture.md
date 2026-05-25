@@ -30,7 +30,7 @@ The system should be organized as a Rust workspace with small crates that have e
 crates/
   core/
   config/
-  market_data/
+  feed/
   valuation/
   actors/
   strategy/
@@ -74,15 +74,18 @@ Responsibilities:
 
 The JSON field for Signal family is `type`, not `name`.
 
-### `market_data`
+### `feed`
 
 Feed construction, market data normalization, and local order book maintenance.
 
 Responsibilities:
 
 - Define the `Feed` abstraction.
-- Maintain normalized books and trade streams.
-- Convert exchange-specific messages into internal `BookEvent` and `TradeEvent`.
+- Maintain normalized `BuyBook` and `SellBook` state.
+- Store book levels ordered from best to worst.
+- Store one or more orders per level, using an aggregate order when the venue does not expose order-level detail.
+- Convert exchange-specific messages into internal `BookUpdate` and `TradeUpdate` messages.
+- Include the event timestamp on every `BookUpdate` and `TradeUpdate`.
 - Own subscription lists for book and trade updates.
 - Expose read-only book views to Signals, Actors, and post-trade record builders.
 
@@ -147,7 +150,7 @@ Responsibilities:
 - Implement the market data adapter for Kuru instruments.
 - Implement the execution venue adapter for Kuru order entry.
 - Handle Kuru-specific authentication, signing, connection management, order encoding, and response decoding.
-- Normalize all Kuru-specific data into `core`, `market_data`, and `execution` types before it reaches Strategy logic.
+- Normalize all Kuru-specific data into `core`, `feed`, and `execution` types before it reaches Strategy logic.
 
 ### `data_capture`
 
@@ -293,8 +296,8 @@ The exact signatures may change, but the architecture should preserve these boun
 trait Signal {
     fn id(&self) -> &SignalId;
     fn dependencies(&self) -> SignalDependencies;
-    fn on_book_update(&mut self, ctx: &SignalContext, event: &BookEvent) -> SignalUpdate;
-    fn on_trade_update(&mut self, ctx: &SignalContext, event: &TradeEvent) -> SignalUpdate;
+    fn on_book_update(&mut self, ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate;
+    fn on_trade_update(&mut self, ctx: &SignalContext, event: &FeedTradeUpdate) -> SignalUpdate;
     fn on_signal_update(&mut self, ctx: &SignalContext) -> SignalUpdate;
     fn on_signal_valid_update(&mut self, ctx: &SignalContext) -> SignalUpdate;
     fn value(&self) -> SignalValue;
@@ -322,8 +325,8 @@ trait ExecutionVenue {
 
 ```rust
 trait Sampler {
-    fn on_book_update(&mut self, event: &BookEvent) -> bool;
-    fn on_trade_update(&mut self, event: &TradeEvent) -> bool;
+    fn on_book_update(&mut self, event: &FeedBookUpdate) -> bool;
+    fn on_trade_update(&mut self, event: &FeedTradeUpdate) -> bool;
     fn on_clock(&mut self, now: Timestamp) -> bool;
 }
 ```

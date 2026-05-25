@@ -1,5 +1,6 @@
 use algo_mm_config::SignalConfig;
-use algo_mm_core::{BookEvent, BookLevel, InstrumentId, SignalId, TradeEvent};
+use algo_mm_core::{BookLevel, InstrumentId, SignalId};
+use algo_mm_feed::{FeedBookUpdate, FeedTradeUpdate};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -75,11 +76,11 @@ pub trait Signal {
     fn id(&self) -> &SignalId;
     fn dependencies(&self) -> &[SignalId];
 
-    fn on_book_update(&mut self, _ctx: &SignalContext, _event: &BookEvent) -> SignalUpdate {
+    fn on_book_update(&mut self, _ctx: &SignalContext, _event: &FeedBookUpdate) -> SignalUpdate {
         SignalUpdate::none()
     }
 
-    fn on_trade_update(&mut self, _ctx: &SignalContext, _event: &TradeEvent) -> SignalUpdate {
+    fn on_trade_update(&mut self, _ctx: &SignalContext, _event: &FeedTradeUpdate) -> SignalUpdate {
         SignalUpdate::none()
     }
 
@@ -203,11 +204,11 @@ impl ValuationRuntime {
         &self.order
     }
 
-    pub fn on_book_event(&mut self, event: &BookEvent) -> Vec<SignalNotification> {
+    pub fn on_book_update(&mut self, event: &FeedBookUpdate) -> Vec<SignalNotification> {
         self.process_event(|signal, ctx| signal.on_book_update(ctx, event))
     }
 
-    pub fn on_trade_event(&mut self, event: &TradeEvent) -> Vec<SignalNotification> {
+    pub fn on_trade_update(&mut self, event: &FeedTradeUpdate) -> Vec<SignalNotification> {
         self.process_event(|signal, ctx| signal.on_trade_update(ctx, event))
     }
 
@@ -384,12 +385,12 @@ impl Signal for MidpointSignal {
         &self.dependencies
     }
 
-    fn on_book_update(&mut self, _ctx: &SignalContext, event: &BookEvent) -> SignalUpdate {
-        if event.instrument != self.instrument {
+    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
+        if event.feed.instrument() != &self.instrument {
             return SignalUpdate::none();
         }
 
-        let next = match (event.best_bid(), event.best_ask()) {
+        let next = match (event.feed.best_bid(), event.feed.best_ask()) {
             (Some(bid), Some(ask))
                 if bid.price > 0.0 && ask.price > 0.0 && bid.price <= ask.price =>
             {
@@ -428,13 +429,13 @@ impl Signal for PriceForSizeSignal {
         &self.dependencies
     }
 
-    fn on_book_update(&mut self, _ctx: &SignalContext, event: &BookEvent) -> SignalUpdate {
-        if event.instrument != self.instrument {
+    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
+        if event.feed.instrument() != &self.instrument {
             return SignalUpdate::none();
         }
 
-        let bid_price = price_for_size(&event.bids, self.target_qty);
-        let ask_price = price_for_size(&event.asks, self.target_qty);
+        let bid_price = price_for_size(&event.feed.buy_book().aggregate_levels(), self.target_qty);
+        let ask_price = price_for_size(&event.feed.sell_book().aggregate_levels(), self.target_qty);
         self.set_number_and_validity(match (bid_price, ask_price) {
             (Some(bid), Some(ask)) => Some((bid + ask) / 2.0),
             _ => None,
@@ -796,7 +797,8 @@ fn display_signal(signal: &Option<SignalId>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use algo_mm_core::BookLevel;
+    use algo_mm_core::Side;
+    use algo_mm_feed::{BookUpdate, Feed, FeedBookLevel, FeedBookUpdate};
 
     #[test]
     fn builds_runtime_in_topological_order() {
@@ -816,11 +818,11 @@ mod tests {
     fn propagates_value_and_validity_updates_to_dependent_signals() {
         let mut runtime = sample_runtime();
 
-        let first = runtime.on_book_event(&book("EX.A", 10.0, 12.0));
+        let first = runtime.on_book_update(&book("EX.A", 10.0, 12.0));
         assert_notification(&first, "Midpoint:a", true, true);
         assert!(!runtime.is_valid(&SignalId::from("LinearCombination:fair")));
 
-        let second = runtime.on_book_event(&book("EX.B", 100.0, 104.0));
+        let second = runtime.on_book_update(&book("EX.B", 100.0, 104.0));
         assert_notification(&second, "Midpoint:b", true, true);
         assert_notification(&second, "LinearCombination:fair", true, true);
         assert_eq!(
@@ -833,14 +835,10 @@ mod tests {
     #[test]
     fn propagates_validity_changes_without_value_changes() {
         let mut runtime = sample_runtime();
-        runtime.on_book_event(&book("EX.A", 10.0, 12.0));
-        runtime.on_book_event(&book("EX.B", 100.0, 104.0));
+        runtime.on_book_update(&book("EX.A", 10.0, 12.0));
+        runtime.on_book_update(&book("EX.B", 100.0, 104.0));
 
-        let updates = runtime.on_book_event(&BookEvent::new(
-            "EX.A",
-            vec![BookLevel::new(10.0, 1.0)],
-            vec![],
-        ));
+        let updates = runtime.on_book_update(&book_from_levels("EX.A", vec![(10.0, 1.0)], vec![]));
 
         assert_notification(&updates, "Midpoint:a", false, true);
         assert_notification(&updates, "LinearCombination:fair", false, true);
@@ -854,15 +852,11 @@ mod tests {
     #[test]
     fn linear_combination_is_invalid_when_any_constituent_is_invalid() {
         let mut runtime = sample_runtime();
-        runtime.on_book_event(&book("EX.A", 10.0, 12.0));
-        runtime.on_book_event(&book("EX.B", 100.0, 104.0));
+        runtime.on_book_update(&book("EX.A", 10.0, 12.0));
+        runtime.on_book_update(&book("EX.B", 100.0, 104.0));
         assert!(runtime.is_valid(&SignalId::from("LinearCombination:fair")));
 
-        let updates = runtime.on_book_event(&BookEvent::new(
-            "EX.B",
-            vec![BookLevel::new(100.0, 1.0)],
-            vec![],
-        ));
+        let updates = runtime.on_book_update(&book_from_levels("EX.B", vec![(100.0, 1.0)], vec![]));
 
         assert!(runtime.is_valid(&SignalId::from("Midpoint:a")));
         assert!(!runtime.is_valid(&SignalId::from("Midpoint:b")));
@@ -874,10 +868,10 @@ mod tests {
     #[test]
     fn propagates_value_changes_when_validity_is_unchanged() {
         let mut runtime = sample_runtime();
-        runtime.on_book_event(&book("EX.A", 10.0, 12.0));
-        runtime.on_book_event(&book("EX.B", 100.0, 104.0));
+        runtime.on_book_update(&book("EX.A", 10.0, 12.0));
+        runtime.on_book_update(&book("EX.B", 100.0, 104.0));
 
-        let updates = runtime.on_book_event(&book("EX.A", 12.0, 14.0));
+        let updates = runtime.on_book_update(&book("EX.A", 12.0, 14.0));
 
         assert_notification(&updates, "Midpoint:a", true, false);
         assert_notification(&updates, "LinearCombination:fair", true, false);
@@ -902,10 +896,10 @@ mod tests {
         )
         .unwrap();
 
-        runtime.on_book_event(&BookEvent::new(
+        runtime.on_book_update(&book_from_levels(
             "EX.A",
-            vec![BookLevel::new(9.0, 5.0), BookLevel::new(8.0, 2.0)],
-            vec![BookLevel::new(10.0, 5.0), BookLevel::new(11.0, 2.0)],
+            vec![(9.0, 5.0), (8.0, 2.0)],
+            vec![(10.0, 5.0), (11.0, 2.0)],
         ));
 
         assert_eq!(
@@ -1031,12 +1025,25 @@ mod tests {
         }
     }
 
-    fn book(instrument: &str, bid: f64, ask: f64) -> BookEvent {
-        BookEvent::new(
+    fn book(instrument: &str, bid: f64, ask: f64) -> FeedBookUpdate {
+        book_from_levels(instrument, vec![(bid, 1.0)], vec![(ask, 1.0)])
+    }
+
+    fn book_from_levels(
+        instrument: &str,
+        bids: Vec<(f64, f64)>,
+        asks: Vec<(f64, f64)>,
+    ) -> FeedBookUpdate {
+        let feed = Feed::from_levels(
             instrument,
-            vec![BookLevel::new(bid, 1.0)],
-            vec![BookLevel::new(ask, 1.0)],
-        )
+            bids.into_iter()
+                .map(|(price, quantity)| FeedBookLevel::aggregate(price, quantity))
+                .collect::<Vec<_>>(),
+            asks.into_iter()
+                .map(|(price, quantity)| FeedBookLevel::aggregate(price, quantity))
+                .collect::<Vec<_>>(),
+        );
+        FeedBookUpdate::new(feed, BookUpdate::new(1, Side::Buy, 0.0, 0.0, 0.0))
     }
 
     fn assert_notification(

@@ -1,0 +1,13 @@
+[package]
+name = "algo-mm-feed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "algo_mm_feed"
+path = "src/lib.rs"
+
+[dependencies]
+algo-mm-core.workspace = true

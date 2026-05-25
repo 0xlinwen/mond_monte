@@ -2,7 +2,11 @@ pub use algo_mm_actors::StrategyMode;
 use algo_mm_actors::{Actor, ActorContext, OrderIntent, RestingOrder};
 use algo_mm_config::{ActorConfig, PnlMonitorParams, StrategyConfig};
 use algo_mm_core::{ActorId, BookEvent, InstrumentId, Side, SignalId};
-use algo_mm_valuation::SignalSnapshot;
+use algo_mm_feed::{BookUpdate, Feed, FeedBookUpdate, FeedTradeUpdate, TradeUpdate};
+use algo_mm_valuation::{
+    BuildError as ValuationBuildError, SignalNotification, SignalRegistry, SignalSnapshot,
+    ValuationRuntime,
+};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -224,6 +228,7 @@ pub struct StrategyRuntime {
 pub struct RuntimeBuildOptions {
     pub default_tick_size: f64,
     pub tick_sizes: BTreeMap<InstrumentId, f64>,
+    pub pnl_valuation: Option<SignalId>,
 }
 
 impl RuntimeBuildOptions {
@@ -231,11 +236,17 @@ impl RuntimeBuildOptions {
         Self {
             default_tick_size,
             tick_sizes: BTreeMap::new(),
+            pnl_valuation: None,
         }
     }
 
     pub fn with_tick_size(mut self, instrument: impl Into<InstrumentId>, tick_size: f64) -> Self {
         self.tick_sizes.insert(instrument.into(), tick_size);
+        self
+    }
+
+    pub fn with_pnl_valuation(mut self, pnl_valuation: impl Into<SignalId>) -> Self {
+        self.pnl_valuation = Some(pnl_valuation.into());
         self
     }
 
@@ -252,6 +263,160 @@ impl RuntimeBuildOptions {
             });
         }
         Ok(tick_size)
+    }
+}
+
+pub struct StrategyEngine {
+    pub valuation: ValuationRuntime,
+    pub strategy: StrategyRuntime,
+    pub feeds: BTreeMap<InstrumentId, Feed>,
+    pub pnl_valuation: SignalId,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StrategyEngineCycle {
+    pub signal_notifications: Vec<SignalNotification>,
+    pub metrics: Option<StrategyMetrics>,
+    pub order_intents: Vec<OrderIntent>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum StrategyEngineBuildError {
+    Strategy(StrategyBuildError),
+    Valuation(ValuationBuildError),
+    MissingPnlValuation,
+    UnknownPnlValuation(SignalId),
+}
+
+impl fmt::Display for StrategyEngineBuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Strategy(error) => error.fmt(f),
+            Self::Valuation(error) => error.fmt(f),
+            Self::MissingPnlValuation => write!(
+                f,
+                "missing PnL valuation: set RuntimeBuildOptions::pnl_valuation or configure at least one Actor valuation"
+            ),
+            Self::UnknownPnlValuation(signal) => {
+                write!(f, "unknown PnL valuation signal {signal}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StrategyEngineBuildError {}
+
+impl From<StrategyBuildError> for StrategyEngineBuildError {
+    fn from(error: StrategyBuildError) -> Self {
+        Self::Strategy(error)
+    }
+}
+
+impl From<ValuationBuildError> for StrategyEngineBuildError {
+    fn from(error: ValuationBuildError) -> Self {
+        Self::Valuation(error)
+    }
+}
+
+impl StrategyEngine {
+    pub fn from_config(
+        config: &StrategyConfig,
+        options: &RuntimeBuildOptions,
+        signal_registry: &SignalRegistry,
+    ) -> Result<Self, StrategyEngineBuildError> {
+        let valuation = ValuationRuntime::from_configs(&config.signals, signal_registry)?;
+        let strategy = StrategyRuntime::from_config(config, options)?;
+        let pnl_valuation = pnl_valuation_for_config(config, options)?;
+        if valuation.signal_snapshot(&pnl_valuation).is_none() {
+            return Err(StrategyEngineBuildError::UnknownPnlValuation(pnl_valuation));
+        }
+
+        Ok(Self {
+            valuation,
+            strategy,
+            feeds: BTreeMap::new(),
+            pnl_valuation,
+        })
+    }
+
+    pub fn on_book_update(
+        &mut self,
+        instrument: impl Into<InstrumentId>,
+        update: BookUpdate,
+    ) -> StrategyEngineCycle {
+        let instrument = instrument.into();
+        let feed = {
+            let feed = self.feed_mut(instrument.clone());
+            feed.apply_book_update(&update);
+            feed.clone()
+        };
+        let notifications = self
+            .valuation
+            .on_book_update(&FeedBookUpdate::new(feed, update));
+        self.collect_cycle(notifications, Some(instrument))
+    }
+
+    pub fn on_trade_update(
+        &mut self,
+        instrument: impl Into<InstrumentId>,
+        update: TradeUpdate,
+    ) -> StrategyEngineCycle {
+        let feed = self.feed_mut(instrument.into()).clone();
+        let notifications = self
+            .valuation
+            .on_trade_update(&FeedTradeUpdate::new(feed, update));
+        self.collect_cycle(notifications, None)
+    }
+
+    fn feed_mut(&mut self, instrument: InstrumentId) -> &mut Feed {
+        self.feeds
+            .entry(instrument.clone())
+            .or_insert_with(|| Feed::new(instrument))
+    }
+
+    fn collect_cycle(
+        &mut self,
+        signal_notifications: Vec<SignalNotification>,
+        changed_book_instrument: Option<InstrumentId>,
+    ) -> StrategyEngineCycle {
+        let prior_mode = self.strategy.state.mode;
+        let fair_values = self.signal_snapshots();
+        let metrics = fair_values
+            .get(&self.pnl_valuation)
+            .and_then(|snapshot| self.strategy.state.mark_to_fair_value(snapshot));
+        let mode_changed = self.strategy.state.mode != prior_mode;
+        let order_intents = self.strategy.collect_actor_intents_from_updates(
+            &fair_values,
+            &self.aggregate_books(),
+            &signal_notifications,
+            changed_book_instrument.as_ref(),
+            mode_changed,
+        );
+
+        StrategyEngineCycle {
+            signal_notifications,
+            metrics,
+            order_intents,
+        }
+    }
+
+    fn signal_snapshots(&self) -> BTreeMap<SignalId, SignalSnapshot> {
+        self.valuation
+            .topological_order()
+            .iter()
+            .filter_map(|id| {
+                self.valuation
+                    .signal_snapshot(id)
+                    .map(|snapshot| (id.clone(), snapshot))
+            })
+            .collect()
+    }
+
+    fn aggregate_books(&self) -> BTreeMap<InstrumentId, BookEvent> {
+        self.feeds
+            .iter()
+            .map(|(instrument, feed)| (instrument.clone(), feed.to_book_event()))
+            .collect()
     }
 }
 
@@ -355,7 +520,11 @@ impl StrategyRuntime {
         fair_value: SignalSnapshot,
         books: &BTreeMap<InstrumentId, BookEvent>,
     ) -> Vec<OrderIntent> {
-        self.collect_actor_intents_with(books, |_| Some(fair_value.clone()))
+        self.collect_actor_intents_with(
+            books,
+            |_| Some(fair_value.clone()),
+            |slot, ctx| slot.actor.on_valuation_update(ctx),
+        )
     }
 
     pub fn collect_actor_intents_from_snapshots(
@@ -363,13 +532,55 @@ impl StrategyRuntime {
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,
     ) -> Vec<OrderIntent> {
-        self.collect_actor_intents_with(books, |slot| fair_values.get(&slot.valuation).cloned())
+        self.collect_actor_intents_with(
+            books,
+            |slot| fair_values.get(&slot.valuation).cloned(),
+            |slot, ctx| slot.actor.on_valuation_update(ctx),
+        )
+    }
+
+    pub fn collect_actor_intents_from_updates(
+        &self,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+        signal_notifications: &[SignalNotification],
+        changed_book_instrument: Option<&InstrumentId>,
+        force_all: bool,
+    ) -> Vec<OrderIntent> {
+        let value_changed = signal_notifications
+            .iter()
+            .filter(|notification| notification.update.value_changed)
+            .map(|notification| notification.id.clone())
+            .collect::<BTreeSet<_>>();
+        let validity_changed = signal_notifications
+            .iter()
+            .filter(|notification| notification.update.validity_changed)
+            .map(|notification| notification.id.clone())
+            .collect::<BTreeSet<_>>();
+
+        self.collect_actor_intents_with(
+            books,
+            |slot| fair_values.get(&slot.valuation).cloned(),
+            |slot, ctx| {
+                let book_changed = changed_book_instrument
+                    .map(|instrument| instrument == &slot.instrument)
+                    .unwrap_or(false);
+                if validity_changed.contains(&slot.valuation) {
+                    slot.actor.on_signal_valid_update(ctx)
+                } else if force_all || book_changed || value_changed.contains(&slot.valuation) {
+                    slot.actor.on_valuation_update(ctx)
+                } else {
+                    Vec::new()
+                }
+            },
+        )
     }
 
     fn collect_actor_intents_with(
         &self,
         books: &BTreeMap<InstrumentId, BookEvent>,
         mut fair_value_for_slot: impl FnMut(&ActorSlot) -> Option<SignalSnapshot>,
+        mut actor_intents: impl FnMut(&ActorSlot, &ActorContext) -> Vec<OrderIntent>,
     ) -> Vec<OrderIntent> {
         let mut projected_sell_quantity = self.working_sell_quantity();
         let mut intents = Vec::new();
@@ -390,7 +601,7 @@ impl StrategyRuntime {
                 resting_orders: slot.resting_orders.clone(),
             };
 
-            for intent in slot.actor.on_valuation_update(&ctx) {
+            for intent in actor_intents(slot, &ctx) {
                 let Some(intent) = self.gate_intent(intent) else {
                     continue;
                 };
@@ -476,6 +687,21 @@ fn drawdown_params_from_config(config: &PnlMonitorParams) -> DrawdownParams {
         config.drawdown_reduce.unwrap_or(0.0),
         config.drawdown_shutdown.unwrap_or(0.0),
     )
+}
+
+fn pnl_valuation_for_config(
+    config: &StrategyConfig,
+    options: &RuntimeBuildOptions,
+) -> Result<SignalId, StrategyEngineBuildError> {
+    if let Some(pnl_valuation) = &options.pnl_valuation {
+        return Ok(pnl_valuation.clone());
+    }
+
+    config
+        .actors
+        .iter()
+        .find_map(|actor| actor.valuation.clone())
+        .ok_or(StrategyEngineBuildError::MissingPnlValuation)
 }
 
 fn build_actor_slot(
@@ -917,6 +1143,99 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn engine_processes_book_events_through_valuation_and_strategy() {
+        let config = StrategyConfig::from_json(
+            r#"
+            {
+              "actors": [
+                {
+                  "id": "Quoter:engine",
+                  "type": "Quoter",
+                  "valuation": "Midpoint:fair",
+                  "instrument": "KURU.MONUSDC",
+                  "quantity": 1000,
+                  "max_position": 100000,
+                  "baseline_edge_bps": 2,
+                  "prop_skew_entry": 0.5,
+                  "prop_skew_exit": 0.25,
+                  "prop_maintain": 0.3
+                }
+              ],
+              "signals": [
+                {
+                  "id": "Midpoint:fair",
+                  "type": "Midpoint",
+                  "instrument": "REF.MONUSDC"
+                }
+              ],
+              "starting_position": 0,
+              "pnl_monitor_params": {
+                "drawdown_reduce": 500,
+                "drawdown_shutdown": 1500
+              }
+            }
+            "#,
+        )
+        .unwrap();
+        let mut engine = StrategyEngine::from_config(
+            &config,
+            &RuntimeBuildOptions::new(0.01),
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        let empty_fair_cycle = engine.on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(1, Side::Buy, 99.0, 0.0, 10_000.0),
+        );
+
+        assert!(empty_fair_cycle.signal_notifications.is_empty());
+        assert!(empty_fair_cycle.metrics.is_none());
+        assert!(empty_fair_cycle.order_intents.is_empty());
+
+        let fair_cycle = engine.on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(2, Side::Sell, 101.0, 0.0, 10_000.0),
+        );
+        assert_eq!(fair_cycle.signal_notifications.len(), 1);
+        assert_eq!(fair_cycle.metrics.unwrap().pnl, 0.0);
+        assert!(fair_cycle.order_intents.is_empty());
+        assert!(engine.strategy.state.launch_fair_value_initialized);
+
+        let kuru_cycle = engine.on_book_update(
+            "KURU.MONUSDC",
+            BookUpdate::new(3, Side::Buy, 99.0, 0.0, 10_000.0),
+        );
+
+        assert!(kuru_cycle.signal_notifications.is_empty());
+        assert_eq!(
+            kuru_cycle.order_intents,
+            vec![
+                OrderIntent::SubmitLimit {
+                    actor_id: ActorId::from("Quoter:engine"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Buy,
+                    price: 99.98,
+                    quantity: 1000.0,
+                },
+                OrderIntent::SubmitLimit {
+                    actor_id: ActorId::from("Quoter:engine"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Sell,
+                    price: 100.02,
+                    quantity: 1000.0,
+                },
+            ]
+        );
+
+        let idle_cycle =
+            engine.on_trade_update("OTHER.MONUSDC", TradeUpdate::new(4, Side::Buy, 100.0, 1.0));
+
+        assert!(idle_cycle.signal_notifications.is_empty());
+        assert!(idle_cycle.order_intents.is_empty());
     }
 
     fn flat_state(drawdown_params: DrawdownParams) -> StrategyState {

@@ -294,14 +294,44 @@ A Feed is associated with a single exchange-instrument tuple, such as `(Coinbase
 
 A Feed has:
 
-- A bid side.
-- An ask side.
+- A `BuyBook`.
+- A `SellBook`.
 - One or more book update subscription lists.
 - One or more trade update subscription lists.
 
-Each side has price levels numbered from `0` to `n`. Each level may contain multiple orders. If the upstream source does not expose order granularity, the level contains one aggregate order with the full level size.
+`BuyBook` and `SellBook` are properties of the Feed and can be consulted at any time, not only while handling a market-data callback.
 
-When new market data arrives, the Feed determines what changed. If the update includes book changes, the Feed calls `onBookUpdate` on book subscribers. If the update includes trade changes, the Feed calls `onTradeUpdate` on trade subscribers.
+Each book consists of price levels ordered from best to worst:
+
+- `BuyBook` levels are ordered from highest bid to lowest bid.
+- `SellBook` levels are ordered from lowest offer to highest offer.
+
+Each level may contain multiple orders. If the upstream source does not expose order granularity, the level contains one aggregate order with the full level size.
+
+When new market data arrives, the Feed updates its stored books and determines what changed. If the update includes book changes, the Feed calls `on_book_update` on book subscribers with a `BookUpdate` message:
+
+```text
+BookUpdate = {
+    timestamp,
+    side,
+    price,
+    qty_before,
+    qty_after
+}
+```
+
+If the update includes trade changes, the Feed calls `on_trade_update` on trade subscribers with a `TradeUpdate` message:
+
+```text
+TradeUpdate = {
+    timestamp,
+    side,
+    price,
+    size
+}
+```
+
+The update message describes the incremental change. Subscribers that need the full current book should read the Feed's `BuyBook` or `SellBook`.
 
 Feed subscriber lists are topologically sorted according to the dependency graph described below.
 

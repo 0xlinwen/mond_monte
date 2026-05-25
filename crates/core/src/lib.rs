@@ -46,6 +46,9 @@ id_type!(StrategyId);
 id_type!(OrderId);
 id_type!(ClientOrderId);
 
+/// Event timestamp in nanoseconds since the Unix epoch.
+pub type Timestamp = u64;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
