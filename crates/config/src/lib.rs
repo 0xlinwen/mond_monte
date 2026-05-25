@@ -1,0 +1,977 @@
+use algo_mm_core::{ActorId, InstrumentId, SignalId};
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct StrategyConfig {
+    #[serde(default)]
+    pub actors: Vec<ActorConfig>,
+    #[serde(default)]
+    pub signals: Vec<SignalConfig>,
+    pub pnl_monitor_params: PnlMonitorParams,
+}
+
+impl StrategyConfig {
+    pub fn from_json(input: &str) -> Result<Self, ConfigError> {
+        let config = serde_json::from_str(input)?;
+        Self::validate_and_return(config, &ValidationRegistry::default())
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        self.validate_with_registry(&ValidationRegistry::default())
+    }
+
+    pub fn validate_with_registry(&self, registry: &ValidationRegistry) -> Result<(), ConfigError> {
+        let mut errors = Vec::new();
+        let signal_graph = validate_signals(&self.signals, registry, &mut errors);
+        validate_actors(
+            &self.actors,
+            &signal_graph.signal_ids,
+            registry,
+            &mut errors,
+        );
+        validate_pnl_monitor_params(&self.pnl_monitor_params, &mut errors);
+        finish_validation(errors)
+    }
+
+    fn validate_and_return(
+        config: Self,
+        registry: &ValidationRegistry,
+    ) -> Result<Self, ConfigError> {
+        config.validate_with_registry(registry)?;
+        Ok(config)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct DataCaptureConfig {
+    #[serde(default)]
+    pub samplers: Vec<SamplerConfig>,
+    #[serde(default)]
+    pub signals: Vec<SignalConfig>,
+    #[serde(default)]
+    pub feeds: Vec<FeedConfig>,
+    #[serde(default)]
+    pub start_ts: Option<Value>,
+    #[serde(default)]
+    pub end_ts: Option<Value>,
+    #[serde(default)]
+    pub output_path: Option<String>,
+}
+
+impl DataCaptureConfig {
+    pub fn from_json(input: &str) -> Result<Self, ConfigError> {
+        let config = serde_json::from_str(input)?;
+        Self::validate_and_return(config, &ValidationRegistry::default())
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        self.validate_with_registry(&ValidationRegistry::default())
+    }
+
+    pub fn validate_with_registry(&self, registry: &ValidationRegistry) -> Result<(), ConfigError> {
+        let mut errors = Vec::new();
+        validate_signals(&self.signals, registry, &mut errors);
+        validate_samplers(&self.samplers, registry, &mut errors);
+        validate_feeds(&self.feeds, &mut errors);
+        finish_validation(errors)
+    }
+
+    fn validate_and_return(
+        config: Self,
+        registry: &ValidationRegistry,
+    ) -> Result<Self, ConfigError> {
+        config.validate_with_registry(registry)?;
+        Ok(config)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct SignalConfig {
+    #[serde(default)]
+    pub id: Option<SignalId>,
+    #[serde(default, rename = "type")]
+    pub signal_type: Option<String>,
+    #[serde(flatten)]
+    pub params: Map<String, Value>,
+}
+
+impl SignalConfig {
+    pub fn dependencies(&self) -> BTreeSet<SignalId> {
+        let mut dependencies = BTreeSet::new();
+        for value in self.params.values() {
+            collect_signal_references(value, &mut dependencies);
+        }
+        dependencies
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ActorConfig {
+    #[serde(default)]
+    pub id: Option<ActorId>,
+    #[serde(default, rename = "type")]
+    pub actor_type: Option<String>,
+    #[serde(default)]
+    pub valuation: Option<SignalId>,
+    #[serde(default)]
+    pub instrument: Option<InstrumentId>,
+    #[serde(flatten)]
+    pub params: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct SamplerConfig {
+    #[serde(default, rename = "type")]
+    pub sampler_type: Option<String>,
+    #[serde(flatten)]
+    pub params: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct FeedConfig {
+    #[serde(flatten)]
+    pub params: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct PnlMonitorParams {
+    #[serde(default)]
+    pub drawdown_reduce: Option<f64>,
+    #[serde(default)]
+    pub drawdown_shutdown: Option<f64>,
+    #[serde(flatten)]
+    pub params: Map<String, Value>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ValidationRegistry {
+    signal_types: BTreeSet<String>,
+    actor_types: BTreeSet<String>,
+    sampler_types: BTreeSet<String>,
+}
+
+impl ValidationRegistry {
+    pub fn new(
+        signal_types: impl IntoIterator<Item = impl Into<String>>,
+        actor_types: impl IntoIterator<Item = impl Into<String>>,
+        sampler_types: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            signal_types: signal_types.into_iter().map(Into::into).collect(),
+            actor_types: actor_types.into_iter().map(Into::into).collect(),
+            sampler_types: sampler_types.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    pub fn contains_signal_type(&self, signal_type: &str) -> bool {
+        self.signal_types.contains(signal_type)
+    }
+
+    pub fn contains_actor_type(&self, actor_type: &str) -> bool {
+        self.actor_types.contains(actor_type)
+    }
+
+    pub fn contains_sampler_type(&self, sampler_type: &str) -> bool {
+        self.sampler_types.contains(sampler_type)
+    }
+}
+
+impl Default for ValidationRegistry {
+    fn default() -> Self {
+        Self::new(
+            ["SizeForPrice", "Midpoint", "LinearCombination"],
+            ["Quoter", "Aggressor"],
+            ["BookSampler", "TradeSampler", "ClockSampler"],
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidationError {
+    pub path: String,
+    pub message: String,
+}
+
+impl ValidationError {
+    fn new(path: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for ValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path, self.message)
+    }
+}
+
+#[derive(Debug)]
+pub enum ConfigError {
+    Json(serde_json::Error),
+    Validation(Vec<ValidationError>),
+}
+
+impl ConfigError {
+    pub fn validation_errors(&self) -> &[ValidationError] {
+        match self {
+            Self::Validation(errors) => errors,
+            Self::Json(_) => &[],
+        }
+    }
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Json(error) => error.fmt(f),
+            Self::Validation(errors) => {
+                write!(f, "config validation failed")?;
+                for error in errors {
+                    write!(f, "\n- {error}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+impl From<serde_json::Error> for ConfigError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Json(error)
+    }
+}
+
+#[derive(Default)]
+struct SignalGraph {
+    signal_ids: BTreeSet<SignalId>,
+    dependencies: BTreeMap<SignalId, BTreeSet<SignalId>>,
+}
+
+fn validate_signals(
+    signals: &[SignalConfig],
+    registry: &ValidationRegistry,
+    errors: &mut Vec<ValidationError>,
+) -> SignalGraph {
+    let mut graph = SignalGraph::default();
+
+    for (index, signal) in signals.iter().enumerate() {
+        let path = format!("signals[{index}]");
+        let Some(id) = &signal.id else {
+            errors.push(ValidationError::new(path, "missing signal id"));
+            continue;
+        };
+
+        if !is_valid_signal_id(id.as_str()) {
+            errors.push(ValidationError::new(
+                format!("{path}.id"),
+                "signal id must have the form SignalName:identifier",
+            ));
+        }
+
+        if !graph.signal_ids.insert(id.clone()) {
+            errors.push(ValidationError::new(
+                format!("{path}.id"),
+                format!("duplicate signal id {id}"),
+            ));
+        }
+
+        let Some(signal_type) = &signal.signal_type else {
+            errors.push(ValidationError::new(
+                format!("{path}.type"),
+                "missing signal type",
+            ));
+            continue;
+        };
+
+        if !registry.contains_signal_type(signal_type) {
+            errors.push(ValidationError::new(
+                format!("{path}.type"),
+                format!("unknown signal type {signal_type}"),
+            ));
+        }
+
+        if let Some((family, _)) = id.as_str().split_once(':')
+            && family != signal_type
+        {
+            errors.push(ValidationError::new(
+                format!("{path}.id"),
+                format!("signal id family {family} does not match type {signal_type}"),
+            ));
+        }
+    }
+
+    for (index, signal) in signals.iter().enumerate() {
+        let Some(id) = &signal.id else {
+            continue;
+        };
+        let dependencies = signal.dependencies();
+
+        for dependency in &dependencies {
+            if !graph.signal_ids.contains(dependency) {
+                errors.push(ValidationError::new(
+                    format!("signals[{index}]"),
+                    format!("unknown signal dependency {dependency}"),
+                ));
+            }
+        }
+
+        graph.dependencies.insert(id.clone(), dependencies);
+    }
+
+    if let Some(cycle) = find_signal_cycle(&graph.dependencies) {
+        let cycle = cycle
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        errors.push(ValidationError::new(
+            "signals",
+            format!("signal dependency cycle detected: {cycle}"),
+        ));
+    }
+
+    graph
+}
+
+fn validate_actors(
+    actors: &[ActorConfig],
+    signal_ids: &BTreeSet<SignalId>,
+    registry: &ValidationRegistry,
+    errors: &mut Vec<ValidationError>,
+) {
+    let mut actor_ids = BTreeSet::new();
+
+    for (index, actor) in actors.iter().enumerate() {
+        let path = format!("actors[{index}]");
+        let owner = actor
+            .id
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| path.clone());
+
+        let Some(actor_id) = &actor.id else {
+            errors.push(ValidationError::new(
+                format!("{path}.id"),
+                "missing actor id",
+            ));
+            continue;
+        };
+
+        if !actor_ids.insert(actor_id.clone()) {
+            errors.push(ValidationError::new(
+                format!("{path}.id"),
+                format!("duplicate actor id {actor_id}"),
+            ));
+        }
+
+        let Some(actor_type) = &actor.actor_type else {
+            errors.push(ValidationError::new(
+                format!("{path}.type"),
+                "missing actor type",
+            ));
+            continue;
+        };
+
+        if !registry.contains_actor_type(actor_type) {
+            errors.push(ValidationError::new(
+                format!("{path}.type"),
+                format!("unknown actor type {actor_type}"),
+            ));
+        }
+
+        match &actor.valuation {
+            Some(valuation) if !signal_ids.contains(valuation) => {
+                errors.push(ValidationError::new(
+                    format!("{path}.valuation"),
+                    format!("unknown valuation signal {valuation}"),
+                ));
+            }
+            None => errors.push(ValidationError::new(
+                format!("{path}.valuation"),
+                "missing valuation signal",
+            )),
+            _ => {}
+        }
+
+        if actor.instrument.is_none() {
+            errors.push(ValidationError::new(
+                format!("{path}.instrument"),
+                "missing instrument",
+            ));
+        }
+
+        for field in [
+            "quantity",
+            "max_position",
+            "baseline_edge_bps",
+            "prop_skew_entry",
+            "prop_skew_exit",
+        ] {
+            validate_non_negative_param(&actor.params, &owner, field, errors);
+        }
+
+        if actor_type == "Quoter" {
+            validate_non_negative_param(&actor.params, &owner, "prop_maintain", errors);
+        }
+    }
+}
+
+fn validate_pnl_monitor_params(params: &PnlMonitorParams, errors: &mut Vec<ValidationError>) {
+    let reduce = validate_non_negative_option(
+        params.drawdown_reduce,
+        "pnl_monitor_params.drawdown_reduce",
+        errors,
+    );
+    let shutdown = validate_non_negative_option(
+        params.drawdown_shutdown,
+        "pnl_monitor_params.drawdown_shutdown",
+        errors,
+    );
+
+    if let (Some(reduce), Some(shutdown)) = (reduce, shutdown)
+        && reduce > shutdown
+    {
+        errors.push(ValidationError::new(
+            "pnl_monitor_params",
+            "drawdown_reduce must be less than or equal to drawdown_shutdown",
+        ));
+    }
+}
+
+fn validate_samplers(
+    samplers: &[SamplerConfig],
+    registry: &ValidationRegistry,
+    errors: &mut Vec<ValidationError>,
+) {
+    for (index, sampler) in samplers.iter().enumerate() {
+        let path = format!("samplers[{index}]");
+        let Some(sampler_type) = &sampler.sampler_type else {
+            errors.push(ValidationError::new(
+                format!("{path}.type"),
+                "missing sampler type",
+            ));
+            continue;
+        };
+
+        if !registry.contains_sampler_type(sampler_type) {
+            errors.push(ValidationError::new(
+                format!("{path}.type"),
+                format!("unknown sampler type {sampler_type}"),
+            ));
+        }
+
+        match sampler_type.as_str() {
+            "BookSampler" => {
+                validate_string_param(&sampler.params, &path, "instrument", errors);
+                if let Some(value) = sampler.params.get("bbo_only") {
+                    validate_bool_value(value, &path, "bbo_only", errors);
+                }
+            }
+            "TradeSampler" => {
+                validate_string_param(&sampler.params, &path, "instrument", errors);
+                if sampler.params.contains_key("min_quantity") {
+                    validate_non_negative_param(&sampler.params, &path, "min_quantity", errors);
+                }
+            }
+            "ClockSampler" => {
+                validate_positive_param(&sampler.params, &path, "interval_ms", errors);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn validate_feeds(feeds: &[FeedConfig], errors: &mut Vec<ValidationError>) {
+    for (index, feed) in feeds.iter().enumerate() {
+        validate_string_param(
+            &feed.params,
+            &format!("feeds[{index}]"),
+            "instrument",
+            errors,
+        );
+    }
+}
+
+fn validate_non_negative_param(
+    params: &Map<String, Value>,
+    owner: &str,
+    field: &str,
+    errors: &mut Vec<ValidationError>,
+) -> Option<f64> {
+    let path = format!("{owner}.{field}");
+    let Some(value) = params.get(field) else {
+        errors.push(ValidationError::new(path, "missing numeric field"));
+        return None;
+    };
+    validate_non_negative_value(value, &path, errors)
+}
+
+fn validate_positive_param(
+    params: &Map<String, Value>,
+    owner: &str,
+    field: &str,
+    errors: &mut Vec<ValidationError>,
+) -> Option<f64> {
+    let path = format!("{owner}.{field}");
+    let Some(value) = params.get(field) else {
+        errors.push(ValidationError::new(path, "missing numeric field"));
+        return None;
+    };
+    let value = validate_number_value(value, &path, errors)?;
+    if value <= 0.0 {
+        errors.push(ValidationError::new(path, "must be positive"));
+        return None;
+    }
+    Some(value)
+}
+
+fn validate_non_negative_option(
+    value: Option<f64>,
+    path: &str,
+    errors: &mut Vec<ValidationError>,
+) -> Option<f64> {
+    let Some(value) = value else {
+        errors.push(ValidationError::new(path, "missing numeric field"));
+        return None;
+    };
+    if value < 0.0 {
+        errors.push(ValidationError::new(path, "must be non-negative"));
+        return None;
+    }
+    Some(value)
+}
+
+fn validate_non_negative_value(
+    value: &Value,
+    path: &str,
+    errors: &mut Vec<ValidationError>,
+) -> Option<f64> {
+    let value = validate_number_value(value, path, errors)?;
+    if value < 0.0 {
+        errors.push(ValidationError::new(path, "must be non-negative"));
+        return None;
+    }
+    Some(value)
+}
+
+fn validate_number_value(
+    value: &Value,
+    path: &str,
+    errors: &mut Vec<ValidationError>,
+) -> Option<f64> {
+    match value.as_f64() {
+        Some(value) => Some(value),
+        None => {
+            errors.push(ValidationError::new(path, "must be a number"));
+            None
+        }
+    }
+}
+
+fn validate_string_param(
+    params: &Map<String, Value>,
+    owner: &str,
+    field: &str,
+    errors: &mut Vec<ValidationError>,
+) {
+    let path = format!("{owner}.{field}");
+    match params.get(field) {
+        Some(Value::String(_)) => {}
+        Some(_) => errors.push(ValidationError::new(path, "must be a string")),
+        None => errors.push(ValidationError::new(path, "missing string field")),
+    }
+}
+
+fn validate_bool_value(value: &Value, owner: &str, field: &str, errors: &mut Vec<ValidationError>) {
+    if !value.is_boolean() {
+        errors.push(ValidationError::new(
+            format!("{owner}.{field}"),
+            "must be a boolean",
+        ));
+    }
+}
+
+fn finish_validation(errors: Vec<ValidationError>) -> Result<(), ConfigError> {
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(ConfigError::Validation(errors))
+    }
+}
+
+fn collect_signal_references(value: &Value, dependencies: &mut BTreeSet<SignalId>) {
+    match value {
+        Value::String(value) if is_valid_signal_id(value) => {
+            dependencies.insert(SignalId::from(value.as_str()));
+        }
+        Value::Array(values) => {
+            for value in values {
+                collect_signal_references(value, dependencies);
+            }
+        }
+        Value::Object(values) => {
+            for value in values.values() {
+                collect_signal_references(value, dependencies);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_valid_signal_id(value: &str) -> bool {
+    let Some((family, identifier)) = value.split_once(':') else {
+        return false;
+    };
+    !family.is_empty()
+        && !identifier.is_empty()
+        && family
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+        && identifier.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '_' || character == '-'
+        })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VisitState {
+    Visiting,
+    Visited,
+}
+
+fn find_signal_cycle(graph: &BTreeMap<SignalId, BTreeSet<SignalId>>) -> Option<Vec<SignalId>> {
+    let mut states = BTreeMap::new();
+    let mut stack = Vec::new();
+
+    for signal_id in graph.keys() {
+        if states.get(signal_id) == Some(&VisitState::Visited) {
+            continue;
+        }
+        if let Some(cycle) = visit_signal(signal_id, graph, &mut states, &mut stack) {
+            return Some(cycle);
+        }
+    }
+
+    None
+}
+
+fn visit_signal(
+    signal_id: &SignalId,
+    graph: &BTreeMap<SignalId, BTreeSet<SignalId>>,
+    states: &mut BTreeMap<SignalId, VisitState>,
+    stack: &mut Vec<SignalId>,
+) -> Option<Vec<SignalId>> {
+    match states.get(signal_id) {
+        Some(VisitState::Visited) => return None,
+        Some(VisitState::Visiting) => {
+            let start = stack
+                .iter()
+                .position(|stacked_id| stacked_id == signal_id)
+                .unwrap_or(0);
+            let mut cycle = stack[start..].to_vec();
+            cycle.push(signal_id.clone());
+            return Some(cycle);
+        }
+        None => {}
+    }
+
+    states.insert(signal_id.clone(), VisitState::Visiting);
+    stack.push(signal_id.clone());
+
+    if let Some(dependencies) = graph.get(signal_id) {
+        for dependency in dependencies {
+            if graph.contains_key(dependency)
+                && let Some(cycle) = visit_signal(dependency, graph, states, stack)
+            {
+                return Some(cycle);
+            }
+        }
+    }
+
+    stack.pop();
+    states.insert(signal_id.clone(), VisitState::Visited);
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID_STRATEGY: &str = r#"
+    {
+      "actors": [
+        {
+          "id": "Quoter:q1",
+          "type": "Quoter",
+          "valuation": "LinearCombination:fair",
+          "instrument": "KURU.MONUSDC",
+          "quantity": 1000,
+          "max_position": 100000,
+          "baseline_edge_bps": 2,
+          "prop_skew_entry": 0.5,
+          "prop_skew_exit": 0.25,
+          "prop_maintain": 0.3
+        },
+        {
+          "id": "Aggressor:a1",
+          "type": "Aggressor",
+          "valuation": "LinearCombination:fair",
+          "instrument": "KURU.MONUSDC",
+          "quantity": 1000,
+          "max_position": 100000,
+          "baseline_edge_bps": 1,
+          "prop_skew_entry": 0.3,
+          "prop_skew_exit": 0.15
+        }
+      ],
+      "signals": [
+        {
+          "id": "SizeForPrice:coinbase",
+          "type": "SizeForPrice",
+          "instrument": "COINBASE.MONUSD",
+          "target_qty": 10000
+        },
+        {
+          "id": "Midpoint:okx",
+          "type": "Midpoint",
+          "instrument": "OKX.MONUSDT"
+        },
+        {
+          "id": "LinearCombination:fair",
+          "type": "LinearCombination",
+          "weights": [0.8, 0.2],
+          "signals": ["SizeForPrice:coinbase", "Midpoint:okx"]
+        }
+      ],
+      "pnl_monitor_params": {
+        "drawdown_reduce": 500,
+        "drawdown_shutdown": 1500
+      }
+    }
+    "#;
+
+    #[test]
+    fn parses_valid_strategy_json() {
+        let config = StrategyConfig::from_json(VALID_STRATEGY).unwrap();
+
+        assert_eq!(config.actors.len(), 2);
+        assert_eq!(config.signals.len(), 3);
+        assert_eq!(
+            config.signals[2].dependencies(),
+            BTreeSet::from([
+                SignalId::from("Midpoint:okx"),
+                SignalId::from("SizeForPrice:coinbase")
+            ])
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_signal_ids() {
+        let json = VALID_STRATEGY.replace("Midpoint:okx", "SizeForPrice:coinbase");
+
+        assert_validation_message_contains(
+            StrategyConfig::from_json(&json),
+            "duplicate signal id SizeForPrice:coinbase",
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_signal_dependency() {
+        let json = VALID_STRATEGY.replace(
+            "\"signals\": [\"SizeForPrice:coinbase\", \"Midpoint:okx\"]",
+            "\"signals\": [\"SizeForPrice:coinbase\", \"Midpoint:missing\"]",
+        );
+
+        assert_validation_message_contains(
+            StrategyConfig::from_json(&json),
+            "unknown signal dependency Midpoint:missing",
+        );
+    }
+
+    #[test]
+    fn rejects_signal_dependency_cycles() {
+        let json = r#"
+        {
+          "actors": [
+            {
+              "id": "Quoter:q1",
+              "type": "Quoter",
+              "valuation": "LinearCombination:a",
+              "instrument": "KURU.MONUSDC",
+              "quantity": 1000,
+              "max_position": 100000,
+              "baseline_edge_bps": 2,
+              "prop_skew_entry": 0.5,
+              "prop_skew_exit": 0.25,
+              "prop_maintain": 0.3
+            }
+          ],
+          "signals": [
+            {
+              "id": "LinearCombination:a",
+              "type": "LinearCombination",
+              "signals": ["LinearCombination:b"]
+            },
+            {
+              "id": "LinearCombination:b",
+              "type": "LinearCombination",
+              "signals": ["LinearCombination:a"]
+            }
+          ],
+          "pnl_monitor_params": {
+            "drawdown_reduce": 500,
+            "drawdown_shutdown": 1500
+          }
+        }
+        "#;
+
+        assert_validation_message_contains(
+            StrategyConfig::from_json(json),
+            "signal dependency cycle detected",
+        );
+    }
+
+    #[test]
+    fn rejects_actor_with_unknown_valuation_signal() {
+        let json = VALID_STRATEGY.replace(
+            "\"valuation\": \"LinearCombination:fair\"",
+            "\"valuation\": \"LinearCombination:missing\"",
+        );
+
+        assert_validation_message_contains(
+            StrategyConfig::from_json(&json),
+            "unknown valuation signal LinearCombination:missing",
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_drawdown_ordering() {
+        let json = VALID_STRATEGY.replace("\"drawdown_reduce\": 500", "\"drawdown_reduce\": 2000");
+
+        assert_validation_message_contains(
+            StrategyConfig::from_json(&json),
+            "drawdown_reduce must be less than or equal to drawdown_shutdown",
+        );
+    }
+
+    #[test]
+    fn rejects_quoter_without_prop_maintain() {
+        let json = VALID_STRATEGY.replace("\"prop_maintain\": 0.3", "\"ignored\": true");
+
+        assert_validation_message_contains(
+            StrategyConfig::from_json(&json),
+            "Quoter:q1.prop_maintain: missing numeric field",
+        );
+    }
+
+    #[test]
+    fn parses_valid_data_capture_json() {
+        let json = r#"
+        {
+          "samplers": [
+            {
+              "type": "BookSampler",
+              "instrument": "COINBASE.MONUSD",
+              "bbo_only": true
+            },
+            {
+              "type": "TradeSampler",
+              "instrument": "COINBASE.MONUSD",
+              "min_quantity": 1000
+            },
+            {
+              "type": "ClockSampler",
+              "interval_ms": 500
+            }
+          ],
+          "signals": [
+            {
+              "id": "SizeForPrice:coinbase",
+              "type": "SizeForPrice",
+              "instrument": "COINBASE.MONUSD",
+              "target_qty": 1000
+            }
+          ],
+          "feeds": [
+            {
+              "instrument": "COINBASE.MONUSD"
+            }
+          ],
+          "start_ts": 1700000000,
+          "end_ts": 1700003600,
+          "output_path": "capture.h5"
+        }
+        "#;
+
+        let config = DataCaptureConfig::from_json(json).unwrap();
+
+        assert_eq!(config.samplers.len(), 3);
+        assert_eq!(
+            config.signals[0].id,
+            Some(SignalId::from("SizeForPrice:coinbase"))
+        );
+        assert_eq!(config.output_path.as_deref(), Some("capture.h5"));
+    }
+
+    #[test]
+    fn rejects_invalid_clock_sampler_interval() {
+        let json = r#"
+        {
+          "samplers": [
+            {
+              "type": "ClockSampler",
+              "interval_ms": 0
+            }
+          ],
+          "signals": [],
+          "feeds": []
+        }
+        "#;
+
+        assert_validation_message_contains(
+            DataCaptureConfig::from_json(json),
+            "samplers[0].interval_ms: must be positive",
+        );
+    }
+
+    #[test]
+    fn rejects_feed_without_instrument() {
+        let json = r#"
+        {
+          "samplers": [],
+          "signals": [],
+          "feeds": [
+            {
+              "exchange": "COINBASE"
+            }
+          ]
+        }
+        "#;
+
+        assert_validation_message_contains(
+            DataCaptureConfig::from_json(json),
+            "feeds[0].instrument: missing string field",
+        );
+    }
+
+    fn assert_validation_message_contains<T>(result: Result<T, ConfigError>, expected: &str) {
+        let Err(ConfigError::Validation(errors)) = result else {
+            panic!("expected validation error");
+        };
+        let messages = errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            messages.contains(expected),
+            "expected validation messages to contain {expected:?}, got:\n{messages}"
+        );
+    }
+}
