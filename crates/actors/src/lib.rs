@@ -63,7 +63,7 @@ pub enum OrderIntent {
 
 pub trait Actor {
     fn id(&self) -> &ActorId;
-    fn on_valuation_update(&self, ctx: &ActorContext) -> Vec<OrderIntent>;
+    fn on_signal_update(&self, ctx: &ActorContext) -> Vec<OrderIntent>;
     fn on_signal_valid_update(&self, ctx: &ActorContext) -> Vec<OrderIntent>;
 }
 
@@ -120,7 +120,7 @@ impl Actor for Quoter {
         &self.params.id
     }
 
-    fn on_valuation_update(&self, ctx: &ActorContext) -> Vec<OrderIntent> {
+    fn on_signal_update(&self, ctx: &ActorContext) -> Vec<OrderIntent> {
         if ctx.mode == StrategyMode::Stopped {
             return self.cancel_all();
         }
@@ -183,7 +183,7 @@ impl Actor for Quoter {
 
     fn on_signal_valid_update(&self, ctx: &ActorContext) -> Vec<OrderIntent> {
         if ctx.fair_value.is_valid {
-            self.on_valuation_update(ctx)
+            self.on_signal_update(ctx)
         } else {
             self.cancel_all()
         }
@@ -268,7 +268,7 @@ impl Actor for Aggressor {
         &self.params.id
     }
 
-    fn on_valuation_update(&self, ctx: &ActorContext) -> Vec<OrderIntent> {
+    fn on_signal_update(&self, ctx: &ActorContext) -> Vec<OrderIntent> {
         if ctx.mode == StrategyMode::Stopped {
             return Vec::new();
         }
@@ -319,7 +319,7 @@ impl Actor for Aggressor {
 
     fn on_signal_valid_update(&self, ctx: &ActorContext) -> Vec<OrderIntent> {
         if ctx.fair_value.is_valid {
-            self.on_valuation_update(ctx)
+            self.on_signal_update(ctx)
         } else {
             Vec::new()
         }
@@ -428,7 +428,7 @@ mod tests {
     #[test]
     fn quoter_submits_symmetric_quotes_when_flat() {
         let quoter = sample_quoter();
-        let intents = quoter.on_valuation_update(&ctx(0.0, StrategyMode::Normal, true, vec![]));
+        let intents = quoter.on_signal_update(&ctx(0.0, StrategyMode::Normal, true, vec![]));
 
         assert_eq!(
             intents,
@@ -454,8 +454,7 @@ mod tests {
     #[test]
     fn quoter_skews_when_long() {
         let quoter = sample_quoter();
-        let intents =
-            quoter.on_valuation_update(&ctx(50_000.0, StrategyMode::Normal, true, vec![]));
+        let intents = quoter.on_signal_update(&ctx(50_000.0, StrategyMode::Normal, true, vec![]));
 
         assert_eq!(
             intents,
@@ -482,7 +481,7 @@ mod tests {
     fn quoter_reduce_only_quotes_only_position_reducing_side() {
         let quoter = sample_quoter();
         let intents =
-            quoter.on_valuation_update(&ctx(-500.0, StrategyMode::ReducePosition, true, vec![]));
+            quoter.on_signal_update(&ctx(-500.0, StrategyMode::ReducePosition, true, vec![]));
 
         assert_eq!(
             intents,
@@ -501,14 +500,14 @@ mod tests {
         let quoter = sample_quoter();
 
         assert_eq!(
-            quoter.on_valuation_update(&ctx(0.0, StrategyMode::Stopped, true, vec![])),
+            quoter.on_signal_update(&ctx(0.0, StrategyMode::Stopped, true, vec![])),
             vec![OrderIntent::CancelAllForActor {
                 actor_id: ActorId::from("Quoter:q1"),
                 instrument: InstrumentId::from("KURU.MONUSDC"),
             }]
         );
         assert_eq!(
-            quoter.on_valuation_update(&ctx(0.0, StrategyMode::Normal, false, vec![])),
+            quoter.on_signal_update(&ctx(0.0, StrategyMode::Normal, false, vec![])),
             vec![OrderIntent::CancelAllForActor {
                 actor_id: ActorId::from("Quoter:q1"),
                 instrument: InstrumentId::from("KURU.MONUSDC"),
@@ -532,7 +531,7 @@ mod tests {
             },
         ];
 
-        let intents = quoter.on_valuation_update(&ctx(0.0, StrategyMode::Normal, true, resting));
+        let intents = quoter.on_signal_update(&ctx(0.0, StrategyMode::Normal, true, resting));
 
         assert!(intents.is_empty());
     }
@@ -547,7 +546,7 @@ mod tests {
             vec![BookLevel::new(99.98, 600.0)],
         );
 
-        let intents = aggressor.on_valuation_update(&context);
+        let intents = aggressor.on_signal_update(&context);
 
         assert_eq!(
             intents,
@@ -581,7 +580,7 @@ mod tests {
         );
 
         assert_eq!(
-            aggressor.on_valuation_update(&context),
+            aggressor.on_signal_update(&context),
             vec![OrderIntent::SubmitIoc {
                 actor_id: ActorId::from("Aggressor:a1"),
                 instrument: InstrumentId::from("KURU.MONUSDC"),
@@ -592,7 +591,7 @@ mod tests {
         );
 
         context.fair_value.is_valid = false;
-        assert!(aggressor.on_valuation_update(&context).is_empty());
+        assert!(aggressor.on_signal_update(&context).is_empty());
     }
 
     fn sample_quoter() -> Quoter {

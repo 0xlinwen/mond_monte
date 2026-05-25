@@ -309,7 +309,7 @@ trait Signal {
 trait Actor {
     fn id(&self) -> &ActorId;
     fn dependencies(&self) -> ActorDependencies;
-    fn on_valuation_update(&mut self, ctx: &ActorContext) -> Vec<OrderIntent>;
+    fn on_signal_update(&mut self, ctx: &ActorContext) -> Vec<OrderIntent>;
     fn on_signal_valid_update(&mut self, ctx: &ActorContext) -> Vec<OrderIntent>;
     fn on_order_event(&mut self, ctx: &ActorContext, event: &OrderEvent) -> Vec<OrderIntent>;
 }
@@ -346,24 +346,21 @@ Graph nodes:
 Edges:
 
 - Feed to Signal.
-- Feed to Actor.
 - Signal to Signal.
 - Signal to Actor.
 
-On startup, the valuation engine builds a graph from declared dependencies and performs a topological sort. Cycles are startup errors.
+On startup, the valuation engine builds a graph from declared dependencies and performs a topological sort across Feeds, Signals, and Actors. Cycles are startup errors.
 
 Per market data event:
 
-1. Update the relevant Feed.
-2. Invoke direct Feed subscribers.
-3. Mark changed Signal values and validity states dirty.
-4. Walk the topological order.
-5. Recompute downstream Signals whose dependencies are dirty.
-6. Call `on_signal_valid_update` on dependent Signals and Actors when dependency validity changes.
-7. Run Actors whose valuation dependencies changed.
-8. Clear dirty flags.
+1. Update the relevant Feed's `BuyBook` or `SellBook`.
+2. Feed callback phase: invoke `on_book_update` or `on_trade_update` on direct Feed Subscribers in topological order.
+3. Record dirty Signal value bits and dirty Signal validity bits from Feed callbacks.
+4. Signal dependency phase: walk Signals and Actors in topological order once. For each Subscriber, call `on_signal_update` if any Signal dependency value is dirty, then call `on_signal_valid_update` if any Signal dependency validity is dirty.
+5. If a Signal mutates its value or validity during either callback, mark the relevant dirty bit immediately so downstream Subscribers later in the same topological walk can be triggered.
+6. Clear dirty flags for the completed market-data event.
 
-Each Signal should be recomputed at most once for a single upstream event.
+Each Signal or Actor is visited once during the Signal dependency phase, but may receive both `on_signal_update` and `on_signal_valid_update` during that visit.
 
 ## 7. Strategy State And Position Accounting
 

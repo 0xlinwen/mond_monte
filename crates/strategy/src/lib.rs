@@ -353,7 +353,7 @@ impl StrategyEngine {
         let notifications = self
             .valuation
             .on_book_update(&FeedBookUpdate::new(feed, update));
-        self.collect_cycle(notifications, Some(instrument))
+        self.collect_cycle(notifications)
     }
 
     pub fn on_trade_update(
@@ -365,7 +365,7 @@ impl StrategyEngine {
         let notifications = self
             .valuation
             .on_trade_update(&FeedTradeUpdate::new(feed, update));
-        self.collect_cycle(notifications, None)
+        self.collect_cycle(notifications)
     }
 
     fn feed_mut(&mut self, instrument: InstrumentId) -> &mut Feed {
@@ -377,7 +377,6 @@ impl StrategyEngine {
     fn collect_cycle(
         &mut self,
         signal_notifications: Vec<SignalNotification>,
-        changed_book_instrument: Option<InstrumentId>,
     ) -> StrategyEngineCycle {
         let prior_mode = self.strategy.state.mode;
         let fair_values = self.signal_snapshots();
@@ -389,7 +388,6 @@ impl StrategyEngine {
             &fair_values,
             &self.aggregate_books(),
             &signal_notifications,
-            changed_book_instrument.as_ref(),
             mode_changed,
         );
 
@@ -523,7 +521,7 @@ impl StrategyRuntime {
         self.collect_actor_intents_with(
             books,
             |_| Some(fair_value.clone()),
-            |slot, ctx| slot.actor.on_valuation_update(ctx),
+            |slot, ctx| slot.actor.on_signal_update(ctx),
         )
     }
 
@@ -535,7 +533,7 @@ impl StrategyRuntime {
         self.collect_actor_intents_with(
             books,
             |slot| fair_values.get(&slot.valuation).cloned(),
-            |slot, ctx| slot.actor.on_valuation_update(ctx),
+            |slot, ctx| slot.actor.on_signal_update(ctx),
         )
     }
 
@@ -544,7 +542,6 @@ impl StrategyRuntime {
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,
         signal_notifications: &[SignalNotification],
-        changed_book_instrument: Option<&InstrumentId>,
         force_all: bool,
     ) -> Vec<OrderIntent> {
         let value_changed = signal_notifications
@@ -558,33 +555,57 @@ impl StrategyRuntime {
             .map(|notification| notification.id.clone())
             .collect::<BTreeSet<_>>();
 
-        self.collect_actor_intents_with(
+        let mut projected_sell_quantity = self.working_sell_quantity();
+        let mut intents = Vec::new();
+
+        self.collect_actor_intents_phase(
             books,
+            &mut projected_sell_quantity,
+            &mut intents,
             |slot| fair_values.get(&slot.valuation).cloned(),
             |slot, ctx| {
-                let book_changed = changed_book_instrument
-                    .map(|instrument| instrument == &slot.instrument)
-                    .unwrap_or(false);
-                if validity_changed.contains(&slot.valuation) {
-                    slot.actor.on_signal_valid_update(ctx)
-                } else if force_all || book_changed || value_changed.contains(&slot.valuation) {
-                    slot.actor.on_valuation_update(ctx)
-                } else {
-                    Vec::new()
+                let mut intents = Vec::new();
+                if force_all || value_changed.contains(&slot.valuation) {
+                    intents.extend(slot.actor.on_signal_update(ctx));
                 }
+                if validity_changed.contains(&slot.valuation) {
+                    intents.extend(slot.actor.on_signal_valid_update(ctx));
+                }
+                intents
             },
-        )
+        );
+
+        intents
     }
 
     fn collect_actor_intents_with(
         &self,
         books: &BTreeMap<InstrumentId, BookEvent>,
-        mut fair_value_for_slot: impl FnMut(&ActorSlot) -> Option<SignalSnapshot>,
-        mut actor_intents: impl FnMut(&ActorSlot, &ActorContext) -> Vec<OrderIntent>,
+        fair_value_for_slot: impl FnMut(&ActorSlot) -> Option<SignalSnapshot>,
+        actor_intents: impl FnMut(&ActorSlot, &ActorContext) -> Vec<OrderIntent>,
     ) -> Vec<OrderIntent> {
         let mut projected_sell_quantity = self.working_sell_quantity();
         let mut intents = Vec::new();
 
+        self.collect_actor_intents_phase(
+            books,
+            &mut projected_sell_quantity,
+            &mut intents,
+            fair_value_for_slot,
+            actor_intents,
+        );
+
+        intents
+    }
+
+    fn collect_actor_intents_phase(
+        &self,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+        projected_sell_quantity: &mut f64,
+        intents: &mut Vec<OrderIntent>,
+        mut fair_value_for_slot: impl FnMut(&ActorSlot) -> Option<SignalSnapshot>,
+        mut actor_intents: impl FnMut(&ActorSlot, &ActorContext) -> Vec<OrderIntent>,
+    ) {
         for slot in &self.actors {
             let Some(book) = books.get(&slot.instrument) else {
                 continue;
@@ -605,14 +626,11 @@ impl StrategyRuntime {
                 let Some(intent) = self.gate_intent(intent) else {
                     continue;
                 };
-                if let Some(intent) = self.gate_short_capacity(intent, &mut projected_sell_quantity)
-                {
+                if let Some(intent) = self.gate_short_capacity(intent, projected_sell_quantity) {
                     intents.push(intent);
                 }
             }
         }
-
-        intents
     }
 
     pub fn working_sell_quantity(&self) -> f64 {
@@ -845,9 +863,9 @@ fn threshold_enabled(value: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use algo_mm_actors::{ActorParams, Aggressor, Quoter};
+    use algo_mm_actors::{Actor, ActorContext, ActorParams, Aggressor, Quoter};
     use algo_mm_core::{ActorId, BookLevel};
-    use algo_mm_valuation::SignalValue;
+    use algo_mm_valuation::{SignalNotification, SignalUpdate, SignalValue};
 
     #[test]
     fn computes_position_and_pnl_from_process_launch() {
@@ -1064,6 +1082,47 @@ mod tests {
     }
 
     #[test]
+    fn actor_value_callbacks_run_before_actor_validity_callbacks() {
+        let mut runtime = StrategyRuntime::new(flat_state(DrawdownParams::new(500.0, 1500.0)));
+        runtime.add_actor(ActorSlot::new(
+            Box::new(ProbeActor::new("Actor:probe")),
+            "Midpoint:fair",
+            "KURU.MONUSDC",
+            0.01,
+        ));
+        let fair_values =
+            BTreeMap::from([(SignalId::from("Midpoint:fair"), fair_value(100.0, true))]);
+        let notifications = [SignalNotification {
+            id: SignalId::from("Midpoint:fair"),
+            update: SignalUpdate {
+                value_changed: true,
+                validity_changed: true,
+            },
+        }];
+
+        assert_eq!(
+            runtime.collect_actor_intents_from_updates(
+                &fair_values,
+                &books(),
+                &notifications,
+                false
+            ),
+            vec![
+                OrderIntent::Cancel {
+                    actor_id: ActorId::from("Actor:probe"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Buy,
+                },
+                OrderIntent::Cancel {
+                    actor_id: ActorId::from("Actor:probe"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Sell,
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn from_config_builds_runtime_with_actor_valuations() {
         let config = StrategyConfig::from_json(
             r#"
@@ -1189,7 +1248,7 @@ mod tests {
 
         let empty_fair_cycle = engine.on_book_update(
             "REF.MONUSDC",
-            BookUpdate::new(1, Side::Buy, 99.0, 0.0, 10_000.0),
+            BookUpdate::new(1, Side::Buy, 98.0, 0.0, 10_000.0),
         );
 
         assert!(empty_fair_cycle.signal_notifications.is_empty());
@@ -1198,7 +1257,7 @@ mod tests {
 
         let fair_cycle = engine.on_book_update(
             "REF.MONUSDC",
-            BookUpdate::new(2, Side::Sell, 101.0, 0.0, 10_000.0),
+            BookUpdate::new(2, Side::Sell, 100.0, 0.0, 10_000.0),
         );
         assert_eq!(fair_cycle.signal_notifications.len(), 1);
         assert_eq!(fair_cycle.metrics.unwrap().pnl, 0.0);
@@ -1211,8 +1270,23 @@ mod tests {
         );
 
         assert!(kuru_cycle.signal_notifications.is_empty());
+        assert!(kuru_cycle.order_intents.is_empty());
+
+        let complete_kuru_cycle = engine.on_book_update(
+            "KURU.MONUSDC",
+            BookUpdate::new(4, Side::Sell, 101.0, 0.0, 10_000.0),
+        );
+
+        assert!(complete_kuru_cycle.signal_notifications.is_empty());
+        assert!(complete_kuru_cycle.order_intents.is_empty());
+
+        let quote_cycle = engine.on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(5, Side::Buy, 100.0, 0.0, 10_000.0),
+        );
+
         assert_eq!(
-            kuru_cycle.order_intents,
+            quote_cycle.order_intents,
             vec![
                 OrderIntent::SubmitLimit {
                     actor_id: ActorId::from("Quoter:engine"),
@@ -1232,7 +1306,7 @@ mod tests {
         );
 
         let idle_cycle =
-            engine.on_trade_update("OTHER.MONUSDC", TradeUpdate::new(4, Side::Buy, 100.0, 1.0));
+            engine.on_trade_update("OTHER.MONUSDC", TradeUpdate::new(6, Side::Buy, 100.0, 1.0));
 
         assert!(idle_cycle.signal_notifications.is_empty());
         assert!(idle_cycle.order_intents.is_empty());
@@ -1285,6 +1359,38 @@ mod tests {
             0.5,
             0.25,
         ))
+    }
+
+    struct ProbeActor {
+        id: ActorId,
+    }
+
+    impl ProbeActor {
+        fn new(id: impl Into<ActorId>) -> Self {
+            Self { id: id.into() }
+        }
+    }
+
+    impl Actor for ProbeActor {
+        fn id(&self) -> &ActorId {
+            &self.id
+        }
+
+        fn on_signal_update(&self, _ctx: &ActorContext) -> Vec<OrderIntent> {
+            vec![OrderIntent::Cancel {
+                actor_id: self.id.clone(),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+            }]
+        }
+
+        fn on_signal_valid_update(&self, _ctx: &ActorContext) -> Vec<OrderIntent> {
+            vec![OrderIntent::Cancel {
+                actor_id: self.id.clone(),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+            }]
+        }
     }
 
     fn submit_ioc(side: Side) -> OrderIntent {

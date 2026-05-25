@@ -220,6 +220,7 @@ impl ValuationRuntime {
         let mut validity_dirty = BTreeSet::new();
         let mut notifications = Vec::new();
 
+        // Feed callback phase.
         for id in self.order.clone() {
             let ctx = self.context();
             let signal = self.signals.get_mut(&id).expect("topological id exists");
@@ -233,6 +234,9 @@ impl ValuationRuntime {
             );
         }
 
+        // Signal dependency phase. For each node, value callbacks run before
+        // validity callbacks, and any mutation marks that node dirty immediately
+        // for downstream nodes later in this same topological walk.
         for id in self.order.clone() {
             let dependencies = self
                 .signals
@@ -251,23 +255,31 @@ impl ValuationRuntime {
                 continue;
             }
 
-            let ctx = self.context();
-            let signal = self.signals.get_mut(&id).expect("topological id exists");
-            let mut update = SignalUpdate::none();
-
-            if dependency_validity_changed {
-                update.combine(signal.on_signal_valid_update(&ctx));
-            } else if dependency_value_changed {
-                update.combine(signal.on_signal_update(&ctx));
+            if dependency_value_changed {
+                let ctx = self.context();
+                let signal = self.signals.get_mut(&id).expect("topological id exists");
+                let update = signal.on_signal_update(&ctx);
+                Self::record_update(
+                    &mut value_dirty,
+                    &mut validity_dirty,
+                    &mut notifications,
+                    id.clone(),
+                    update,
+                );
             }
 
-            Self::record_update(
-                &mut value_dirty,
-                &mut validity_dirty,
-                &mut notifications,
-                id,
-                update,
-            );
+            if dependency_validity_changed {
+                let ctx = self.context();
+                let signal = self.signals.get_mut(&id).expect("topological id exists");
+                let update = signal.on_signal_valid_update(&ctx);
+                Self::record_update(
+                    &mut value_dirty,
+                    &mut validity_dirty,
+                    &mut notifications,
+                    id,
+                    update,
+                );
+            }
         }
 
         notifications
@@ -882,6 +894,102 @@ mod tests {
     }
 
     #[test]
+    fn value_dirty_bits_set_during_signal_update_trigger_downstream_signals() {
+        let configs = [
+            signal_config(
+                "Midpoint:a",
+                "Midpoint",
+                vec![("instrument", Value::String("EX.A".to_owned()))],
+            ),
+            signal_config(
+                "LinearCombination:intermediate",
+                "LinearCombination",
+                vec![
+                    ("weights", Value::Array(vec![Value::from(1.0)])),
+                    (
+                        "signals",
+                        Value::Array(vec![Value::String("Midpoint:a".to_owned())]),
+                    ),
+                ],
+            ),
+            signal_config(
+                "LinearCombination:downstream",
+                "LinearCombination",
+                vec![
+                    ("weights", Value::Array(vec![Value::from(1.0)])),
+                    (
+                        "signals",
+                        Value::Array(vec![Value::String(
+                            "LinearCombination:intermediate".to_owned(),
+                        )]),
+                    ),
+                ],
+            ),
+        ];
+        let mut runtime =
+            ValuationRuntime::from_configs(&configs, &SignalRegistry::with_builtins()).unwrap();
+
+        let updates = runtime.on_book_update(&book("EX.A", 10.0, 12.0));
+
+        assert_notification(&updates, "Midpoint:a", true, true);
+        assert_notification(&updates, "LinearCombination:intermediate", true, true);
+        assert_notification(&updates, "LinearCombination:downstream", true, true);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("LinearCombination:downstream")),
+            Some(SignalValue::Number(11.0))
+        );
+    }
+
+    #[test]
+    fn signal_value_callbacks_run_before_signal_validity_callbacks() {
+        let mut registry = SignalRegistry::with_builtins();
+        registry.register("PhaseProbe", build_phase_probe_signal);
+        let configs = [
+            signal_config(
+                "Midpoint:a",
+                "Midpoint",
+                vec![("instrument", Value::String("EX.A".to_owned()))],
+            ),
+            signal_config(
+                "PhaseProbe:probe",
+                "PhaseProbe",
+                vec![(
+                    "signals",
+                    Value::Array(vec![Value::String("Midpoint:a".to_owned())]),
+                )],
+            ),
+            signal_config(
+                "LinearCombination:downstream",
+                "LinearCombination",
+                vec![
+                    ("weights", Value::Array(vec![Value::from(1.0)])),
+                    (
+                        "signals",
+                        Value::Array(vec![Value::String("PhaseProbe:probe".to_owned())]),
+                    ),
+                ],
+            ),
+        ];
+        let mut runtime = ValuationRuntime::from_configs(&configs, &registry).unwrap();
+
+        let updates = runtime.on_book_update(&book("EX.A", 10.0, 12.0));
+
+        assert_eq!(
+            notification_summary(&updates),
+            vec![
+                ("Midpoint:a".to_owned(), true, true),
+                ("PhaseProbe:probe".to_owned(), true, true),
+                ("PhaseProbe:probe".to_owned(), true, false),
+                ("LinearCombination:downstream".to_owned(), true, true),
+            ]
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("LinearCombination:downstream")),
+            Some(SignalValue::Number(11.0))
+        );
+    }
+
+    #[test]
     fn price_for_size_averages_bid_and_ask_depth_prices() {
         let mut runtime = ValuationRuntime::from_configs(
             &[signal_config(
@@ -1014,6 +1122,62 @@ mod tests {
         ValuationRuntime::from_configs(&configs, &SignalRegistry::with_builtins()).unwrap()
     }
 
+    #[derive(Clone, Debug)]
+    struct PhaseProbeSignal {
+        id: SignalId,
+        dependencies: Vec<SignalId>,
+        value: SignalValue,
+        is_valid: bool,
+    }
+
+    impl Signal for PhaseProbeSignal {
+        fn id(&self) -> &SignalId {
+            &self.id
+        }
+
+        fn dependencies(&self) -> &[SignalId] {
+            &self.dependencies
+        }
+
+        fn on_signal_update(&mut self, _ctx: &SignalContext) -> SignalUpdate {
+            self.set_value(1.0)
+        }
+
+        fn on_signal_valid_update(&mut self, _ctx: &SignalContext) -> SignalUpdate {
+            self.set_value(self.value.as_f64() + 10.0)
+        }
+
+        fn value(&self) -> SignalValue {
+            self.value.clone()
+        }
+
+        fn is_valid(&self) -> bool {
+            self.is_valid
+        }
+    }
+
+    impl PhaseProbeSignal {
+        fn set_value(&mut self, value: f64) -> SignalUpdate {
+            let old_value = self.value.clone();
+            let old_validity = self.is_valid;
+            self.value = SignalValue::Number(value);
+            self.is_valid = true;
+            SignalUpdate {
+                value_changed: old_value != self.value,
+                validity_changed: old_validity != self.is_valid,
+            }
+        }
+    }
+
+    fn build_phase_probe_signal(config: &SignalConfig) -> Result<Box<dyn Signal>, BuildError> {
+        Ok(Box::new(PhaseProbeSignal {
+            id: required_id(config)?,
+            dependencies: required_signal_id_array_param(config, "signals")?,
+            value: SignalValue::default(),
+            is_valid: false,
+        }))
+    }
+
     fn signal_config(id: &str, signal_type: &str, params: Vec<(&str, Value)>) -> SignalConfig {
         SignalConfig {
             id: Some(SignalId::from(id)),
@@ -1063,5 +1227,18 @@ mod tests {
             }),
             "missing notification {id} value_changed={value_changed} validity_changed={validity_changed}; got {notifications:?}"
         );
+    }
+
+    fn notification_summary(notifications: &[SignalNotification]) -> Vec<(String, bool, bool)> {
+        notifications
+            .iter()
+            .map(|notification| {
+                (
+                    notification.id.to_string(),
+                    notification.update.value_changed,
+                    notification.update.validity_changed,
+                )
+            })
+            .collect()
     }
 }

@@ -369,21 +369,43 @@ A Subscriber may implement:
 ```text
 on_book_update
 on_trade_update
-on_dependent_signal_update
+on_signal_update
 on_signal_valid_update
 ```
 
 The base Subscriber implementation is a no-op for each method. Specific Signals and Actors override only the callbacks they need.
 
+Signals and Actors are treated the same for Signal notifications. If either kind of Subscriber depends on a Signal, it can receive `on_signal_update` when that Signal's value changes and `on_signal_valid_update` when that Signal's `is_valid` state changes.
+
 ### Event Loop And Dependency Graph
 
 During initialization, each Subscriber declares its dependencies. The system uses those declarations to build a dependency graph and topologically sort subscribers.
 
-This ordering ensures that upstream Signals update before downstream Subscribers that depend on them. It also ensures that each Subscriber needs to be recomputed at most once per market data event.
+This ordering ensures that upstream Signals update before downstream Subscribers that depend on them. Each Subscriber is visited once during the Signal dependency update phase, but it may receive both `on_signal_update` and `on_signal_valid_update` during that visit.
 
 Signals maintain separate dirty state for value changes and validity changes. If a Signal's value changes, its value dirty bit is set to true. If a Signal's `is_valid` boolean changes, its validity dirty bit is set to true.
 
-At the end of a Feed callback, the system walks subscribers in topological order. It calls `on_dependent_signal_update` for any Subscriber whose dependency values changed. It calls `on_signal_valid_update` for any Subscriber whose dependency validity changed. This lets downstream Signals and Actors update their own validity and internal state even when the upstream value did not change.
+For each market-data event, callback dispatch has two ordered phases:
+
+1. Feed update phase.
+2. Signal dependency update phase.
+
+In the Feed update phase, the relevant Feed updates its own `BuyBook` or `SellBook`. Then each Subscriber that is directly subscribed to that Feed's book or trade updates receives `on_book_update` or `on_trade_update`. Feed callbacks are dispatched in topological order so that callbacks on upstream Feed dependencies run before downstream Subscribers that consume their resulting Signals.
+
+If a Feed callback mutates a Signal's value, that Signal's value dirty bit is set. If it mutates a Signal's `is_valid` boolean, that Signal's validity dirty bit is set.
+
+After all Feed callbacks for the market-data event are complete, the system enters the Signal dependency update phase. It walks Signals and Actors in topological order exactly once.
+
+For each Signal or Actor in that topological walk:
+
+- If any dependency Signal's value dirty bit is set, it receives `on_signal_update`.
+- After that, if any dependency Signal's validity dirty bit is set, it receives `on_signal_valid_update`.
+
+If a Signal mutates its own value while responding to `on_signal_update`, that Signal's value dirty bit is set immediately. As the system continues walking the same topological order, downstream Signals and Actors that depend on that newly dirty Signal may also receive `on_signal_update` during the same Signal dependency update phase.
+
+Similarly, if a Signal mutates its own `is_valid` state while responding to either `on_signal_update` or `on_signal_valid_update`, that Signal's validity dirty bit is set immediately, and downstream Subscribers encountered later in topological order may receive `on_signal_valid_update` during the same Signal dependency update phase.
+
+The ordering is local to each Subscriber: if both dependency value and dependency validity changed, `on_signal_update` is delivered first, then `on_signal_valid_update`, before the system moves on to the next Subscriber in topological order.
 
 Actors are typically near the end of the topological order. They usually depend on high-level Signals, and nothing usually depends on Actors.
 
