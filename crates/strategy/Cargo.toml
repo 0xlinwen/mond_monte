@@ -11,5 +11,7 @@ path = "src/lib.rs"
 
 [dependencies]
 algo-mm-actors.workspace = true
+algo-mm-config.workspace = true
 algo-mm-core.workspace = true
 algo-mm-valuation.workspace = true
+serde_json.workspace = true

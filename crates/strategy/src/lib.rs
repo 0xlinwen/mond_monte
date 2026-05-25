@@ -1,8 +1,11 @@
 pub use algo_mm_actors::StrategyMode;
 use algo_mm_actors::{Actor, ActorContext, OrderIntent, RestingOrder};
-use algo_mm_core::{BookEvent, InstrumentId, Side};
+use algo_mm_config::{ActorConfig, PnlMonitorParams, StrategyConfig};
+use algo_mm_core::{ActorId, BookEvent, InstrumentId, Side, SignalId};
 use algo_mm_valuation::SignalSnapshot;
-use std::collections::BTreeMap;
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DrawdownParams {
@@ -35,6 +38,7 @@ pub struct StrategyState {
     pub quote_pnl: f64,
     pub starting_position: f64,
     pub starting_position_fair_value: f64,
+    pub launch_fair_value_initialized: bool,
     pub high_water_mark: f64,
     pub mode: StrategyMode,
     pub drawdown_params: DrawdownParams,
@@ -52,6 +56,24 @@ impl StrategyState {
             quote_pnl: 0.0,
             starting_position,
             starting_position_fair_value: initial_fair_value,
+            launch_fair_value_initialized: true,
+            high_water_mark: 0.0,
+            mode: StrategyMode::Normal,
+            drawdown_params,
+            max_short_position: None,
+        }
+    }
+
+    pub fn waiting_for_initial_fair_value(
+        starting_position: f64,
+        drawdown_params: DrawdownParams,
+    ) -> Self {
+        Self {
+            position: starting_position,
+            quote_pnl: 0.0,
+            starting_position,
+            starting_position_fair_value: 0.0,
+            launch_fair_value_initialized: false,
             high_water_mark: 0.0,
             mode: StrategyMode::Normal,
             drawdown_params,
@@ -69,6 +91,9 @@ impl StrategyState {
     }
 
     pub fn pnl(&self, fair_value: f64) -> f64 {
+        if !self.launch_fair_value_initialized {
+            return 0.0;
+        }
         self.quote_pnl + self.position * fair_value
             - self.starting_position * self.starting_position_fair_value
     }
@@ -83,11 +108,19 @@ impl StrategyState {
 
     pub fn mark_to_fair_value(&mut self, fair_value: &SignalSnapshot) -> Option<StrategyMetrics> {
         if !fair_value.is_valid {
+            if !self.launch_fair_value_initialized {
+                return None;
+            }
             self.mode = StrategyMode::Stopped;
             return None;
         }
 
         let fair_value = fair_value.value.as_f64();
+        if !self.launch_fair_value_initialized {
+            self.starting_position_fair_value = fair_value;
+            self.launch_fair_value_initialized = true;
+            self.high_water_mark = 0.0;
+        }
         let pnl = self.pnl(fair_value);
         if pnl > self.high_water_mark {
             self.high_water_mark = pnl;
@@ -154,15 +187,22 @@ impl Fill {
 
 pub struct ActorSlot {
     pub actor: Box<dyn Actor>,
+    pub valuation: SignalId,
     pub instrument: InstrumentId,
     pub tick_size: f64,
     pub resting_orders: Vec<RestingOrder>,
 }
 
 impl ActorSlot {
-    pub fn new(actor: Box<dyn Actor>, instrument: impl Into<InstrumentId>, tick_size: f64) -> Self {
+    pub fn new(
+        actor: Box<dyn Actor>,
+        valuation: impl Into<SignalId>,
+        instrument: impl Into<InstrumentId>,
+        tick_size: f64,
+    ) -> Self {
         Self {
             actor,
+            valuation: valuation.into(),
             instrument: instrument.into(),
             tick_size,
             resting_orders: Vec::new(),
@@ -180,12 +220,126 @@ pub struct StrategyRuntime {
     actors: Vec<ActorSlot>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuntimeBuildOptions {
+    pub default_tick_size: f64,
+    pub tick_sizes: BTreeMap<InstrumentId, f64>,
+}
+
+impl RuntimeBuildOptions {
+    pub fn new(default_tick_size: f64) -> Self {
+        Self {
+            default_tick_size,
+            tick_sizes: BTreeMap::new(),
+        }
+    }
+
+    pub fn with_tick_size(mut self, instrument: impl Into<InstrumentId>, tick_size: f64) -> Self {
+        self.tick_sizes.insert(instrument.into(), tick_size);
+        self
+    }
+
+    fn tick_size_for(&self, instrument: &InstrumentId) -> Result<f64, StrategyBuildError> {
+        let tick_size = self
+            .tick_sizes
+            .get(instrument)
+            .copied()
+            .unwrap_or(self.default_tick_size);
+        if tick_size <= 0.0 || !tick_size.is_finite() {
+            return Err(StrategyBuildError::InvalidTickSize {
+                instrument: instrument.clone(),
+                tick_size,
+            });
+        }
+        Ok(tick_size)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum StrategyBuildError {
+    MissingField {
+        owner: String,
+        field: &'static str,
+    },
+    InvalidNumericField {
+        owner: String,
+        field: &'static str,
+    },
+    UnknownActorType {
+        owner: String,
+        actor_type: String,
+    },
+    UnknownValuationSignal {
+        owner: String,
+        valuation: SignalId,
+    },
+    InvalidTickSize {
+        instrument: InstrumentId,
+        tick_size: f64,
+    },
+}
+
+impl fmt::Display for StrategyBuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingField { owner, field } => {
+                write!(f, "{owner}.{field}: missing required field")
+            }
+            Self::InvalidNumericField { owner, field } => {
+                write!(f, "{owner}.{field}: must be a finite number")
+            }
+            Self::UnknownActorType { owner, actor_type } => {
+                write!(f, "{owner}.type: unknown actor type {actor_type}")
+            }
+            Self::UnknownValuationSignal { owner, valuation } => {
+                write!(f, "{owner}.valuation: unknown signal {valuation}")
+            }
+            Self::InvalidTickSize {
+                instrument,
+                tick_size,
+            } => {
+                write!(
+                    f,
+                    "{instrument}: tick size must be positive and finite, got {tick_size}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for StrategyBuildError {}
+
 impl StrategyRuntime {
     pub fn new(state: StrategyState) -> Self {
         Self {
             state,
             actors: Vec::new(),
         }
+    }
+
+    pub fn from_config(
+        config: &StrategyConfig,
+        options: &RuntimeBuildOptions,
+    ) -> Result<Self, StrategyBuildError> {
+        let mut state = StrategyState::waiting_for_initial_fair_value(
+            config.starting_position.unwrap_or(0.0),
+            drawdown_params_from_config(&config.pnl_monitor_params),
+        );
+        if let Some(max_short_position) = config.max_short_position {
+            state = state.with_max_short_position(max_short_position);
+        }
+
+        let signal_ids = config
+            .signals
+            .iter()
+            .filter_map(|signal| signal.id.clone())
+            .collect::<BTreeSet<_>>();
+
+        let mut runtime = Self::new(state);
+        for (index, actor) in config.actors.iter().enumerate() {
+            runtime.add_actor(build_actor_slot(actor, index, &signal_ids, options)?);
+        }
+        Ok(runtime)
     }
 
     pub fn add_actor(&mut self, actor: ActorSlot) {
@@ -201,6 +355,22 @@ impl StrategyRuntime {
         fair_value: SignalSnapshot,
         books: &BTreeMap<InstrumentId, BookEvent>,
     ) -> Vec<OrderIntent> {
+        self.collect_actor_intents_with(books, |_| Some(fair_value.clone()))
+    }
+
+    pub fn collect_actor_intents_from_snapshots(
+        &self,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+    ) -> Vec<OrderIntent> {
+        self.collect_actor_intents_with(books, |slot| fair_values.get(&slot.valuation).cloned())
+    }
+
+    fn collect_actor_intents_with(
+        &self,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+        mut fair_value_for_slot: impl FnMut(&ActorSlot) -> Option<SignalSnapshot>,
+    ) -> Vec<OrderIntent> {
         let mut projected_sell_quantity = self.working_sell_quantity();
         let mut intents = Vec::new();
 
@@ -208,10 +378,13 @@ impl StrategyRuntime {
             let Some(book) = books.get(&slot.instrument) else {
                 continue;
             };
+            let Some(fair_value) = fair_value_for_slot(slot) else {
+                continue;
+            };
             let ctx = ActorContext {
                 strategy_position: self.state.position(),
                 mode: self.state.mode,
-                fair_value: fair_value.clone(),
+                fair_value,
                 book: book.clone(),
                 tick_size: slot.tick_size,
                 resting_orders: slot.resting_orders.clone(),
@@ -298,6 +471,140 @@ impl StrategyRuntime {
     }
 }
 
+fn drawdown_params_from_config(config: &PnlMonitorParams) -> DrawdownParams {
+    DrawdownParams::new(
+        config.drawdown_reduce.unwrap_or(0.0),
+        config.drawdown_shutdown.unwrap_or(0.0),
+    )
+}
+
+fn build_actor_slot(
+    config: &ActorConfig,
+    index: usize,
+    signal_ids: &BTreeSet<SignalId>,
+    options: &RuntimeBuildOptions,
+) -> Result<ActorSlot, StrategyBuildError> {
+    let owner = actor_owner(config, index);
+    let actor_id = required_actor_id(config, index)?;
+    let actor_type = required_actor_type(config, index)?;
+    let valuation = required_valuation(config, index)?;
+    if !signal_ids.contains(&valuation) {
+        return Err(StrategyBuildError::UnknownValuationSignal { owner, valuation });
+    }
+    let instrument = required_instrument(config, index)?;
+    let params = actor_params(config, actor_id, instrument.clone(), index)?;
+    let tick_size = options.tick_size_for(&instrument)?;
+
+    let actor: Box<dyn Actor> = match actor_type.as_str() {
+        "Quoter" => Box::new(algo_mm_actors::Quoter::new(
+            params,
+            required_numeric_param(&config.params, &actor_owner(config, index), "prop_maintain")?,
+        )),
+        "Aggressor" => Box::new(algo_mm_actors::Aggressor::new(params)),
+        _ => {
+            return Err(StrategyBuildError::UnknownActorType { owner, actor_type });
+        }
+    };
+
+    Ok(ActorSlot::new(actor, valuation, instrument, tick_size))
+}
+
+fn actor_params(
+    config: &ActorConfig,
+    actor_id: ActorId,
+    instrument: InstrumentId,
+    index: usize,
+) -> Result<algo_mm_actors::ActorParams, StrategyBuildError> {
+    let owner = actor_owner(config, index);
+    Ok(algo_mm_actors::ActorParams::new(
+        actor_id,
+        instrument,
+        required_numeric_param(&config.params, &owner, "quantity")?,
+        required_numeric_param(&config.params, &owner, "max_position")?,
+        required_numeric_param(&config.params, &owner, "baseline_edge_bps")?,
+        required_numeric_param(&config.params, &owner, "prop_skew_entry")?,
+        required_numeric_param(&config.params, &owner, "prop_skew_exit")?,
+    ))
+}
+
+fn actor_owner(config: &ActorConfig, index: usize) -> String {
+    config
+        .id
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("actors[{index}]"))
+}
+
+fn required_actor_id(config: &ActorConfig, index: usize) -> Result<ActorId, StrategyBuildError> {
+    config
+        .id
+        .clone()
+        .ok_or_else(|| StrategyBuildError::MissingField {
+            owner: format!("actors[{index}]"),
+            field: "id",
+        })
+}
+
+fn required_actor_type(config: &ActorConfig, index: usize) -> Result<String, StrategyBuildError> {
+    config
+        .actor_type
+        .clone()
+        .ok_or_else(|| StrategyBuildError::MissingField {
+            owner: actor_owner(config, index),
+            field: "type",
+        })
+}
+
+fn required_valuation(config: &ActorConfig, index: usize) -> Result<SignalId, StrategyBuildError> {
+    config
+        .valuation
+        .clone()
+        .ok_or_else(|| StrategyBuildError::MissingField {
+            owner: actor_owner(config, index),
+            field: "valuation",
+        })
+}
+
+fn required_instrument(
+    config: &ActorConfig,
+    index: usize,
+) -> Result<InstrumentId, StrategyBuildError> {
+    config
+        .instrument
+        .clone()
+        .ok_or_else(|| StrategyBuildError::MissingField {
+            owner: actor_owner(config, index),
+            field: "instrument",
+        })
+}
+
+fn required_numeric_param(
+    params: &Map<String, Value>,
+    owner: &str,
+    field: &'static str,
+) -> Result<f64, StrategyBuildError> {
+    let value = params
+        .get(field)
+        .ok_or_else(|| StrategyBuildError::MissingField {
+            owner: owner.to_owned(),
+            field,
+        })?
+        .as_f64()
+        .ok_or_else(|| StrategyBuildError::InvalidNumericField {
+            owner: owner.to_owned(),
+            field,
+        })?;
+
+    if !value.is_finite() {
+        return Err(StrategyBuildError::InvalidNumericField {
+            owner: owner.to_owned(),
+            field,
+        });
+    }
+
+    Ok(value)
+}
+
 fn side_reduces_position(side: Side, position: f64) -> bool {
     match side {
         Side::Buy => position < 0.0,
@@ -323,6 +630,24 @@ mod tests {
         assert_eq!(state.position(), -50_000.0);
         assert_eq!(state.pnl(5.0), 0.0);
         assert_eq!(state.pnl(5.50), -25_000.0);
+    }
+
+    #[test]
+    fn first_valid_fair_value_initializes_launch_mark() {
+        let mut state =
+            StrategyState::waiting_for_initial_fair_value(-50_000.0, DrawdownParams::new(0.0, 0.0));
+
+        assert!(!state.launch_fair_value_initialized);
+        assert_eq!(state.mark_to_fair_value(&fair_value(5.0, false)), None);
+        assert_eq!(state.mode, StrategyMode::Normal);
+
+        let initial = state.mark_to_fair_value(&fair_value(5.0, true)).unwrap();
+        assert!(state.launch_fair_value_initialized);
+        assert_eq!(state.starting_position_fair_value, 5.0);
+        assert_eq!(initial.pnl, 0.0);
+
+        let repriced = state.mark_to_fair_value(&fair_value(5.50, true)).unwrap();
+        assert_eq!(repriced.pnl, -25_000.0);
     }
 
     #[test]
@@ -391,6 +716,7 @@ mod tests {
         let mut runtime = StrategyRuntime::new(flat_state(DrawdownParams::new(500.0, 1500.0)));
         runtime.add_actor(ActorSlot::new(
             Box::new(sample_quoter()),
+            "Midpoint:fair",
             "KURU.MONUSDC",
             0.01,
         ));
@@ -454,6 +780,7 @@ mod tests {
         let mut runtime = StrategyRuntime::new(state);
         runtime.add_actor(ActorSlot::new(
             Box::new(sample_aggressor()),
+            "Midpoint:fair",
             "KURU.MONUSDC",
             0.01,
         ));
@@ -489,6 +816,7 @@ mod tests {
         let mut runtime = StrategyRuntime::new(state);
         runtime.add_actor(ActorSlot::new(
             Box::new(sample_aggressor()),
+            "Midpoint:fair",
             "KURU.MONUSDC",
             0.01,
         ));
@@ -506,6 +834,88 @@ mod tests {
             runtime
                 .collect_actor_intents(fair_value(100.0, true), &books)
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn from_config_builds_runtime_with_actor_valuations() {
+        let config = StrategyConfig::from_json(
+            r#"
+            {
+              "actors": [
+                {
+                  "id": "Quoter:json",
+                  "type": "Quoter",
+                  "valuation": "Midpoint:fair",
+                  "instrument": "KURU.MONUSDC",
+                  "quantity": 1000,
+                  "max_position": 100000,
+                  "baseline_edge_bps": 2,
+                  "prop_skew_entry": 0.5,
+                  "prop_skew_exit": 0.25,
+                  "prop_maintain": 0.3
+                },
+                {
+                  "id": "Aggressor:json",
+                  "type": "Aggressor",
+                  "valuation": "Midpoint:fair",
+                  "instrument": "KURU.MONUSDC",
+                  "quantity": 1000,
+                  "max_position": 100000,
+                  "baseline_edge_bps": 1,
+                  "prop_skew_entry": 0.3,
+                  "prop_skew_exit": 0.15
+                }
+              ],
+              "signals": [
+                {
+                  "id": "Midpoint:fair",
+                  "type": "Midpoint",
+                  "instrument": "OKX.MONUSDT"
+                }
+              ],
+              "starting_position": 0,
+              "max_short_position": 10000,
+              "pnl_monitor_params": {
+                "drawdown_reduce": 500,
+                "drawdown_shutdown": 1500
+              }
+            }
+            "#,
+        )
+        .unwrap();
+
+        let runtime =
+            StrategyRuntime::from_config(&config, &RuntimeBuildOptions::new(0.01)).unwrap();
+        assert_eq!(runtime.state.position(), 0.0);
+        assert_eq!(runtime.state.max_short_position, Some(10_000.0));
+        assert!(!runtime.state.launch_fair_value_initialized);
+        assert_eq!(runtime.actors().len(), 2);
+        assert_eq!(
+            runtime.actors()[0].valuation,
+            SignalId::from("Midpoint:fair")
+        );
+
+        let fair_values =
+            BTreeMap::from([(SignalId::from("Midpoint:fair"), fair_value(100.0, true))]);
+        assert_eq!(
+            runtime.collect_actor_intents_from_snapshots(&fair_values, &books()),
+            vec![
+                OrderIntent::SubmitLimit {
+                    actor_id: ActorId::from("Quoter:json"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Buy,
+                    price: 99.98,
+                    quantity: 1000.0,
+                },
+                OrderIntent::SubmitLimit {
+                    actor_id: ActorId::from("Quoter:json"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Sell,
+                    price: 100.02,
+                    quantity: 1000.0,
+                },
+            ]
         );
     }
 

@@ -31,8 +31,10 @@ name = "algo-mm-strategy"
 version = "0.1.0"
 dependencies = [
  "algo-mm-actors",
+ "algo-mm-config",
  "algo-mm-core",
  "algo-mm-valuation",
+ "serde_json",
 ]
 
 [[package]]
