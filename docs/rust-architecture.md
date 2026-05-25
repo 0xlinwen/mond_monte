@@ -50,7 +50,7 @@ Shared domain types with no exchange, strategy, or persistence dependencies.
 Responsibilities:
 
 - `InstrumentId`, `ExchangeId`, `FeedId`, `SignalId`, `ActorId`, `StrategyId`.
-- `Side`, `OrderType`, `TimeInForce`, `OrderId`, `ClientOrderId`.
+- `Side`, `OrderType`, `TimeInForce`, `OrderId`, `ClientOrderId`, `VenueOrderId`.
 - Price, quantity, notional, basis-point, timestamp, and tick-size types.
 - `BookLevel`, `BookSnapshot`, `Trade`, `Bbo`.
 - Common error types and validation helpers.
@@ -337,6 +337,8 @@ Signals and Actors should receive read-only context objects. They should not mut
 
 The initial implementation should use a single deterministic event loop for Strategy logic. Network I/O can run in async tasks, but normalized events should be serialized into one Strategy event queue before they mutate state.
 
+### Target Graph Model
+
 Graph nodes:
 
 - Feeds.
@@ -349,18 +351,79 @@ Edges:
 - Signal to Signal.
 - Signal to Actor.
 
-On startup, the valuation engine builds a graph from declared dependencies and performs a topological sort across Feeds, Signals, and Actors. Cycles are startup errors.
+The target architecture is a unified graph where Feeds, Signals, and Actors are all Subscribers. On startup, the runtime builds a graph from declared dependencies and performs a topological sort across that graph. Cycles are startup errors.
 
-Per market data event:
+### Current Implementation Model
 
-1. Update the relevant Feed's `BuyBook` or `SellBook`.
-2. Feed callback phase: invoke `on_book_update` or `on_trade_update` on direct Feed Subscribers in topological order.
-3. Record dirty Signal value bits and dirty Signal validity bits from Feed callbacks.
-4. Signal dependency phase: walk Signals and Actors in topological order once. For each Subscriber, call `on_signal_update` if any Signal dependency value is dirty, then call `on_signal_valid_update` if any Signal dependency validity is dirty.
-5. If a Signal mutates its value or validity during either callback, mark the relevant dirty bit immediately so downstream Subscribers later in the same topological walk can be triggered.
-6. Clear dirty flags for the completed market-data event.
+The current Rust code implements the same ordering rules in two layers rather than one fully unified graph.
 
-Each Signal or Actor is visited once during the Signal dependency phase, but may receive both `on_signal_update` and `on_signal_valid_update` during that visit.
+Valuation is implemented by `ValuationRuntime`:
+
+- It owns Signals.
+- It topologically sorts Signal-to-Signal dependencies.
+- It does not yet maintain explicit Feed subscription lists.
+- On each Feed event, it visits every Signal in topological order and lets each Signal ignore irrelevant instruments or event types.
+
+Strategy and Actor dispatch is implemented by `StrategyEngine` and `StrategyRuntime`:
+
+- `StrategyEngine` owns persistent `Feed` objects keyed by `InstrumentId`.
+- `StrategyRuntime` owns Actors.
+- Actors are processed after valuation returns Signal notifications.
+- Actors are currently terminal subscribers: nothing depends on Actor output inside the Signal graph.
+- Actors are visited in configured Actor order, which is equivalent to topological order as long as Actors remain terminal subscribers.
+
+The target `Actor` trait includes future order-event callbacks. The currently implemented `Actor` trait only has `id`, `on_signal_update`, and `on_signal_valid_update`.
+
+### Current Book Update Lifecycle
+
+For a book update, the current code runs the following sequence:
+
+1. `StrategyEngine::on_book_update` receives an `InstrumentId` and a normalized `BookUpdate`.
+2. `StrategyEngine` gets or creates the persistent `Feed` for that instrument.
+3. The `Feed` applies the update to its `BuyBook` or `SellBook`.
+4. The `Feed` remains queryable after the update; its books are not just event payloads.
+5. `StrategyEngine` clones the updated `Feed` into a `FeedBookUpdate` and passes it to `ValuationRuntime::on_book_update`.
+6. `ValuationRuntime` creates empty value-dirty and validity-dirty sets for this event.
+7. Feed callback phase: `ValuationRuntime` walks every Signal in topological order.
+8. Before each Signal callback, `ValuationRuntime` builds a fresh read-only `SignalContext` from current Signal values and validity flags.
+9. The Signal receives `on_book_update`.
+10. If the Signal returns `value_changed`, its Signal ID is inserted into the value-dirty set.
+11. If the Signal returns `validity_changed`, its Signal ID is inserted into the validity-dirty set.
+12. If either dirty bit changed, a `SignalNotification` is appended in callback order.
+13. Signal dependency phase: `ValuationRuntime` walks every Signal in topological order exactly once.
+14. For each Signal, it checks whether any dependency ID is currently in the value-dirty set.
+15. For each Signal, it separately checks whether any dependency ID is currently in the validity-dirty set.
+16. If a dependency value is dirty, the Signal receives `on_signal_update` with a fresh `SignalContext`.
+17. Any value or validity mutation from `on_signal_update` is recorded immediately in the dirty sets and notification list.
+18. If a dependency validity is dirty, the same Signal then receives `on_signal_valid_update` with a fresh `SignalContext`.
+19. Any value or validity mutation from `on_signal_valid_update` is recorded immediately in the dirty sets and notification list.
+20. Because dirty bits are updated immediately, downstream Signals later in the same topological walk can be triggered by mutations that happened earlier in the same walk.
+21. `ValuationRuntime` returns the ordered `SignalNotification` list to `StrategyEngine`.
+22. `StrategyEngine` snapshots all Signal values after valuation has finished.
+23. `StrategyEngine` marks Strategy PnL using the configured PnL valuation Signal.
+24. If the PnL mark changes the Strategy mode, `mode_changed` is set for this cycle.
+25. `StrategyRuntime::collect_actor_intents_from_updates` builds value-changed and validity-changed sets from the returned `SignalNotification`s.
+26. `StrategyRuntime` walks Actor slots in configured order.
+27. An Actor is skipped if its instrument has no current aggregate book or its valuation Signal has no current snapshot.
+28. For each eligible Actor, `StrategyRuntime` builds an `ActorContext` containing Strategy state, the Actor's fair value snapshot, the current aggregate book, tick size, and known resting orders.
+29. If `mode_changed` is true or the Actor's valuation Signal is value-dirty, the Actor receives `on_signal_update`.
+30. If the Actor's valuation Signal is validity-dirty, the Actor then receives `on_signal_valid_update`.
+31. Actor intents are globally gated by Strategy mode and short-exposure limits.
+32. The cycle returns ordered Signal notifications, optional Strategy metrics, and accepted `OrderIntent`s.
+
+The value and validity callback ordering is local to each Signal or Actor. If both dependency value and dependency validity changed, `on_signal_update` is delivered first, then `on_signal_valid_update`, before the runtime moves to the next node in that layer.
+
+### Current Trade Update Lifecycle
+
+Trade updates use the same valuation and Actor dispatch path, with one difference: `StrategyEngine::on_trade_update` does not mutate book state. It passes the current persistent `Feed` plus the `TradeUpdate` into `ValuationRuntime::on_trade_update`.
+
+This means a trade update can change Signals that listen to trades, and Actors can react to resulting Signal notifications, while book-reading Actors still see the most recent persistent book state for their instrument.
+
+### Current Execution Lifecycle Gap
+
+The current Strategy event loop stops at accepted `OrderIntent`s. The `execution` crate now defines an in-memory `OrderManager`, venue-facing requests, and normalized order events, but it is not yet wired into `StrategyEngine`.
+
+`StrategyState::apply_fill` exists for position and quote-PnL accounting, but fills are not yet connected to a live order lifecycle. The next execution-layer work should define that boundary before Kuru-specific order entry is added.
 
 ## 7. Strategy State And Position Accounting
 
@@ -422,7 +485,7 @@ SubmitIoc
 CancelAllForActor
 ```
 
-The Strategy runtime receives intents, applies global risk gates, and forwards accepted intents to the OrderManager. Rejected intents should be logged with a reason, but they should not create post-trade action records unless they reached the point where an exchange action was attempted. A price change for an existing passive order should be represented as `Cancel` followed by `SubmitLimit`, not as a separate replace action.
+In the target execution flow, the Strategy runtime receives intents, applies global risk gates, and forwards accepted intents to the OrderManager. In the current implementation, the Strategy runtime stops at returning accepted `OrderIntent`s. Rejected intents should be logged with a reason, but they should not create post-trade action records unless they reached the point where an exchange action was attempted. A price change for an existing passive order should be represented as `Cancel` followed by `SubmitLimit`, not as a separate replace action.
 
 ### Quoter
 
@@ -459,7 +522,7 @@ In `ReducePosition`, an Aggressor can only trade toward flat.
 
 ## 9. Execution And Order Lifecycle
 
-The OrderManager owns live order state.
+The OrderManager owns live order state. The current implementation exists in the `execution` crate, but Strategy still needs to be wired to call it.
 
 Responsibilities:
 
@@ -480,7 +543,7 @@ Order events include:
 - Partially filled.
 - Expired.
 
-Fills update balances and relative position before the next Actor decision uses Strategy state.
+Once execution is wired in, fills must update balances and relative position before the next Actor decision uses Strategy state.
 
 ## 10. Data Capture Architecture
 
