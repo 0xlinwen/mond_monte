@@ -484,6 +484,9 @@ impl Signal for LinearCombinationSignal {
     }
 
     fn on_signal_valid_update(&mut self, ctx: &SignalContext) -> SignalUpdate {
+        if !self.all_dependencies_valid(ctx) {
+            return self.set_number_and_validity(None);
+        }
         self.recompute(ctx)
     }
 
@@ -497,6 +500,12 @@ impl Signal for LinearCombinationSignal {
 }
 
 impl LinearCombinationSignal {
+    fn all_dependencies_valid(&self, ctx: &SignalContext) -> bool {
+        self.dependencies
+            .iter()
+            .all(|dependency| ctx.is_valid(dependency))
+    }
+
     fn recompute(&mut self, ctx: &SignalContext) -> SignalUpdate {
         let mut total = 0.0;
         for (weight, dependency) in self.weights.iter().zip(&self.dependencies) {
@@ -840,6 +849,26 @@ mod tests {
             runtime.signal_value(&SignalId::from("LinearCombination:fair")),
             Some(SignalValue::Number(56.5))
         );
+    }
+
+    #[test]
+    fn linear_combination_is_invalid_when_any_constituent_is_invalid() {
+        let mut runtime = sample_runtime();
+        runtime.on_book_event(&book("EX.A", 10.0, 12.0));
+        runtime.on_book_event(&book("EX.B", 100.0, 104.0));
+        assert!(runtime.is_valid(&SignalId::from("LinearCombination:fair")));
+
+        let updates = runtime.on_book_event(&BookEvent::new(
+            "EX.B",
+            vec![BookLevel::new(100.0, 1.0)],
+            vec![],
+        ));
+
+        assert!(runtime.is_valid(&SignalId::from("Midpoint:a")));
+        assert!(!runtime.is_valid(&SignalId::from("Midpoint:b")));
+        assert!(!runtime.is_valid(&SignalId::from("LinearCombination:fair")));
+        assert_notification(&updates, "Midpoint:b", false, true);
+        assert_notification(&updates, "LinearCombination:fair", false, true);
     }
 
     #[test]
