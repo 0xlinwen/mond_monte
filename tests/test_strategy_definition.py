@@ -4,14 +4,14 @@ import json
 import unittest
 
 from actors import Aggressor, Quoter
-from signals import LinearCombination, Midpoint, SizeForPrice
+from signals import LinearCombination, Midpoint, PriceForSize
 from strategy import Strategy
 
 
 class StrategyDefinitionTests(unittest.TestCase):
     def test_strategy_formulation_from_doc_generates_json(self) -> None:
         instr = "KURU.MONUSDC"
-        coinbase = SizeForPrice(instrument="COINBASE.MONUSD", target_qty=10000)
+        coinbase = PriceForSize(instrument="COINBASE.MONUSD", target_qty=10000)
         okx = Midpoint(instrument="OKX.MONUSDT")
         fair_value = LinearCombination(weights=[0.8, 0.2], signals=[coinbase, okx])
 
@@ -72,7 +72,7 @@ class StrategyDefinitionTests(unittest.TestCase):
                 "signals": [
                     {
                         "id": coinbase.id,
-                        "type": "SizeForPrice",
+                        "type": "PriceForSize",
                         "instrument": "COINBASE.MONUSD",
                         "target_qty": 10000,
                     },

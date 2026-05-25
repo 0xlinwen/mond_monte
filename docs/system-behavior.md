@@ -313,6 +313,8 @@ Humans write code for new Signal types and add those definitions to this repo. E
 
 Each Signal takes a JSON parameter set that controls its behavior. Example Signal parameters include `instrument`, `num_levels`, and `ema_length`. When a Signal initializes, it reads its JSON parameter set and makes the appropriate Feed or Signal subscriptions.
 
+`PriceForSize` is a Signal that estimates the price available for a particular base size. For a given `target_qty`, it walks bid depth until that size can be sold, walks ask depth until that size can be bought, and returns the average of those two prices. It is valid only when both sides have enough displayed depth to satisfy `target_qty`.
+
 Every Signal has an `id` specified in JSON. The ID takes this form:
 
 ```text
@@ -563,10 +565,10 @@ DataCapture:
 
 ```python
 from data_capture import DataCaptureSpec, Capturer
-from signals import SizeForPrice
+from signals import PriceForSize
 
 sizes = [1000, 5000, 10000]
-sfps = [SizeForPrice(instrument='COINBASE.MONUSD', target_qty=x) for x in sizes]
+pfss = [PriceForSize(instrument='COINBASE.MONUSD', target_qty=x) for x in sizes]
 
 samplers = [
     {
@@ -582,7 +584,7 @@ samplers = [
 ]
 
 
-dc = DataCaptureSpec(signals=sfps, samplers=samplers, start_ts=..., end_ts=...)
+dc = DataCaptureSpec(signals=pfss, samplers=samplers, start_ts=..., end_ts=...)
 data = Capturer.capture_data(dc)  # this invokes the binary
 
 signal_1 = data.signals[0]
@@ -594,8 +596,8 @@ The generated DataCapture JSON includes deterministic Signal IDs:
 {
   "signals": [
     {
-      "id": "SizeForPrice:...",
-      "type": "SizeForPrice",
+      "id": "PriceForSize:...",
+      "type": "PriceForSize",
       "instrument": "COINBASE.MONUSD",
       "target_qty": 1000
     }
@@ -607,12 +609,12 @@ Strategy formulation:
 
 ```python
 from actors import Quoter, Aggressor
-from signals import SizeForPrice, Midpoint, LinearCombination
+from signals import PriceForSize, Midpoint, LinearCombination
 
 instr = 'KURU.MONUSDC'
 
 weights = [0.8, 0.2]
-signals = [SizeForPrice(instrument='COINBASE.MONUSD', target_qty=10000), Midpoint(instrument='OKX.MONUSDT')]
+signals = [PriceForSize(instrument='COINBASE.MONUSD', target_qty=10000), Midpoint(instrument='OKX.MONUSDT')]
 fair_value = LinearCombination(weights=weights, signals=signals)
 
 quoter = Quoter(
@@ -650,7 +652,7 @@ In the generated JSON, `fair_value` contains references to the dependency Signal
   "type": "LinearCombination",
   "weights": [0.8, 0.2],
   "signals": [
-    "SizeForPrice:...",
+    "PriceForSize:...",
     "Midpoint:..."
   ]
 }

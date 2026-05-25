@@ -1,0 +1,1031 @@
+use algo_mm_config::SignalConfig;
+use algo_mm_core::{BookEvent, BookLevel, InstrumentId, SignalId, TradeEvent};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SignalValue {
+    Number(f64),
+}
+
+impl SignalValue {
+    pub fn as_f64(&self) -> f64 {
+        match self {
+            Self::Number(value) => *value,
+        }
+    }
+}
+
+impl Default for SignalValue {
+    fn default() -> Self {
+        Self::Number(0.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SignalUpdate {
+    pub value_changed: bool,
+    pub validity_changed: bool,
+}
+
+impl SignalUpdate {
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    pub fn combine(&mut self, other: Self) {
+        self.value_changed |= other.value_changed;
+        self.validity_changed |= other.validity_changed;
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SignalSnapshot {
+    pub value: SignalValue,
+    pub is_valid: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct SignalContext {
+    snapshots: BTreeMap<SignalId, SignalSnapshot>,
+}
+
+impl SignalContext {
+    fn new(snapshots: BTreeMap<SignalId, SignalSnapshot>) -> Self {
+        Self { snapshots }
+    }
+
+    pub fn snapshot(&self, id: &SignalId) -> Option<&SignalSnapshot> {
+        self.snapshots.get(id)
+    }
+
+    pub fn number(&self, id: &SignalId) -> Option<f64> {
+        self.snapshot(id).map(|snapshot| snapshot.value.as_f64())
+    }
+
+    pub fn is_valid(&self, id: &SignalId) -> bool {
+        self.snapshot(id)
+            .map(|snapshot| snapshot.is_valid)
+            .unwrap_or(false)
+    }
+}
+
+pub trait Signal {
+    fn id(&self) -> &SignalId;
+    fn dependencies(&self) -> &[SignalId];
+
+    fn on_book_update(&mut self, _ctx: &SignalContext, _event: &BookEvent) -> SignalUpdate {
+        SignalUpdate::none()
+    }
+
+    fn on_trade_update(&mut self, _ctx: &SignalContext, _event: &TradeEvent) -> SignalUpdate {
+        SignalUpdate::none()
+    }
+
+    fn on_signal_update(&mut self, _ctx: &SignalContext) -> SignalUpdate {
+        SignalUpdate::none()
+    }
+
+    fn on_signal_valid_update(&mut self, _ctx: &SignalContext) -> SignalUpdate {
+        SignalUpdate::none()
+    }
+
+    fn value(&self) -> SignalValue;
+    fn is_valid(&self) -> bool;
+}
+
+type SignalConstructor = fn(&SignalConfig) -> Result<Box<dyn Signal>, BuildError>;
+
+#[derive(Default)]
+pub struct SignalRegistry {
+    constructors: BTreeMap<String, SignalConstructor>,
+}
+
+impl SignalRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_builtins() -> Self {
+        let mut registry = Self::new();
+        registry.register("Midpoint", build_midpoint_signal);
+        registry.register("PriceForSize", build_price_for_size_signal);
+        registry.register("LinearCombination", build_linear_combination_signal);
+        registry
+    }
+
+    pub fn register(&mut self, signal_type: impl Into<String>, constructor: SignalConstructor) {
+        self.constructors.insert(signal_type.into(), constructor);
+    }
+
+    fn build(&self, config: &SignalConfig) -> Result<Box<dyn Signal>, BuildError> {
+        let signal_type = required_signal_type(config)?;
+        let Some(constructor) = self.constructors.get(signal_type) else {
+            return Err(BuildError::UnknownSignalType(signal_type.to_owned()));
+        };
+        constructor(config)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SignalNotification {
+    pub id: SignalId,
+    pub update: SignalUpdate,
+}
+
+pub struct ValuationRuntime {
+    signals: BTreeMap<SignalId, Box<dyn Signal>>,
+    order: Vec<SignalId>,
+}
+
+impl fmt::Debug for ValuationRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ValuationRuntime")
+            .field("order", &self.order)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ValuationRuntime {
+    pub fn from_configs(
+        configs: &[SignalConfig],
+        registry: &SignalRegistry,
+    ) -> Result<Self, BuildError> {
+        let mut signals = BTreeMap::new();
+
+        for config in configs {
+            let signal = registry.build(config)?;
+            let id = signal.id().clone();
+            if signals.insert(id.clone(), signal).is_some() {
+                return Err(BuildError::DuplicateSignal(id));
+            }
+        }
+
+        let dependencies = signals
+            .iter()
+            .map(|(id, signal)| (id.clone(), signal.dependencies().to_vec()))
+            .collect::<BTreeMap<_, _>>();
+
+        for (id, deps) in &dependencies {
+            for dependency in deps {
+                if !signals.contains_key(dependency) {
+                    return Err(BuildError::UnknownDependency {
+                        signal: id.clone(),
+                        dependency: dependency.clone(),
+                    });
+                }
+            }
+        }
+
+        let order = topological_order(&dependencies)?;
+        Ok(Self { signals, order })
+    }
+
+    pub fn signal_snapshot(&self, id: &SignalId) -> Option<SignalSnapshot> {
+        self.signals.get(id).map(|signal| SignalSnapshot {
+            value: signal.value(),
+            is_valid: signal.is_valid(),
+        })
+    }
+
+    pub fn signal_value(&self, id: &SignalId) -> Option<SignalValue> {
+        self.signal_snapshot(id).map(|snapshot| snapshot.value)
+    }
+
+    pub fn is_valid(&self, id: &SignalId) -> bool {
+        self.signal_snapshot(id)
+            .map(|snapshot| snapshot.is_valid)
+            .unwrap_or(false)
+    }
+
+    pub fn topological_order(&self) -> &[SignalId] {
+        &self.order
+    }
+
+    pub fn on_book_event(&mut self, event: &BookEvent) -> Vec<SignalNotification> {
+        self.process_event(|signal, ctx| signal.on_book_update(ctx, event))
+    }
+
+    pub fn on_trade_event(&mut self, event: &TradeEvent) -> Vec<SignalNotification> {
+        self.process_event(|signal, ctx| signal.on_trade_update(ctx, event))
+    }
+
+    fn process_event(
+        &mut self,
+        mut callback: impl FnMut(&mut dyn Signal, &SignalContext) -> SignalUpdate,
+    ) -> Vec<SignalNotification> {
+        let mut value_dirty = BTreeSet::new();
+        let mut validity_dirty = BTreeSet::new();
+        let mut notifications = Vec::new();
+
+        for id in self.order.clone() {
+            let ctx = self.context();
+            let signal = self.signals.get_mut(&id).expect("topological id exists");
+            let update = callback(signal.as_mut(), &ctx);
+            Self::record_update(
+                &mut value_dirty,
+                &mut validity_dirty,
+                &mut notifications,
+                id,
+                update,
+            );
+        }
+
+        for id in self.order.clone() {
+            let dependencies = self
+                .signals
+                .get(&id)
+                .expect("topological id exists")
+                .dependencies()
+                .to_vec();
+            let dependency_value_changed = dependencies
+                .iter()
+                .any(|dependency| value_dirty.contains(dependency));
+            let dependency_validity_changed = dependencies
+                .iter()
+                .any(|dependency| validity_dirty.contains(dependency));
+
+            if !dependency_value_changed && !dependency_validity_changed {
+                continue;
+            }
+
+            let ctx = self.context();
+            let signal = self.signals.get_mut(&id).expect("topological id exists");
+            let mut update = SignalUpdate::none();
+
+            if dependency_validity_changed {
+                update.combine(signal.on_signal_valid_update(&ctx));
+            } else if dependency_value_changed {
+                update.combine(signal.on_signal_update(&ctx));
+            }
+
+            Self::record_update(
+                &mut value_dirty,
+                &mut validity_dirty,
+                &mut notifications,
+                id,
+                update,
+            );
+        }
+
+        notifications
+    }
+
+    fn record_update(
+        value_dirty: &mut BTreeSet<SignalId>,
+        validity_dirty: &mut BTreeSet<SignalId>,
+        notifications: &mut Vec<SignalNotification>,
+        id: SignalId,
+        update: SignalUpdate,
+    ) {
+        if update.value_changed {
+            value_dirty.insert(id.clone());
+        }
+        if update.validity_changed {
+            validity_dirty.insert(id.clone());
+        }
+        if update.value_changed || update.validity_changed {
+            notifications.push(SignalNotification { id, update });
+        }
+    }
+
+    fn context(&self) -> SignalContext {
+        let snapshots = self
+            .signals
+            .iter()
+            .map(|(id, signal)| {
+                (
+                    id.clone(),
+                    SignalSnapshot {
+                        value: signal.value(),
+                        is_valid: signal.is_valid(),
+                    },
+                )
+            })
+            .collect();
+        SignalContext::new(snapshots)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum BuildError {
+    MissingField {
+        signal: Option<SignalId>,
+        field: String,
+    },
+    InvalidField {
+        signal: Option<SignalId>,
+        field: String,
+        message: String,
+    },
+    UnknownSignalType(String),
+    DuplicateSignal(SignalId),
+    UnknownDependency {
+        signal: SignalId,
+        dependency: SignalId,
+    },
+    DependencyCycle(Vec<SignalId>),
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingField { signal, field } => {
+                write!(f, "{} missing field {field}", display_signal(signal))
+            }
+            Self::InvalidField {
+                signal,
+                field,
+                message,
+            } => {
+                write!(
+                    f,
+                    "{} invalid field {field}: {message}",
+                    display_signal(signal)
+                )
+            }
+            Self::UnknownSignalType(signal_type) => {
+                write!(f, "unknown signal type {signal_type}")
+            }
+            Self::DuplicateSignal(id) => write!(f, "duplicate signal {id}"),
+            Self::UnknownDependency { signal, dependency } => {
+                write!(f, "signal {signal} depends on unknown signal {dependency}")
+            }
+            Self::DependencyCycle(cycle) => {
+                let cycle = cycle
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" -> ");
+                write!(f, "signal dependency cycle detected: {cycle}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for BuildError {}
+
+#[derive(Clone, Debug)]
+struct MidpointSignal {
+    id: SignalId,
+    instrument: InstrumentId,
+    value: SignalValue,
+    is_valid: bool,
+    dependencies: Vec<SignalId>,
+}
+
+impl Signal for MidpointSignal {
+    fn id(&self) -> &SignalId {
+        &self.id
+    }
+
+    fn dependencies(&self) -> &[SignalId] {
+        &self.dependencies
+    }
+
+    fn on_book_update(&mut self, _ctx: &SignalContext, event: &BookEvent) -> SignalUpdate {
+        if event.instrument != self.instrument {
+            return SignalUpdate::none();
+        }
+
+        let next = match (event.best_bid(), event.best_ask()) {
+            (Some(bid), Some(ask))
+                if bid.price > 0.0 && ask.price > 0.0 && bid.price <= ask.price =>
+            {
+                Some((bid.price + ask.price) / 2.0)
+            }
+            _ => None,
+        };
+        self.set_number_and_validity(next)
+    }
+
+    fn value(&self) -> SignalValue {
+        self.value.clone()
+    }
+
+    fn is_valid(&self) -> bool {
+        self.is_valid
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PriceForSizeSignal {
+    id: SignalId,
+    instrument: InstrumentId,
+    target_qty: f64,
+    value: SignalValue,
+    is_valid: bool,
+    dependencies: Vec<SignalId>,
+}
+
+impl Signal for PriceForSizeSignal {
+    fn id(&self) -> &SignalId {
+        &self.id
+    }
+
+    fn dependencies(&self) -> &[SignalId] {
+        &self.dependencies
+    }
+
+    fn on_book_update(&mut self, _ctx: &SignalContext, event: &BookEvent) -> SignalUpdate {
+        if event.instrument != self.instrument {
+            return SignalUpdate::none();
+        }
+
+        let bid_price = price_for_size(&event.bids, self.target_qty);
+        let ask_price = price_for_size(&event.asks, self.target_qty);
+        self.set_number_and_validity(match (bid_price, ask_price) {
+            (Some(bid), Some(ask)) => Some((bid + ask) / 2.0),
+            _ => None,
+        })
+    }
+
+    fn value(&self) -> SignalValue {
+        self.value.clone()
+    }
+
+    fn is_valid(&self) -> bool {
+        self.is_valid
+    }
+}
+
+fn price_for_size(levels: &[BookLevel], target_qty: f64) -> Option<f64> {
+    let mut remaining = target_qty;
+    for level in levels {
+        remaining -= level.quantity;
+        if remaining <= 0.0 {
+            return Some(level.price);
+        }
+    }
+    None
+}
+
+#[derive(Clone, Debug)]
+struct LinearCombinationSignal {
+    id: SignalId,
+    weights: Vec<f64>,
+    dependencies: Vec<SignalId>,
+    value: SignalValue,
+    is_valid: bool,
+}
+
+impl Signal for LinearCombinationSignal {
+    fn id(&self) -> &SignalId {
+        &self.id
+    }
+
+    fn dependencies(&self) -> &[SignalId] {
+        &self.dependencies
+    }
+
+    fn on_signal_update(&mut self, ctx: &SignalContext) -> SignalUpdate {
+        self.recompute(ctx)
+    }
+
+    fn on_signal_valid_update(&mut self, ctx: &SignalContext) -> SignalUpdate {
+        self.recompute(ctx)
+    }
+
+    fn value(&self) -> SignalValue {
+        self.value.clone()
+    }
+
+    fn is_valid(&self) -> bool {
+        self.is_valid
+    }
+}
+
+impl LinearCombinationSignal {
+    fn recompute(&mut self, ctx: &SignalContext) -> SignalUpdate {
+        let mut total = 0.0;
+        for (weight, dependency) in self.weights.iter().zip(&self.dependencies) {
+            if !ctx.is_valid(dependency) {
+                return self.set_number_and_validity(None);
+            }
+            let Some(value) = ctx.number(dependency) else {
+                return self.set_number_and_validity(None);
+            };
+            total += weight * value;
+        }
+        self.set_number_and_validity(Some(total))
+    }
+}
+
+trait MutableSignalState {
+    fn value_mut(&mut self) -> &mut SignalValue;
+    fn valid_mut(&mut self) -> &mut bool;
+
+    fn set_number_and_validity(&mut self, next: Option<f64>) -> SignalUpdate {
+        let old_value = self.value_mut().clone();
+        let old_validity = *self.valid_mut();
+        let (new_value, new_validity) = match next {
+            Some(value) => (SignalValue::Number(value), true),
+            None => (old_value.clone(), false),
+        };
+
+        *self.value_mut() = new_value.clone();
+        *self.valid_mut() = new_validity;
+
+        SignalUpdate {
+            value_changed: old_value != new_value,
+            validity_changed: old_validity != new_validity,
+        }
+    }
+}
+
+impl MutableSignalState for MidpointSignal {
+    fn value_mut(&mut self) -> &mut SignalValue {
+        &mut self.value
+    }
+
+    fn valid_mut(&mut self) -> &mut bool {
+        &mut self.is_valid
+    }
+}
+
+impl MutableSignalState for PriceForSizeSignal {
+    fn value_mut(&mut self) -> &mut SignalValue {
+        &mut self.value
+    }
+
+    fn valid_mut(&mut self) -> &mut bool {
+        &mut self.is_valid
+    }
+}
+
+impl MutableSignalState for LinearCombinationSignal {
+    fn value_mut(&mut self) -> &mut SignalValue {
+        &mut self.value
+    }
+
+    fn valid_mut(&mut self) -> &mut bool {
+        &mut self.is_valid
+    }
+}
+
+fn build_midpoint_signal(config: &SignalConfig) -> Result<Box<dyn Signal>, BuildError> {
+    Ok(Box::new(MidpointSignal {
+        id: required_id(config)?,
+        instrument: required_string_param(config, "instrument")?.into(),
+        value: SignalValue::default(),
+        is_valid: false,
+        dependencies: Vec::new(),
+    }))
+}
+
+fn build_price_for_size_signal(config: &SignalConfig) -> Result<Box<dyn Signal>, BuildError> {
+    let target_qty = required_f64_param(config, "target_qty")?;
+    if target_qty <= 0.0 {
+        return Err(BuildError::InvalidField {
+            signal: config.id.clone(),
+            field: "target_qty".to_owned(),
+            message: "must be positive".to_owned(),
+        });
+    }
+
+    Ok(Box::new(PriceForSizeSignal {
+        id: required_id(config)?,
+        instrument: required_string_param(config, "instrument")?.into(),
+        target_qty,
+        value: SignalValue::default(),
+        is_valid: false,
+        dependencies: Vec::new(),
+    }))
+}
+
+fn build_linear_combination_signal(config: &SignalConfig) -> Result<Box<dyn Signal>, BuildError> {
+    let weights = required_f64_array_param(config, "weights")?;
+    let dependencies = required_signal_id_array_param(config, "signals")?;
+    if weights.len() != dependencies.len() {
+        return Err(BuildError::InvalidField {
+            signal: config.id.clone(),
+            field: "weights".to_owned(),
+            message: "weights and signals must have the same length".to_owned(),
+        });
+    }
+
+    Ok(Box::new(LinearCombinationSignal {
+        id: required_id(config)?,
+        weights,
+        dependencies,
+        value: SignalValue::default(),
+        is_valid: false,
+    }))
+}
+
+fn required_id(config: &SignalConfig) -> Result<SignalId, BuildError> {
+    config.id.clone().ok_or_else(|| BuildError::MissingField {
+        signal: None,
+        field: "id".to_owned(),
+    })
+}
+
+fn required_signal_type(config: &SignalConfig) -> Result<&str, BuildError> {
+    config
+        .signal_type
+        .as_deref()
+        .ok_or_else(|| BuildError::MissingField {
+            signal: config.id.clone(),
+            field: "type".to_owned(),
+        })
+}
+
+fn required_string_param(config: &SignalConfig, field: &str) -> Result<String, BuildError> {
+    match config.params.get(field) {
+        Some(Value::String(value)) => Ok(value.clone()),
+        Some(_) => Err(BuildError::InvalidField {
+            signal: config.id.clone(),
+            field: field.to_owned(),
+            message: "must be a string".to_owned(),
+        }),
+        None => Err(BuildError::MissingField {
+            signal: config.id.clone(),
+            field: field.to_owned(),
+        }),
+    }
+}
+
+fn required_f64_param(config: &SignalConfig, field: &str) -> Result<f64, BuildError> {
+    match config.params.get(field).and_then(Value::as_f64) {
+        Some(value) => Ok(value),
+        None if config.params.contains_key(field) => Err(BuildError::InvalidField {
+            signal: config.id.clone(),
+            field: field.to_owned(),
+            message: "must be a number".to_owned(),
+        }),
+        None => Err(BuildError::MissingField {
+            signal: config.id.clone(),
+            field: field.to_owned(),
+        }),
+    }
+}
+
+fn required_f64_array_param(config: &SignalConfig, field: &str) -> Result<Vec<f64>, BuildError> {
+    let Some(Value::Array(values)) = config.params.get(field) else {
+        return if config.params.contains_key(field) {
+            Err(BuildError::InvalidField {
+                signal: config.id.clone(),
+                field: field.to_owned(),
+                message: "must be an array".to_owned(),
+            })
+        } else {
+            Err(BuildError::MissingField {
+                signal: config.id.clone(),
+                field: field.to_owned(),
+            })
+        };
+    };
+
+    values
+        .iter()
+        .map(|value| {
+            value.as_f64().ok_or_else(|| BuildError::InvalidField {
+                signal: config.id.clone(),
+                field: field.to_owned(),
+                message: "array values must be numbers".to_owned(),
+            })
+        })
+        .collect()
+}
+
+fn required_signal_id_array_param(
+    config: &SignalConfig,
+    field: &str,
+) -> Result<Vec<SignalId>, BuildError> {
+    let Some(Value::Array(values)) = config.params.get(field) else {
+        return if config.params.contains_key(field) {
+            Err(BuildError::InvalidField {
+                signal: config.id.clone(),
+                field: field.to_owned(),
+                message: "must be an array".to_owned(),
+            })
+        } else {
+            Err(BuildError::MissingField {
+                signal: config.id.clone(),
+                field: field.to_owned(),
+            })
+        };
+    };
+
+    values
+        .iter()
+        .map(|value| match value {
+            Value::String(value) => Ok(SignalId::from(value.as_str())),
+            _ => Err(BuildError::InvalidField {
+                signal: config.id.clone(),
+                field: field.to_owned(),
+                message: "array values must be signal id strings".to_owned(),
+            }),
+        })
+        .collect()
+}
+
+fn topological_order(
+    dependencies: &BTreeMap<SignalId, Vec<SignalId>>,
+) -> Result<Vec<SignalId>, BuildError> {
+    let mut states = BTreeMap::new();
+    let mut stack = Vec::new();
+    let mut order = Vec::new();
+
+    for id in dependencies.keys() {
+        visit(id, dependencies, &mut states, &mut stack, &mut order)?;
+    }
+
+    Ok(order)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VisitState {
+    Visiting,
+    Visited,
+}
+
+fn visit(
+    id: &SignalId,
+    dependencies: &BTreeMap<SignalId, Vec<SignalId>>,
+    states: &mut BTreeMap<SignalId, VisitState>,
+    stack: &mut Vec<SignalId>,
+    order: &mut Vec<SignalId>,
+) -> Result<(), BuildError> {
+    match states.get(id) {
+        Some(VisitState::Visited) => return Ok(()),
+        Some(VisitState::Visiting) => {
+            let start = stack
+                .iter()
+                .position(|stacked_id| stacked_id == id)
+                .unwrap_or(0);
+            let mut cycle = stack[start..].to_vec();
+            cycle.push(id.clone());
+            return Err(BuildError::DependencyCycle(cycle));
+        }
+        None => {}
+    }
+
+    states.insert(id.clone(), VisitState::Visiting);
+    stack.push(id.clone());
+
+    if let Some(deps) = dependencies.get(id) {
+        for dependency in deps {
+            visit(dependency, dependencies, states, stack, order)?;
+        }
+    }
+
+    stack.pop();
+    states.insert(id.clone(), VisitState::Visited);
+    order.push(id.clone());
+    Ok(())
+}
+
+fn display_signal(signal: &Option<SignalId>) -> String {
+    signal
+        .as_ref()
+        .map(|id| format!("signal {id}"))
+        .unwrap_or_else(|| "signal".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use algo_mm_core::BookLevel;
+
+    #[test]
+    fn builds_runtime_in_topological_order() {
+        let runtime = sample_runtime();
+
+        assert_eq!(
+            runtime.topological_order(),
+            &[
+                SignalId::from("Midpoint:a"),
+                SignalId::from("Midpoint:b"),
+                SignalId::from("LinearCombination:fair"),
+            ]
+        );
+    }
+
+    #[test]
+    fn propagates_value_and_validity_updates_to_dependent_signals() {
+        let mut runtime = sample_runtime();
+
+        let first = runtime.on_book_event(&book("EX.A", 10.0, 12.0));
+        assert_notification(&first, "Midpoint:a", true, true);
+        assert!(!runtime.is_valid(&SignalId::from("LinearCombination:fair")));
+
+        let second = runtime.on_book_event(&book("EX.B", 100.0, 104.0));
+        assert_notification(&second, "Midpoint:b", true, true);
+        assert_notification(&second, "LinearCombination:fair", true, true);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("LinearCombination:fair")),
+            Some(SignalValue::Number(56.5))
+        );
+        assert!(runtime.is_valid(&SignalId::from("LinearCombination:fair")));
+    }
+
+    #[test]
+    fn propagates_validity_changes_without_value_changes() {
+        let mut runtime = sample_runtime();
+        runtime.on_book_event(&book("EX.A", 10.0, 12.0));
+        runtime.on_book_event(&book("EX.B", 100.0, 104.0));
+
+        let updates = runtime.on_book_event(&BookEvent::new(
+            "EX.A",
+            vec![BookLevel::new(10.0, 1.0)],
+            vec![],
+        ));
+
+        assert_notification(&updates, "Midpoint:a", false, true);
+        assert_notification(&updates, "LinearCombination:fair", false, true);
+        assert!(!runtime.is_valid(&SignalId::from("LinearCombination:fair")));
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("LinearCombination:fair")),
+            Some(SignalValue::Number(56.5))
+        );
+    }
+
+    #[test]
+    fn propagates_value_changes_when_validity_is_unchanged() {
+        let mut runtime = sample_runtime();
+        runtime.on_book_event(&book("EX.A", 10.0, 12.0));
+        runtime.on_book_event(&book("EX.B", 100.0, 104.0));
+
+        let updates = runtime.on_book_event(&book("EX.A", 12.0, 14.0));
+
+        assert_notification(&updates, "Midpoint:a", true, false);
+        assert_notification(&updates, "LinearCombination:fair", true, false);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("LinearCombination:fair")),
+            Some(SignalValue::Number(57.5))
+        );
+    }
+
+    #[test]
+    fn price_for_size_averages_bid_and_ask_depth_prices() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[signal_config(
+                "PriceForSize:depth",
+                "PriceForSize",
+                vec![
+                    ("instrument", Value::String("EX.A".to_owned())),
+                    ("target_qty", Value::from(7)),
+                ],
+            )],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        runtime.on_book_event(&BookEvent::new(
+            "EX.A",
+            vec![BookLevel::new(9.0, 5.0), BookLevel::new(8.0, 2.0)],
+            vec![BookLevel::new(10.0, 5.0), BookLevel::new(11.0, 2.0)],
+        ));
+
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("PriceForSize:depth")),
+            Some(SignalValue::Number(9.5))
+        );
+        assert!(runtime.is_valid(&SignalId::from("PriceForSize:depth")));
+    }
+
+    #[test]
+    fn rejects_unknown_signal_type() {
+        let error = ValuationRuntime::from_configs(
+            &[signal_config("Custom:x", "Custom", vec![])],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap_err();
+
+        assert_eq!(error, BuildError::UnknownSignalType("Custom".to_owned()));
+    }
+
+    #[test]
+    fn rejects_unknown_signal_dependency() {
+        let error = ValuationRuntime::from_configs(
+            &[signal_config(
+                "LinearCombination:fair",
+                "LinearCombination",
+                vec![
+                    ("weights", Value::Array(vec![Value::from(1.0)])),
+                    (
+                        "signals",
+                        Value::Array(vec![Value::String("Midpoint:missing".to_owned())]),
+                    ),
+                ],
+            )],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            error,
+            BuildError::UnknownDependency {
+                signal: SignalId::from("LinearCombination:fair"),
+                dependency: SignalId::from("Midpoint:missing")
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_signal_dependency_cycle() {
+        let configs = [
+            signal_config(
+                "LinearCombination:a",
+                "LinearCombination",
+                vec![
+                    ("weights", Value::Array(vec![Value::from(1.0)])),
+                    (
+                        "signals",
+                        Value::Array(vec![Value::String("LinearCombination:b".to_owned())]),
+                    ),
+                ],
+            ),
+            signal_config(
+                "LinearCombination:b",
+                "LinearCombination",
+                vec![
+                    ("weights", Value::Array(vec![Value::from(1.0)])),
+                    (
+                        "signals",
+                        Value::Array(vec![Value::String("LinearCombination:a".to_owned())]),
+                    ),
+                ],
+            ),
+        ];
+
+        let error =
+            ValuationRuntime::from_configs(&configs, &SignalRegistry::with_builtins()).unwrap_err();
+
+        assert!(matches!(error, BuildError::DependencyCycle(_)));
+    }
+
+    fn sample_runtime() -> ValuationRuntime {
+        let configs = [
+            signal_config(
+                "Midpoint:a",
+                "Midpoint",
+                vec![("instrument", Value::String("EX.A".to_owned()))],
+            ),
+            signal_config(
+                "Midpoint:b",
+                "Midpoint",
+                vec![("instrument", Value::String("EX.B".to_owned()))],
+            ),
+            signal_config(
+                "LinearCombination:fair",
+                "LinearCombination",
+                vec![
+                    (
+                        "weights",
+                        Value::Array(vec![Value::from(0.5), Value::from(0.5)]),
+                    ),
+                    (
+                        "signals",
+                        Value::Array(vec![
+                            Value::String("Midpoint:a".to_owned()),
+                            Value::String("Midpoint:b".to_owned()),
+                        ]),
+                    ),
+                ],
+            ),
+        ];
+
+        ValuationRuntime::from_configs(&configs, &SignalRegistry::with_builtins()).unwrap()
+    }
+
+    fn signal_config(id: &str, signal_type: &str, params: Vec<(&str, Value)>) -> SignalConfig {
+        SignalConfig {
+            id: Some(SignalId::from(id)),
+            signal_type: Some(signal_type.to_owned()),
+            params: params
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+        }
+    }
+
+    fn book(instrument: &str, bid: f64, ask: f64) -> BookEvent {
+        BookEvent::new(
+            instrument,
+            vec![BookLevel::new(bid, 1.0)],
+            vec![BookLevel::new(ask, 1.0)],
+        )
+    }
+
+    fn assert_notification(
+        notifications: &[SignalNotification],
+        id: &str,
+        value_changed: bool,
+        validity_changed: bool,
+    ) {
+        assert!(
+            notifications.iter().any(|notification| {
+                notification.id == SignalId::from(id)
+                    && notification.update
+                        == SignalUpdate {
+                            value_changed,
+                            validity_changed,
+                        }
+            }),
+            "missing notification {id} value_changed={value_changed} validity_changed={validity_changed}; got {notifications:?}"
+        );
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "algo-mm-valuation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "algo_mm_valuation"
+path = "src/lib.rs"
+
+[dependencies]
+algo-mm-config.workspace = true
+algo-mm-core.workspace = true
+serde_json.workspace = true

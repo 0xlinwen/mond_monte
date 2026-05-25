@@ -4,41 +4,41 @@ import json
 import unittest
 
 from data_capture import BookSampler, ClockSampler, DataCaptureSpec, TradeSampler
-from signals import LinearCombination, Midpoint, Signal, SizeForPrice
+from signals import LinearCombination, Midpoint, PriceForSize, Signal
 
 
 class DataCaptureSpecTests(unittest.TestCase):
     def test_signal_to_json_matches_dict_form_from_spec(self) -> None:
-        signal = SizeForPrice(instrument="COINBASE.MONUSD", target_qty=1000)
+        signal = PriceForSize(instrument="COINBASE.MONUSD", target_qty=1000)
 
         payload = signal.to_json()
 
         self.assertEqual(payload["id"], signal.id)
-        self.assertTrue(payload["id"].startswith("SizeForPrice:"))
-        self.assertEqual(payload["type"], "SizeForPrice")
+        self.assertTrue(payload["id"].startswith("PriceForSize:"))
+        self.assertEqual(payload["type"], "PriceForSize")
         self.assertEqual(payload["instrument"], "COINBASE.MONUSD")
         self.assertEqual(payload["target_qty"], 1000)
 
     def test_signal_id_is_deterministic_for_same_params(self) -> None:
         first = Signal(
-            name="SizeForPrice",
+            name="PriceForSize",
             params={"instrument": "COINBASE.MONUSD", "target_qty": 1000},
         )
         second = Signal(
-            name="SizeForPrice",
+            name="PriceForSize",
             params={"target_qty": 1000, "instrument": "COINBASE.MONUSD"},
         )
         different = Signal(
-            name="SizeForPrice",
+            name="PriceForSize",
             params={"instrument": "COINBASE.MONUSD", "target_qty": 5000},
         )
 
         self.assertEqual(first.id, second.id)
         self.assertNotEqual(first.id, different.id)
-        self.assertTrue(first.id.startswith("SizeForPrice:"))
+        self.assertTrue(first.id.startswith("PriceForSize:"))
 
     def test_signal_dependencies_are_referenced_by_id(self) -> None:
-        coinbase = SizeForPrice("COINBASE.MONUSD", 10000)
+        coinbase = PriceForSize("COINBASE.MONUSD", 10000)
         okx = Midpoint("OKX.MONUSDT")
         fair_value = LinearCombination(weights=[0.75, 0.25], signals=[coinbase, okx])
 
@@ -50,7 +50,7 @@ class DataCaptureSpecTests(unittest.TestCase):
     def test_generates_data_capture_json_from_objects(self) -> None:
         sizes = [1000, 5000, 10000]
         signals = [
-            SizeForPrice(instrument="COINBASE.MONUSD", target_qty=size)
+            PriceForSize(instrument="COINBASE.MONUSD", target_qty=size)
             for size in sizes
         ]
         samplers = [
@@ -85,19 +85,19 @@ class DataCaptureSpecTests(unittest.TestCase):
                 "signals": [
                     {
                         "id": signals[0].id,
-                        "type": "SizeForPrice",
+                        "type": "PriceForSize",
                         "instrument": "COINBASE.MONUSD",
                         "target_qty": 1000,
                     },
                     {
                         "id": signals[1].id,
-                        "type": "SizeForPrice",
+                        "type": "PriceForSize",
                         "instrument": "COINBASE.MONUSD",
                         "target_qty": 5000,
                     },
                     {
                         "id": signals[2].id,
-                        "type": "SizeForPrice",
+                        "type": "PriceForSize",
                         "instrument": "COINBASE.MONUSD",
                         "target_qty": 10000,
                     },
@@ -111,7 +111,7 @@ class DataCaptureSpecTests(unittest.TestCase):
     def test_accepts_literal_dicts_like_the_strategy_doc_script(self) -> None:
         signals = [
             {
-                "type": "SizeForPrice",
+                "type": "PriceForSize",
                 "instrument": "COINBASE.MONUSD",
                 "target_qty": size,
             }
@@ -139,7 +139,7 @@ class DataCaptureSpecTests(unittest.TestCase):
 
     def test_generic_signal_and_nested_signal_serialize(self) -> None:
         okx = Midpoint("OKX.MONUSDT")
-        coinbase = SizeForPrice("COINBASE.MONUSD", 10000)
+        coinbase = PriceForSize("COINBASE.MONUSD", 10000)
         kuru = Midpoint("KURU.MONUSDC")
         linear = LinearCombination(
             weights=[0.75, 0.25],
@@ -157,7 +157,7 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(custom.to_json()["signals"], [okx.id, linear.id])
 
     def test_data_capture_expands_nested_signal_dependencies_once(self) -> None:
-        coinbase = SizeForPrice("COINBASE.MONUSD", 10000)
+        coinbase = PriceForSize("COINBASE.MONUSD", 10000)
         okx = Midpoint("OKX.MONUSDT")
         fair_value = LinearCombination(weights=[0.8, 0.2], signals=[coinbase, okx])
 

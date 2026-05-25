@@ -54,10 +54,10 @@ class Signal:
 
 
 @dataclass(frozen=True)
-class SizeForPrice(Signal):
+class PriceForSize(Signal):
     def __init__(self, instrument: str, target_qty: int | float) -> None:
         super().__init__(
-            name="SizeForPrice",
+            name="PriceForSize",
             params={"instrument": instrument, "target_qty": target_qty},
         )
 

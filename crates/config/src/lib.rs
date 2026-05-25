@@ -182,7 +182,7 @@ impl ValidationRegistry {
 impl Default for ValidationRegistry {
     fn default() -> Self {
         Self::new(
-            ["SizeForPrice", "Midpoint", "LinearCombination"],
+            ["PriceForSize", "Midpoint", "LinearCombination"],
             ["Quoter", "Aggressor"],
             ["BookSampler", "TradeSampler", "ClockSampler"],
         )
@@ -732,8 +732,8 @@ mod tests {
       ],
       "signals": [
         {
-          "id": "SizeForPrice:coinbase",
-          "type": "SizeForPrice",
+          "id": "PriceForSize:coinbase",
+          "type": "PriceForSize",
           "instrument": "COINBASE.MONUSD",
           "target_qty": 10000
         },
@@ -746,7 +746,7 @@ mod tests {
           "id": "LinearCombination:fair",
           "type": "LinearCombination",
           "weights": [0.8, 0.2],
-          "signals": ["SizeForPrice:coinbase", "Midpoint:okx"]
+          "signals": ["PriceForSize:coinbase", "Midpoint:okx"]
         }
       ],
       "pnl_monitor_params": {
@@ -766,26 +766,26 @@ mod tests {
             config.signals[2].dependencies(),
             BTreeSet::from([
                 SignalId::from("Midpoint:okx"),
-                SignalId::from("SizeForPrice:coinbase")
+                SignalId::from("PriceForSize:coinbase")
             ])
         );
     }
 
     #[test]
     fn rejects_duplicate_signal_ids() {
-        let json = VALID_STRATEGY.replace("Midpoint:okx", "SizeForPrice:coinbase");
+        let json = VALID_STRATEGY.replace("Midpoint:okx", "PriceForSize:coinbase");
 
         assert_validation_message_contains(
             StrategyConfig::from_json(&json),
-            "duplicate signal id SizeForPrice:coinbase",
+            "duplicate signal id PriceForSize:coinbase",
         );
     }
 
     #[test]
     fn rejects_unknown_signal_dependency() {
         let json = VALID_STRATEGY.replace(
-            "\"signals\": [\"SizeForPrice:coinbase\", \"Midpoint:okx\"]",
-            "\"signals\": [\"SizeForPrice:coinbase\", \"Midpoint:missing\"]",
+            "\"signals\": [\"PriceForSize:coinbase\", \"Midpoint:okx\"]",
+            "\"signals\": [\"PriceForSize:coinbase\", \"Midpoint:missing\"]",
         );
 
         assert_validation_message_contains(
@@ -892,8 +892,8 @@ mod tests {
           ],
           "signals": [
             {
-              "id": "SizeForPrice:coinbase",
-              "type": "SizeForPrice",
+              "id": "PriceForSize:coinbase",
+              "type": "PriceForSize",
               "instrument": "COINBASE.MONUSD",
               "target_qty": 1000
             }
@@ -914,7 +914,7 @@ mod tests {
         assert_eq!(config.samplers.len(), 3);
         assert_eq!(
             config.signals[0].id,
-            Some(SignalId::from("SizeForPrice:coinbase"))
+            Some(SignalId::from("PriceForSize:coinbase"))
         );
         assert_eq!(config.output_path.as_deref(), Some("capture.h5"));
     }
