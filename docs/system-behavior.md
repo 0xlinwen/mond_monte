@@ -1,6 +1,8 @@
-# Strategy Behavior
+# System Behavior
 
-This document describes the intended behavior of the market-making Strategy. The Strategy trades one base asset, also called the risk asset, against one quote asset, usually USDC.
+This document describes how the system for defining strategies and their subcomponents should work. It covers the JSON-facing abstractions used to define Strategies, Actors, Signals, Feeds, DataCapture specs, and post-trade analysis records.
+
+A Strategy trades one base asset, also called the risk asset, against one quote asset, usually USDC.
 
 ## 1. Position Model And Objective
 
