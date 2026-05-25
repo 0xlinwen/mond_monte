@@ -427,13 +427,15 @@ If both values are zero, drawdown controls are disabled. In production, shutdown
 
 ## 9. Strategy Config
 
-A Strategy config is a JSON file that fully specifies the Strategy.
+The generated Strategy JSON fully specifies the Strategy.
 
 It has these top-level keys:
 
 - `actors`: a list of Actor configs.
-- `signals`: a list of Signal configs.
+- `signals`: a generated list of Signal configs referenced by Actor valuations.
 - `pnl_monitor_params`: PnL monitor parameters.
+
+In the Python helper library, `Strategy` is constructed from Actors and PnL monitor parameters. It does not take an explicit `signals` parameter. The top-level `signals` list is derived from the Signal dependencies referenced by Actor valuations.
 
 An Actor config has these fields:
 

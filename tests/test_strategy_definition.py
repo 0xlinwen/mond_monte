@@ -1,0 +1,158 @@
+from __future__ import annotations
+
+import json
+import unittest
+
+from actors import Aggressor, Quoter
+from signals import LinearCombination, Midpoint, SizeForPrice
+from strategy import Strategy
+
+
+class StrategyDefinitionTests(unittest.TestCase):
+    def test_strategy_formulation_from_doc_generates_json(self) -> None:
+        instr = "KURU.MONUSDC"
+        coinbase = SizeForPrice(instrument="COINBASE.MONUSD", target_qty=10000)
+        okx = Midpoint(instrument="OKX.MONUSDT")
+        fair_value = LinearCombination(weights=[0.8, 0.2], signals=[coinbase, okx])
+
+        quoter = Quoter(
+            valuation=fair_value,
+            instrument=instr,
+            quantity=1000,
+            max_position=100_000,
+            baseline_edge_bps=2,
+            prop_skew_entry=0.5,
+            prop_skew_exit=0.25,
+            prop_maintain=0.3,
+        )
+        aggressor = Aggressor(
+            valuation=fair_value,
+            instrument=instr,
+            quantity=1000,
+            max_position=100_000,
+            baseline_edge_bps=1,
+            prop_skew_entry=0.3,
+            prop_skew_exit=0.15,
+        )
+
+        strategy = Strategy(
+            actors=[quoter, aggressor],
+            pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1500},
+        )
+        payload = json.loads(strategy.to_json())
+
+        self.assertEqual(
+            payload,
+            {
+                "actors": [
+                    {
+                        "id": quoter.id,
+                        "type": "Quoter",
+                        "valuation": fair_value.id,
+                        "instrument": instr,
+                        "quantity": 1000,
+                        "max_position": 100_000,
+                        "baseline_edge_bps": 2,
+                        "prop_skew_entry": 0.5,
+                        "prop_skew_exit": 0.25,
+                        "prop_maintain": 0.3,
+                    },
+                    {
+                        "id": aggressor.id,
+                        "type": "Aggressor",
+                        "valuation": fair_value.id,
+                        "instrument": instr,
+                        "quantity": 1000,
+                        "max_position": 100_000,
+                        "baseline_edge_bps": 1,
+                        "prop_skew_entry": 0.3,
+                        "prop_skew_exit": 0.15,
+                    },
+                ],
+                "signals": [
+                    {
+                        "id": coinbase.id,
+                        "type": "SizeForPrice",
+                        "instrument": "COINBASE.MONUSD",
+                        "target_qty": 10000,
+                    },
+                    {
+                        "id": okx.id,
+                        "type": "Midpoint",
+                        "instrument": "OKX.MONUSDT",
+                    },
+                    {
+                        "id": fair_value.id,
+                        "type": "LinearCombination",
+                        "weights": [0.8, 0.2],
+                        "signals": [coinbase.id, okx.id],
+                    },
+                ],
+                "pnl_monitor_params": {
+                    "drawdown_reduce": 500,
+                    "drawdown_shutdown": 1500,
+                },
+            },
+        )
+
+    def test_actor_ids_are_deterministic(self) -> None:
+        valuation = Midpoint("OKX.MONUSDT")
+        first = Quoter(
+            valuation=valuation,
+            instrument="KURU.MONUSDC",
+            quantity=1000,
+            max_position=100_000,
+            baseline_edge_bps=2,
+            prop_skew_entry=0.5,
+            prop_skew_exit=0.25,
+            prop_maintain=0.3,
+        )
+        second = Quoter(
+            valuation=valuation,
+            instrument="KURU.MONUSDC",
+            quantity=1000,
+            max_position=100_000,
+            baseline_edge_bps=2,
+            prop_skew_entry=0.5,
+            prop_skew_exit=0.25,
+            prop_maintain=0.3,
+        )
+        different = Quoter(
+            valuation=valuation,
+            instrument="KURU.MONUSDC",
+            quantity=2000,
+            max_position=100_000,
+            baseline_edge_bps=2,
+            prop_skew_entry=0.5,
+            prop_skew_exit=0.25,
+            prop_maintain=0.3,
+        )
+
+        self.assertEqual(first.id, second.id)
+        self.assertNotEqual(first.id, different.id)
+        self.assertTrue(first.id.startswith("Quoter:"))
+
+    def test_strategy_signals_are_derived_from_actor_dependencies(self) -> None:
+        midpoint = Midpoint("OKX.MONUSDT")
+        quoter = Quoter(
+            valuation=midpoint,
+            instrument="KURU.MONUSDC",
+            quantity=1000,
+            max_position=100_000,
+            baseline_edge_bps=2,
+            prop_skew_entry=0.5,
+            prop_skew_exit=0.25,
+            prop_maintain=0.3,
+        )
+
+        payload = Strategy(
+            actors=[quoter],
+            pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1500},
+        ).to_dict()
+
+        self.assertEqual([signal["id"] for signal in payload["signals"]], [midpoint.id])
+        self.assertEqual(payload["actors"][0]["valuation"], midpoint.id)
+
+
+if __name__ == "__main__":
+    unittest.main()
