@@ -1,4 +1,4 @@
-use algo_mm_core::{ActorId, BookEvent, BookLevel, InstrumentId, Side};
+use algo_mm_core::{ActorId, BookEvent, BookLevel, ClientOrderId, InstrumentId, Side, Timestamp};
 use algo_mm_valuation::SignalSnapshot;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,10 +61,57 @@ pub enum OrderIntent {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActorOrderStatus {
+    PendingSubmit,
+    Live,
+    PartiallyFilled,
+    Filled,
+    PendingCancel,
+    Canceled,
+    Rejected,
+    Expired,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ActorOrderEventKind {
+    Accepted,
+    Rejected {
+        reason: String,
+    },
+    CancelAccepted,
+    CancelRejected {
+        reason: String,
+    },
+    Filled {
+        fill_id: String,
+        price: f64,
+        quantity: f64,
+        fee_quote: f64,
+    },
+    Expired,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActorOrderEvent {
+    pub timestamp: Timestamp,
+    pub client_order_id: ClientOrderId,
+    pub actor_id: ActorId,
+    pub instrument: InstrumentId,
+    pub side: Side,
+    pub status: ActorOrderStatus,
+    pub remaining_quantity: f64,
+    pub filled_quantity: f64,
+    pub event: ActorOrderEventKind,
+}
+
 pub trait Actor {
     fn id(&self) -> &ActorId;
     fn on_signal_update(&self, ctx: &ActorContext) -> Vec<OrderIntent>;
     fn on_signal_valid_update(&self, ctx: &ActorContext) -> Vec<OrderIntent>;
+    fn on_order_event(&self, _ctx: &ActorContext, _event: &ActorOrderEvent) -> Vec<OrderIntent> {
+        Vec::new()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
