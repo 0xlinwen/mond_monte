@@ -1,8 +1,79 @@
-use algo_mm_core::{ActorId, InstrumentId, SignalId};
+use algo_mm_core::{ActorId, InstrumentId, SignalId, StrategyId};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct BotConfig {
+    #[serde(default)]
+    pub strategy_id: Option<StrategyId>,
+    pub venue: VenueConfig,
+    pub strategy: StrategyConfig,
+    #[serde(default)]
+    pub post_trade: Option<PostTradeConfig>,
+}
+
+impl BotConfig {
+    pub fn from_json(input: &str) -> Result<Self, ConfigError> {
+        let config = serde_json::from_str(input)?;
+        Self::validate_and_return(config, &ValidationRegistry::default())
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        self.validate_with_registry(&ValidationRegistry::default())
+    }
+
+    pub fn validate_with_registry(&self, registry: &ValidationRegistry) -> Result<(), ConfigError> {
+        let mut errors = Vec::new();
+        validate_strategy_id(self.strategy_id.as_ref(), &mut errors);
+        if let Err(ConfigError::Validation(mut strategy_errors)) =
+            self.strategy.validate_with_registry(registry)
+        {
+            errors.append(&mut strategy_errors);
+        }
+        validate_venue(&self.venue, &mut errors);
+        validate_post_trade(self.post_trade.as_ref(), &mut errors);
+        validate_strategy_venue_compatibility(&self.strategy, &self.venue, &mut errors);
+        finish_validation(errors)
+    }
+
+    fn validate_and_return(
+        config: Self,
+        registry: &ValidationRegistry,
+    ) -> Result<Self, ConfigError> {
+        config.validate_with_registry(registry)?;
+        Ok(config)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct VenueConfig {
+    #[serde(default, rename = "type")]
+    pub venue_type: Option<String>,
+    #[serde(default)]
+    pub instrument: Option<InstrumentId>,
+    #[serde(default)]
+    pub market_address: Option<String>,
+    #[serde(default)]
+    pub symbol: Option<String>,
+    #[serde(default)]
+    pub limit_post_only: Option<bool>,
+    #[serde(default)]
+    pub ioc_fill_or_kill: Option<bool>,
+    #[serde(default)]
+    pub ioc_use_margin: Option<bool>,
+    #[serde(flatten)]
+    pub params: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct PostTradeConfig {
+    #[serde(default)]
+    pub jsonl_path: Option<String>,
+    #[serde(flatten)]
+    pub params: Map<String, Value>,
+}
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct StrategyConfig {
@@ -539,6 +610,77 @@ fn validate_feeds(feeds: &[FeedConfig], errors: &mut Vec<ValidationError>) {
     }
 }
 
+fn validate_strategy_id(strategy_id: Option<&StrategyId>, errors: &mut Vec<ValidationError>) {
+    let Some(strategy_id) = strategy_id else {
+        errors.push(ValidationError::new("strategy_id", "missing strategy id"));
+        return;
+    };
+
+    if !is_valid_component_id(strategy_id.as_str()) {
+        errors.push(ValidationError::new(
+            "strategy_id",
+            "strategy id must have the form StrategyName:identifier",
+        ));
+    }
+}
+
+fn validate_venue(venue: &VenueConfig, errors: &mut Vec<ValidationError>) {
+    match venue.venue_type.as_deref() {
+        Some("Kuru") => {}
+        Some(venue_type) => errors.push(ValidationError::new(
+            "venue.type",
+            format!("unknown venue type {venue_type}"),
+        )),
+        None => errors.push(ValidationError::new("venue.type", "missing venue type")),
+    }
+
+    if venue.instrument.is_none() {
+        errors.push(ValidationError::new(
+            "venue.instrument",
+            "missing instrument",
+        ));
+    }
+    validate_required_string_option(
+        venue.market_address.as_deref(),
+        "venue.market_address",
+        errors,
+    );
+    validate_required_string_option(venue.symbol.as_deref(), "venue.symbol", errors);
+}
+
+fn validate_post_trade(post_trade: Option<&PostTradeConfig>, errors: &mut Vec<ValidationError>) {
+    let Some(post_trade) = post_trade else {
+        return;
+    };
+    validate_required_string_option(
+        post_trade.jsonl_path.as_deref(),
+        "post_trade.jsonl_path",
+        errors,
+    );
+}
+
+fn validate_strategy_venue_compatibility(
+    strategy: &StrategyConfig,
+    venue: &VenueConfig,
+    errors: &mut Vec<ValidationError>,
+) {
+    let Some(venue_instrument) = &venue.instrument else {
+        return;
+    };
+    for (index, actor) in strategy.actors.iter().enumerate() {
+        if let Some(actor_instrument) = &actor.instrument
+            && actor_instrument != venue_instrument
+        {
+            errors.push(ValidationError::new(
+                format!("strategy.actors[{index}].instrument"),
+                format!(
+                    "actor instrument {actor_instrument} does not match venue instrument {venue_instrument}"
+                ),
+            ));
+        }
+    }
+}
+
 fn validate_non_negative_param(
     params: &Map<String, Value>,
     owner: &str,
@@ -629,6 +771,18 @@ fn validate_string_param(
     }
 }
 
+fn validate_required_string_option(
+    value: Option<&str>,
+    path: &str,
+    errors: &mut Vec<ValidationError>,
+) {
+    match value {
+        Some(value) if !value.trim().is_empty() => {}
+        Some(_) => errors.push(ValidationError::new(path, "must be non-empty")),
+        None => errors.push(ValidationError::new(path, "missing string field")),
+    }
+}
+
 fn validate_bool_value(value: &Value, owner: &str, field: &str, errors: &mut Vec<ValidationError>) {
     if !value.is_boolean() {
         errors.push(ValidationError::new(
@@ -666,6 +820,10 @@ fn collect_signal_references(value: &Value, dependencies: &mut BTreeSet<SignalId
 }
 
 fn is_valid_signal_id(value: &str) -> bool {
+    is_valid_component_id(value)
+}
+
+fn is_valid_component_id(value: &str) -> bool {
     let Some((family, identifier)) = value.split_once(':') else {
         return false;
     };
@@ -810,6 +968,57 @@ mod tests {
                 SignalId::from("Midpoint:okx"),
                 SignalId::from("PriceForSize:coinbase")
             ])
+        );
+    }
+
+    #[test]
+    fn parses_valid_bot_json() {
+        let config = BotConfig::from_json(&valid_bot_json()).unwrap();
+
+        assert_eq!(config.strategy_id, Some(StrategyId::from("Strategy:test")));
+        assert_eq!(config.venue.venue_type.as_deref(), Some("Kuru"));
+        assert_eq!(
+            config.venue.instrument,
+            Some(InstrumentId::from("KURU.MONUSDC"))
+        );
+        assert_eq!(config.venue.market_address.as_deref(), Some("0xmarket"));
+        assert_eq!(config.venue.symbol.as_deref(), Some("MON_USDC"));
+        assert_eq!(config.venue.limit_post_only, Some(true));
+        assert_eq!(
+            config.post_trade.unwrap().jsonl_path.as_deref(),
+            Some("logs/post_trade.jsonl")
+        );
+    }
+
+    #[test]
+    fn rejects_bot_without_strategy_id() {
+        let json = valid_bot_json().replace("  \"strategy_id\": \"Strategy:test\",\n", "");
+
+        assert_validation_message_contains(BotConfig::from_json(&json), "strategy_id");
+    }
+
+    #[test]
+    fn rejects_unknown_venue_type() {
+        let json = valid_bot_json().replace("\"type\": \"Kuru\"", "\"type\": \"OtherVenue\"");
+
+        assert_validation_message_contains(
+            BotConfig::from_json(&json),
+            "unknown venue type OtherVenue",
+        );
+    }
+
+    #[test]
+    fn rejects_bot_actor_instrument_that_does_not_match_single_venue() {
+        let strategy = VALID_STRATEGY.replacen(
+            "\"instrument\": \"KURU.MONUSDC\",\n          \"quantity\": 1000",
+            "\"instrument\": \"KURU.OTHER\",\n          \"quantity\": 1000",
+            1,
+        );
+        let json = valid_bot_json_with_strategy(&strategy);
+
+        assert_validation_message_contains(
+            BotConfig::from_json(&json),
+            "actor instrument KURU.OTHER does not match venue instrument KURU.MONUSDC",
         );
     }
 
@@ -1036,5 +1245,30 @@ mod tests {
             messages.contains(expected),
             "expected validation messages to contain {expected:?}, got:\n{messages}"
         );
+    }
+
+    fn valid_bot_json() -> String {
+        valid_bot_json_with_strategy(VALID_STRATEGY)
+    }
+
+    fn valid_bot_json_with_strategy(strategy: &str) -> String {
+        format!(
+            r#"{{
+  "strategy_id": "Strategy:test",
+  "venue": {{
+    "type": "Kuru",
+    "instrument": "KURU.MONUSDC",
+    "market_address": "0xmarket",
+    "symbol": "MON_USDC",
+    "limit_post_only": true,
+    "ioc_fill_or_kill": false,
+    "ioc_use_margin": false
+  }},
+  "strategy": {strategy},
+  "post_trade": {{
+    "jsonl_path": "logs/post_trade.jsonl"
+  }}
+}}"#
+        )
     }
 }

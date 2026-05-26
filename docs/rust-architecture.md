@@ -63,6 +63,7 @@ Serde-facing JSON schema structs and validation.
 
 Responsibilities:
 
+- Parse top-level bot JSON that binds a Strategy to one venue and one post-trade sink.
 - Parse Strategy JSON.
 - Parse DataCapture JSON.
 - Validate unique Signal IDs and Actor IDs.
@@ -70,6 +71,7 @@ Responsibilities:
 - Validate required fields by `type`.
 - Validate drawdown parameters.
 - Validate that referenced Feeds can be constructed.
+- Validate that all Strategy Actors target the configured venue instrument for the first live runner.
 - Build typed runtime configs from JSON configs.
 
 The JSON field for Signal family is `type`, not `name`.
