@@ -587,6 +587,8 @@ The HDF5 file should include metadata containing the full DataCapture JSON spec,
 
 Post-trade records are append-only analysis data, not operational logs.
 
+The current `post_trade` crate defines serializable action and fill record schemas plus builders from execution requests/events and decision context. It does not yet provide a durable writer or automatic StrategyEngine integration.
+
 Action records are written when the system submits or cancels an order. They capture the values visible at action time:
 
 - Strategy ID.

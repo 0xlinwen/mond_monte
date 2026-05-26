@@ -1,0 +1,411 @@
+use algo_mm_actors::StrategyMode;
+use algo_mm_core::{
+    ActorId, BookEvent, ClientOrderId, InstrumentId, OrderType, Side, SignalId, StrategyId,
+    TimeInForce, Timestamp,
+};
+use algo_mm_execution::{LiveOrder, OrderEvent, OrderRequest};
+use algo_mm_valuation::SignalSnapshot;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordStrategyMode {
+    Normal,
+    ReducePosition,
+    Stopped,
+}
+
+impl From<StrategyMode> for RecordStrategyMode {
+    fn from(mode: StrategyMode) -> Self {
+        match mode {
+            StrategyMode::Normal => Self::Normal,
+            StrategyMode::ReducePosition => Self::ReducePosition,
+            StrategyMode::Stopped => Self::Stopped,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionType {
+    Submit,
+    Cancel,
+    IocSubmit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BboRecord {
+    pub best_bid_price: Option<f64>,
+    pub best_bid_quantity: Option<f64>,
+    pub best_ask_price: Option<f64>,
+    pub best_ask_quantity: Option<f64>,
+}
+
+impl BboRecord {
+    pub fn from_book(book: &BookEvent) -> Self {
+        let best_bid = book.best_bid();
+        let best_ask = book.best_ask();
+        Self {
+            best_bid_price: best_bid.map(|level| level.price),
+            best_bid_quantity: best_bid.map(|level| level.quantity),
+            best_ask_price: best_ask.map(|level| level.price),
+            best_ask_quantity: best_ask.map(|level| level.quantity),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SignalRecord {
+    pub signal_id: SignalId,
+    pub value: f64,
+    pub is_valid: bool,
+}
+
+impl SignalRecord {
+    pub fn from_snapshot(signal_id: impl Into<SignalId>, snapshot: &SignalSnapshot) -> Self {
+        Self {
+            signal_id: signal_id.into(),
+            value: snapshot.value.as_f64(),
+            is_valid: snapshot.is_valid,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DecisionContextRecord {
+    pub strategy_id: StrategyId,
+    pub actor_type: String,
+    pub strategy_mode: RecordStrategyMode,
+    pub strategy_position: f64,
+    pub fair_value_signal_id: SignalId,
+    pub fair_value: f64,
+    pub fair_value_is_valid: bool,
+    pub bbo: BboRecord,
+    pub top_level_signals: Vec<SignalRecord>,
+}
+
+impl DecisionContextRecord {
+    pub fn new(
+        strategy_id: impl Into<StrategyId>,
+        actor_type: impl Into<String>,
+        strategy_mode: StrategyMode,
+        strategy_position: f64,
+        fair_value_signal_id: impl Into<SignalId>,
+        fair_value: &SignalSnapshot,
+        book: &BookEvent,
+    ) -> Self {
+        Self {
+            strategy_id: strategy_id.into(),
+            actor_type: actor_type.into(),
+            strategy_mode: strategy_mode.into(),
+            strategy_position,
+            fair_value_signal_id: fair_value_signal_id.into(),
+            fair_value: fair_value.value.as_f64(),
+            fair_value_is_valid: fair_value.is_valid,
+            bbo: BboRecord::from_book(book),
+            top_level_signals: Vec::new(),
+        }
+    }
+
+    pub fn with_top_level_signals(mut self, top_level_signals: Vec<SignalRecord>) -> Self {
+        self.top_level_signals = top_level_signals;
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActionRecord {
+    pub timestamp: Timestamp,
+    pub strategy_id: StrategyId,
+    pub actor_id: ActorId,
+    pub actor_type: String,
+    pub strategy_mode: RecordStrategyMode,
+    pub action_type: ActionType,
+    pub client_order_id: Option<ClientOrderId>,
+    pub instrument: InstrumentId,
+    pub side: Side,
+    pub price: Option<f64>,
+    pub quantity: Option<f64>,
+    pub order_type: Option<OrderType>,
+    pub time_in_force: Option<TimeInForce>,
+    pub strategy_position: f64,
+    pub fair_value_signal_id: SignalId,
+    pub fair_value: f64,
+    pub fair_value_is_valid: bool,
+    pub bbo: BboRecord,
+    pub top_level_signals: Vec<SignalRecord>,
+}
+
+impl ActionRecord {
+    pub fn from_order_request(request: &OrderRequest, context: DecisionContextRecord) -> Self {
+        match request {
+            OrderRequest::Submit(request) => Self {
+                timestamp: request.timestamp,
+                strategy_id: context.strategy_id,
+                actor_id: request.actor_id.clone(),
+                actor_type: context.actor_type,
+                strategy_mode: context.strategy_mode,
+                action_type: if request.time_in_force == TimeInForce::Ioc {
+                    ActionType::IocSubmit
+                } else {
+                    ActionType::Submit
+                },
+                client_order_id: Some(request.client_order_id.clone()),
+                instrument: request.instrument.clone(),
+                side: request.side,
+                price: Some(request.price),
+                quantity: Some(request.quantity),
+                order_type: Some(request.order_type),
+                time_in_force: Some(request.time_in_force),
+                strategy_position: context.strategy_position,
+                fair_value_signal_id: context.fair_value_signal_id,
+                fair_value: context.fair_value,
+                fair_value_is_valid: context.fair_value_is_valid,
+                bbo: context.bbo,
+                top_level_signals: context.top_level_signals,
+            },
+            OrderRequest::Cancel(request) => Self {
+                timestamp: request.timestamp,
+                strategy_id: context.strategy_id,
+                actor_id: request.actor_id.clone(),
+                actor_type: context.actor_type,
+                strategy_mode: context.strategy_mode,
+                action_type: ActionType::Cancel,
+                client_order_id: Some(request.client_order_id.clone()),
+                instrument: request.instrument.clone(),
+                side: request.side,
+                price: None,
+                quantity: None,
+                order_type: None,
+                time_in_force: None,
+                strategy_position: context.strategy_position,
+                fair_value_signal_id: context.fair_value_signal_id,
+                fair_value: context.fair_value,
+                fair_value_is_valid: context.fair_value_is_valid,
+                bbo: context.bbo,
+                top_level_signals: context.top_level_signals,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FillRecord {
+    pub timestamp: Timestamp,
+    pub strategy_id: StrategyId,
+    pub actor_id: ActorId,
+    pub actor_type: String,
+    pub client_order_id: ClientOrderId,
+    pub transaction_hash: String,
+    pub instrument: InstrumentId,
+    pub side: Side,
+    pub price: f64,
+    pub quantity: f64,
+    pub remaining_quantity: f64,
+    pub fee_quote: f64,
+    pub strategy_position_after_fill: f64,
+    pub fair_value_signal_id: SignalId,
+    pub fair_value: f64,
+    pub fair_value_is_valid: bool,
+    pub fill_edge_bps: Option<f64>,
+    pub bbo: BboRecord,
+    pub top_level_signals: Vec<SignalRecord>,
+}
+
+impl FillRecord {
+    pub fn from_order_event(
+        event: &OrderEvent,
+        order: &LiveOrder,
+        context: DecisionContextRecord,
+    ) -> Option<Self> {
+        let OrderEvent::Filled {
+            timestamp,
+            client_order_id,
+            fill_id,
+            side,
+            price,
+            quantity,
+            fee_quote,
+        } = event
+        else {
+            return None;
+        };
+
+        Some(Self {
+            timestamp: *timestamp,
+            strategy_id: context.strategy_id,
+            actor_id: order.actor_id.clone(),
+            actor_type: context.actor_type,
+            client_order_id: client_order_id.clone(),
+            transaction_hash: fill_id.clone(),
+            instrument: order.instrument.clone(),
+            side: *side,
+            price: *price,
+            quantity: *quantity,
+            remaining_quantity: order.remaining_quantity,
+            fee_quote: *fee_quote,
+            strategy_position_after_fill: context.strategy_position,
+            fair_value_signal_id: context.fair_value_signal_id,
+            fair_value: context.fair_value,
+            fair_value_is_valid: context.fair_value_is_valid,
+            fill_edge_bps: fill_edge_bps(
+                *side,
+                context.fair_value,
+                context.fair_value_is_valid,
+                *price,
+            ),
+            bbo: context.bbo,
+            top_level_signals: context.top_level_signals,
+        })
+    }
+}
+
+pub fn fill_edge_bps(
+    side: Side,
+    fair_value: f64,
+    fair_value_is_valid: bool,
+    fill_price: f64,
+) -> Option<f64> {
+    if !fair_value_is_valid || fair_value <= 0.0 || fill_price <= 0.0 {
+        return None;
+    }
+
+    Some(match side {
+        Side::Buy => (fair_value / fill_price - 1.0) * 10_000.0,
+        Side::Sell => (fill_price / fair_value - 1.0) * 10_000.0,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use algo_mm_actors::OrderIntent;
+    use algo_mm_core::{BookLevel, VenueOrderId};
+    use algo_mm_execution::OrderManager;
+    use algo_mm_valuation::SignalValue;
+
+    #[test]
+    fn action_record_captures_submit_request_context() {
+        let request = OrderRequest::Submit(algo_mm_execution::SubmitOrderRequest {
+            timestamp: 100,
+            client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+            actor_id: ActorId::from("Quoter:q"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            side: Side::Buy,
+            order_type: OrderType::Limit,
+            time_in_force: TimeInForce::Gtc,
+            price: 99.98,
+            quantity: 1000.0,
+        });
+        let context = context();
+
+        let record = ActionRecord::from_order_request(&request, context);
+
+        assert_eq!(record.action_type, ActionType::Submit);
+        assert_eq!(record.price, Some(99.98));
+        assert_eq!(record.quantity, Some(1000.0));
+        assert_eq!(record.fair_value, 100.0);
+        assert_eq!(record.bbo.best_bid_price, Some(99.0));
+        assert_eq!(record.bbo.best_ask_price, Some(101.0));
+    }
+
+    #[test]
+    fn fill_record_captures_fill_context_and_edge() {
+        let order = live_order(Side::Buy, 900.0);
+        let event = OrderEvent::Filled {
+            timestamp: 200,
+            client_order_id: order.client_order_id.clone(),
+            fill_id: "tx-1".to_owned(),
+            side: Side::Buy,
+            price: 99.0,
+            quantity: 100.0,
+            fee_quote: 0.10,
+        };
+
+        let record = FillRecord::from_order_event(&event, &order, context()).unwrap();
+
+        assert_eq!(record.transaction_hash, "tx-1");
+        assert_eq!(record.remaining_quantity, 900.0);
+        assert_eq!(record.strategy_position_after_fill, 50.0);
+        assert_close(
+            record.fill_edge_bps.unwrap(),
+            (100.0 / 99.0 - 1.0) * 10_000.0,
+        );
+    }
+
+    #[test]
+    fn fill_edge_uses_sell_sign_convention() {
+        assert_close(
+            fill_edge_bps(Side::Sell, 100.0, true, 101.0).unwrap(),
+            (101.0 / 100.0 - 1.0) * 10_000.0,
+        );
+        assert_eq!(fill_edge_bps(Side::Buy, 100.0, false, 99.0), None);
+    }
+
+    fn context() -> DecisionContextRecord {
+        DecisionContextRecord::new(
+            "Strategy:s",
+            "Quoter",
+            StrategyMode::Normal,
+            50.0,
+            "Midpoint:fair",
+            &SignalSnapshot {
+                value: SignalValue::Number(100.0),
+                is_valid: true,
+            },
+            &BookEvent::new(
+                "KURU.MONUSDC",
+                vec![BookLevel::new(99.0, 1000.0)],
+                vec![BookLevel::new(101.0, 2000.0)],
+            ),
+        )
+        .with_top_level_signals(vec![SignalRecord {
+            signal_id: SignalId::from("Midpoint:fair"),
+            value: 100.0,
+            is_valid: true,
+        }])
+    }
+
+    fn live_order(side: Side, remaining_quantity: f64) -> LiveOrder {
+        let mut manager = OrderManager::new("Strategy:s");
+        let requests = manager
+            .apply_intents(
+                [OrderIntent::SubmitLimit {
+                    actor_id: ActorId::from("Quoter:q"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side,
+                    price: 99.0,
+                    quantity: 1000.0,
+                }],
+                100,
+            )
+            .unwrap();
+        let client_order_id = requests[0].client_order_id().clone();
+        manager
+            .apply_order_event(OrderEvent::Accepted {
+                timestamp: 101,
+                client_order_id: client_order_id.clone(),
+                venue_order_id: VenueOrderId::from("venue-1"),
+            })
+            .unwrap();
+        manager
+            .apply_order_event(OrderEvent::Filled {
+                timestamp: 200,
+                client_order_id: client_order_id.clone(),
+                fill_id: "prior-fill".to_owned(),
+                side,
+                price: 99.0,
+                quantity: 1000.0 - remaining_quantity,
+                fee_quote: 0.10,
+            })
+            .unwrap();
+        manager.live_order(&client_order_id).unwrap().clone()
+    }
+
+    fn assert_close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "expected {expected}, got {actual}"
+        );
+    }
+}
