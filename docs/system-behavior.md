@@ -592,7 +592,7 @@ A DataCapture spec is a json with several params:
 - output_path
 - output_format
 
-This produces a dataset with len(signals) columns, with one row each time any of the samplers fires. The dataset may be written as `hdf5` for production captures or `csv` for small checked-in regression captures.
+This produces a dataset with len(signals) columns, with one row each time any of the samplers fires. Timestamps in output rows are integer nanoseconds since the Unix epoch. The dataset may be written as `hdf5` for production captures or `csv` for small checked-in regression captures.
 
 Samplers include:
 - BookSampler (takes an instrument and a param called bbo_only - if True, this causes the sampler to only fire on changes to the best bid or offer)

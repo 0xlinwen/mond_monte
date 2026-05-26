@@ -632,7 +632,7 @@ When any sampler fires, the writer records:
 DataCapture supports two output formats:
 
 - `hdf5` for production captures. The HDF5 file should include metadata containing the full DataCapture JSON spec, Signal column order, software version, and capture start/end timestamps.
-- `csv` for small regression captures that should be checked into the repository.
+- `csv` for small regression captures that should be checked into the repository. CSV timestamps are written as integer nanoseconds since the Unix epoch.
 
 ## 11. Post-Trade Records
 

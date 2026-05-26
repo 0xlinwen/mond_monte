@@ -205,7 +205,7 @@ def capture_book_fields_to_csv(
             continue
         last_bbo_by_instrument[event.instrument] = bbo
 
-        row = {"timestamp": _canonical_timestamp(event.timestamp)}
+        row = {"timestamp": str(timestamp_ns)}
         for signal in signals:
             column = _book_field_column(signal)
             row[column] = snapshot.get(
@@ -241,11 +241,11 @@ def _book_field_column(signal: Mapping[str, Any]) -> str:
 def _timestamp_to_ns(value: int | str) -> int:
     if isinstance(value, int):
         return value
-    return int(_parse_timestamp(value).timestamp() * 1_000_000_000)
-
-
-def _canonical_timestamp(value: str) -> str:
-    return _parse_timestamp(value).isoformat().replace("+00:00", "Z")
+    parsed = _parse_timestamp(value)
+    return (
+        int(parsed.timestamp()) * 1_000_000_000
+        + parsed.microsecond * 1_000
+    )
 
 
 def _parse_timestamp(value: str) -> datetime:
