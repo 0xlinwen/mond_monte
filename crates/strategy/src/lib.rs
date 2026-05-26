@@ -6,10 +6,13 @@ use algo_mm_actors::{
 use algo_mm_config::{ActorConfig, PnlMonitorParams, StrategyConfig};
 use algo_mm_core::{ActorId, BookEvent, InstrumentId, Side, SignalId, StrategyId, Timestamp};
 use algo_mm_execution::{
-    LiveOrder, OrderEvent, OrderManager, OrderManagerError, OrderRequest, OrderStatus,
+    ExecutionError, ExecutionVenue, LiveOrder, OrderEvent, OrderManager, OrderManagerError,
+    OrderRequest, OrderStatus,
 };
 use algo_mm_feed::{BookUpdate, Feed, FeedBookUpdate, FeedTradeUpdate, TradeUpdate};
-use algo_mm_post_trade::{ActionRecord, DecisionContextRecord, FillRecord, SignalRecord};
+use algo_mm_post_trade::{
+    ActionRecord, DecisionContextRecord, FillRecord, PostTradeSink, SignalRecord,
+};
 use algo_mm_valuation::{
     BuildError as ValuationBuildError, SignalNotification, SignalRegistry, SignalSnapshot,
     ValuationRuntime,
@@ -312,6 +315,129 @@ pub struct StrategyEngineOrderEventCycle {
     pub order_requests: Vec<OrderRequest>,
     pub action_records: Vec<ActionRecord>,
     pub fill_record: Option<FillRecord>,
+}
+
+pub struct StrategyRunner<V, S> {
+    pub engine: StrategyEngine,
+    pub venue: V,
+    pub post_trade_sink: S,
+}
+
+#[derive(Debug)]
+pub enum StrategyRunnerError<SinkError> {
+    Strategy(OrderManagerError),
+    Venue(ExecutionError),
+    PostTrade(SinkError),
+}
+
+impl<SinkError> From<OrderManagerError> for StrategyRunnerError<SinkError> {
+    fn from(error: OrderManagerError) -> Self {
+        Self::Strategy(error)
+    }
+}
+
+impl<SinkError> From<ExecutionError> for StrategyRunnerError<SinkError> {
+    fn from(error: ExecutionError) -> Self {
+        Self::Venue(error)
+    }
+}
+
+impl<V, S> StrategyRunner<V, S>
+where
+    V: ExecutionVenue,
+    S: PostTradeSink,
+{
+    pub fn new(engine: StrategyEngine, venue: V, post_trade_sink: S) -> Self {
+        Self {
+            engine,
+            venue,
+            post_trade_sink,
+        }
+    }
+
+    pub fn on_book_update(
+        &mut self,
+        instrument: impl Into<InstrumentId>,
+        update: BookUpdate,
+    ) -> Result<StrategyEngineCycle, StrategyRunnerError<S::Error>> {
+        let cycle = self.engine.on_book_update(instrument, update)?;
+        self.handle_market_data_cycle_outputs(&cycle)?;
+        Ok(cycle)
+    }
+
+    pub fn on_trade_update(
+        &mut self,
+        instrument: impl Into<InstrumentId>,
+        update: TradeUpdate,
+    ) -> Result<StrategyEngineCycle, StrategyRunnerError<S::Error>> {
+        let cycle = self.engine.on_trade_update(instrument, update)?;
+        self.handle_market_data_cycle_outputs(&cycle)?;
+        Ok(cycle)
+    }
+
+    pub fn on_order_event(
+        &mut self,
+        event: OrderEvent,
+    ) -> Result<StrategyEngineOrderEventCycle, StrategyRunnerError<S::Error>> {
+        let cycle = self.engine.on_order_event(event)?;
+        self.handle_order_event_cycle_outputs(&cycle)?;
+        Ok(cycle)
+    }
+
+    pub fn poll_venue(
+        &mut self,
+    ) -> Result<Vec<StrategyEngineOrderEventCycle>, StrategyRunnerError<S::Error>> {
+        let mut cycles = Vec::new();
+        for event in self.venue.poll() {
+            cycles.push(self.on_order_event(event)?);
+        }
+        Ok(cycles)
+    }
+
+    fn handle_market_data_cycle_outputs(
+        &mut self,
+        cycle: &StrategyEngineCycle,
+    ) -> Result<(), StrategyRunnerError<S::Error>> {
+        self.send_requests(&cycle.order_requests)?;
+        self.write_action_records(&cycle.action_records)?;
+        Ok(())
+    }
+
+    fn handle_order_event_cycle_outputs(
+        &mut self,
+        cycle: &StrategyEngineOrderEventCycle,
+    ) -> Result<(), StrategyRunnerError<S::Error>> {
+        if let Some(fill_record) = &cycle.fill_record {
+            self.post_trade_sink
+                .write_fill(fill_record.clone())
+                .map_err(StrategyRunnerError::PostTrade)?;
+        }
+        self.send_requests(&cycle.order_requests)?;
+        self.write_action_records(&cycle.action_records)?;
+        Ok(())
+    }
+
+    fn send_requests(
+        &mut self,
+        requests: &[OrderRequest],
+    ) -> Result<(), StrategyRunnerError<S::Error>> {
+        for request in requests {
+            self.venue.send(request.clone())?;
+        }
+        Ok(())
+    }
+
+    fn write_action_records(
+        &mut self,
+        records: &[ActionRecord],
+    ) -> Result<(), StrategyRunnerError<S::Error>> {
+        for record in records {
+            self.post_trade_sink
+                .write_action(record.clone())
+                .map_err(StrategyRunnerError::PostTrade)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1149,7 +1275,8 @@ mod tests {
     use super::*;
     use algo_mm_actors::{Actor, ActorContext, ActorParams, Aggressor, Quoter};
     use algo_mm_core::{ActorId, BookLevel, ClientOrderId, OrderType, TimeInForce, VenueOrderId};
-    use algo_mm_post_trade::ActionType;
+    use algo_mm_execution::RecordingExecutionVenue;
+    use algo_mm_post_trade::{ActionType, InMemoryPostTradeSink, PostTradeRecord};
     use algo_mm_valuation::{SignalNotification, SignalUpdate, SignalValue};
 
     #[test]
@@ -1833,6 +1960,124 @@ mod tests {
         assert!(duplicate_fill_cycle.fill_record.is_none());
         assert_eq!(engine.strategy.state.position(), 100.0);
         assert_close(engine.strategy.state.quote_pnl, -(buy_price * 100.0 + 0.10));
+    }
+
+    #[test]
+    fn runner_dispatches_requests_and_writes_post_trade_records() {
+        let config = StrategyConfig::from_json(
+            r#"
+            {
+              "actors": [
+                {
+                  "id": "Quoter:runner",
+                  "type": "Quoter",
+                  "valuation": "Midpoint:fair",
+                  "instrument": "KURU.MONUSDC",
+                  "quantity": 1000,
+                  "max_position": 100000,
+                  "baseline_edge_bps": 2,
+                  "prop_skew_entry": 0.5,
+                  "prop_skew_exit": 0.25,
+                  "prop_maintain": 0.3
+                }
+              ],
+              "signals": [
+                {
+                  "id": "Midpoint:fair",
+                  "type": "Midpoint",
+                  "instrument": "REF.MONUSDC"
+                }
+              ],
+              "starting_position": 0,
+              "pnl_monitor_params": {
+                "drawdown_reduce": 500,
+                "drawdown_shutdown": 1500
+              }
+            }
+            "#,
+        )
+        .unwrap();
+        let engine = StrategyEngine::from_config(
+            &config,
+            &RuntimeBuildOptions::new(0.01).with_strategy_id("Strategy:runner"),
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+        let mut runner = StrategyRunner::new(
+            engine,
+            RecordingExecutionVenue::new(),
+            InMemoryPostTradeSink::new(),
+        );
+
+        runner
+            .on_book_update(
+                "REF.MONUSDC",
+                BookUpdate::new(1, Side::Buy, 99.0, 0.0, 10_000.0),
+            )
+            .unwrap();
+        runner
+            .on_book_update(
+                "REF.MONUSDC",
+                BookUpdate::new(2, Side::Sell, 101.0, 0.0, 10_000.0),
+            )
+            .unwrap();
+        runner
+            .on_book_update(
+                "KURU.MONUSDC",
+                BookUpdate::new(3, Side::Buy, 99.0, 0.0, 10_000.0),
+            )
+            .unwrap();
+        runner
+            .on_book_update(
+                "KURU.MONUSDC",
+                BookUpdate::new(4, Side::Sell, 101.0, 0.0, 10_000.0),
+            )
+            .unwrap();
+        let quote_cycle = runner
+            .on_book_update(
+                "REF.MONUSDC",
+                BookUpdate::new(5, Side::Buy, 100.0, 99.0, 10_000.0),
+            )
+            .unwrap();
+
+        assert_eq!(quote_cycle.order_requests.len(), 2);
+        assert_eq!(runner.venue.requests().len(), 2);
+        assert_eq!(runner.post_trade_sink.records().len(), 2);
+        assert!(matches!(
+            runner.post_trade_sink.records()[0],
+            PostTradeRecord::Action(_)
+        ));
+
+        let buy_request = match &runner.venue.requests()[0] {
+            OrderRequest::Submit(request) => request.clone(),
+            OrderRequest::Cancel(_) => panic!("expected submit request"),
+        };
+        runner.venue.push_event(OrderEvent::Accepted {
+            timestamp: 6,
+            client_order_id: buy_request.client_order_id.clone(),
+            venue_order_id: VenueOrderId::from("venue-buy-1"),
+        });
+        runner.venue.push_event(OrderEvent::Filled {
+            timestamp: 7,
+            client_order_id: buy_request.client_order_id,
+            fill_id: "fill-1".to_owned(),
+            side: Side::Buy,
+            price: buy_request.price,
+            quantity: 100.0,
+            fee_quote: 0.10,
+        });
+
+        let cycles = runner.poll_venue().unwrap();
+
+        assert_eq!(cycles.len(), 2);
+        assert!(cycles[0].fill_record.is_none());
+        assert!(cycles[1].fill_record.is_some());
+        assert_eq!(runner.post_trade_sink.records().len(), 3);
+        assert!(matches!(
+            runner.post_trade_sink.records()[2],
+            PostTradeRecord::Fill(_)
+        ));
+        assert_eq!(runner.engine.strategy.state.position(), 100.0);
     }
 
     fn flat_state(drawdown_params: DrawdownParams) -> StrategyState {

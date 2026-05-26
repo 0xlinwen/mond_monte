@@ -123,6 +123,7 @@ Responsibilities:
 
 - Own Strategy state: Strategy-relative position, realized quote PnL, starting position, high-water mark, short-exposure limits, and mode.
 - Own all Actors for one Strategy.
+- Provide `StrategyRunner`, which connects `StrategyEngine`, an `ExecutionVenue`, and a post-trade sink.
 - Apply PnL monitor transitions.
 - Gate Actor output according to `Normal`, `ReducePosition`, and `Stopped`.
 - Cancel existing orders when entering `Stopped`.
