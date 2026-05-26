@@ -1,0 +1,300 @@
+use algo_mm_config::{BotConfig, ConfigError, VenueConfig};
+use algo_mm_core::SignalId;
+use algo_mm_kuru::{KuruExecutionClient, KuruExecutionVenue, KuruMarket, KuruVenueOptions};
+use algo_mm_post_trade::PostTradeSink;
+use algo_mm_strategy::{
+    RuntimeBuildOptions, StrategyEngine, StrategyEngineBuildError, StrategyRunner,
+};
+use algo_mm_valuation::SignalRegistry;
+use std::fmt;
+
+#[derive(Debug)]
+pub enum BotBuildError {
+    Config(ConfigError),
+    Strategy(StrategyEngineBuildError),
+    MissingField(&'static str),
+    UnsupportedVenue(String),
+}
+
+impl fmt::Display for BotBuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Config(error) => error.fmt(f),
+            Self::Strategy(error) => write!(f, "{error:?}"),
+            Self::MissingField(field) => write!(f, "missing bot config field {field}"),
+            Self::UnsupportedVenue(venue_type) => write!(f, "unsupported venue type {venue_type}"),
+        }
+    }
+}
+
+impl std::error::Error for BotBuildError {}
+
+impl From<ConfigError> for BotBuildError {
+    fn from(error: ConfigError) -> Self {
+        Self::Config(error)
+    }
+}
+
+impl From<StrategyEngineBuildError> for BotBuildError {
+    fn from(error: StrategyEngineBuildError) -> Self {
+        Self::Strategy(error)
+    }
+}
+
+pub fn build_runtime_options(config: &BotConfig) -> Result<RuntimeBuildOptions, BotBuildError> {
+    let strategy_id = config
+        .strategy_id
+        .clone()
+        .ok_or(BotBuildError::MissingField("strategy_id"))?;
+    let default_tick_size = config
+        .default_tick_size
+        .ok_or(BotBuildError::MissingField("default_tick_size"))?;
+
+    let mut options = RuntimeBuildOptions::new(default_tick_size).with_strategy_id(strategy_id);
+    if let Some(pnl_valuation) = &config.pnl_valuation {
+        options = options.with_pnl_valuation(pnl_valuation.clone());
+    }
+    Ok(options)
+}
+
+pub fn build_kuru_market(venue: &VenueConfig) -> Result<KuruMarket, BotBuildError> {
+    ensure_kuru_venue(venue)?;
+    Ok(KuruMarket::with_symbol(
+        venue
+            .instrument
+            .clone()
+            .ok_or(BotBuildError::MissingField("venue.instrument"))?,
+        venue
+            .market_address
+            .clone()
+            .ok_or(BotBuildError::MissingField("venue.market_address"))?,
+        venue
+            .symbol
+            .clone()
+            .ok_or(BotBuildError::MissingField("venue.symbol"))?,
+    ))
+}
+
+pub fn build_kuru_options(venue: &VenueConfig) -> Result<KuruVenueOptions, BotBuildError> {
+    ensure_kuru_venue(venue)?;
+    let defaults = KuruVenueOptions::default();
+    Ok(KuruVenueOptions {
+        limit_post_only: venue.limit_post_only.unwrap_or(defaults.limit_post_only),
+        ioc_fill_or_kill: venue.ioc_fill_or_kill.unwrap_or(defaults.ioc_fill_or_kill),
+        ioc_use_margin: venue.ioc_use_margin.unwrap_or(defaults.ioc_use_margin),
+    })
+}
+
+pub fn build_strategy_engine(
+    config: &BotConfig,
+    signal_registry: &SignalRegistry,
+) -> Result<StrategyEngine, BotBuildError> {
+    config.validate()?;
+    let options = build_runtime_options(config)?;
+    Ok(StrategyEngine::from_config(
+        &config.strategy,
+        &options,
+        signal_registry,
+    )?)
+}
+
+pub fn build_kuru_runner<C, S>(
+    config: &BotConfig,
+    client: C,
+    sink: S,
+    signal_registry: &SignalRegistry,
+) -> Result<StrategyRunner<KuruExecutionVenue<C>, S>, BotBuildError>
+where
+    C: KuruExecutionClient,
+    S: PostTradeSink,
+{
+    let engine = build_strategy_engine(config, signal_registry)?;
+    let market = build_kuru_market(&config.venue)?;
+    let options = build_kuru_options(&config.venue)?;
+    let venue = KuruExecutionVenue::with_options(client, market, options);
+    Ok(StrategyRunner::new(engine, venue, sink))
+}
+
+fn ensure_kuru_venue(venue: &VenueConfig) -> Result<(), BotBuildError> {
+    match venue.venue_type.as_deref() {
+        Some("Kuru") => Ok(()),
+        Some(venue_type) => Err(BotBuildError::UnsupportedVenue(venue_type.to_owned())),
+        None => Err(BotBuildError::MissingField("venue.type")),
+    }
+}
+
+pub fn configured_pnl_valuation(config: &BotConfig) -> Option<&SignalId> {
+    config.pnl_valuation.as_ref()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use algo_mm_core::{ClientOrderId, VenueOrderId};
+    use algo_mm_kuru::{
+        KuruCancelOrderRequest, KuruClientError, KuruIocOrderRequest, KuruLimitOrderRequest,
+        KuruOrderEvent,
+    };
+    use algo_mm_post_trade::InMemoryPostTradeSink;
+    use std::collections::VecDeque;
+
+    #[derive(Default)]
+    struct FakeKuruClient {
+        events: VecDeque<KuruOrderEvent>,
+    }
+
+    impl KuruExecutionClient for FakeKuruClient {
+        fn submit_limit(&mut self, _request: KuruLimitOrderRequest) -> Result<(), KuruClientError> {
+            Ok(())
+        }
+
+        fn submit_ioc(&mut self, _request: KuruIocOrderRequest) -> Result<(), KuruClientError> {
+            Ok(())
+        }
+
+        fn cancel_order(
+            &mut self,
+            _request: KuruCancelOrderRequest,
+        ) -> Result<(), KuruClientError> {
+            Ok(())
+        }
+
+        fn poll_events(&mut self) -> Vec<KuruOrderEvent> {
+            self.events.drain(..).collect()
+        }
+    }
+
+    #[test]
+    fn builds_runtime_options_from_bot_config() {
+        let config = valid_config();
+
+        let options = build_runtime_options(&config).unwrap();
+
+        assert_eq!(options.strategy_id.as_str(), "Strategy:test");
+        assert_eq!(options.default_tick_size, 0.01);
+        assert_eq!(
+            options.pnl_valuation,
+            Some(SignalId::from("LinearCombination:fair"))
+        );
+    }
+
+    #[test]
+    fn builds_kuru_market_and_options_from_venue_config() {
+        let config = valid_config();
+
+        let market = build_kuru_market(&config.venue).unwrap();
+        let options = build_kuru_options(&config.venue).unwrap();
+
+        assert_eq!(market.instrument.as_str(), "KURU.MONUSDC");
+        assert_eq!(market.market_address, "0xmarket");
+        assert_eq!(market.symbol, "MON_USDC");
+        assert!(options.limit_post_only);
+        assert!(!options.ioc_fill_or_kill);
+        assert!(options.ioc_use_margin);
+    }
+
+    #[test]
+    fn builds_runner_with_kuru_venue_and_strategy_engine() {
+        let config = valid_config();
+
+        let runner = build_kuru_runner(
+            &config,
+            FakeKuruClient::default(),
+            InMemoryPostTradeSink::new(),
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            runner.engine.order_manager.strategy_id().as_str(),
+            "Strategy:test"
+        );
+        assert_eq!(runner.venue.market().symbol, "MON_USDC");
+        assert!(runner.venue.options().ioc_use_margin);
+    }
+
+    #[test]
+    fn runner_routes_polled_kuru_events_into_strategy_engine() {
+        let config = valid_config();
+        let mut client = FakeKuruClient::default();
+        client.events.push_back(KuruOrderEvent::Accepted {
+            timestamp: 101,
+            client_order_id: ClientOrderId::from("Strategy:test|Quoter:q1|buy|1"),
+            venue_order_id: VenueOrderId::from("11560335"),
+        });
+        let mut runner = build_kuru_runner(
+            &config,
+            client,
+            InMemoryPostTradeSink::new(),
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        let cycles = runner.poll_venue().unwrap_err();
+
+        assert!(matches!(
+            cycles,
+            algo_mm_strategy::StrategyRunnerError::Strategy(_)
+        ));
+    }
+
+    fn valid_config() -> BotConfig {
+        BotConfig::from_json(
+            r#"
+            {
+              "strategy_id": "Strategy:test",
+              "default_tick_size": 0.01,
+              "pnl_valuation": "LinearCombination:fair",
+              "venue": {
+                "type": "Kuru",
+                "instrument": "KURU.MONUSDC",
+                "market_address": "0xmarket",
+                "symbol": "MON_USDC",
+                "limit_post_only": true,
+                "ioc_fill_or_kill": false,
+                "ioc_use_margin": true
+              },
+              "strategy": {
+                "actors": [
+                  {
+                    "id": "Quoter:q1",
+                    "type": "Quoter",
+                    "valuation": "LinearCombination:fair",
+                    "instrument": "KURU.MONUSDC",
+                    "quantity": 1000,
+                    "max_position": 100000,
+                    "baseline_edge_bps": 2,
+                    "prop_skew_entry": 0.5,
+                    "prop_skew_exit": 0.25,
+                    "prop_maintain": 0.3
+                  }
+                ],
+                "signals": [
+                  {
+                    "id": "Midpoint:spot",
+                    "type": "Midpoint",
+                    "instrument": "KURU.MONUSDC"
+                  },
+                  {
+                    "id": "LinearCombination:fair",
+                    "type": "LinearCombination",
+                    "weights": [1.0],
+                    "signals": ["Midpoint:spot"]
+                  }
+                ],
+                "pnl_monitor_params": {
+                  "drawdown_reduce": 500,
+                  "drawdown_shutdown": 1500
+                },
+                "starting_position": 0,
+                "max_short_position": 500000
+              },
+              "post_trade": {
+                "jsonl_path": "logs/post_trade.jsonl"
+              }
+            }
+            "#,
+        )
+        .unwrap()
+    }
+}

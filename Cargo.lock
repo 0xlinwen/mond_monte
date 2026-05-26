@@ -11,6 +11,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "algo-mm-bot"
+version = "0.1.0"
+dependencies = [
+ "algo-mm-config",
+ "algo-mm-core",
+ "algo-mm-kuru",
+ "algo-mm-post-trade",
+ "algo-mm-strategy",
+ "algo-mm-valuation",
+]
+
+[[package]]
 name = "algo-mm-config"
 version = "0.1.0"
 dependencies = [

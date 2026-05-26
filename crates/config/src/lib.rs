@@ -8,6 +8,10 @@ use std::fmt;
 pub struct BotConfig {
     #[serde(default)]
     pub strategy_id: Option<StrategyId>,
+    #[serde(default)]
+    pub default_tick_size: Option<f64>,
+    #[serde(default)]
+    pub pnl_valuation: Option<SignalId>,
     pub venue: VenueConfig,
     pub strategy: StrategyConfig,
     #[serde(default)]
@@ -27,6 +31,7 @@ impl BotConfig {
     pub fn validate_with_registry(&self, registry: &ValidationRegistry) -> Result<(), ConfigError> {
         let mut errors = Vec::new();
         validate_strategy_id(self.strategy_id.as_ref(), &mut errors);
+        validate_positive_option(self.default_tick_size, "default_tick_size", &mut errors);
         if let Err(ConfigError::Validation(mut strategy_errors)) =
             self.strategy.validate_with_registry(registry)
         {
@@ -35,6 +40,7 @@ impl BotConfig {
         validate_venue(&self.venue, &mut errors);
         validate_post_trade(self.post_trade.as_ref(), &mut errors);
         validate_strategy_venue_compatibility(&self.strategy, &self.venue, &mut errors);
+        validate_pnl_valuation(self.pnl_valuation.as_ref(), &self.strategy, &mut errors);
         finish_validation(errors)
     }
 
@@ -681,6 +687,26 @@ fn validate_strategy_venue_compatibility(
     }
 }
 
+fn validate_pnl_valuation(
+    pnl_valuation: Option<&SignalId>,
+    strategy: &StrategyConfig,
+    errors: &mut Vec<ValidationError>,
+) {
+    let Some(pnl_valuation) = pnl_valuation else {
+        return;
+    };
+    if !strategy
+        .signals
+        .iter()
+        .any(|signal| signal.id.as_ref() == Some(pnl_valuation))
+    {
+        errors.push(ValidationError::new(
+            "pnl_valuation",
+            format!("unknown PnL valuation signal {pnl_valuation}"),
+        ));
+    }
+}
+
 fn validate_non_negative_param(
     params: &Map<String, Value>,
     owner: &str,
@@ -725,6 +751,26 @@ fn validate_non_negative_option(
     };
     if value < 0.0 {
         errors.push(ValidationError::new(path, "must be non-negative"));
+        return None;
+    }
+    Some(value)
+}
+
+fn validate_positive_option(
+    value: Option<f64>,
+    path: &str,
+    errors: &mut Vec<ValidationError>,
+) -> Option<f64> {
+    let Some(value) = value else {
+        errors.push(ValidationError::new(path, "missing numeric field"));
+        return None;
+    };
+    if !value.is_finite() {
+        errors.push(ValidationError::new(path, "must be finite"));
+        return None;
+    }
+    if value <= 0.0 {
+        errors.push(ValidationError::new(path, "must be positive"));
         return None;
     }
     Some(value)
@@ -976,6 +1022,11 @@ mod tests {
         let config = BotConfig::from_json(&valid_bot_json()).unwrap();
 
         assert_eq!(config.strategy_id, Some(StrategyId::from("Strategy:test")));
+        assert_eq!(config.default_tick_size, Some(0.01));
+        assert_eq!(
+            config.pnl_valuation,
+            Some(SignalId::from("LinearCombination:fair"))
+        );
         assert_eq!(config.venue.venue_type.as_deref(), Some("Kuru"));
         assert_eq!(
             config.venue.instrument,
@@ -998,12 +1049,35 @@ mod tests {
     }
 
     #[test]
+    fn rejects_bot_without_default_tick_size() {
+        let json = valid_bot_json().replace("  \"default_tick_size\": 0.01,\n", "");
+
+        assert_validation_message_contains(
+            BotConfig::from_json(&json),
+            "default_tick_size: missing numeric field",
+        );
+    }
+
+    #[test]
     fn rejects_unknown_venue_type() {
         let json = valid_bot_json().replace("\"type\": \"Kuru\"", "\"type\": \"OtherVenue\"");
 
         assert_validation_message_contains(
             BotConfig::from_json(&json),
             "unknown venue type OtherVenue",
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_bot_pnl_valuation() {
+        let json = valid_bot_json().replace(
+            "\"pnl_valuation\": \"LinearCombination:fair\"",
+            "\"pnl_valuation\": \"Midpoint:missing\"",
+        );
+
+        assert_validation_message_contains(
+            BotConfig::from_json(&json),
+            "unknown PnL valuation signal Midpoint:missing",
         );
     }
 
@@ -1255,6 +1329,8 @@ mod tests {
         format!(
             r#"{{
   "strategy_id": "Strategy:test",
+  "default_tick_size": 0.01,
+  "pnl_valuation": "LinearCombination:fair",
   "venue": {{
     "type": "Kuru",
     "instrument": "KURU.MONUSDC",

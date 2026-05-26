@@ -38,6 +38,7 @@ crates/
   data_capture/
   post_trade/
   kuru/
+  bot/
 bins/
   strategy-runner/
   data-capture/
@@ -173,6 +174,18 @@ Current market-data boundary:
 - Book-update timestamps use Kuru's millisecond `E` event timestamp converted to nanoseconds.
 - `KuruOrderBookTradeEvent` normalizes contract `Trade` events into `TradeUpdate`s.
 - Trade side semantics are explicit: callers choose whether the resulting side means the maker/resting order side or the taker/aggressor side.
+
+### `bot`
+
+Top-level assembly crate for live bot processes.
+
+Responsibilities:
+
+- Convert `BotConfig` into `RuntimeBuildOptions`.
+- Build Kuru market and venue options from the configured venue.
+- Build `StrategyEngine` with the builtin Signal registry.
+- Assemble `StrategyRunner<KuruExecutionVenue<_>, _>` from config, venue client, and post-trade sink.
+- Keep process setup separate from Strategy logic and Kuru transport implementation.
 
 ### `data_capture`
 
