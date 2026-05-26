@@ -230,7 +230,7 @@ impl Actor for Quoter {
 
     fn on_signal_valid_update(&self, ctx: &ActorContext) -> Vec<OrderIntent> {
         if ctx.fair_value.is_valid {
-            self.on_signal_update(ctx)
+            Vec::new()
         } else {
             self.cancel_all()
         }
@@ -364,12 +364,8 @@ impl Actor for Aggressor {
             .collect()
     }
 
-    fn on_signal_valid_update(&self, ctx: &ActorContext) -> Vec<OrderIntent> {
-        if ctx.fair_value.is_valid {
-            self.on_signal_update(ctx)
-        } else {
-            Vec::new()
-        }
+    fn on_signal_valid_update(&self, _ctx: &ActorContext) -> Vec<OrderIntent> {
+        Vec::new()
     }
 }
 
@@ -560,6 +556,18 @@ mod tests {
                 instrument: InstrumentId::from("KURU.MONUSDC"),
             }]
         );
+        assert_eq!(
+            quoter.on_signal_valid_update(&ctx(0.0, StrategyMode::Normal, false, vec![])),
+            vec![OrderIntent::CancelAllForActor {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+            }]
+        );
+        assert!(
+            quoter
+                .on_signal_valid_update(&ctx(0.0, StrategyMode::Normal, true, vec![]))
+                .is_empty()
+        );
     }
 
     #[test]
@@ -639,6 +647,7 @@ mod tests {
 
         context.fair_value.is_valid = false;
         assert!(aggressor.on_signal_update(&context).is_empty());
+        assert!(aggressor.on_signal_valid_update(&context).is_empty());
     }
 
     fn sample_quoter() -> Quoter {
