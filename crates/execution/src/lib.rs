@@ -94,6 +94,7 @@ pub struct SubmitOrderRequest {
 pub struct CancelOrderRequest {
     pub timestamp: Timestamp,
     pub client_order_id: ClientOrderId,
+    pub venue_order_id: Option<VenueOrderId>,
     pub actor_id: ActorId,
     pub instrument: InstrumentId,
     pub side: Side,
@@ -569,6 +570,7 @@ impl OrderManager {
         Ok(OrderRequest::Cancel(CancelOrderRequest {
             timestamp,
             client_order_id: order.client_order_id.clone(),
+            venue_order_id: order.venue_order_id.clone(),
             actor_id: order.actor_id.clone(),
             instrument: order.instrument.clone(),
             side: order.side,
@@ -827,6 +829,7 @@ mod tests {
             vec![OrderRequest::Cancel(CancelOrderRequest {
                 timestamp: 120,
                 client_order_id: client_order_id.clone(),
+                venue_order_id: Some(VenueOrderId::from("venue-1")),
                 actor_id: ActorId::from("Quoter:q1"),
                 instrument: InstrumentId::from("KURU.MONUSDC"),
                 side: Side::Buy,

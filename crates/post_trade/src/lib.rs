@@ -463,6 +463,7 @@ mod tests {
             &OrderRequest::Cancel(algo_mm_execution::CancelOrderRequest {
                 timestamp: 300,
                 client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+                venue_order_id: Some(algo_mm_core::VenueOrderId::from("11560335")),
                 actor_id: ActorId::from("Quoter:q"),
                 instrument: InstrumentId::from("KURU.MONUSDC"),
                 side: Side::Buy,
