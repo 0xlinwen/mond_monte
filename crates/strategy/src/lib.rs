@@ -9,6 +9,7 @@ use algo_mm_execution::{
     LiveOrder, OrderEvent, OrderManager, OrderManagerError, OrderRequest, OrderStatus,
 };
 use algo_mm_feed::{BookUpdate, Feed, FeedBookUpdate, FeedTradeUpdate, TradeUpdate};
+use algo_mm_post_trade::{ActionRecord, DecisionContextRecord, FillRecord, SignalRecord};
 use algo_mm_valuation::{
     BuildError as ValuationBuildError, SignalNotification, SignalRegistry, SignalSnapshot,
     ValuationRuntime,
@@ -197,6 +198,7 @@ impl Fill {
 
 pub struct ActorSlot {
     pub actor: Box<dyn Actor>,
+    pub actor_type: String,
     pub valuation: SignalId,
     pub instrument: InstrumentId,
     pub tick_size: f64,
@@ -212,11 +214,17 @@ impl ActorSlot {
     ) -> Self {
         Self {
             actor,
+            actor_type: "Actor".to_owned(),
             valuation: valuation.into(),
             instrument: instrument.into(),
             tick_size,
             resting_orders: Vec::new(),
         }
+    }
+
+    pub fn with_actor_type(mut self, actor_type: impl Into<String>) -> Self {
+        self.actor_type = actor_type.into();
+        self
     }
 
     pub fn with_resting_orders(mut self, resting_orders: Vec<RestingOrder>) -> Self {
@@ -293,6 +301,7 @@ pub struct StrategyEngineCycle {
     pub metrics: Option<StrategyMetrics>,
     pub order_intents: Vec<OrderIntent>,
     pub order_requests: Vec<OrderRequest>,
+    pub action_records: Vec<ActionRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -301,6 +310,8 @@ pub struct StrategyEngineOrderEventCycle {
     pub metrics: Option<StrategyMetrics>,
     pub order_intents: Vec<OrderIntent>,
     pub order_requests: Vec<OrderRequest>,
+    pub action_records: Vec<ActionRecord>,
+    pub fill_record: Option<FillRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -402,6 +413,8 @@ impl StrategyEngine {
         let applied_order_event = self.order_manager.apply_order_event(event)?;
         let mut order_intents = Vec::new();
         let mut order_requests = Vec::new();
+        let mut action_records = Vec::new();
+        let mut fill_record = None;
         if let Some(OrderEvent::Filled {
             side,
             price,
@@ -420,7 +433,9 @@ impl StrategyEngine {
             let Some(order) = self.order_manager.live_order(client_order_id) else {
                 return Err(OrderManagerError::UnknownOrder(client_order_id.clone()));
             };
-            let actor_order_event = actor_order_event_from_execution(applied_order_event, order);
+            let order = order.clone();
+            fill_record = self.fill_record_for(applied_order_event, &order);
+            let actor_order_event = actor_order_event_from_execution(applied_order_event, &order);
             let fair_values = self.signal_snapshots();
             order_intents = self.strategy.collect_actor_intents_from_order_event(
                 &fair_values,
@@ -430,6 +445,7 @@ impl StrategyEngine {
             order_requests = self
                 .order_manager
                 .apply_intents(order_intents.clone(), timestamp)?;
+            action_records = self.action_records_for_requests(&order_requests, &fair_values);
             self.strategy.sync_resting_orders(&self.order_manager);
         }
         let metrics = self.mark_to_fair_value();
@@ -438,6 +454,8 @@ impl StrategyEngine {
             metrics,
             order_intents,
             order_requests,
+            action_records,
+            fill_record,
         })
     }
 
@@ -466,6 +484,7 @@ impl StrategyEngine {
         let order_requests = self
             .order_manager
             .apply_intents(order_intents.clone(), timestamp)?;
+        let action_records = self.action_records_for_requests(&order_requests, &fair_values);
         self.strategy.sync_resting_orders(&self.order_manager);
 
         Ok(StrategyEngineCycle {
@@ -473,6 +492,7 @@ impl StrategyEngine {
             metrics,
             order_intents,
             order_requests,
+            action_records,
         })
     }
 
@@ -507,6 +527,86 @@ impl StrategyEngine {
             .iter()
             .map(|(instrument, feed)| (instrument.clone(), feed.to_book_event()))
             .collect()
+    }
+
+    fn action_records_for_requests(
+        &self,
+        requests: &[OrderRequest],
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+    ) -> Vec<ActionRecord> {
+        let books = self.aggregate_books();
+        requests
+            .iter()
+            .filter_map(|request| {
+                self.decision_context_for_request(request, fair_values, &books)
+                    .map(|context| ActionRecord::from_order_request(request, context))
+            })
+            .collect()
+    }
+
+    fn fill_record_for(&self, event: &OrderEvent, order: &LiveOrder) -> Option<FillRecord> {
+        let fair_values = self.signal_snapshots();
+        let books = self.aggregate_books();
+        let context = self.decision_context_for_order(order, &fair_values, &books)?;
+        FillRecord::from_order_event(event, order, context)
+    }
+
+    fn decision_context_for_request(
+        &self,
+        request: &OrderRequest,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+    ) -> Option<DecisionContextRecord> {
+        match request {
+            OrderRequest::Submit(request) => self.decision_context_for_actor(
+                &request.actor_id,
+                &request.instrument,
+                fair_values,
+                books,
+            ),
+            OrderRequest::Cancel(request) => self.decision_context_for_actor(
+                &request.actor_id,
+                &request.instrument,
+                fair_values,
+                books,
+            ),
+        }
+    }
+
+    fn decision_context_for_order(
+        &self,
+        order: &LiveOrder,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+    ) -> Option<DecisionContextRecord> {
+        self.decision_context_for_actor(&order.actor_id, &order.instrument, fair_values, books)
+    }
+
+    fn decision_context_for_actor(
+        &self,
+        actor_id: &ActorId,
+        instrument: &InstrumentId,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+    ) -> Option<DecisionContextRecord> {
+        let slot = self.strategy.actor_slot(actor_id, instrument)?;
+        let fair_value = fair_values.get(&slot.valuation)?;
+        let book = books.get(instrument)?;
+        Some(
+            DecisionContextRecord::new(
+                self.order_manager.strategy_id().clone(),
+                slot.actor_type.clone(),
+                self.strategy.state.mode,
+                self.strategy.state.position(),
+                slot.valuation.clone(),
+                fair_value,
+                book,
+            )
+            .with_top_level_signals(vec![SignalRecord::from_snapshot(
+                slot.valuation.clone(),
+                fair_value,
+            )]),
+        )
     }
 }
 
@@ -603,6 +703,12 @@ impl StrategyRuntime {
 
     pub fn actors(&self) -> &[ActorSlot] {
         &self.actors
+    }
+
+    pub fn actor_slot(&self, actor_id: &ActorId, instrument: &InstrumentId) -> Option<&ActorSlot> {
+        self.actors
+            .iter()
+            .find(|slot| slot.actor.id() == actor_id && &slot.instrument == instrument)
     }
 
     pub fn sync_resting_orders(&mut self, order_manager: &OrderManager) {
@@ -875,7 +981,7 @@ fn build_actor_slot(
         }
     };
 
-    Ok(ActorSlot::new(actor, valuation, instrument, tick_size))
+    Ok(ActorSlot::new(actor, valuation, instrument, tick_size).with_actor_type(actor_type))
 }
 
 fn actor_order_event_from_execution(event: &OrderEvent, order: &LiveOrder) -> ActorOrderEvent {
@@ -1043,6 +1149,7 @@ mod tests {
     use super::*;
     use algo_mm_actors::{Actor, ActorContext, ActorParams, Aggressor, Quoter};
     use algo_mm_core::{ActorId, BookLevel, ClientOrderId, OrderType, TimeInForce, VenueOrderId};
+    use algo_mm_post_trade::ActionType;
     use algo_mm_valuation::{SignalNotification, SignalUpdate, SignalValue};
 
     #[test]
@@ -1553,6 +1660,13 @@ mod tests {
             quote_cycle.order_requests[1],
             OrderRequest::Submit(_)
         ));
+        assert_eq!(quote_cycle.action_records.len(), 2);
+        assert_eq!(quote_cycle.action_records[0].actor_type, "Quoter");
+        assert_eq!(
+            quote_cycle.action_records[0].action_type,
+            ActionType::Submit
+        );
+        assert_eq!(quote_cycle.action_records[0].fair_value, 100.0);
 
         let maintain_cycle = engine
             .on_book_update(
@@ -1563,6 +1677,7 @@ mod tests {
 
         assert!(maintain_cycle.order_intents.is_empty());
         assert!(maintain_cycle.order_requests.is_empty());
+        assert!(maintain_cycle.action_records.is_empty());
 
         let idle_cycle = engine
             .on_trade_update("OTHER.MONUSDC", TradeUpdate::new(7, Side::Buy, 100.0, 1.0))
@@ -1571,6 +1686,7 @@ mod tests {
         assert!(idle_cycle.signal_notifications.is_empty());
         assert!(idle_cycle.order_intents.is_empty());
         assert!(idle_cycle.order_requests.is_empty());
+        assert!(idle_cycle.action_records.is_empty());
     }
 
     #[test]
@@ -1684,6 +1800,14 @@ mod tests {
         ));
         assert!(fill_cycle.order_intents.is_empty());
         assert!(fill_cycle.order_requests.is_empty());
+        let fill_record = fill_cycle.fill_record.unwrap();
+        assert_eq!(fill_record.actor_type, "Quoter");
+        assert_eq!(fill_record.transaction_hash, "fill-1");
+        assert_eq!(fill_record.remaining_quantity, 900.0);
+        assert_close(
+            fill_record.fill_edge_bps.unwrap(),
+            (100.5 / buy_price - 1.0) * 10_000.0,
+        );
         assert_eq!(engine.strategy.state.position(), 100.0);
         assert_close(engine.strategy.state.quote_pnl, -(buy_price * 100.0 + 0.10));
         assert_close(
@@ -1706,6 +1830,7 @@ mod tests {
         assert!(duplicate_fill_cycle.applied_order_event.is_none());
         assert!(duplicate_fill_cycle.order_intents.is_empty());
         assert!(duplicate_fill_cycle.order_requests.is_empty());
+        assert!(duplicate_fill_cycle.fill_record.is_none());
         assert_eq!(engine.strategy.state.position(), 100.0);
         assert_close(engine.strategy.state.quote_pnl, -(buy_price * 100.0 + 0.10));
     }

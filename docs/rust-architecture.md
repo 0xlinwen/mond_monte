@@ -412,8 +412,9 @@ For a book update, the current code runs the following sequence:
 32. Actor intents are globally gated by Strategy mode and short-exposure limits.
 33. Accepted `OrderIntent`s are passed to `OrderManager`.
 34. `OrderManager` creates or updates live-order state and returns venue-facing `OrderRequest`s.
-35. `StrategyEngine` syncs Actor resting-order views from `OrderManager` again so pending submits and pending cancels are visible on the next decision cycle.
-36. The cycle returns ordered Signal notifications, optional Strategy metrics, accepted `OrderIntent`s, and venue-facing `OrderRequest`s.
+35. `StrategyEngine` builds action records for the generated `OrderRequest`s.
+36. `StrategyEngine` syncs Actor resting-order views from `OrderManager` again so pending submits and pending cancels are visible on the next decision cycle.
+37. The cycle returns ordered Signal notifications, optional Strategy metrics, accepted `OrderIntent`s, venue-facing `OrderRequest`s, and action records.
 
 The value and validity callback ordering is local to each Signal or Actor. If both dependency value and dependency validity changed, `on_signal_update` is delivered first, then `on_signal_valid_update`, before the runtime moves to the next node in that layer.
 
@@ -439,9 +440,11 @@ For an order event, the current code runs the following sequence:
 8. The owning Actor receives `on_order_event`.
 9. Any returned Actor intents are globally gated and passed to `OrderManager`.
 10. `OrderManager` returns any follow-up venue-facing `OrderRequest`s.
-11. `StrategyEngine` syncs Actor resting-order views from `OrderManager` again.
-12. The PnL monitor marks the Strategy using the current configured PnL valuation Signal.
-13. The order-event cycle returns the applied event, optional Strategy metrics, accepted follow-up `OrderIntent`s, and venue-facing follow-up `OrderRequest`s.
+11. `StrategyEngine` builds action records for any follow-up `OrderRequest`s.
+12. `StrategyEngine` builds a fill record when the applied event is a fill.
+13. `StrategyEngine` syncs Actor resting-order views from `OrderManager` again.
+14. The PnL monitor marks the Strategy using the current configured PnL valuation Signal.
+15. The order-event cycle returns the applied event, optional Strategy metrics, accepted follow-up `OrderIntent`s, venue-facing follow-up `OrderRequest`s, action records, and optional fill record.
 
 ## 7. Strategy State And Position Accounting
 
@@ -587,7 +590,7 @@ The HDF5 file should include metadata containing the full DataCapture JSON spec,
 
 Post-trade records are append-only analysis data, not operational logs.
 
-The current `post_trade` crate defines serializable action and fill record schemas plus builders from execution requests/events and decision context. It does not yet provide a durable writer or automatic StrategyEngine integration.
+The current `post_trade` crate defines serializable action and fill record schemas plus builders from execution requests/events and decision context. `StrategyEngine` now emits these records in market-data and order-event cycles. A durable writer is not yet implemented.
 
 Action records are written when the system submits or cancels an order. They capture the values visible at action time:
 
