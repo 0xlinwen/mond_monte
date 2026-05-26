@@ -50,6 +50,7 @@ dependencies = [
  "algo-mm-execution",
  "algo-mm-valuation",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

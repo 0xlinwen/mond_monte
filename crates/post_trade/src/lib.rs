@@ -6,6 +6,7 @@ use algo_mm_core::{
 use algo_mm_execution::{LiveOrder, OrderEvent, OrderRequest};
 use algo_mm_valuation::SignalSnapshot;
 use serde::{Deserialize, Serialize};
+use std::io::{self, Write};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -276,6 +277,79 @@ pub fn fill_edge_bps(
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "record_type", content = "record", rename_all = "snake_case")]
+pub enum PostTradeRecord {
+    Action(ActionRecord),
+    Fill(FillRecord),
+}
+
+pub trait PostTradeSink {
+    type Error;
+
+    fn write_record(&mut self, record: PostTradeRecord) -> Result<(), Self::Error>;
+
+    fn write_action(&mut self, record: ActionRecord) -> Result<(), Self::Error> {
+        self.write_record(PostTradeRecord::Action(record))
+    }
+
+    fn write_fill(&mut self, record: FillRecord) -> Result<(), Self::Error> {
+        self.write_record(PostTradeRecord::Fill(record))
+    }
+}
+
+#[derive(Default)]
+pub struct InMemoryPostTradeSink {
+    records: Vec<PostTradeRecord>,
+}
+
+impl InMemoryPostTradeSink {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn records(&self) -> &[PostTradeRecord] {
+        &self.records
+    }
+
+    pub fn into_records(self) -> Vec<PostTradeRecord> {
+        self.records
+    }
+}
+
+impl PostTradeSink for InMemoryPostTradeSink {
+    type Error = std::convert::Infallible;
+
+    fn write_record(&mut self, record: PostTradeRecord) -> Result<(), Self::Error> {
+        self.records.push(record);
+        Ok(())
+    }
+}
+
+pub struct JsonlPostTradeWriter<W> {
+    writer: W,
+}
+
+impl<W: Write> JsonlPostTradeWriter<W> {
+    pub fn new(writer: W) -> Self {
+        Self { writer }
+    }
+
+    pub fn into_inner(self) -> W {
+        self.writer
+    }
+}
+
+impl<W: Write> PostTradeSink for JsonlPostTradeWriter<W> {
+    type Error = io::Error;
+
+    fn write_record(&mut self, record: PostTradeRecord) -> Result<(), Self::Error> {
+        serde_json::to_writer(&mut self.writer, &record)?;
+        self.writer.write_all(b"\n")?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,6 +414,69 @@ mod tests {
             (101.0 / 100.0 - 1.0) * 10_000.0,
         );
         assert_eq!(fill_edge_bps(Side::Buy, 100.0, false, 99.0), None);
+    }
+
+    #[test]
+    fn in_memory_sink_records_actions_and_fills_in_order() {
+        let action = ActionRecord::from_order_request(
+            &OrderRequest::Submit(algo_mm_execution::SubmitOrderRequest {
+                timestamp: 100,
+                client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+                actor_id: ActorId::from("Quoter:q"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+                order_type: OrderType::Limit,
+                time_in_force: TimeInForce::Gtc,
+                price: 99.98,
+                quantity: 1000.0,
+            }),
+            context(),
+        );
+        let fill = FillRecord::from_order_event(
+            &OrderEvent::Filled {
+                timestamp: 200,
+                client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+                fill_id: "tx-1".to_owned(),
+                side: Side::Buy,
+                price: 99.0,
+                quantity: 100.0,
+                fee_quote: 0.10,
+            },
+            &live_order(Side::Buy, 900.0),
+            context(),
+        )
+        .unwrap();
+
+        let mut sink = InMemoryPostTradeSink::new();
+        sink.write_action(action.clone()).unwrap();
+        sink.write_fill(fill.clone()).unwrap();
+
+        assert_eq!(
+            sink.records(),
+            &[PostTradeRecord::Action(action), PostTradeRecord::Fill(fill)]
+        );
+    }
+
+    #[test]
+    fn jsonl_writer_writes_one_serialized_record_per_line() {
+        let action = ActionRecord::from_order_request(
+            &OrderRequest::Cancel(algo_mm_execution::CancelOrderRequest {
+                timestamp: 300,
+                client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+                actor_id: ActorId::from("Quoter:q"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+            }),
+            context(),
+        );
+        let mut writer = JsonlPostTradeWriter::new(Vec::new());
+
+        writer.write_action(action).unwrap();
+        let output = String::from_utf8(writer.into_inner()).unwrap();
+
+        assert!(output.ends_with('\n'));
+        assert!(output.contains("\"record_type\":\"action\""));
+        assert!(output.contains("\"action_type\":\"cancel\""));
     }
 
     fn context() -> DecisionContextRecord {
