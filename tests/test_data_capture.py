@@ -192,15 +192,15 @@ class DataCaptureSpecTests(unittest.TestCase):
         spec = DataCaptureSpec(
             signals=fields,
             samplers=[BookSampler(instrument=instrument, bbo_only=True)],
-            start_ts="2026-05-25T00:00:00 GMT",
-            end_ts="2026-05-25T00:00:05 GMT",
-            output_path="tests/fixtures/kuru_monusdc_bbo_2026-05-25_000000_000005.csv",
+            start_ts="2026-05-06T00:00:00 GMT",
+            end_ts="2026-05-06T00:00:05 GMT",
+            output_path="tests/fixtures/kuru_monusdc_bbo_2026-05-06_000000_000005.csv",
             output_format="csv",
         )
         events = [
             BookSnapshotEvent.from_json(event)
             for event in json.loads(
-                (self.FIXTURES / "kuru_monusdc_bbo_2026-05-25_000000_000005.json").read_text()
+                (self.FIXTURES / "kuru_monusdc_bbo_2026-05-06_000000_000005.json").read_text()
             )
         ]
 
@@ -216,7 +216,7 @@ class DataCaptureSpecTests(unittest.TestCase):
 
             self.assertEqual(
                 output_path.read_text(),
-                (self.FIXTURES / "kuru_monusdc_bbo_2026-05-25_000000_000005.csv").read_text(),
+                (self.FIXTURES / "kuru_monusdc_bbo_2026-05-06_000000_000005.csv").read_text(),
             )
 
 
