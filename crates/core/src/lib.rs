@@ -45,6 +45,7 @@ id_type!(ActorId);
 id_type!(StrategyId);
 id_type!(OrderId);
 id_type!(ClientOrderId);
+id_type!(VenueOrderId);
 
 /// Event timestamp in nanoseconds since the Unix epoch.
 pub type Timestamp = u64;
