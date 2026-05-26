@@ -152,6 +152,8 @@ pub struct DataCaptureConfig {
     pub end_ts: Option<Value>,
     #[serde(default)]
     pub output_path: Option<String>,
+    #[serde(default)]
+    pub output_format: Option<String>,
 }
 
 impl DataCaptureConfig {
@@ -169,6 +171,7 @@ impl DataCaptureConfig {
         validate_signals(&self.signals, registry, &mut errors);
         validate_samplers(&self.samplers, registry, &mut errors);
         validate_feeds(&self.feeds, &mut errors);
+        validate_output_format(self.output_format.as_deref(), &mut errors);
         finish_validation(errors)
     }
 
@@ -275,7 +278,7 @@ impl ValidationRegistry {
 impl Default for ValidationRegistry {
     fn default() -> Self {
         Self::new(
-            ["PriceForSize", "Midpoint", "LinearCombination"],
+            ["PriceForSize", "Midpoint", "LinearCombination", "BookField"],
             ["Quoter", "Aggressor"],
             ["BookSampler", "TradeSampler", "ClockSampler"],
         )
@@ -663,6 +666,16 @@ fn validate_post_trade(post_trade: Option<&PostTradeConfig>, errors: &mut Vec<Va
         "post_trade.jsonl_path",
         errors,
     );
+}
+
+fn validate_output_format(output_format: Option<&str>, errors: &mut Vec<ValidationError>) {
+    match output_format {
+        Some("hdf5" | "csv") | None => {}
+        Some(output_format) => errors.push(ValidationError::new(
+            "output_format",
+            format!("unknown output format {output_format}"),
+        )),
+    }
 }
 
 fn validate_strategy_venue_compatibility(
@@ -1242,6 +1255,14 @@ mod tests {
               "type": "PriceForSize",
               "instrument": "COINBASE.MONUSD",
               "target_qty": 1000
+            },
+            {
+              "id": "BookField:kuru_best_bid_price",
+              "type": "BookField",
+              "instrument": "KURU.MONUSDC",
+              "side": "bid",
+              "field": "price",
+              "level": 0
             }
           ],
           "feeds": [
@@ -1251,7 +1272,8 @@ mod tests {
           ],
           "start_ts": 1700000000,
           "end_ts": 1700003600,
-          "output_path": "capture.h5"
+          "output_path": "capture.csv",
+          "output_format": "csv"
         }
         "#;
 
@@ -1262,7 +1284,26 @@ mod tests {
             config.signals[0].id,
             Some(SignalId::from("PriceForSize:coinbase"))
         );
-        assert_eq!(config.output_path.as_deref(), Some("capture.h5"));
+        assert_eq!(config.signals.len(), 2);
+        assert_eq!(config.output_path.as_deref(), Some("capture.csv"));
+        assert_eq!(config.output_format.as_deref(), Some("csv"));
+    }
+
+    #[test]
+    fn rejects_unknown_data_capture_output_format() {
+        let json = r#"
+        {
+          "samplers": [],
+          "signals": [],
+          "feeds": [],
+          "output_format": "parquet"
+        }
+        "#;
+
+        assert_validation_message_contains(
+            DataCaptureConfig::from_json(json),
+            "unknown output format parquet",
+        );
     }
 
     #[test]

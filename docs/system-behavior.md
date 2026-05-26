@@ -589,13 +589,21 @@ A DataCapture spec is a json with several params:
 - samplers
 - signals
 - feeds
+- output_path
+- output_format
 
-This produces a dataset with len(signals) columns, with one row each time any of the samplers fires. The dataset is written in hdf5.
+This produces a dataset with len(signals) columns, with one row each time any of the samplers fires. The dataset may be written as `hdf5` for production captures or `csv` for small checked-in regression captures.
 
 Samplers include:
-- BookSampler (takes an instrument and a param called bbo_only - if True, this causes the sampler to only fire on quantity changes on the best bid or offer)
+- BookSampler (takes an instrument and a param called bbo_only - if True, this causes the sampler to only fire on changes to the best bid or offer)
 - TradeSampler (takes an instrument and a param called min_quantity - if nonzero, this filters to only fire on trades of a certain size)
 - ClockSampler (takes a param called interval_ms)
+
+For order-book regression captures, a `BookField` Signal can select a field from a book level:
+- `instrument`
+- `side`: `bid` or `ask`
+- `field`: `price` or `quantity`
+- `level`: zero-indexed book level
 
 
 ## 12. Languages

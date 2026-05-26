@@ -619,6 +619,7 @@ Samplers decide when to write a row:
 - `BookSampler` fires on book updates for an instrument. With `bbo_only = true`, it fires only when best bid or best ask quantity changes.
 - `TradeSampler` fires on trades for an instrument, optionally filtered by `min_quantity`.
 - `ClockSampler` fires every `interval_ms`.
+- `BookField` Signals expose `price` or `quantity` for a zero-indexed bid or ask book level.
 
 When any sampler fires, the writer records:
 
@@ -628,7 +629,10 @@ When any sampler fires, the writer records:
 - Signal validity flags.
 - Optional metadata for source event type and instrument.
 
-The HDF5 file should include metadata containing the full DataCapture JSON spec, Signal column order, software version, and capture start/end timestamps.
+DataCapture supports two output formats:
+
+- `hdf5` for production captures. The HDF5 file should include metadata containing the full DataCapture JSON spec, Signal column order, software version, and capture start/end timestamps.
+- `csv` for small regression captures that should be checked into the repository.
 
 ## 11. Post-Trade Records
 

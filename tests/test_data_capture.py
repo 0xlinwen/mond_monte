@@ -1,13 +1,24 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
-from data_capture import BookSampler, ClockSampler, DataCaptureSpec, TradeSampler
-from signals import LinearCombination, Midpoint, PriceForSize, Signal
+from data_capture import (
+    BookSampler,
+    BookSnapshotEvent,
+    ClockSampler,
+    DataCaptureSpec,
+    TradeSampler,
+    capture_book_fields_to_csv,
+)
+from signals import BookField, LinearCombination, Midpoint, PriceForSize, Signal
 
 
 class DataCaptureSpecTests(unittest.TestCase):
+    FIXTURES = Path(__file__).parent / "fixtures"
+
     def test_signal_to_json_matches_dict_form_from_spec(self) -> None:
         signal = PriceForSize(instrument="COINBASE.MONUSD", target_qty=1000)
 
@@ -169,6 +180,44 @@ class DataCaptureSpecTests(unittest.TestCase):
         signal_ids = [signal["id"] for signal in payload["signals"]]
         self.assertEqual(signal_ids, [coinbase.id, okx.id, fair_value.id])
         self.assertEqual(payload["signals"][2]["signals"], [coinbase.id, okx.id])
+
+    def test_kuru_monusdc_bbo_csv_data_capture_regression(self) -> None:
+        instrument = "KURU.MONUSDC"
+        fields = [
+            BookField(instrument, "bid", "price", 0),
+            BookField(instrument, "bid", "quantity", 0),
+            BookField(instrument, "ask", "price", 0),
+            BookField(instrument, "ask", "quantity", 0),
+        ]
+        spec = DataCaptureSpec(
+            signals=fields,
+            samplers=[BookSampler(instrument=instrument, bbo_only=True)],
+            start_ts="2026-05-25T00:00:00 GMT",
+            end_ts="2026-05-25T00:00:05 GMT",
+            output_path="tests/fixtures/kuru_monusdc_bbo_2026-05-25_000000_000005.csv",
+            output_format="csv",
+        )
+        events = [
+            BookSnapshotEvent.from_json(event)
+            for event in json.loads(
+                (self.FIXTURES / "kuru_monusdc_bbo_2026-05-25_000000_000005.json").read_text()
+            )
+        ]
+
+        self.assertEqual(spec.to_dict()["output_format"], "csv")
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+
+            capture_book_fields_to_csv(
+                spec=spec,
+                events=events,
+                output_path=output_path,
+            )
+
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / "kuru_monusdc_bbo_2026-05-25_000000_000005.csv").read_text(),
+            )
 
 
 if __name__ == "__main__":

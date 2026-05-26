@@ -69,6 +69,26 @@ class Midpoint(Signal):
 
 
 @dataclass(frozen=True)
+class BookField(Signal):
+    def __init__(self, instrument: str, side: str, field: str, level: int = 0) -> None:
+        if side not in {"bid", "ask"}:
+            raise ValueError("side must be 'bid' or 'ask'")
+        if field not in {"price", "quantity"}:
+            raise ValueError("field must be 'price' or 'quantity'")
+        if level < 0:
+            raise ValueError("level must be non-negative")
+        super().__init__(
+            name="BookField",
+            params={
+                "instrument": instrument,
+                "side": side,
+                "field": field,
+                "level": level,
+            },
+        )
+
+
+@dataclass(frozen=True)
 class LinearCombination(Signal):
     def __init__(self, weights: Sequence[int | float], signals: Sequence[Signal | Mapping[str, Any]]) -> None:
         if len(weights) != len(signals):
