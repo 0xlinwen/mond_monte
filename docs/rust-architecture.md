@@ -190,6 +190,7 @@ Responsibilities:
 - Build `StrategyEngine` with the builtin Signal registry.
 - Assemble `StrategyRunner<KuruExecutionVenue<_>, _>` from config, venue client, and post-trade sink.
 - Route Kuru depth snapshots, depth updates, and trade events into `StrategyRunner`.
+- Load an initial REST depth snapshot through any `KuruMarketDataClient` before processing incremental websocket updates.
 - Keep a local Kuru `Feed` so incremental depth updates can report `qty_before` and `qty_after`.
 - Open append-only JSONL post-trade sinks from bot config and create parent directories if needed.
 - Provide the `algo_mm_bot` CLI for config validation and dry-run assembly until live Kuru transport is implemented.

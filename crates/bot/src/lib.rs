@@ -2,8 +2,9 @@ use algo_mm_config::{BotConfig, ConfigError, VenueConfig};
 use algo_mm_core::{InstrumentId, SignalId};
 use algo_mm_feed::Feed;
 use algo_mm_kuru::{
-    KuruDepthSnapshot, KuruDepthUpdate, KuruMarketDataError, KuruOrderBookTradeEvent,
-    KuruTradeSideMode,
+    KuruBookState, KuruDepthSnapshot, KuruDepthSnapshotRequest, KuruDepthUpdate,
+    KuruMarketDataClient, KuruMarketDataClientError, KuruMarketDataError, KuruOrderBookTradeEvent,
+    KuruTradeSideMode, KuruTradeStreamUpdate,
 };
 use algo_mm_kuru::{KuruExecutionClient, KuruExecutionVenue, KuruMarket, KuruVenueOptions};
 use algo_mm_post_trade::{JsonlPostTradeWriter, PostTradeSink};
@@ -31,6 +32,7 @@ pub enum BotBuildError {
 #[derive(Debug)]
 pub enum KuruBotError<SinkError> {
     MarketData(KuruMarketDataError),
+    MarketDataClient(KuruMarketDataClientError),
     Runner(StrategyRunnerError<SinkError>),
 }
 
@@ -43,6 +45,12 @@ impl<SinkError> From<KuruMarketDataError> for KuruBotError<SinkError> {
 impl<SinkError> From<StrategyRunnerError<SinkError>> for KuruBotError<SinkError> {
     fn from(error: StrategyRunnerError<SinkError>) -> Self {
         Self::Runner(error)
+    }
+}
+
+impl<SinkError> From<KuruMarketDataClientError> for KuruBotError<SinkError> {
+    fn from(error: KuruMarketDataClientError) -> Self {
+        Self::MarketDataClient(error)
     }
 }
 
@@ -98,6 +106,22 @@ where
         self.apply_book_updates(updates)
     }
 
+    pub fn load_depth_snapshot<M>(
+        &mut self,
+        market_data: &M,
+        limit: u16,
+        state: KuruBookState,
+    ) -> Result<Vec<StrategyEngineCycle>, KuruBotError<S::Error>>
+    where
+        M: KuruMarketDataClient,
+    {
+        let request = KuruDepthSnapshotRequest::for_market(self.market())
+            .with_limit(limit)?
+            .with_state(state);
+        let snapshot = market_data.depth_snapshot(&request)?;
+        self.on_depth_snapshot(&snapshot)
+    }
+
     pub fn on_depth_update(
         &mut self,
         update: &KuruDepthUpdate,
@@ -114,6 +138,15 @@ where
         let instrument = self.market().instrument.clone();
         let update = event.to_trade_update(self.trade_side_mode)?;
         Ok(self.runner.on_trade_update(instrument, update)?)
+    }
+
+    pub fn on_trade_stream_update(
+        &mut self,
+        update: &KuruTradeStreamUpdate,
+    ) -> Result<StrategyEngineCycle, KuruBotError<S::Error>> {
+        let market = self.market().clone();
+        let update = update.to_trade_update_for_market(&market, self.trade_side_mode)?;
+        Ok(self.runner.on_trade_update(market.instrument, update)?)
     }
 
     pub fn poll_venue(
@@ -286,6 +319,7 @@ mod tests {
         KuruOrderEvent,
     };
     use algo_mm_post_trade::InMemoryPostTradeSink;
+    use std::cell::RefCell;
     use std::collections::VecDeque;
 
     #[derive(Clone, Debug, PartialEq)]
@@ -319,6 +353,30 @@ mod tests {
 
         fn poll_events(&mut self) -> Vec<KuruOrderEvent> {
             self.events.drain(..).collect()
+        }
+    }
+
+    struct FakeMarketDataClient {
+        requests: RefCell<Vec<KuruDepthSnapshotRequest>>,
+        snapshot: KuruDepthSnapshot,
+    }
+
+    impl FakeMarketDataClient {
+        fn new(snapshot: KuruDepthSnapshot) -> Self {
+            Self {
+                requests: RefCell::new(Vec::new()),
+                snapshot,
+            }
+        }
+    }
+
+    impl KuruMarketDataClient for FakeMarketDataClient {
+        fn depth_snapshot(
+            &self,
+            request: &KuruDepthSnapshotRequest,
+        ) -> Result<KuruDepthSnapshot, KuruMarketDataClientError> {
+            self.requests.borrow_mut().push(request.clone());
+            Ok(self.snapshot.clone())
         }
     }
 
@@ -448,6 +506,65 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn kuru_bot_loads_initial_snapshot_from_market_data_client() {
+        let config = valid_config();
+        let mut bot = KuruBot::from_config(
+            &config,
+            FakeKuruClient::default(),
+            InMemoryPostTradeSink::new(),
+            &SignalRegistry::with_builtins(),
+            KuruTradeSideMode::Taker,
+        )
+        .unwrap();
+        let market_data = FakeMarketDataClient::new(depth_snapshot());
+
+        let cycles = bot
+            .load_depth_snapshot(&market_data, 500, KuruBookState::Finalized)
+            .unwrap();
+
+        assert_eq!(
+            market_data.requests.borrow().as_slice(),
+            &[KuruDepthSnapshotRequest::new("MON_USDC")
+                .with_limit(500)
+                .unwrap()
+                .with_state(KuruBookState::Finalized)]
+        );
+        assert_eq!(cycles.len(), 2);
+        assert_eq!(bot.feed.best_bid().unwrap().price, 99.0);
+        assert_eq!(bot.feed.best_ask().unwrap().price, 101.0);
+    }
+
+    #[test]
+    fn kuru_bot_routes_websocket_trade_updates() {
+        let config = valid_config();
+        let mut bot = KuruBot::from_config(
+            &config,
+            FakeKuruClient::default(),
+            InMemoryPostTradeSink::new(),
+            &SignalRegistry::with_builtins(),
+            KuruTradeSideMode::Taker,
+        )
+        .unwrap();
+
+        let cycle = bot
+            .on_trade_stream_update(&KuruTradeStreamUpdate {
+                event_type: "trade".to_owned(),
+                event_time_ms: 1_711_000_000_000,
+                block_time_s: 1_711_000_000,
+                symbol: "MON_USDC".to_owned(),
+                trade_id: "123456".to_owned(),
+                price: "100.50".to_owned(),
+                quantity: "10.5".to_owned(),
+                block_number: 54_467_392,
+                buyer_is_maker: false,
+                ignored: true,
+            })
+            .unwrap();
+
+        assert!(cycle.order_requests.is_empty());
+    }
+
     fn valid_config() -> BotConfig {
         BotConfig::from_json(
             r#"
@@ -506,5 +623,15 @@ mod tests {
             "#,
         )
         .unwrap()
+    }
+
+    fn depth_snapshot() -> KuruDepthSnapshot {
+        KuruDepthSnapshot {
+            last_update_id: 1,
+            event_time_ms: 1_711_000_000_000,
+            block_time_s: 1_711_000_000,
+            bids: vec![("99.0".to_owned(), "10.0".to_owned())],
+            asks: vec![("101.0".to_owned(), "11.0".to_owned())],
+        }
     }
 }
