@@ -151,8 +151,18 @@ Responsibilities:
 
 - Implement the market data adapter for Kuru instruments.
 - Implement the execution venue adapter for Kuru order entry.
+- Keep Kuru request/response encoding out of generic Strategy, Actor, and Execution code.
 - Handle Kuru-specific authentication, signing, connection management, order encoding, and response decoding.
 - Normalize all Kuru-specific data into `core`, `feed`, and `execution` types before it reaches Strategy logic.
+
+Current execution boundary:
+
+- `KuruExecutionVenue<C>` implements `ExecutionVenue` over a `KuruExecutionClient` trait.
+- GTC limit orders map to Kuru limit order requests and default to `post_only = true`.
+- IOC buy orders are represented as quote spend size equal to `limit_price * base_quantity`, with `min_amount_out` equal to the desired base quantity.
+- IOC sell orders are represented as base size equal to the desired base quantity, with `min_amount_out` equal to `limit_price * base_quantity`.
+- Cancel requests require a `VenueOrderId`; if the OrderManager has not seen an accepted venue ID yet, the Kuru adapter rejects the cancel before calling the client.
+- Kuru client events normalize into `execution::OrderEvent` before Strategy state, Actor callbacks, or post-trade records see them.
 
 ### `data_capture`
 
@@ -677,6 +687,6 @@ These should be decided before implementing the first live runner:
 - HDF5 crate and dataset schema.
 - Async runtime choice.
 - Post-trade storage sink for first version: JSONL, Parquet, SQLite, or Postgres.
-- Exact Kuru market data and execution adapter APIs.
+- Exact Kuru transport implementation: SDK binding versus direct contract/RPC/WebSocket clients.
 - Whether Rust startup should reject Signal IDs whose deterministic hash does not match parameters.
 - Whether Strategy-level PnL uses one designated fair value Signal or per-Actor fair values with an aggregation policy.

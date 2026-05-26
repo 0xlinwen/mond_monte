@@ -8,6 +8,7 @@ members = [
     "crates/strategy",
     "crates/execution",
     "crates/post_trade",
+    "crates/kuru",
 ]
 resolver = "3"
 
@@ -25,5 +26,6 @@ algo-mm-valuation = { path = "crates/valuation" }
 algo-mm-actors = { path = "crates/actors" }
 algo-mm-execution = { path = "crates/execution" }
 algo-mm-post-trade = { path = "crates/post_trade" }
+algo-mm-kuru = { path = "crates/kuru" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

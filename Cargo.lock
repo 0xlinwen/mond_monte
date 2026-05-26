@@ -42,6 +42,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "algo-mm-kuru"
+version = "0.1.0"
+dependencies = [
+ "algo-mm-core",
+ "algo-mm-execution",
+ "serde",
+]
+
+[[package]]
 name = "algo-mm-post-trade"
 version = "0.1.0"
 dependencies = [
