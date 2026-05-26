@@ -140,6 +140,7 @@ Responsibilities:
 - Track live order state.
 - Match acknowledgements, rejects, cancels, and fills back to Actors.
 - Emit execution events for Strategy state updates and post-trade persistence.
+- Define the `ExecutionVenue` trait that exchange-specific adapters implement.
 
 ### `kuru`
 

@@ -3,7 +3,7 @@ use algo_mm_core::{
     ActorId, ClientOrderId, InstrumentId, OrderType, Side, StrategyId, TimeInForce, Timestamp,
     VenueOrderId,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +209,80 @@ impl fmt::Display for OrderManagerError {
 }
 
 impl std::error::Error for OrderManagerError {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutionError {
+    message: String,
+}
+
+impl ExecutionError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl fmt::Display for ExecutionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.message.fmt(f)
+    }
+}
+
+impl std::error::Error for ExecutionError {}
+
+pub trait ExecutionVenue {
+    fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError>;
+    fn cancel(&mut self, request: CancelOrderRequest) -> Result<(), ExecutionError>;
+    fn poll(&mut self) -> Vec<OrderEvent>;
+
+    fn send(&mut self, request: OrderRequest) -> Result<(), ExecutionError> {
+        match request {
+            OrderRequest::Submit(request) => self.submit(request),
+            OrderRequest::Cancel(request) => self.cancel(request),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct RecordingExecutionVenue {
+    requests: Vec<OrderRequest>,
+    events: VecDeque<OrderEvent>,
+}
+
+impl RecordingExecutionVenue {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn requests(&self) -> &[OrderRequest] {
+        &self.requests
+    }
+
+    pub fn push_event(&mut self, event: OrderEvent) {
+        self.events.push_back(event);
+    }
+}
+
+impl ExecutionVenue for RecordingExecutionVenue {
+    fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError> {
+        self.requests.push(OrderRequest::Submit(request));
+        Ok(())
+    }
+
+    fn cancel(&mut self, request: CancelOrderRequest) -> Result<(), ExecutionError> {
+        self.requests.push(OrderRequest::Cancel(request));
+        Ok(())
+    }
+
+    fn poll(&mut self) -> Vec<OrderEvent> {
+        self.events.drain(..).collect()
+    }
+}
 
 pub struct OrderManager {
     strategy_id: StrategyId,
@@ -974,5 +1048,39 @@ mod tests {
             })
             .unwrap();
         manager
+    }
+
+    #[test]
+    fn recording_venue_records_requests_and_drains_events() {
+        let submit = SubmitOrderRequest {
+            timestamp: 100,
+            client_order_id: ClientOrderId::from("Strategy:test|Quoter:q1|buy|1"),
+            actor_id: ActorId::from("Quoter:q1"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            side: Side::Buy,
+            order_type: OrderType::Limit,
+            time_in_force: TimeInForce::Gtc,
+            price: 99.5,
+            quantity: 10.0,
+        };
+        let mut venue = RecordingExecutionVenue::new();
+
+        venue.send(OrderRequest::Submit(submit.clone())).unwrap();
+        venue.push_event(OrderEvent::Accepted {
+            timestamp: 101,
+            client_order_id: submit.client_order_id.clone(),
+            venue_order_id: VenueOrderId::from("venue-1"),
+        });
+
+        assert_eq!(venue.requests(), &[OrderRequest::Submit(submit.clone())]);
+        assert_eq!(
+            venue.poll(),
+            vec![OrderEvent::Accepted {
+                timestamp: 101,
+                client_order_id: submit.client_order_id,
+                venue_order_id: VenueOrderId::from("venue-1"),
+            }]
+        );
+        assert!(venue.poll().is_empty());
     }
 }
