@@ -1,8 +1,13 @@
 pub use algo_mm_actors::StrategyMode;
-use algo_mm_actors::{Actor, ActorContext, OrderIntent, RestingOrder};
+use algo_mm_actors::{
+    Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, OrderIntent,
+    RestingOrder,
+};
 use algo_mm_config::{ActorConfig, PnlMonitorParams, StrategyConfig};
 use algo_mm_core::{ActorId, BookEvent, InstrumentId, Side, SignalId, StrategyId, Timestamp};
-use algo_mm_execution::{OrderEvent, OrderManager, OrderManagerError, OrderRequest};
+use algo_mm_execution::{
+    LiveOrder, OrderEvent, OrderManager, OrderManagerError, OrderRequest, OrderStatus,
+};
 use algo_mm_feed::{BookUpdate, Feed, FeedBookUpdate, FeedTradeUpdate, TradeUpdate};
 use algo_mm_valuation::{
     BuildError as ValuationBuildError, SignalNotification, SignalRegistry, SignalSnapshot,
@@ -294,6 +299,8 @@ pub struct StrategyEngineCycle {
 pub struct StrategyEngineOrderEventCycle {
     pub applied_order_event: Option<OrderEvent>,
     pub metrics: Option<StrategyMetrics>,
+    pub order_intents: Vec<OrderIntent>,
+    pub order_requests: Vec<OrderRequest>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -391,7 +398,10 @@ impl StrategyEngine {
         &mut self,
         event: OrderEvent,
     ) -> Result<StrategyEngineOrderEventCycle, OrderManagerError> {
+        let timestamp = event.timestamp();
         let applied_order_event = self.order_manager.apply_order_event(event)?;
+        let mut order_intents = Vec::new();
+        let mut order_requests = Vec::new();
         if let Some(OrderEvent::Filled {
             side,
             price,
@@ -405,10 +415,29 @@ impl StrategyEngine {
                 .apply_fill(Fill::new(*side, *price, *quantity, *fee_quote));
         }
         self.strategy.sync_resting_orders(&self.order_manager);
+        if let Some(applied_order_event) = &applied_order_event {
+            let client_order_id = applied_order_event.client_order_id();
+            let Some(order) = self.order_manager.live_order(client_order_id) else {
+                return Err(OrderManagerError::UnknownOrder(client_order_id.clone()));
+            };
+            let actor_order_event = actor_order_event_from_execution(applied_order_event, order);
+            let fair_values = self.signal_snapshots();
+            order_intents = self.strategy.collect_actor_intents_from_order_event(
+                &fair_values,
+                &self.aggregate_books(),
+                &actor_order_event,
+            );
+            order_requests = self
+                .order_manager
+                .apply_intents(order_intents.clone(), timestamp)?;
+            self.strategy.sync_resting_orders(&self.order_manager);
+        }
         let metrics = self.mark_to_fair_value();
         Ok(StrategyEngineOrderEventCycle {
             applied_order_event,
             metrics,
+            order_intents,
+            order_requests,
         })
     }
 
@@ -648,6 +677,32 @@ impl StrategyRuntime {
         intents
     }
 
+    pub fn collect_actor_intents_from_order_event(
+        &self,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+        event: &ActorOrderEvent,
+    ) -> Vec<OrderIntent> {
+        let mut projected_sell_quantity = self.working_sell_quantity();
+        let mut intents = Vec::new();
+
+        self.collect_actor_intents_phase(
+            books,
+            &mut projected_sell_quantity,
+            &mut intents,
+            |slot| fair_values.get(&slot.valuation).cloned(),
+            |slot, ctx| {
+                if slot.actor.id() == &event.actor_id && slot.instrument == event.instrument {
+                    slot.actor.on_order_event(ctx, event)
+                } else {
+                    Vec::new()
+                }
+            },
+        );
+
+        intents
+    }
+
     fn collect_actor_intents_with(
         &self,
         books: &BTreeMap<InstrumentId, BookEvent>,
@@ -821,6 +876,59 @@ fn build_actor_slot(
     };
 
     Ok(ActorSlot::new(actor, valuation, instrument, tick_size))
+}
+
+fn actor_order_event_from_execution(event: &OrderEvent, order: &LiveOrder) -> ActorOrderEvent {
+    ActorOrderEvent {
+        timestamp: event.timestamp(),
+        client_order_id: event.client_order_id().clone(),
+        actor_id: order.actor_id.clone(),
+        instrument: order.instrument.clone(),
+        side: order.side,
+        status: actor_order_status(order.status),
+        remaining_quantity: order.remaining_quantity,
+        filled_quantity: order.filled_quantity,
+        event: actor_order_event_kind(event),
+    }
+}
+
+fn actor_order_event_kind(event: &OrderEvent) -> ActorOrderEventKind {
+    match event {
+        OrderEvent::Accepted { .. } => ActorOrderEventKind::Accepted,
+        OrderEvent::Rejected { reason, .. } => ActorOrderEventKind::Rejected {
+            reason: reason.clone(),
+        },
+        OrderEvent::CancelAccepted { .. } => ActorOrderEventKind::CancelAccepted,
+        OrderEvent::CancelRejected { reason, .. } => ActorOrderEventKind::CancelRejected {
+            reason: reason.clone(),
+        },
+        OrderEvent::Filled {
+            fill_id,
+            price,
+            quantity,
+            fee_quote,
+            ..
+        } => ActorOrderEventKind::Filled {
+            fill_id: fill_id.clone(),
+            price: *price,
+            quantity: *quantity,
+            fee_quote: *fee_quote,
+        },
+        OrderEvent::Expired { .. } => ActorOrderEventKind::Expired,
+    }
+}
+
+fn actor_order_status(status: OrderStatus) -> ActorOrderStatus {
+    match status {
+        OrderStatus::PendingSubmit => ActorOrderStatus::PendingSubmit,
+        OrderStatus::Live => ActorOrderStatus::Live,
+        OrderStatus::PartiallyFilled => ActorOrderStatus::PartiallyFilled,
+        OrderStatus::Filled => ActorOrderStatus::Filled,
+        OrderStatus::PendingCancel => ActorOrderStatus::PendingCancel,
+        OrderStatus::Canceled => ActorOrderStatus::Canceled,
+        OrderStatus::Rejected => ActorOrderStatus::Rejected,
+        OrderStatus::Expired => ActorOrderStatus::Expired,
+    }
 }
 
 fn actor_params(
@@ -1193,6 +1301,54 @@ mod tests {
     }
 
     #[test]
+    fn runtime_routes_order_events_to_owner_actor() {
+        let mut runtime = StrategyRuntime::new(flat_state(DrawdownParams::new(500.0, 1500.0)));
+        runtime.add_actor(ActorSlot::new(
+            Box::new(ProbeActor::new("Actor:probe")),
+            "Midpoint:fair",
+            "KURU.MONUSDC",
+            0.01,
+        ));
+        let fair_values =
+            BTreeMap::from([(SignalId::from("Midpoint:fair"), fair_value(100.0, true))]);
+        let event = ActorOrderEvent {
+            timestamp: 42,
+            client_order_id: ClientOrderId::from("Strategy:test|Actor:probe|buy|1"),
+            actor_id: ActorId::from("Actor:probe"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            side: Side::Buy,
+            status: ActorOrderStatus::PartiallyFilled,
+            remaining_quantity: 5.0,
+            filled_quantity: 5.0,
+            event: ActorOrderEventKind::Filled {
+                fill_id: "fill-1".to_owned(),
+                price: 99.0,
+                quantity: 5.0,
+                fee_quote: 0.01,
+            },
+        };
+
+        assert_eq!(
+            runtime.collect_actor_intents_from_order_event(&fair_values, &books(), &event),
+            vec![OrderIntent::SubmitIoc {
+                actor_id: ActorId::from("Actor:probe"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+                limit_price: 100.0,
+                quantity: 1.0,
+            }]
+        );
+
+        let mut other_actor_event = event;
+        other_actor_event.actor_id = ActorId::from("Actor:other");
+        assert!(
+            runtime
+                .collect_actor_intents_from_order_event(&fair_values, &books(), &other_actor_event)
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn from_config_builds_runtime_with_actor_valuations() {
         let config = StrategyConfig::from_json(
             r#"
@@ -1526,6 +1682,8 @@ mod tests {
             fill_cycle.applied_order_event,
             Some(OrderEvent::Filled { .. })
         ));
+        assert!(fill_cycle.order_intents.is_empty());
+        assert!(fill_cycle.order_requests.is_empty());
         assert_eq!(engine.strategy.state.position(), 100.0);
         assert_close(engine.strategy.state.quote_pnl, -(buy_price * 100.0 + 0.10));
         assert_close(
@@ -1546,6 +1704,8 @@ mod tests {
             .unwrap();
 
         assert!(duplicate_fill_cycle.applied_order_event.is_none());
+        assert!(duplicate_fill_cycle.order_intents.is_empty());
+        assert!(duplicate_fill_cycle.order_requests.is_empty());
         assert_eq!(engine.strategy.state.position(), 100.0);
         assert_close(engine.strategy.state.quote_pnl, -(buy_price * 100.0 + 0.10));
     }
@@ -1628,6 +1788,20 @@ mod tests {
                 instrument: InstrumentId::from("KURU.MONUSDC"),
                 side: Side::Sell,
             }]
+        }
+
+        fn on_order_event(&self, _ctx: &ActorContext, event: &ActorOrderEvent) -> Vec<OrderIntent> {
+            if matches!(event.event, ActorOrderEventKind::Filled { .. }) {
+                vec![OrderIntent::SubmitIoc {
+                    actor_id: self.id.clone(),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Sell,
+                    limit_price: 100.0,
+                    quantity: 1.0,
+                }]
+            } else {
+                Vec::new()
+            }
         }
     }
 

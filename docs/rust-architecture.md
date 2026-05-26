@@ -309,9 +309,9 @@ trait Signal {
 trait Actor {
     fn id(&self) -> &ActorId;
     fn dependencies(&self) -> ActorDependencies;
-    fn on_signal_update(&mut self, ctx: &ActorContext) -> Vec<OrderIntent>;
-    fn on_signal_valid_update(&mut self, ctx: &ActorContext) -> Vec<OrderIntent>;
-    fn on_order_event(&mut self, ctx: &ActorContext, event: &OrderEvent) -> Vec<OrderIntent>;
+    fn on_signal_update(&self, ctx: &ActorContext) -> Vec<OrderIntent>;
+    fn on_signal_valid_update(&self, ctx: &ActorContext) -> Vec<OrderIntent>;
+    fn on_order_event(&self, ctx: &ActorContext, event: &ActorOrderEvent) -> Vec<OrderIntent>;
 }
 ```
 
@@ -433,11 +433,15 @@ For an order event, the current code runs the following sequence:
 2. `OrderManager` applies the event idempotently to live-order state.
 3. Duplicate events return no applied event and do not mutate Strategy state.
 4. If the applied event is a fill, `StrategyState::apply_fill` updates relative position and realized quote PnL.
-5. The PnL monitor marks the Strategy using the current configured PnL valuation Signal.
-6. `StrategyEngine` syncs Actor resting-order views from `OrderManager`.
-7. The order-event cycle returns the applied event, if any, and optional Strategy metrics.
-
-The remaining gap is Actor-specific order-event callbacks. The target `Actor` trait includes `on_order_event`, but the currently implemented Actor trait has not yet been extended. As a result, cancel acknowledgements and fills update shared state, but they do not directly trigger Actor-specific follow-up decisions until a later market-data or Signal update cycle.
+5. `StrategyEngine` syncs Actor resting-order views from `OrderManager`.
+6. The applied execution event is converted into an actor-facing `ActorOrderEvent` using the post-event live order state.
+7. `StrategyRuntime` builds an `ActorContext` for the owning Actor.
+8. The owning Actor receives `on_order_event`.
+9. Any returned Actor intents are globally gated and passed to `OrderManager`.
+10. `OrderManager` returns any follow-up venue-facing `OrderRequest`s.
+11. `StrategyEngine` syncs Actor resting-order views from `OrderManager` again.
+12. The PnL monitor marks the Strategy using the current configured PnL valuation Signal.
+13. The order-event cycle returns the applied event, optional Strategy metrics, accepted follow-up `OrderIntent`s, and venue-facing follow-up `OrderRequest`s.
 
 ## 7. Strategy State And Position Accounting
 
