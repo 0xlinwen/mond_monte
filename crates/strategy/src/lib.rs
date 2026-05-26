@@ -1,7 +1,8 @@
 pub use algo_mm_actors::StrategyMode;
 use algo_mm_actors::{Actor, ActorContext, OrderIntent, RestingOrder};
 use algo_mm_config::{ActorConfig, PnlMonitorParams, StrategyConfig};
-use algo_mm_core::{ActorId, BookEvent, InstrumentId, Side, SignalId};
+use algo_mm_core::{ActorId, BookEvent, InstrumentId, Side, SignalId, StrategyId, Timestamp};
+use algo_mm_execution::{OrderEvent, OrderManager, OrderManagerError, OrderRequest};
 use algo_mm_feed::{BookUpdate, Feed, FeedBookUpdate, FeedTradeUpdate, TradeUpdate};
 use algo_mm_valuation::{
     BuildError as ValuationBuildError, SignalNotification, SignalRegistry, SignalSnapshot,
@@ -226,6 +227,7 @@ pub struct StrategyRuntime {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RuntimeBuildOptions {
+    pub strategy_id: StrategyId,
     pub default_tick_size: f64,
     pub tick_sizes: BTreeMap<InstrumentId, f64>,
     pub pnl_valuation: Option<SignalId>,
@@ -234,10 +236,16 @@ pub struct RuntimeBuildOptions {
 impl RuntimeBuildOptions {
     pub fn new(default_tick_size: f64) -> Self {
         Self {
+            strategy_id: StrategyId::from("Strategy:default"),
             default_tick_size,
             tick_sizes: BTreeMap::new(),
             pnl_valuation: None,
         }
+    }
+
+    pub fn with_strategy_id(mut self, strategy_id: impl Into<StrategyId>) -> Self {
+        self.strategy_id = strategy_id.into();
+        self
     }
 
     pub fn with_tick_size(mut self, instrument: impl Into<InstrumentId>, tick_size: f64) -> Self {
@@ -269,6 +277,7 @@ impl RuntimeBuildOptions {
 pub struct StrategyEngine {
     pub valuation: ValuationRuntime,
     pub strategy: StrategyRuntime,
+    pub order_manager: OrderManager,
     pub feeds: BTreeMap<InstrumentId, Feed>,
     pub pnl_valuation: SignalId,
 }
@@ -278,6 +287,13 @@ pub struct StrategyEngineCycle {
     pub signal_notifications: Vec<SignalNotification>,
     pub metrics: Option<StrategyMetrics>,
     pub order_intents: Vec<OrderIntent>,
+    pub order_requests: Vec<OrderRequest>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StrategyEngineOrderEventCycle {
+    pub applied_order_event: Option<OrderEvent>,
+    pub metrics: Option<StrategyMetrics>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -334,6 +350,7 @@ impl StrategyEngine {
         Ok(Self {
             valuation,
             strategy,
+            order_manager: OrderManager::new(options.strategy_id.clone()),
             feeds: BTreeMap::new(),
             pnl_valuation,
         })
@@ -343,7 +360,8 @@ impl StrategyEngine {
         &mut self,
         instrument: impl Into<InstrumentId>,
         update: BookUpdate,
-    ) -> StrategyEngineCycle {
+    ) -> Result<StrategyEngineCycle, OrderManagerError> {
+        let timestamp = update.timestamp;
         let instrument = instrument.into();
         let feed = {
             let feed = self.feed_mut(instrument.clone());
@@ -353,19 +371,45 @@ impl StrategyEngine {
         let notifications = self
             .valuation
             .on_book_update(&FeedBookUpdate::new(feed, update));
-        self.collect_cycle(notifications)
+        self.collect_cycle(notifications, timestamp)
     }
 
     pub fn on_trade_update(
         &mut self,
         instrument: impl Into<InstrumentId>,
         update: TradeUpdate,
-    ) -> StrategyEngineCycle {
+    ) -> Result<StrategyEngineCycle, OrderManagerError> {
+        let timestamp = update.timestamp;
         let feed = self.feed_mut(instrument.into()).clone();
         let notifications = self
             .valuation
             .on_trade_update(&FeedTradeUpdate::new(feed, update));
-        self.collect_cycle(notifications)
+        self.collect_cycle(notifications, timestamp)
+    }
+
+    pub fn on_order_event(
+        &mut self,
+        event: OrderEvent,
+    ) -> Result<StrategyEngineOrderEventCycle, OrderManagerError> {
+        let applied_order_event = self.order_manager.apply_order_event(event)?;
+        if let Some(OrderEvent::Filled {
+            side,
+            price,
+            quantity,
+            fee_quote,
+            ..
+        }) = &applied_order_event
+        {
+            self.strategy
+                .state
+                .apply_fill(Fill::new(*side, *price, *quantity, *fee_quote));
+        }
+        self.strategy.sync_resting_orders(&self.order_manager);
+        let metrics = self.mark_to_fair_value();
+        Ok(StrategyEngineOrderEventCycle {
+            applied_order_event,
+            metrics,
+        })
     }
 
     fn feed_mut(&mut self, instrument: InstrumentId) -> &mut Feed {
@@ -377,25 +421,44 @@ impl StrategyEngine {
     fn collect_cycle(
         &mut self,
         signal_notifications: Vec<SignalNotification>,
-    ) -> StrategyEngineCycle {
+        timestamp: Timestamp,
+    ) -> Result<StrategyEngineCycle, OrderManagerError> {
         let prior_mode = self.strategy.state.mode;
         let fair_values = self.signal_snapshots();
-        let metrics = fair_values
-            .get(&self.pnl_valuation)
-            .and_then(|snapshot| self.strategy.state.mark_to_fair_value(snapshot));
+        let metrics = self.mark_to_fair_value_from(&fair_values);
         let mode_changed = self.strategy.state.mode != prior_mode;
+        self.strategy.sync_resting_orders(&self.order_manager);
         let order_intents = self.strategy.collect_actor_intents_from_updates(
             &fair_values,
             &self.aggregate_books(),
             &signal_notifications,
             mode_changed,
         );
+        let order_requests = self
+            .order_manager
+            .apply_intents(order_intents.clone(), timestamp)?;
+        self.strategy.sync_resting_orders(&self.order_manager);
 
-        StrategyEngineCycle {
+        Ok(StrategyEngineCycle {
             signal_notifications,
             metrics,
             order_intents,
-        }
+            order_requests,
+        })
+    }
+
+    fn mark_to_fair_value(&mut self) -> Option<StrategyMetrics> {
+        let fair_values = self.signal_snapshots();
+        self.mark_to_fair_value_from(&fair_values)
+    }
+
+    fn mark_to_fair_value_from(
+        &mut self,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+    ) -> Option<StrategyMetrics> {
+        fair_values
+            .get(&self.pnl_valuation)
+            .and_then(|snapshot| self.strategy.state.mark_to_fair_value(snapshot))
     }
 
     fn signal_snapshots(&self) -> BTreeMap<SignalId, SignalSnapshot> {
@@ -511,6 +574,13 @@ impl StrategyRuntime {
 
     pub fn actors(&self) -> &[ActorSlot] {
         &self.actors
+    }
+
+    pub fn sync_resting_orders(&mut self, order_manager: &OrderManager) {
+        for slot in &mut self.actors {
+            slot.resting_orders =
+                order_manager.resting_orders_for(slot.actor.id(), &slot.instrument);
+        }
     }
 
     pub fn collect_actor_intents(
@@ -864,7 +934,7 @@ fn threshold_enabled(value: f64) -> bool {
 mod tests {
     use super::*;
     use algo_mm_actors::{Actor, ActorContext, ActorParams, Aggressor, Quoter};
-    use algo_mm_core::{ActorId, BookLevel};
+    use algo_mm_core::{ActorId, BookLevel, ClientOrderId, OrderType, TimeInForce, VenueOrderId};
     use algo_mm_valuation::{SignalNotification, SignalUpdate, SignalValue};
 
     #[test]
@@ -1246,44 +1316,58 @@ mod tests {
         )
         .unwrap();
 
-        let empty_fair_cycle = engine.on_book_update(
-            "REF.MONUSDC",
-            BookUpdate::new(1, Side::Buy, 98.0, 0.0, 10_000.0),
-        );
+        let empty_fair_cycle = engine
+            .on_book_update(
+                "REF.MONUSDC",
+                BookUpdate::new(1, Side::Buy, 98.0, 0.0, 10_000.0),
+            )
+            .unwrap();
 
         assert!(empty_fair_cycle.signal_notifications.is_empty());
         assert!(empty_fair_cycle.metrics.is_none());
         assert!(empty_fair_cycle.order_intents.is_empty());
+        assert!(empty_fair_cycle.order_requests.is_empty());
 
-        let fair_cycle = engine.on_book_update(
-            "REF.MONUSDC",
-            BookUpdate::new(2, Side::Sell, 100.0, 0.0, 10_000.0),
-        );
+        let fair_cycle = engine
+            .on_book_update(
+                "REF.MONUSDC",
+                BookUpdate::new(2, Side::Sell, 100.0, 0.0, 10_000.0),
+            )
+            .unwrap();
         assert_eq!(fair_cycle.signal_notifications.len(), 1);
         assert_eq!(fair_cycle.metrics.unwrap().pnl, 0.0);
         assert!(fair_cycle.order_intents.is_empty());
+        assert!(fair_cycle.order_requests.is_empty());
         assert!(engine.strategy.state.launch_fair_value_initialized);
 
-        let kuru_cycle = engine.on_book_update(
-            "KURU.MONUSDC",
-            BookUpdate::new(3, Side::Buy, 99.0, 0.0, 10_000.0),
-        );
+        let kuru_cycle = engine
+            .on_book_update(
+                "KURU.MONUSDC",
+                BookUpdate::new(3, Side::Buy, 99.0, 0.0, 10_000.0),
+            )
+            .unwrap();
 
         assert!(kuru_cycle.signal_notifications.is_empty());
         assert!(kuru_cycle.order_intents.is_empty());
+        assert!(kuru_cycle.order_requests.is_empty());
 
-        let complete_kuru_cycle = engine.on_book_update(
-            "KURU.MONUSDC",
-            BookUpdate::new(4, Side::Sell, 101.0, 0.0, 10_000.0),
-        );
+        let complete_kuru_cycle = engine
+            .on_book_update(
+                "KURU.MONUSDC",
+                BookUpdate::new(4, Side::Sell, 101.0, 0.0, 10_000.0),
+            )
+            .unwrap();
 
         assert!(complete_kuru_cycle.signal_notifications.is_empty());
         assert!(complete_kuru_cycle.order_intents.is_empty());
+        assert!(complete_kuru_cycle.order_requests.is_empty());
 
-        let quote_cycle = engine.on_book_update(
-            "REF.MONUSDC",
-            BookUpdate::new(5, Side::Buy, 100.0, 0.0, 10_000.0),
-        );
+        let quote_cycle = engine
+            .on_book_update(
+                "REF.MONUSDC",
+                BookUpdate::new(5, Side::Buy, 100.0, 0.0, 10_000.0),
+            )
+            .unwrap();
 
         assert_eq!(
             quote_cycle.order_intents,
@@ -1304,12 +1388,166 @@ mod tests {
                 },
             ]
         );
+        assert_eq!(quote_cycle.order_requests.len(), 2);
+        assert!(matches!(
+            quote_cycle.order_requests[0],
+            OrderRequest::Submit(_)
+        ));
+        assert!(matches!(
+            quote_cycle.order_requests[1],
+            OrderRequest::Submit(_)
+        ));
 
-        let idle_cycle =
-            engine.on_trade_update("OTHER.MONUSDC", TradeUpdate::new(6, Side::Buy, 100.0, 1.0));
+        let maintain_cycle = engine
+            .on_book_update(
+                "REF.MONUSDC",
+                BookUpdate::new(6, Side::Sell, 100.01, 100.0, 10_000.0),
+            )
+            .unwrap();
+
+        assert!(maintain_cycle.order_intents.is_empty());
+        assert!(maintain_cycle.order_requests.is_empty());
+
+        let idle_cycle = engine
+            .on_trade_update("OTHER.MONUSDC", TradeUpdate::new(7, Side::Buy, 100.0, 1.0))
+            .unwrap();
 
         assert!(idle_cycle.signal_notifications.is_empty());
         assert!(idle_cycle.order_intents.is_empty());
+        assert!(idle_cycle.order_requests.is_empty());
+    }
+
+    #[test]
+    fn engine_applies_order_events_to_execution_and_strategy_state() {
+        let config = StrategyConfig::from_json(
+            r#"
+            {
+              "actors": [
+                {
+                  "id": "Quoter:engine",
+                  "type": "Quoter",
+                  "valuation": "Midpoint:fair",
+                  "instrument": "KURU.MONUSDC",
+                  "quantity": 1000,
+                  "max_position": 100000,
+                  "baseline_edge_bps": 2,
+                  "prop_skew_entry": 0.5,
+                  "prop_skew_exit": 0.25,
+                  "prop_maintain": 0.3
+                }
+              ],
+              "signals": [
+                {
+                  "id": "Midpoint:fair",
+                  "type": "Midpoint",
+                  "instrument": "REF.MONUSDC"
+                }
+              ],
+              "starting_position": 0,
+              "pnl_monitor_params": {
+                "drawdown_reduce": 500,
+                "drawdown_shutdown": 1500
+              }
+            }
+            "#,
+        )
+        .unwrap();
+        let mut engine = StrategyEngine::from_config(
+            &config,
+            &RuntimeBuildOptions::new(0.01).with_strategy_id("Strategy:engine"),
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        engine
+            .on_book_update(
+                "REF.MONUSDC",
+                BookUpdate::new(1, Side::Buy, 99.0, 0.0, 10_000.0),
+            )
+            .unwrap();
+        engine
+            .on_book_update(
+                "REF.MONUSDC",
+                BookUpdate::new(2, Side::Sell, 101.0, 0.0, 10_000.0),
+            )
+            .unwrap();
+        engine
+            .on_book_update(
+                "KURU.MONUSDC",
+                BookUpdate::new(3, Side::Buy, 99.0, 0.0, 10_000.0),
+            )
+            .unwrap();
+        engine
+            .on_book_update(
+                "KURU.MONUSDC",
+                BookUpdate::new(4, Side::Sell, 101.0, 0.0, 10_000.0),
+            )
+            .unwrap();
+        let quote_cycle = engine
+            .on_book_update(
+                "REF.MONUSDC",
+                BookUpdate::new(5, Side::Buy, 100.0, 10_000.0, 10_000.0),
+            )
+            .unwrap();
+
+        let (buy_order_id, buy_price) = match &quote_cycle.order_requests[0] {
+            OrderRequest::Submit(request) => {
+                assert_eq!(request.order_type, OrderType::Limit);
+                assert_eq!(request.time_in_force, TimeInForce::Gtc);
+                (request.client_order_id.clone(), request.price)
+            }
+            OrderRequest::Cancel(_) => panic!("expected submit request"),
+        };
+        assert_eq!(
+            buy_order_id,
+            ClientOrderId::from("Strategy:engine|Quoter:engine|buy|1")
+        );
+
+        engine
+            .on_order_event(OrderEvent::Accepted {
+                timestamp: 6,
+                client_order_id: buy_order_id.clone(),
+                venue_order_id: VenueOrderId::from("venue-buy-1"),
+            })
+            .unwrap();
+        let fill_cycle = engine
+            .on_order_event(OrderEvent::Filled {
+                timestamp: 7,
+                client_order_id: buy_order_id.clone(),
+                fill_id: "fill-1".to_owned(),
+                side: Side::Buy,
+                price: buy_price,
+                quantity: 100.0,
+                fee_quote: 0.10,
+            })
+            .unwrap();
+
+        assert!(matches!(
+            fill_cycle.applied_order_event,
+            Some(OrderEvent::Filled { .. })
+        ));
+        assert_eq!(engine.strategy.state.position(), 100.0);
+        assert_close(engine.strategy.state.quote_pnl, -(buy_price * 100.0 + 0.10));
+        assert_close(
+            fill_cycle.metrics.unwrap().pnl,
+            100.0 * (100.5 - buy_price) - 0.10,
+        );
+
+        let duplicate_fill_cycle = engine
+            .on_order_event(OrderEvent::Filled {
+                timestamp: 8,
+                client_order_id: buy_order_id,
+                fill_id: "fill-1".to_owned(),
+                side: Side::Buy,
+                price: buy_price,
+                quantity: 100.0,
+                fee_quote: 0.10,
+            })
+            .unwrap();
+
+        assert!(duplicate_fill_cycle.applied_order_event.is_none());
+        assert_eq!(engine.strategy.state.position(), 100.0);
+        assert_close(engine.strategy.state.quote_pnl, -(buy_price * 100.0 + 0.10));
     }
 
     fn flat_state(drawdown_params: DrawdownParams) -> StrategyState {

@@ -48,6 +48,7 @@ dependencies = [
  "algo-mm-actors",
  "algo-mm-config",
  "algo-mm-core",
+ "algo-mm-execution",
  "algo-mm-feed",
  "algo-mm-valuation",
  "serde_json",

@@ -402,14 +402,18 @@ For a book update, the current code runs the following sequence:
 22. `StrategyEngine` snapshots all Signal values after valuation has finished.
 23. `StrategyEngine` marks Strategy PnL using the configured PnL valuation Signal.
 24. If the PnL mark changes the Strategy mode, `mode_changed` is set for this cycle.
-25. `StrategyRuntime::collect_actor_intents_from_updates` builds value-changed and validity-changed sets from the returned `SignalNotification`s.
-26. `StrategyRuntime` walks Actor slots in configured order.
-27. An Actor is skipped if its instrument has no current aggregate book or its valuation Signal has no current snapshot.
-28. For each eligible Actor, `StrategyRuntime` builds an `ActorContext` containing Strategy state, the Actor's fair value snapshot, the current aggregate book, tick size, and known resting orders.
-29. If `mode_changed` is true or the Actor's valuation Signal is value-dirty, the Actor receives `on_signal_update`.
-30. If the Actor's valuation Signal is validity-dirty, the Actor then receives `on_signal_valid_update`.
-31. Actor intents are globally gated by Strategy mode and short-exposure limits.
-32. The cycle returns ordered Signal notifications, optional Strategy metrics, and accepted `OrderIntent`s.
+25. `StrategyEngine` syncs Actor resting-order views from `OrderManager`.
+26. `StrategyRuntime::collect_actor_intents_from_updates` builds value-changed and validity-changed sets from the returned `SignalNotification`s.
+27. `StrategyRuntime` walks Actor slots in configured order.
+28. An Actor is skipped if its instrument has no current aggregate book or its valuation Signal has no current snapshot.
+29. For each eligible Actor, `StrategyRuntime` builds an `ActorContext` containing Strategy state, the Actor's fair value snapshot, the current aggregate book, tick size, and known resting orders.
+30. If `mode_changed` is true or the Actor's valuation Signal is value-dirty, the Actor receives `on_signal_update`.
+31. If the Actor's valuation Signal is validity-dirty, the Actor then receives `on_signal_valid_update`.
+32. Actor intents are globally gated by Strategy mode and short-exposure limits.
+33. Accepted `OrderIntent`s are passed to `OrderManager`.
+34. `OrderManager` creates or updates live-order state and returns venue-facing `OrderRequest`s.
+35. `StrategyEngine` syncs Actor resting-order views from `OrderManager` again so pending submits and pending cancels are visible on the next decision cycle.
+36. The cycle returns ordered Signal notifications, optional Strategy metrics, accepted `OrderIntent`s, and venue-facing `OrderRequest`s.
 
 The value and validity callback ordering is local to each Signal or Actor. If both dependency value and dependency validity changed, `on_signal_update` is delivered first, then `on_signal_valid_update`, before the runtime moves to the next node in that layer.
 
@@ -419,11 +423,21 @@ Trade updates use the same valuation and Actor dispatch path, with one differenc
 
 This means a trade update can change Signals that listen to trades, and Actors can react to resulting Signal notifications, while book-reading Actors still see the most recent persistent book state for their instrument.
 
-### Current Execution Lifecycle Gap
+### Current Order Event Lifecycle
 
-The current Strategy event loop stops at accepted `OrderIntent`s. The `execution` crate now defines an in-memory `OrderManager`, venue-facing requests, and normalized order events, but it is not yet wired into `StrategyEngine`.
+The current Strategy event loop owns an `OrderManager`. It converts accepted `OrderIntent`s into venue-facing `OrderRequest`s during market-data cycles, and it accepts normalized `OrderEvent`s through `StrategyEngine::on_order_event`.
 
-`StrategyState::apply_fill` exists for position and quote-PnL accounting, but fills are not yet connected to a live order lifecycle. The next execution-layer work should define that boundary before Kuru-specific order entry is added.
+For an order event, the current code runs the following sequence:
+
+1. `StrategyEngine::on_order_event` receives a normalized `OrderEvent`.
+2. `OrderManager` applies the event idempotently to live-order state.
+3. Duplicate events return no applied event and do not mutate Strategy state.
+4. If the applied event is a fill, `StrategyState::apply_fill` updates relative position and realized quote PnL.
+5. The PnL monitor marks the Strategy using the current configured PnL valuation Signal.
+6. `StrategyEngine` syncs Actor resting-order views from `OrderManager`.
+7. The order-event cycle returns the applied event, if any, and optional Strategy metrics.
+
+The remaining gap is Actor-specific order-event callbacks. The target `Actor` trait includes `on_order_event`, but the currently implemented Actor trait has not yet been extended. As a result, cancel acknowledgements and fills update shared state, but they do not directly trigger Actor-specific follow-up decisions until a later market-data or Signal update cycle.
 
 ## 7. Strategy State And Position Accounting
 
@@ -485,7 +499,7 @@ SubmitIoc
 CancelAllForActor
 ```
 
-In the target execution flow, the Strategy runtime receives intents, applies global risk gates, and forwards accepted intents to the OrderManager. In the current implementation, the Strategy runtime stops at returning accepted `OrderIntent`s. Rejected intents should be logged with a reason, but they should not create post-trade action records unless they reached the point where an exchange action was attempted. A price change for an existing passive order should be represented as `Cancel` followed by `SubmitLimit`, not as a separate replace action.
+The Strategy runtime receives intents and applies global risk gates. `StrategyEngine` forwards accepted intents to `OrderManager`, which returns venue-facing `OrderRequest`s. Rejected intents should be logged with a reason, but they should not create post-trade action records unless they reached the point where an exchange action was attempted. A price change for an existing passive order should be represented as `Cancel` followed by `SubmitLimit`, not as a separate replace action.
 
 ### Quoter
 
@@ -522,7 +536,7 @@ In `ReducePosition`, an Aggressor can only trade toward flat.
 
 ## 9. Execution And Order Lifecycle
 
-The OrderManager owns live order state. The current implementation exists in the `execution` crate, but Strategy still needs to be wired to call it.
+The OrderManager owns live order state. The current implementation exists in the `execution` crate and is wired into `StrategyEngine`.
 
 Responsibilities:
 
@@ -543,7 +557,7 @@ Order events include:
 - Partially filled.
 - Expired.
 
-Once execution is wired in, fills must update balances and relative position before the next Actor decision uses Strategy state.
+Fills update balances and relative position before the next Actor decision uses Strategy state.
 
 ## 10. Data Capture Architecture
 
