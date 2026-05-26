@@ -156,6 +156,29 @@ impl KuruDepthSnapshot {
         ))
     }
 
+    pub fn apply_to_feed(
+        &self,
+        market: &KuruMarket,
+        feed: &mut Feed,
+    ) -> Result<Vec<BookUpdate>, KuruMarketDataError> {
+        if feed.instrument() != &market.instrument {
+            return Err(KuruMarketDataError::UnsupportedInstrument {
+                expected: market.instrument.clone(),
+                actual: feed.instrument().clone(),
+            });
+        }
+
+        let timestamp = self.timestamp();
+        let mut updates = Vec::with_capacity(self.bids.len() + self.asks.len());
+        for (price, quantity) in parse_price_quantities(Side::Buy, &self.bids)? {
+            updates.push(feed.update_level_quantity(timestamp, Side::Buy, price, quantity));
+        }
+        for (price, quantity) in parse_price_quantities(Side::Sell, &self.asks)? {
+            updates.push(feed.update_level_quantity(timestamp, Side::Sell, price, quantity));
+        }
+        Ok(updates)
+    }
+
     pub fn timestamp(&self) -> Timestamp {
         millis_to_timestamp(self.event_time_ms)
     }

@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 algo-mm-config.workspace = true
 algo-mm-core.workspace = true
+algo-mm-feed.workspace = true
 algo-mm-kuru.workspace = true
 algo-mm-post-trade.workspace = true
 algo-mm-strategy.workspace = true

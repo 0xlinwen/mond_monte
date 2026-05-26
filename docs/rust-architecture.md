@@ -185,6 +185,8 @@ Responsibilities:
 - Build Kuru market and venue options from the configured venue.
 - Build `StrategyEngine` with the builtin Signal registry.
 - Assemble `StrategyRunner<KuruExecutionVenue<_>, _>` from config, venue client, and post-trade sink.
+- Route Kuru depth snapshots, depth updates, and trade events into `StrategyRunner`.
+- Keep a local Kuru `Feed` so incremental depth updates can report `qty_before` and `qty_after`.
 - Keep process setup separate from Strategy logic and Kuru transport implementation.
 
 ### `data_capture`
