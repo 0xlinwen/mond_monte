@@ -40,7 +40,7 @@ crates/
   kuru/
   bot/
 bins/
-  strategy-runner/
+  algo_mm_bot/
   data-capture/
 ```
 
@@ -188,6 +188,7 @@ Responsibilities:
 - Route Kuru depth snapshots, depth updates, and trade events into `StrategyRunner`.
 - Keep a local Kuru `Feed` so incremental depth updates can report `qty_before` and `qty_after`.
 - Open append-only JSONL post-trade sinks from bot config and create parent directories if needed.
+- Provide the `algo_mm_bot` CLI for config validation and dry-run assembly until live Kuru transport is implemented.
 - Keep process setup separate from Strategy logic and Kuru transport implementation.
 
 ### `data_capture`
