@@ -187,6 +187,7 @@ Responsibilities:
 - Assemble `StrategyRunner<KuruExecutionVenue<_>, _>` from config, venue client, and post-trade sink.
 - Route Kuru depth snapshots, depth updates, and trade events into `StrategyRunner`.
 - Keep a local Kuru `Feed` so incremental depth updates can report `qty_before` and `qty_after`.
+- Open append-only JSONL post-trade sinks from bot config and create parent directories if needed.
 - Keep process setup separate from Strategy logic and Kuru transport implementation.
 
 ### `data_capture`

@@ -6,18 +6,24 @@ use algo_mm_kuru::{
     KuruTradeSideMode,
 };
 use algo_mm_kuru::{KuruExecutionClient, KuruExecutionVenue, KuruMarket, KuruVenueOptions};
-use algo_mm_post_trade::PostTradeSink;
+use algo_mm_post_trade::{JsonlPostTradeWriter, PostTradeSink};
 use algo_mm_strategy::{
     RuntimeBuildOptions, StrategyEngine, StrategyEngineBuildError, StrategyEngineCycle,
     StrategyEngineOrderEventCycle, StrategyRunner, StrategyRunnerError,
 };
 use algo_mm_valuation::SignalRegistry;
 use std::fmt;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufWriter};
+use std::path::Path;
+
+pub type BotJsonlPostTradeSink = JsonlPostTradeWriter<BufWriter<File>>;
 
 #[derive(Debug)]
 pub enum BotBuildError {
     Config(ConfigError),
     Strategy(StrategyEngineBuildError),
+    Io(io::Error),
     MissingField(&'static str),
     UnsupportedVenue(String),
 }
@@ -134,6 +140,7 @@ impl fmt::Display for BotBuildError {
         match self {
             Self::Config(error) => error.fmt(f),
             Self::Strategy(error) => write!(f, "{error:?}"),
+            Self::Io(error) => error.fmt(f),
             Self::MissingField(field) => write!(f, "missing bot config field {field}"),
             Self::UnsupportedVenue(venue_type) => write!(f, "unsupported venue type {venue_type}"),
         }
@@ -151,6 +158,12 @@ impl From<ConfigError> for BotBuildError {
 impl From<StrategyEngineBuildError> for BotBuildError {
     fn from(error: StrategyEngineBuildError) -> Self {
         Self::Strategy(error)
+    }
+}
+
+impl From<io::Error> for BotBuildError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
     }
 }
 
@@ -226,6 +239,30 @@ where
     let options = build_kuru_options(&config.venue)?;
     let venue = KuruExecutionVenue::with_options(client, market, options);
     Ok(StrategyRunner::new(engine, venue, sink))
+}
+
+pub fn open_post_trade_sink(config: &BotConfig) -> Result<BotJsonlPostTradeSink, BotBuildError> {
+    let path = config
+        .post_trade
+        .as_ref()
+        .ok_or(BotBuildError::MissingField("post_trade"))?
+        .jsonl_path
+        .as_ref()
+        .ok_or(BotBuildError::MissingField("post_trade.jsonl_path"))?;
+    open_jsonl_post_trade_sink(path)
+}
+
+pub fn open_jsonl_post_trade_sink(
+    path: impl AsRef<Path>,
+) -> Result<BotJsonlPostTradeSink, BotBuildError> {
+    let path = path.as_ref();
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = OpenOptions::new().create(true).append(true).open(path)?;
+    Ok(JsonlPostTradeWriter::new(BufWriter::new(file)))
 }
 
 fn ensure_kuru_venue(venue: &VenueConfig) -> Result<(), BotBuildError> {
@@ -332,6 +369,23 @@ mod tests {
         );
         assert_eq!(runner.venue.market().symbol, "MON_USDC");
         assert!(runner.venue.options().ioc_use_margin);
+    }
+
+    #[test]
+    fn opens_configured_post_trade_jsonl_sink_and_creates_parent_dirs() {
+        let mut config = valid_config();
+        let path = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("test-output")
+            .join(format!("post-trade-sink-{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        config.post_trade.as_mut().unwrap().jsonl_path = Some(path.to_string_lossy().to_string());
+
+        let sink = open_post_trade_sink(&config).unwrap();
+        drop(sink);
+
+        assert!(path.exists());
     }
 
     #[test]
