@@ -164,6 +164,14 @@ Current execution boundary:
 - Cancel requests require a `VenueOrderId`; if the OrderManager has not seen an accepted venue ID yet, the Kuru adapter rejects the cancel before calling the client.
 - Kuru client events normalize into `execution::OrderEvent` before Strategy state, Actor callbacks, or post-trade records see them.
 
+Current market-data boundary:
+
+- `KuruDepthSnapshot` normalizes REST depth snapshots into a `Feed` with sorted `BuyBook` and `SellBook` levels.
+- `KuruDepthUpdate` normalizes websocket depth updates into feed-level `BookUpdate`s by applying each level to the current `Feed`.
+- Book-update timestamps use Kuru's millisecond `E` event timestamp converted to nanoseconds.
+- `KuruOrderBookTradeEvent` normalizes contract `Trade` events into `TradeUpdate`s.
+- Trade side semantics are explicit: callers choose whether the resulting side means the maker/resting order side or the taker/aggressor side.
+
 ### `data_capture`
 
 Dataset generation runtime.

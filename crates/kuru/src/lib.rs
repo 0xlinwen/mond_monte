@@ -4,6 +4,7 @@ use algo_mm_core::{
 use algo_mm_execution::{
     CancelOrderRequest, ExecutionError, ExecutionVenue, OrderEvent, SubmitOrderRequest,
 };
+use algo_mm_feed::{BookUpdate, Feed, FeedBookLevel, TradeUpdate};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fmt;
@@ -12,13 +13,29 @@ use std::fmt;
 pub struct KuruMarket {
     pub instrument: InstrumentId,
     pub market_address: String,
+    pub symbol: String,
 }
 
 impl KuruMarket {
     pub fn new(instrument: impl Into<InstrumentId>, market_address: impl Into<String>) -> Self {
+        let instrument = instrument.into();
+        let symbol = instrument.as_str().to_owned();
+        Self {
+            instrument,
+            market_address: market_address.into(),
+            symbol,
+        }
+    }
+
+    pub fn with_symbol(
+        instrument: impl Into<InstrumentId>,
+        market_address: impl Into<String>,
+        symbol: impl Into<String>,
+    ) -> Self {
         Self {
             instrument: instrument.into(),
             market_address: market_address.into(),
+            symbol: symbol.into(),
         }
     }
 }
@@ -116,6 +133,126 @@ pub enum KuruOrderEvent {
     },
 }
 
+pub type KuruBookLevels = Vec<(String, String)>;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KuruDepthSnapshot {
+    #[serde(rename = "lastUpdateId")]
+    pub last_update_id: u64,
+    #[serde(rename = "E")]
+    pub event_time_ms: u64,
+    #[serde(rename = "T")]
+    pub block_time_s: u64,
+    pub bids: KuruBookLevels,
+    pub asks: KuruBookLevels,
+}
+
+impl KuruDepthSnapshot {
+    pub fn to_feed(&self, market: &KuruMarket) -> Result<Feed, KuruMarketDataError> {
+        Ok(Feed::from_levels(
+            market.instrument.clone(),
+            parse_levels(Side::Buy, &self.bids)?,
+            parse_levels(Side::Sell, &self.asks)?,
+        ))
+    }
+
+    pub fn timestamp(&self) -> Timestamp {
+        millis_to_timestamp(self.event_time_ms)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KuruDepthUpdate {
+    #[serde(rename = "e")]
+    pub event_type: String,
+    #[serde(rename = "E")]
+    pub event_time_ms: u64,
+    #[serde(rename = "T")]
+    pub block_time_s: u64,
+    #[serde(rename = "s")]
+    pub symbol: String,
+    #[serde(rename = "U")]
+    pub first_update_id: u64,
+    #[serde(rename = "u")]
+    pub final_update_id: u64,
+    #[serde(rename = "b")]
+    pub bids: KuruBookLevels,
+    #[serde(rename = "a")]
+    pub asks: KuruBookLevels,
+}
+
+impl KuruDepthUpdate {
+    pub fn timestamp(&self) -> Timestamp {
+        millis_to_timestamp(self.event_time_ms)
+    }
+
+    pub fn apply_to_feed(
+        &self,
+        market: &KuruMarket,
+        feed: &mut Feed,
+    ) -> Result<Vec<BookUpdate>, KuruMarketDataError> {
+        ensure_depth_update_event_type(&self.event_type)?;
+        ensure_symbol(&self.symbol, market)?;
+        if feed.instrument() != &market.instrument {
+            return Err(KuruMarketDataError::UnsupportedInstrument {
+                expected: market.instrument.clone(),
+                actual: feed.instrument().clone(),
+            });
+        }
+
+        let timestamp = self.timestamp();
+        let mut updates = Vec::with_capacity(self.bids.len() + self.asks.len());
+        for (price, quantity) in parse_price_quantities(Side::Buy, &self.bids)? {
+            updates.push(feed.update_level_quantity(timestamp, Side::Buy, price, quantity));
+        }
+        for (price, quantity) in parse_price_quantities(Side::Sell, &self.asks)? {
+            updates.push(feed.update_level_quantity(timestamp, Side::Sell, price, quantity));
+        }
+        Ok(updates)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KuruOrderBookTradeEvent {
+    pub timestamp_ms: u64,
+    pub order_id: VenueOrderId,
+    pub market_address: String,
+    pub maker: String,
+    pub taker: String,
+    pub origin: String,
+    pub is_buy: bool,
+    pub price: String,
+    pub updated_size: String,
+    pub filled_size: String,
+}
+
+impl KuruOrderBookTradeEvent {
+    pub fn to_trade_update(
+        &self,
+        mode: KuruTradeSideMode,
+    ) -> Result<TradeUpdate, KuruMarketDataError> {
+        let maker_side = is_buy_to_side(self.is_buy);
+        let side = match mode {
+            KuruTradeSideMode::MakerOrder => maker_side,
+            KuruTradeSideMode::Taker => opposite_side(maker_side),
+        };
+
+        Ok(TradeUpdate::new(
+            millis_to_timestamp(self.timestamp_ms),
+            side,
+            parse_finite_positive("price", &self.price, None)?,
+            parse_finite_positive("filled_size", &self.filled_size, Some(side))?,
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KuruTradeSideMode {
+    MakerOrder,
+    Taker,
+}
+
 impl From<KuruOrderEvent> for OrderEvent {
     fn from(event: KuruOrderEvent) -> Self {
         match event {
@@ -199,6 +336,61 @@ pub enum KuruRequestError {
         value: f64,
     },
 }
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum KuruMarketDataError {
+    UnsupportedInstrument {
+        expected: InstrumentId,
+        actual: InstrumentId,
+    },
+    UnsupportedSymbol {
+        expected: String,
+        actual: String,
+    },
+    InvalidEventType {
+        expected: &'static str,
+        actual: String,
+    },
+    InvalidLevel {
+        side: Option<Side>,
+        field: &'static str,
+        value: String,
+    },
+}
+
+impl fmt::Display for KuruMarketDataError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedInstrument { expected, actual } => {
+                write!(
+                    f,
+                    "feed instrument {actual} does not match Kuru market instrument {expected}"
+                )
+            }
+            Self::UnsupportedSymbol { expected, actual } => {
+                write!(
+                    f,
+                    "payload symbol {actual} does not match Kuru market symbol {expected}"
+                )
+            }
+            Self::InvalidEventType { expected, actual } => {
+                write!(
+                    f,
+                    "invalid Kuru market-data event type {actual}; expected {expected}"
+                )
+            }
+            Self::InvalidLevel { side, field, value } => {
+                write!(f, "invalid Kuru market-data {field}")?;
+                if let Some(side) = side {
+                    write!(f, " on {side:?}")?;
+                }
+                write!(f, ": {value}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for KuruMarketDataError {}
 
 impl fmt::Display for KuruRequestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -437,6 +629,116 @@ pub fn side_to_is_buy(side: Side) -> bool {
 
 pub fn is_buy_to_side(is_buy: bool) -> Side {
     if is_buy { Side::Buy } else { Side::Sell }
+}
+
+fn opposite_side(side: Side) -> Side {
+    match side {
+        Side::Buy => Side::Sell,
+        Side::Sell => Side::Buy,
+    }
+}
+
+fn millis_to_timestamp(timestamp_ms: u64) -> Timestamp {
+    timestamp_ms.saturating_mul(1_000_000)
+}
+
+fn ensure_depth_update_event_type(event_type: &str) -> Result<(), KuruMarketDataError> {
+    if event_type == "depthUpdate" {
+        Ok(())
+    } else {
+        Err(KuruMarketDataError::InvalidEventType {
+            expected: "depthUpdate",
+            actual: event_type.to_owned(),
+        })
+    }
+}
+
+fn ensure_symbol(symbol: &str, market: &KuruMarket) -> Result<(), KuruMarketDataError> {
+    if symbol.eq_ignore_ascii_case(&market.symbol) {
+        Ok(())
+    } else {
+        Err(KuruMarketDataError::UnsupportedSymbol {
+            expected: market.symbol.clone(),
+            actual: symbol.to_owned(),
+        })
+    }
+}
+
+fn parse_levels(
+    side: Side,
+    levels: &[(String, String)],
+) -> Result<Vec<FeedBookLevel>, KuruMarketDataError> {
+    parse_price_quantities(side, levels).map(|levels| {
+        levels
+            .into_iter()
+            .map(|(price, quantity)| FeedBookLevel::aggregate(price, quantity))
+            .collect()
+    })
+}
+
+fn parse_price_quantities(
+    side: Side,
+    levels: &[(String, String)],
+) -> Result<Vec<(f64, f64)>, KuruMarketDataError> {
+    levels
+        .iter()
+        .map(|(price, quantity)| {
+            Ok((
+                parse_finite_positive("price", price, Some(side))?,
+                parse_finite_nonnegative("quantity", quantity, Some(side))?,
+            ))
+        })
+        .collect()
+}
+
+fn parse_finite_positive(
+    field: &'static str,
+    value: &str,
+    side: Option<Side>,
+) -> Result<f64, KuruMarketDataError> {
+    let parsed = parse_finite(field, value, side)?;
+    if parsed > 0.0 {
+        Ok(parsed)
+    } else {
+        Err(KuruMarketDataError::InvalidLevel {
+            side,
+            field,
+            value: value.to_owned(),
+        })
+    }
+}
+
+fn parse_finite_nonnegative(
+    field: &'static str,
+    value: &str,
+    side: Option<Side>,
+) -> Result<f64, KuruMarketDataError> {
+    let parsed = parse_finite(field, value, side)?;
+    if parsed >= 0.0 {
+        Ok(parsed)
+    } else {
+        Err(KuruMarketDataError::InvalidLevel {
+            side,
+            field,
+            value: value.to_owned(),
+        })
+    }
+}
+
+fn parse_finite(
+    field: &'static str,
+    value: &str,
+    side: Option<Side>,
+) -> Result<f64, KuruMarketDataError> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| KuruMarketDataError::InvalidLevel {
+            side,
+            field,
+            value: value.to_owned(),
+        })
 }
 
 fn ensure_market_instrument(
@@ -688,8 +990,117 @@ mod tests {
         assert!(venue.client().calls.is_empty());
     }
 
+    #[test]
+    fn depth_snapshot_builds_sorted_feed() {
+        let snapshot: KuruDepthSnapshot = serde_json::from_str(
+            r#"{
+                "lastUpdateId": 54467392,
+                "E": 1711000000000,
+                "T": 1711000000,
+                "bids": [["100.50", "10.5"], ["100.49", "5.0"]],
+                "asks": [["100.51", "8.2"], ["100.52", "12.0"]]
+            }"#,
+        )
+        .unwrap();
+
+        let feed = snapshot.to_feed(&market()).unwrap();
+
+        assert_eq!(snapshot.timestamp(), 1_711_000_000_000_000_000);
+        assert_eq!(feed.best_bid().unwrap().price, 100.50);
+        assert_eq!(feed.best_bid().unwrap().quantity, 10.5);
+        assert_eq!(feed.best_ask().unwrap().price, 100.51);
+        assert_eq!(feed.best_ask().unwrap().quantity, 8.2);
+    }
+
+    #[test]
+    fn depth_update_applies_to_feed_and_reports_qty_before_after() {
+        let update: KuruDepthUpdate = serde_json::from_str(
+            r#"{
+                "e": "depthUpdate",
+                "E": 1711000000000,
+                "T": 1711000000,
+                "s": "MON_USDC",
+                "U": 1234567,
+                "u": 1234567,
+                "b": [["100.50", "10.5"], ["100.49", "5.0"]],
+                "a": [["100.51", "0"], ["100.52", "12.0"]]
+            }"#,
+        )
+        .unwrap();
+        let mut feed = Feed::from_levels(
+            "KURU.MONUSDC",
+            vec![FeedBookLevel::aggregate(100.50, 1.0)],
+            vec![FeedBookLevel::aggregate(100.51, 8.2)],
+        );
+
+        let updates = update.apply_to_feed(&market(), &mut feed).unwrap();
+
+        assert_eq!(
+            updates,
+            vec![
+                BookUpdate::new(1_711_000_000_000_000_000, Side::Buy, 100.50, 1.0, 10.5),
+                BookUpdate::new(1_711_000_000_000_000_000, Side::Buy, 100.49, 0.0, 5.0),
+                BookUpdate::new(1_711_000_000_000_000_000, Side::Sell, 100.51, 8.2, 0.0),
+                BookUpdate::new(1_711_000_000_000_000_000, Side::Sell, 100.52, 0.0, 12.0),
+            ]
+        );
+        assert_eq!(feed.buy_book().quantity_at(100.50), 10.5);
+        assert_eq!(feed.sell_book().quantity_at(100.51), 0.0);
+        assert_eq!(feed.best_ask().unwrap().price, 100.52);
+    }
+
+    #[test]
+    fn depth_update_rejects_wrong_symbol() {
+        let update = KuruDepthUpdate {
+            event_type: "depthUpdate".to_owned(),
+            event_time_ms: 1711000000000,
+            block_time_s: 1711000000,
+            symbol: "ETHUSDC".to_owned(),
+            first_update_id: 1,
+            final_update_id: 1,
+            bids: Vec::new(),
+            asks: Vec::new(),
+        };
+        let mut feed = Feed::new("KURU.MONUSDC");
+
+        assert_eq!(
+            update.apply_to_feed(&market(), &mut feed).unwrap_err(),
+            KuruMarketDataError::UnsupportedSymbol {
+                expected: "MON_USDC".to_owned(),
+                actual: "ETHUSDC".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn orderbook_trade_normalizes_with_explicit_side_semantics() {
+        let trade = KuruOrderBookTradeEvent {
+            timestamp_ms: 1711000000000,
+            order_id: VenueOrderId::from("11560335"),
+            market_address: "0xmarket".to_owned(),
+            maker: "0xmaker".to_owned(),
+            taker: "0xtaker".to_owned(),
+            origin: "0xorigin".to_owned(),
+            is_buy: true,
+            price: "100.25".to_owned(),
+            updated_size: "2.0".to_owned(),
+            filled_size: "3.5".to_owned(),
+        };
+
+        assert_eq!(
+            trade
+                .to_trade_update(KuruTradeSideMode::MakerOrder)
+                .unwrap(),
+            TradeUpdate::new(1_711_000_000_000_000_000, Side::Buy, 100.25, 3.5)
+        );
+        assert_eq!(
+            trade.to_trade_update(KuruTradeSideMode::Taker).unwrap(),
+            TradeUpdate::new(1_711_000_000_000_000_000, Side::Sell, 100.25, 3.5)
+        );
+    }
+
     fn market() -> KuruMarket {
-        KuruMarket::new("KURU.MONUSDC", "0xmarket")
+        KuruMarket::with_symbol("KURU.MONUSDC", "0xmarket", "MON_USDC")
     }
 
     fn limit_submit(side: Side) -> SubmitOrderRequest {
