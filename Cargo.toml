@@ -30,5 +30,9 @@ algo-mm-strategy = { path = "crates/strategy" }
 algo-mm-post-trade = { path = "crates/post_trade" }
 algo-mm-kuru = { path = "crates/kuru" }
 algo-mm-bot = { path = "crates/bot" }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["net"] }
+tokio-tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }

@@ -169,9 +169,13 @@ Current execution boundary:
 
 Current market-data boundary:
 
+- `KuruHttpMarketDataClient` fetches REST `/api/v3/depth` snapshots using `symbol`, `limit`, and `state` query parameters.
+- `KuruWebSocketControlMessage` generates Kuru `SUBSCRIBE`/`UNSUBSCRIBE` messages for streams like `mon_usdc@depth`, `mon_usdc@depth@voted`, and `mon_usdc@trade`.
+- `KuruWebSocketMarketDataStream` connects to the configured websocket endpoint, subscribes to streams, decodes text/binary payloads, responds to pings, and yields normalized market-data events.
 - `KuruDepthSnapshot` normalizes REST depth snapshots into a `Feed` with sorted `BuyBook` and `SellBook` levels.
 - `KuruDepthUpdate` normalizes websocket depth updates into feed-level `BookUpdate`s by applying each level to the current `Feed`.
 - Book-update timestamps use Kuru's millisecond `E` event timestamp converted to nanoseconds.
+- `KuruTradeStreamUpdate` normalizes Kuru `@trade` websocket messages into `TradeUpdate`s.
 - `KuruOrderBookTradeEvent` normalizes contract `Trade` events into `TradeUpdate`s.
 - Trade side semantics are explicit: callers choose whether the resulting side means the maker/resting order side or the taker/aggressor side.
 

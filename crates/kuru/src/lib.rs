@@ -5,9 +5,15 @@ use algo_mm_execution::{
     CancelOrderRequest, ExecutionError, ExecutionVenue, OrderEvent, SubmitOrderRequest,
 };
 use algo_mm_feed::{BookUpdate, Feed, FeedBookLevel, TradeUpdate};
+use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fmt;
+use tokio::net::TcpStream;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+
+pub const DEFAULT_KURU_REST_BASE_URL: &str = "https://exchange.kuru.io";
+pub const DEFAULT_KURU_WEBSOCKET_URL: &str = "wss://ws.kuru.io/ws";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KuruMarket {
@@ -37,6 +43,151 @@ impl KuruMarket {
             market_address: market_address.into(),
             symbol: symbol.into(),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KuruBookState {
+    Proposed,
+    Voted,
+    Finalized,
+    #[default]
+    Committed,
+}
+
+impl KuruBookState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Proposed => "proposed",
+            Self::Voted => "voted",
+            Self::Finalized => "finalized",
+            Self::Committed => "committed",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KuruDepthSnapshotRequest {
+    pub symbol: String,
+    pub limit: u16,
+    pub state: KuruBookState,
+}
+
+impl KuruDepthSnapshotRequest {
+    pub fn new(symbol: impl Into<String>) -> Self {
+        Self {
+            symbol: symbol.into(),
+            limit: 100,
+            state: KuruBookState::Committed,
+        }
+    }
+
+    pub fn with_limit(mut self, limit: u16) -> Result<Self, KuruMarketDataClientError> {
+        validate_depth_limit(limit)?;
+        self.limit = limit;
+        Ok(self)
+    }
+
+    pub fn with_state(mut self, state: KuruBookState) -> Self {
+        self.state = state;
+        self
+    }
+
+    pub fn for_market(market: &KuruMarket) -> Self {
+        Self::new(market.symbol.clone())
+    }
+
+    pub fn rest_symbol(&self) -> String {
+        self.symbol.to_ascii_uppercase()
+    }
+
+    pub fn query_params(&self) -> [(&'static str, String); 3] {
+        [
+            ("symbol", self.rest_symbol()),
+            ("limit", self.limit.to_string()),
+            ("state", self.state.as_str().to_owned()),
+        ]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KuruWebSocketSubscription {
+    Depth {
+        symbol: String,
+    },
+    DepthForState {
+        symbol: String,
+        state: KuruBookState,
+    },
+    Trade {
+        symbol: String,
+    },
+}
+
+impl KuruWebSocketSubscription {
+    pub fn depth(symbol: impl Into<String>) -> Self {
+        Self::Depth {
+            symbol: symbol.into(),
+        }
+    }
+
+    pub fn depth_for_state(symbol: impl Into<String>, state: KuruBookState) -> Self {
+        Self::DepthForState {
+            symbol: symbol.into(),
+            state,
+        }
+    }
+
+    pub fn trade(symbol: impl Into<String>) -> Self {
+        Self::Trade {
+            symbol: symbol.into(),
+        }
+    }
+
+    pub fn stream_name(&self) -> String {
+        match self {
+            Self::Depth { symbol } => format!("{}@depth", websocket_symbol(symbol)),
+            Self::DepthForState { symbol, state } => {
+                format!("{}@depth@{}", websocket_symbol(symbol), state.as_str())
+            }
+            Self::Trade { symbol } => format!("{}@trade", websocket_symbol(symbol)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KuruWebSocketControlMessage {
+    pub method: String,
+    pub params: Vec<String>,
+    pub id: u64,
+}
+
+impl KuruWebSocketControlMessage {
+    pub fn subscribe(subscriptions: &[KuruWebSocketSubscription], id: u64) -> Self {
+        Self {
+            method: "SUBSCRIBE".to_owned(),
+            params: subscriptions
+                .iter()
+                .map(KuruWebSocketSubscription::stream_name)
+                .collect(),
+            id,
+        }
+    }
+
+    pub fn unsubscribe(subscriptions: &[KuruWebSocketSubscription], id: u64) -> Self {
+        Self {
+            method: "UNSUBSCRIBE".to_owned(),
+            params: subscriptions
+                .iter()
+                .map(KuruWebSocketSubscription::stream_name)
+                .collect(),
+            id,
+        }
+    }
+
+    pub fn to_json(&self) -> Result<String, KuruMarketDataClientError> {
+        Ok(serde_json::to_string(self)?)
     }
 }
 
@@ -236,6 +387,68 @@ impl KuruDepthUpdate {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KuruTradeStreamUpdate {
+    #[serde(rename = "e")]
+    pub event_type: String,
+    #[serde(rename = "E")]
+    pub event_time_ms: u64,
+    #[serde(rename = "T")]
+    pub block_time_s: u64,
+    #[serde(rename = "s")]
+    pub symbol: String,
+    #[serde(rename = "t")]
+    pub trade_id: String,
+    #[serde(rename = "p")]
+    pub price: String,
+    #[serde(rename = "q")]
+    pub quantity: String,
+    #[serde(rename = "b")]
+    pub block_number: u64,
+    #[serde(rename = "m")]
+    pub buyer_is_maker: bool,
+    #[serde(rename = "M")]
+    pub ignored: bool,
+}
+
+impl KuruTradeStreamUpdate {
+    pub fn timestamp(&self) -> Timestamp {
+        millis_to_timestamp(self.event_time_ms)
+    }
+
+    pub fn to_trade_update(
+        &self,
+        mode: KuruTradeSideMode,
+    ) -> Result<TradeUpdate, KuruMarketDataError> {
+        ensure_trade_event_type(&self.event_type)?;
+        let maker_side = if self.buyer_is_maker {
+            Side::Buy
+        } else {
+            Side::Sell
+        };
+        let side = match mode {
+            KuruTradeSideMode::MakerOrder => maker_side,
+            KuruTradeSideMode::Taker => opposite_side(maker_side),
+        };
+
+        Ok(TradeUpdate::new(
+            self.timestamp(),
+            side,
+            parse_finite_positive("price", &self.price, None)?,
+            parse_finite_positive("quantity", &self.quantity, Some(side))?,
+        ))
+    }
+
+    pub fn to_trade_update_for_market(
+        &self,
+        market: &KuruMarket,
+        mode: KuruTradeSideMode,
+    ) -> Result<TradeUpdate, KuruMarketDataError> {
+        ensure_symbol(&self.symbol, market)?;
+        self.to_trade_update(mode)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KuruOrderBookTradeEvent {
     pub timestamp_ms: u64,
     pub order_id: VenueOrderId,
@@ -381,6 +594,57 @@ pub enum KuruMarketDataError {
     },
 }
 
+#[derive(Debug)]
+pub enum KuruMarketDataClientError {
+    Http(Box<reqwest::Error>),
+    WebSocket(Box<tokio_tungstenite::tungstenite::Error>),
+    Json(Box<serde_json::Error>),
+    MarketData(KuruMarketDataError),
+    InvalidRequest(String),
+    Protocol(String),
+}
+
+impl fmt::Display for KuruMarketDataClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Http(error) => error.fmt(f),
+            Self::WebSocket(error) => error.fmt(f),
+            Self::Json(error) => error.fmt(f),
+            Self::MarketData(error) => error.fmt(f),
+            Self::InvalidRequest(message) => {
+                write!(f, "invalid Kuru market-data request: {message}")
+            }
+            Self::Protocol(message) => write!(f, "Kuru market-data protocol error: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for KuruMarketDataClientError {}
+
+impl From<reqwest::Error> for KuruMarketDataClientError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Http(Box::new(error))
+    }
+}
+
+impl From<tokio_tungstenite::tungstenite::Error> for KuruMarketDataClientError {
+    fn from(error: tokio_tungstenite::tungstenite::Error) -> Self {
+        Self::WebSocket(Box::new(error))
+    }
+}
+
+impl From<serde_json::Error> for KuruMarketDataClientError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Json(Box::new(error))
+    }
+}
+
+impl From<KuruMarketDataError> for KuruMarketDataClientError {
+    fn from(error: KuruMarketDataError) -> Self {
+        Self::MarketData(error)
+    }
+}
+
 impl fmt::Display for KuruMarketDataError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -478,6 +742,135 @@ pub trait KuruExecutionClient {
     fn submit_ioc(&mut self, request: KuruIocOrderRequest) -> Result<(), KuruClientError>;
     fn cancel_order(&mut self, request: KuruCancelOrderRequest) -> Result<(), KuruClientError>;
     fn poll_events(&mut self) -> Vec<KuruOrderEvent>;
+}
+
+pub trait KuruMarketDataClient {
+    fn depth_snapshot(
+        &self,
+        request: &KuruDepthSnapshotRequest,
+    ) -> Result<KuruDepthSnapshot, KuruMarketDataClientError>;
+}
+
+pub struct KuruHttpMarketDataClient {
+    client: reqwest::blocking::Client,
+    base_url: String,
+}
+
+impl KuruHttpMarketDataClient {
+    pub fn new() -> Self {
+        Self::with_base_url(DEFAULT_KURU_REST_BASE_URL)
+    }
+
+    pub fn with_base_url(base_url: impl Into<String>) -> Self {
+        Self {
+            client: reqwest::blocking::Client::new(),
+            base_url: base_url.into(),
+        }
+    }
+
+    pub fn endpoint(&self) -> String {
+        format!("{}/api/v3/depth", self.base_url.trim_end_matches('/'))
+    }
+}
+
+impl Default for KuruHttpMarketDataClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl KuruMarketDataClient for KuruHttpMarketDataClient {
+    fn depth_snapshot(
+        &self,
+        request: &KuruDepthSnapshotRequest,
+    ) -> Result<KuruDepthSnapshot, KuruMarketDataClientError> {
+        validate_depth_limit(request.limit)?;
+        let response = self
+            .client
+            .get(self.endpoint())
+            .query(&request.query_params())
+            .send()?
+            .error_for_status()?;
+        Ok(response.json()?)
+    }
+}
+
+pub struct KuruWebSocketMarketDataStream {
+    stream: WebSocketStream<MaybeTlsStream<TcpStream>>,
+}
+
+impl KuruWebSocketMarketDataStream {
+    pub async fn connect(
+        websocket_url: &str,
+        subscriptions: &[KuruWebSocketSubscription],
+    ) -> Result<Self, KuruMarketDataClientError> {
+        let (mut stream, _) = connect_async(websocket_url).await?;
+        let subscribe = KuruWebSocketControlMessage::subscribe(subscriptions, 1).to_json()?;
+        stream.send(Message::Text(subscribe.into())).await?;
+        Ok(Self { stream })
+    }
+
+    pub async fn next_event(
+        &mut self,
+    ) -> Result<Option<KuruMarketDataEvent>, KuruMarketDataClientError> {
+        while let Some(message) = self.stream.next().await {
+            match message? {
+                Message::Text(text) => {
+                    if let Some(event) = decode_kuru_market_data_message(&text)? {
+                        return Ok(Some(event));
+                    }
+                }
+                Message::Binary(bytes) => {
+                    let text = String::from_utf8(bytes.to_vec()).map_err(|error| {
+                        KuruMarketDataClientError::Protocol(format!(
+                            "non-UTF8 binary websocket payload: {error}"
+                        ))
+                    })?;
+                    if let Some(event) = decode_kuru_market_data_message(&text)? {
+                        return Ok(Some(event));
+                    }
+                }
+                Message::Ping(payload) => {
+                    self.stream.send(Message::Pong(payload)).await?;
+                }
+                Message::Close(_) => return Ok(None),
+                Message::Pong(_) | Message::Frame(_) => {}
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum KuruMarketDataEvent {
+    Depth(KuruDepthUpdate),
+    Trade(KuruTradeStreamUpdate),
+}
+
+pub fn decode_kuru_market_data_message(
+    input: &str,
+) -> Result<Option<KuruMarketDataEvent>, KuruMarketDataClientError> {
+    let value = serde_json::from_str::<serde_json::Value>(input)?;
+    if value.get("result").is_some() && value.get("id").is_some() {
+        return Ok(None);
+    }
+
+    let payload = value.get("data").cloned().unwrap_or(value);
+    let Some(event_type) = payload.get("e").and_then(serde_json::Value::as_str) else {
+        return Ok(None);
+    };
+
+    match event_type {
+        "depthUpdate" => Ok(Some(KuruMarketDataEvent::Depth(serde_json::from_value(
+            payload,
+        )?))),
+        "trade" => Ok(Some(KuruMarketDataEvent::Trade(serde_json::from_value(
+            payload,
+        )?))),
+        other => Err(KuruMarketDataClientError::Protocol(format!(
+            "unknown Kuru market-data event type {other}"
+        ))),
+    }
 }
 
 pub struct KuruExecutionVenue<C> {
@@ -676,6 +1069,17 @@ fn ensure_depth_update_event_type(event_type: &str) -> Result<(), KuruMarketData
     }
 }
 
+fn ensure_trade_event_type(event_type: &str) -> Result<(), KuruMarketDataError> {
+    if event_type == "trade" {
+        Ok(())
+    } else {
+        Err(KuruMarketDataError::InvalidEventType {
+            expected: "trade",
+            actual: event_type.to_owned(),
+        })
+    }
+}
+
 fn ensure_symbol(symbol: &str, market: &KuruMarket) -> Result<(), KuruMarketDataError> {
     if symbol.eq_ignore_ascii_case(&market.symbol) {
         Ok(())
@@ -684,6 +1088,20 @@ fn ensure_symbol(symbol: &str, market: &KuruMarket) -> Result<(), KuruMarketData
             expected: market.symbol.clone(),
             actual: symbol.to_owned(),
         })
+    }
+}
+
+fn websocket_symbol(symbol: &str) -> String {
+    symbol.to_ascii_lowercase()
+}
+
+fn validate_depth_limit(limit: u16) -> Result<(), KuruMarketDataClientError> {
+    if (1..=5000).contains(&limit) {
+        Ok(())
+    } else {
+        Err(KuruMarketDataClientError::InvalidRequest(format!(
+            "depth limit must be between 1 and 5000, got {limit}"
+        )))
     }
 }
 
@@ -1119,6 +1537,117 @@ mod tests {
         assert_eq!(
             trade.to_trade_update(KuruTradeSideMode::Taker).unwrap(),
             TradeUpdate::new(1_711_000_000_000_000_000, Side::Sell, 100.25, 3.5)
+        );
+    }
+
+    #[test]
+    fn depth_snapshot_request_builds_rest_query_params() {
+        let request = KuruDepthSnapshotRequest::new("MON_USDC")
+            .with_limit(500)
+            .unwrap()
+            .with_state(KuruBookState::Finalized);
+
+        assert_eq!(
+            request.query_params(),
+            [
+                ("symbol", "MON_USDC".to_owned()),
+                ("limit", "500".to_owned()),
+                ("state", "finalized".to_owned()),
+            ]
+        );
+        assert_eq!(
+            KuruDepthSnapshotRequest::new("MON_USDC")
+                .with_limit(0)
+                .unwrap_err()
+                .to_string(),
+            "invalid Kuru market-data request: depth limit must be between 1 and 5000, got 0"
+        );
+    }
+
+    #[test]
+    fn http_market_data_client_builds_depth_endpoint() {
+        let client = KuruHttpMarketDataClient::with_base_url("https://exchange.kuru.io/");
+
+        assert_eq!(client.endpoint(), "https://exchange.kuru.io/api/v3/depth");
+    }
+
+    #[test]
+    fn websocket_subscription_messages_match_kuru_stream_names() {
+        let subscriptions = [
+            KuruWebSocketSubscription::depth("MON_USDC"),
+            KuruWebSocketSubscription::depth_for_state("MON_USDC", KuruBookState::Voted),
+            KuruWebSocketSubscription::trade("ETHUSDC"),
+        ];
+
+        let message = KuruWebSocketControlMessage::subscribe(&subscriptions, 42)
+            .to_json()
+            .unwrap();
+
+        assert_eq!(
+            message,
+            r#"{"method":"SUBSCRIBE","params":["mon_usdc@depth","mon_usdc@depth@voted","ethusdc@trade"],"id":42}"#
+        );
+    }
+
+    #[test]
+    fn websocket_decoder_ignores_subscription_ack_and_decodes_depth_updates() {
+        assert_eq!(
+            decode_kuru_market_data_message(r#"{"result":null,"id":1}"#).unwrap(),
+            None
+        );
+
+        let decoded = decode_kuru_market_data_message(
+            r#"{
+                "e": "depthUpdate",
+                "E": 1711000000000,
+                "T": 1711000000,
+                "s": "MON_USDC",
+                "U": 1234567,
+                "u": 1234567,
+                "b": [["100.50", "10.5"]],
+                "a": [["100.51", "8.2"]]
+            }"#,
+        )
+        .unwrap();
+
+        assert!(matches!(decoded, Some(KuruMarketDataEvent::Depth(_))));
+    }
+
+    #[test]
+    fn websocket_decoder_decodes_wrapped_trade_updates() {
+        let decoded = decode_kuru_market_data_message(
+            r#"{
+                "stream": "mon_usdc@trade",
+                "data": {
+                    "e": "trade",
+                    "E": 1711000000000,
+                    "T": 1711000000,
+                    "s": "MON_USDC",
+                    "t": "123456",
+                    "p": "100.50",
+                    "q": "10.5",
+                    "b": 54467392,
+                    "m": false,
+                    "M": true
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let Some(KuruMarketDataEvent::Trade(trade)) = decoded else {
+            panic!("expected trade update");
+        };
+        assert_eq!(
+            trade
+                .to_trade_update_for_market(&market(), KuruTradeSideMode::Taker)
+                .unwrap(),
+            TradeUpdate::new(1_711_000_000_000_000_000, Side::Buy, 100.50, 10.5)
+        );
+        assert_eq!(
+            trade
+                .to_trade_update_for_market(&market(), KuruTradeSideMode::MakerOrder)
+                .unwrap(),
+            TradeUpdate::new(1_711_000_000_000_000_000, Side::Sell, 100.50, 10.5)
         );
     }
 
