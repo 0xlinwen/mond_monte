@@ -1,13 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-import csv
-from datetime import datetime, timezone
-from decimal import Decimal
 import json
+import os
 import subprocess
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any
 
 from signals import Signal
 
@@ -134,125 +133,93 @@ class DataCaptureSpec:
 
 
 class Capturer:
-    """Thin wrapper for the future Rust DataCapture binary."""
+    """Thin wrapper around the Rust SignalDump/DataCapture binary."""
 
     @staticmethod
     def capture_data(
         spec: DataCaptureSpec,
         *,
-        binary_path: str | Path = "data-capture",
+        binary_path: str | Path | Sequence[str | Path] | None = None,
+        env: Mapping[str, str | Path] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        return Capturer.capture_json(
+            spec.to_json(indent=None),
+            binary_path=binary_path,
+            env=env,
+        )
+
+    @staticmethod
+    def capture_json(
+        spec_json: str,
+        *,
+        binary_path: str | Path | Sequence[str | Path] | None = None,
+        env: Mapping[str, str | Path] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [str(binary_path)],
-            input=spec.to_json(indent=None),
+            _capture_command(binary_path),
+            input=spec_json,
             text=True,
             capture_output=True,
             check=True,
+            cwd=_repo_root(),
+            env=_capture_env(env),
         )
 
 
-@dataclass(frozen=True)
-class BookSnapshotEvent:
-    timestamp: str
-    instrument: str
-    bids: Sequence[Sequence[str]]
-    asks: Sequence[Sequence[str]]
-
-    @staticmethod
-    def from_json(payload: Mapping[str, Any]) -> "BookSnapshotEvent":
-        return BookSnapshotEvent(
-            timestamp=str(payload["timestamp"]),
-            instrument=str(payload["instrument"]),
-            bids=payload["bids"],
-            asks=payload["asks"],
-        )
-
-
-def capture_book_fields_to_csv(
+def capture_book_fields_from_market_data_to_csv(
     *,
     spec: DataCaptureSpec,
-    events: Iterable[BookSnapshotEvent],
     output_path: str | Path,
-) -> None:
+    market_data_root: str | Path | None = None,
+    market_data_config_path: str | Path | None = None,
+    binary_path: str | Path | Sequence[str | Path] | None = None,
+) -> subprocess.CompletedProcess[str]:
     payload = spec.to_dict()
-    signals = payload["signals"]
-    start_ns = _timestamp_to_ns(payload["start_ts"])
-    end_ns = _timestamp_to_ns(payload["end_ts"])
-    samplers = payload["samplers"]
-    bbo_instruments = {
-        sampler["instrument"]
-        for sampler in samplers
-        if sampler.get("type") == "BookSampler" and sampler.get("bbo_only") is True
-    }
+    payload["output_path"] = str(output_path)
+    payload["output_format"] = payload.get("output_format") or "csv"
 
-    rows: list[dict[str, str]] = []
-    last_bbo_by_instrument: dict[str, tuple[str | None, str | None, str | None, str | None]] = {}
-    for event in events:
-        timestamp_ns = _timestamp_to_ns(event.timestamp)
-        if timestamp_ns < start_ns or timestamp_ns >= end_ns:
-            continue
-        if event.instrument not in bbo_instruments:
-            continue
+    env: dict[str, str | Path] = {}
+    if market_data_root is not None:
+        env["MARKET_DATA_ROOT"] = market_data_root
+    if market_data_config_path is not None:
+        env["MARKET_DATA_CONFIG"] = market_data_config_path
 
-        snapshot = _book_snapshot(event)
-        bbo = (
-            snapshot.get(("bid", "price", 0)),
-            snapshot.get(("bid", "quantity", 0)),
-            snapshot.get(("ask", "price", 0)),
-            snapshot.get(("ask", "quantity", 0)),
-        )
-        if bbo == last_bbo_by_instrument.get(event.instrument):
-            continue
-        last_bbo_by_instrument[event.instrument] = bbo
-
-        row = {"timestamp": str(timestamp_ns)}
-        for signal in signals:
-            column = _book_field_column(signal)
-            row[column] = snapshot.get(
-                (signal["side"], signal["field"], int(signal["level"])),
-                "",
-            )
-        rows.append(row)
-
-    columns = ["timestamp", *[_book_field_column(signal) for signal in signals]]
-    with Path(output_path).open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns, lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(rows)
-
-
-def _book_snapshot(event: BookSnapshotEvent) -> dict[tuple[str, str, int], str]:
-    bids = sorted(event.bids, key=lambda level: Decimal(level[0]), reverse=True)
-    asks = sorted(event.asks, key=lambda level: Decimal(level[0]))
-    values: dict[tuple[str, str, int], str] = {}
-    for side, levels in [("bid", bids), ("ask", asks)]:
-        for index, level in enumerate(levels):
-            values[(side, "price", index)] = str(level[0])
-            values[(side, "quantity", index)] = str(level[1])
-    return values
-
-
-def _book_field_column(signal: Mapping[str, Any]) -> str:
-    if signal.get("type") != "BookField":
-        raise ValueError(f"unsupported signal for CSV book capture: {signal.get('type')}")
-    return f"best_{signal['side']}_{signal['field']}_{signal['level']}"
-
-
-def _timestamp_to_ns(value: int | str) -> int:
-    if isinstance(value, int):
-        return value
-    parsed = _parse_timestamp(value)
-    return (
-        int(parsed.timestamp()) * 1_000_000_000
-        + parsed.microsecond * 1_000
+    return Capturer.capture_json(
+        json.dumps(payload, separators=(",", ":")),
+        binary_path=binary_path,
+        env=env,
     )
 
 
-def _parse_timestamp(value: str) -> datetime:
-    normalized = value.replace(" GMT", "Z")
-    if normalized.endswith("Z"):
-        normalized = normalized[:-1] + "+00:00"
-    parsed = datetime.fromisoformat(normalized)
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+def _capture_command(
+    binary_path: str | Path | Sequence[str | Path] | None,
+) -> list[str]:
+    if binary_path is None:
+        return _default_capture_command()
+    if isinstance(binary_path, Sequence) and not isinstance(binary_path, str | bytes | bytearray):
+        return [str(part) for part in binary_path]
+    return [str(binary_path)]
+
+
+def _default_capture_command() -> list[str]:
+    return [
+        "cargo",
+        "run",
+        "-q",
+        "-p",
+        "algo-mm-historical-data",
+        "--bin",
+        "signal_dump",
+        "--",
+    ]
+
+
+def _capture_env(env: Mapping[str, str | Path] | None) -> dict[str, str]:
+    merged = dict(os.environ)
+    if env is not None:
+        merged.update({key: str(value) for key, value in env.items()})
+    return merged
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[1]

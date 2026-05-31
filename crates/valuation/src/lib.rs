@@ -113,6 +113,7 @@ impl SignalRegistry {
         registry.register("Midpoint", build_midpoint_signal);
         registry.register("PriceForSize", build_price_for_size_signal);
         registry.register("LinearCombination", build_linear_combination_signal);
+        registry.register("BookField", build_book_field_signal);
         registry
     }
 
@@ -463,6 +464,64 @@ impl Signal for PriceForSizeSignal {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BookFieldSide {
+    Bid,
+    Ask,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BookFieldKind {
+    Price,
+    Quantity,
+}
+
+#[derive(Clone, Debug)]
+struct BookFieldSignal {
+    id: SignalId,
+    instrument: InstrumentId,
+    side: BookFieldSide,
+    field: BookFieldKind,
+    level: usize,
+    value: SignalValue,
+    is_valid: bool,
+    dependencies: Vec<SignalId>,
+}
+
+impl Signal for BookFieldSignal {
+    fn id(&self) -> &SignalId {
+        &self.id
+    }
+
+    fn dependencies(&self) -> &[SignalId] {
+        &self.dependencies
+    }
+
+    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
+        if event.feed.instrument() != &self.instrument {
+            return SignalUpdate::none();
+        }
+
+        let levels = match self.side {
+            BookFieldSide::Bid => event.feed.buy_book().aggregate_levels(),
+            BookFieldSide::Ask => event.feed.sell_book().aggregate_levels(),
+        };
+        let next = levels.get(self.level).map(|level| match self.field {
+            BookFieldKind::Price => level.price,
+            BookFieldKind::Quantity => level.quantity,
+        });
+        self.set_number_and_validity(next)
+    }
+
+    fn value(&self) -> SignalValue {
+        self.value.clone()
+    }
+
+    fn is_valid(&self) -> bool {
+        self.is_valid
+    }
+}
+
 fn price_for_size(levels: &[BookLevel], target_qty: f64) -> Option<f64> {
     let mut remaining = target_qty;
     for level in levels {
@@ -576,6 +635,16 @@ impl MutableSignalState for PriceForSizeSignal {
     }
 }
 
+impl MutableSignalState for BookFieldSignal {
+    fn value_mut(&mut self) -> &mut SignalValue {
+        &mut self.value
+    }
+
+    fn valid_mut(&mut self) -> &mut bool {
+        &mut self.is_valid
+    }
+}
+
 impl MutableSignalState for LinearCombinationSignal {
     fn value_mut(&mut self) -> &mut SignalValue {
         &mut self.value
@@ -610,6 +679,42 @@ fn build_price_for_size_signal(config: &SignalConfig) -> Result<Box<dyn Signal>,
         id: required_id(config)?,
         instrument: required_string_param(config, "instrument")?.into(),
         target_qty,
+        value: SignalValue::default(),
+        is_valid: false,
+        dependencies: Vec::new(),
+    }))
+}
+
+fn build_book_field_signal(config: &SignalConfig) -> Result<Box<dyn Signal>, BuildError> {
+    let side = match required_string_param(config, "side")?.as_str() {
+        "bid" => BookFieldSide::Bid,
+        "ask" => BookFieldSide::Ask,
+        other => {
+            return Err(BuildError::InvalidField {
+                signal: config.id.clone(),
+                field: "side".to_owned(),
+                message: format!("must be bid or ask, got {other}"),
+            });
+        }
+    };
+    let field = match required_string_param(config, "field")?.as_str() {
+        "price" => BookFieldKind::Price,
+        "quantity" => BookFieldKind::Quantity,
+        other => {
+            return Err(BuildError::InvalidField {
+                signal: config.id.clone(),
+                field: "field".to_owned(),
+                message: format!("must be price or quantity, got {other}"),
+            });
+        }
+    };
+
+    Ok(Box::new(BookFieldSignal {
+        id: required_id(config)?,
+        instrument: required_string_param(config, "instrument")?.into(),
+        side,
+        field,
+        level: required_usize_param(config, "level")?,
         value: SignalValue::default(),
         is_valid: false,
         dependencies: Vec::new(),
@@ -675,6 +780,25 @@ fn required_f64_param(config: &SignalConfig, field: &str) -> Result<f64, BuildEr
             signal: config.id.clone(),
             field: field.to_owned(),
             message: "must be a number".to_owned(),
+        }),
+        None => Err(BuildError::MissingField {
+            signal: config.id.clone(),
+            field: field.to_owned(),
+        }),
+    }
+}
+
+fn required_usize_param(config: &SignalConfig, field: &str) -> Result<usize, BuildError> {
+    match config.params.get(field).and_then(Value::as_u64) {
+        Some(value) => usize::try_from(value).map_err(|_| BuildError::InvalidField {
+            signal: config.id.clone(),
+            field: field.to_owned(),
+            message: "must fit in usize".to_owned(),
+        }),
+        None if config.params.contains_key(field) => Err(BuildError::InvalidField {
+            signal: config.id.clone(),
+            field: field.to_owned(),
+            message: "must be a non-negative integer".to_owned(),
         }),
         None => Err(BuildError::MissingField {
             signal: config.id.clone(),
@@ -1015,6 +1139,79 @@ mod tests {
             Some(SignalValue::Number(9.5))
         );
         assert!(runtime.is_valid(&SignalId::from("PriceForSize:depth")));
+    }
+
+    #[test]
+    fn book_field_reads_requested_book_level() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "BookField:bid_price",
+                    "BookField",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("side", Value::String("bid".to_owned())),
+                        ("field", Value::String("price".to_owned())),
+                        ("level", Value::from(1)),
+                    ],
+                ),
+                signal_config(
+                    "BookField:ask_quantity",
+                    "BookField",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("side", Value::String("ask".to_owned())),
+                        ("field", Value::String("quantity".to_owned())),
+                        ("level", Value::from(0)),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        let updates = runtime.on_book_update(&book_from_levels(
+            "EX.A",
+            vec![(9.0, 5.0), (8.0, 2.0)],
+            vec![(10.0, 7.0), (11.0, 3.0)],
+        ));
+
+        assert_notification(&updates, "BookField:bid_price", true, true);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("BookField:bid_price")),
+            Some(SignalValue::Number(8.0))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("BookField:ask_quantity")),
+            Some(SignalValue::Number(7.0))
+        );
+    }
+
+    #[test]
+    fn book_field_is_invalid_when_level_is_missing() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[signal_config(
+                "BookField:missing",
+                "BookField",
+                vec![
+                    ("instrument", Value::String("EX.A".to_owned())),
+                    ("side", Value::String("bid".to_owned())),
+                    ("field", Value::String("quantity".to_owned())),
+                    ("level", Value::from(2)),
+                ],
+            )],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        let updates = runtime.on_book_update(&book_from_levels(
+            "EX.A",
+            vec![(9.0, 5.0)],
+            vec![(10.0, 7.0)],
+        ));
+
+        assert!(updates.is_empty());
+        assert!(!runtime.is_valid(&SignalId::from("BookField:missing")));
     }
 
     #[test]

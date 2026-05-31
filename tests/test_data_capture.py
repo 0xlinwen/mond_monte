@@ -7,11 +7,10 @@ import unittest
 
 from data_capture import (
     BookSampler,
-    BookSnapshotEvent,
     ClockSampler,
     DataCaptureSpec,
     TradeSampler,
-    capture_book_fields_to_csv,
+    capture_book_fields_from_market_data_to_csv,
 )
 from signals import BookField, LinearCombination, Midpoint, PriceForSize, Signal
 
@@ -181,7 +180,7 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(signal_ids, [coinbase.id, okx.id, fair_value.id])
         self.assertEqual(payload["signals"][2]["signals"], [coinbase.id, okx.id])
 
-    def test_kuru_monusdc_bbo_csv_data_capture_regression(self) -> None:
+    def test_kuru_monusdc_bbo_csv_signal_dump_invokes_rust_reader(self) -> None:
         instrument = "KURU.MONUSDC"
         fields = [
             BookField(instrument, "bid", "price", 0),
@@ -189,29 +188,23 @@ class DataCaptureSpecTests(unittest.TestCase):
             BookField(instrument, "ask", "price", 0),
             BookField(instrument, "ask", "quantity", 0),
         ]
-        fixture_stem = "kuru_monusdc_bbo_2026-05-26_000000_000005"
+        fixture_stem = "kuru_monusdc_bbo_2026-05-26_000000_000300"
         spec = DataCaptureSpec(
             signals=fields,
             samplers=[BookSampler(instrument=instrument, bbo_only=True)],
             start_ts="2026-05-26T00:00:00 GMT",
-            end_ts="2026-05-26T00:00:05 GMT",
+            end_ts="2026-05-26T00:03:00 GMT",
             output_path=f"tests/fixtures/{fixture_stem}.csv",
             output_format="csv",
         )
-        events = [
-            BookSnapshotEvent.from_json(event)
-            for event in json.loads(
-                (self.FIXTURES / f"{fixture_stem}.json").read_text()
-            )
-        ]
 
-        self.assertEqual(spec.to_dict()["output_format"], "csv")
         with TemporaryDirectory() as tmpdir:
             output_path = Path(tmpdir) / "capture.csv"
 
-            capture_book_fields_to_csv(
+            capture_book_fields_from_market_data_to_csv(
                 spec=spec,
-                events=events,
+                market_data_root=self.FIXTURES / "market_data",
+                market_data_config_path=Path("crates/historical_data/config/kuru-market-data.json.example"),
                 output_path=output_path,
             )
 

@@ -3,13 +3,15 @@ use algo_mm_actors::{
     Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, OrderIntent,
     RestingOrder,
 };
-use algo_mm_config::{ActorConfig, PnlMonitorParams, StrategyConfig};
-use algo_mm_core::{ActorId, BookEvent, InstrumentId, Side, SignalId, StrategyId, Timestamp};
+use algo_mm_config::{ActorConfig, PnlMonitorParams, SignalConfig, StrategyConfig};
+use algo_mm_core::{
+    ActorId, BookEvent, BookLevel, InstrumentId, Side, SignalId, StrategyId, Timestamp,
+};
 use algo_mm_execution::{
     ExecutionError, ExecutionVenue, LiveOrder, OrderEvent, OrderManager, OrderManagerError,
     OrderRequest, OrderStatus,
 };
-use algo_mm_feed::{BookUpdate, Feed, FeedBookUpdate, FeedTradeUpdate, TradeUpdate};
+use algo_mm_feed::{BookUpdate, Feed, FeedBookLevel, FeedBookUpdate, FeedTradeUpdate, TradeUpdate};
 use algo_mm_post_trade::{
     ActionRecord, DecisionContextRecord, FillRecord, PostTradeSink, SignalRecord,
 };
@@ -290,11 +292,249 @@ impl RuntimeBuildOptions {
     }
 }
 
-pub struct StrategyEngine {
+#[derive(Clone, Debug, PartialEq)]
+pub struct BookSnapshot {
+    pub timestamp: Timestamp,
+    pub instrument: InstrumentId,
+    pub bids: Vec<BookLevel>,
+    pub asks: Vec<BookLevel>,
+}
+
+impl BookSnapshot {
+    pub fn new(
+        timestamp: Timestamp,
+        instrument: impl Into<InstrumentId>,
+        bids: impl Into<Vec<BookLevel>>,
+        asks: impl Into<Vec<BookLevel>>,
+    ) -> Self {
+        Self {
+            timestamp,
+            instrument: instrument.into(),
+            bids: bids.into(),
+            asks: asks.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MarketDataPacket {
+    BookSnapshot(BookSnapshot),
+    BookUpdate {
+        instrument: InstrumentId,
+        update: BookUpdate,
+    },
+    TradeUpdate {
+        instrument: InstrumentId,
+        update: TradeUpdate,
+    },
+}
+
+impl MarketDataPacket {
+    pub fn book_snapshot(snapshot: BookSnapshot) -> Self {
+        Self::BookSnapshot(snapshot)
+    }
+
+    pub fn book_update(instrument: impl Into<InstrumentId>, update: BookUpdate) -> Self {
+        Self::BookUpdate {
+            instrument: instrument.into(),
+            update,
+        }
+    }
+
+    pub fn trade_update(instrument: impl Into<InstrumentId>, update: TradeUpdate) -> Self {
+        Self::TradeUpdate {
+            instrument: instrument.into(),
+            update,
+        }
+    }
+
+    pub fn timestamp(&self) -> Timestamp {
+        match self {
+            Self::BookSnapshot(snapshot) => snapshot.timestamp,
+            Self::BookUpdate { update, .. } => update.timestamp,
+            Self::TradeUpdate { update, .. } => update.timestamp,
+        }
+    }
+
+    pub fn instrument(&self) -> &InstrumentId {
+        match self {
+            Self::BookSnapshot(snapshot) => &snapshot.instrument,
+            Self::BookUpdate { instrument, .. } | Self::TradeUpdate { instrument, .. } => {
+                instrument
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum MarketDataEngineCycle {
+    Book {
+        update: FeedBookUpdate,
+        signal_notifications: Vec<SignalNotification>,
+    },
+    Trade {
+        update: FeedTradeUpdate,
+        signal_notifications: Vec<SignalNotification>,
+    },
+}
+
+impl MarketDataEngineCycle {
+    pub fn timestamp(&self) -> Timestamp {
+        match self {
+            Self::Book { update, .. } => update.update.timestamp,
+            Self::Trade { update, .. } => update.update.timestamp,
+        }
+    }
+
+    pub fn instrument(&self) -> &InstrumentId {
+        match self {
+            Self::Book { update, .. } => update.feed.instrument(),
+            Self::Trade { update, .. } => update.feed.instrument(),
+        }
+    }
+
+    pub fn signal_notifications(&self) -> &[SignalNotification] {
+        match self {
+            Self::Book {
+                signal_notifications,
+                ..
+            }
+            | Self::Trade {
+                signal_notifications,
+                ..
+            } => signal_notifications,
+        }
+    }
+}
+
+pub struct MarketDataEngine {
     pub valuation: ValuationRuntime,
+    pub feeds: BTreeMap<InstrumentId, Feed>,
+}
+
+impl MarketDataEngine {
+    pub fn new(valuation: ValuationRuntime) -> Self {
+        Self {
+            valuation,
+            feeds: BTreeMap::new(),
+        }
+    }
+
+    pub fn from_signal_configs(
+        configs: &[SignalConfig],
+        signal_registry: &SignalRegistry,
+    ) -> Result<Self, ValuationBuildError> {
+        Ok(Self::new(ValuationRuntime::from_configs(
+            configs,
+            signal_registry,
+        )?))
+    }
+
+    pub fn on_packet(&mut self, packet: MarketDataPacket) -> MarketDataEngineCycle {
+        match packet {
+            MarketDataPacket::BookSnapshot(snapshot) => self.on_book_snapshot(snapshot),
+            MarketDataPacket::BookUpdate { instrument, update } => {
+                self.on_book_update(instrument, update)
+            }
+            MarketDataPacket::TradeUpdate { instrument, update } => {
+                self.on_trade_update(instrument, update)
+            }
+        }
+    }
+
+    pub fn on_book_snapshot(&mut self, snapshot: BookSnapshot) -> MarketDataEngineCycle {
+        let timestamp = snapshot.timestamp;
+        let instrument = snapshot.instrument.clone();
+        let feed = Feed::from_levels(
+            instrument,
+            snapshot
+                .bids
+                .iter()
+                .map(|level| FeedBookLevel::aggregate(level.price, level.quantity))
+                .collect::<Vec<_>>(),
+            snapshot
+                .asks
+                .iter()
+                .map(|level| FeedBookLevel::aggregate(level.price, level.quantity))
+                .collect::<Vec<_>>(),
+        );
+        let update = BookUpdate::new(timestamp, Side::Buy, 0.0, 0.0, 0.0);
+        let feed_update = FeedBookUpdate::new(feed.clone(), update);
+        self.feeds.insert(feed.instrument().clone(), feed);
+        let signal_notifications = self.valuation.on_book_update(&feed_update);
+        MarketDataEngineCycle::Book {
+            update: feed_update,
+            signal_notifications,
+        }
+    }
+
+    pub fn on_book_update(
+        &mut self,
+        instrument: impl Into<InstrumentId>,
+        update: BookUpdate,
+    ) -> MarketDataEngineCycle {
+        let instrument = instrument.into();
+        let feed = {
+            let feed = self.feed_mut(instrument);
+            feed.apply_book_update(&update);
+            feed.clone()
+        };
+        let feed_update = FeedBookUpdate::new(feed, update);
+        let signal_notifications = self.valuation.on_book_update(&feed_update);
+        MarketDataEngineCycle::Book {
+            update: feed_update,
+            signal_notifications,
+        }
+    }
+
+    pub fn on_trade_update(
+        &mut self,
+        instrument: impl Into<InstrumentId>,
+        update: TradeUpdate,
+    ) -> MarketDataEngineCycle {
+        let feed = self.feed_mut(instrument.into()).clone();
+        let feed_update = FeedTradeUpdate::new(feed, update);
+        let signal_notifications = self.valuation.on_trade_update(&feed_update);
+        MarketDataEngineCycle::Trade {
+            update: feed_update,
+            signal_notifications,
+        }
+    }
+
+    pub fn signal_snapshot(&self, id: &SignalId) -> Option<SignalSnapshot> {
+        self.valuation.signal_snapshot(id)
+    }
+
+    pub fn signal_snapshots(&self) -> BTreeMap<SignalId, SignalSnapshot> {
+        self.valuation
+            .topological_order()
+            .iter()
+            .filter_map(|id| {
+                self.valuation
+                    .signal_snapshot(id)
+                    .map(|snapshot| (id.clone(), snapshot))
+            })
+            .collect()
+    }
+
+    pub fn aggregate_books(&self) -> BTreeMap<InstrumentId, BookEvent> {
+        self.feeds
+            .iter()
+            .map(|(instrument, feed)| (instrument.clone(), feed.to_book_event()))
+            .collect()
+    }
+
+    fn feed_mut(&mut self, instrument: InstrumentId) -> &mut Feed {
+        self.feeds
+            .entry(instrument.clone())
+            .or_insert_with(|| Feed::new(instrument))
+    }
+}
+
+pub struct StrategyEngine {
+    pub market_data: MarketDataEngine,
     pub strategy: StrategyRuntime,
     pub order_manager: OrderManager,
-    pub feeds: BTreeMap<InstrumentId, Feed>,
     pub pnl_valuation: SignalId,
 }
 
@@ -371,6 +611,15 @@ where
         update: TradeUpdate,
     ) -> Result<StrategyEngineCycle, StrategyRunnerError<S::Error>> {
         let cycle = self.engine.on_trade_update(instrument, update)?;
+        self.handle_market_data_cycle_outputs(&cycle)?;
+        Ok(cycle)
+    }
+
+    pub fn on_market_data_packet(
+        &mut self,
+        packet: MarketDataPacket,
+    ) -> Result<StrategyEngineCycle, StrategyRunnerError<S::Error>> {
+        let cycle = self.engine.on_market_data_packet(packet)?;
         self.handle_market_data_cycle_outputs(&cycle)?;
         Ok(cycle)
     }
@@ -484,18 +733,17 @@ impl StrategyEngine {
         options: &RuntimeBuildOptions,
         signal_registry: &SignalRegistry,
     ) -> Result<Self, StrategyEngineBuildError> {
-        let valuation = ValuationRuntime::from_configs(&config.signals, signal_registry)?;
+        let market_data = MarketDataEngine::from_signal_configs(&config.signals, signal_registry)?;
         let strategy = StrategyRuntime::from_config(config, options)?;
         let pnl_valuation = pnl_valuation_for_config(config, options)?;
-        if valuation.signal_snapshot(&pnl_valuation).is_none() {
+        if market_data.signal_snapshot(&pnl_valuation).is_none() {
             return Err(StrategyEngineBuildError::UnknownPnlValuation(pnl_valuation));
         }
 
         Ok(Self {
-            valuation,
+            market_data,
             strategy,
             order_manager: OrderManager::new(options.strategy_id.clone()),
-            feeds: BTreeMap::new(),
             pnl_valuation,
         })
     }
@@ -505,17 +753,7 @@ impl StrategyEngine {
         instrument: impl Into<InstrumentId>,
         update: BookUpdate,
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
-        let timestamp = update.timestamp;
-        let instrument = instrument.into();
-        let feed = {
-            let feed = self.feed_mut(instrument.clone());
-            feed.apply_book_update(&update);
-            feed.clone()
-        };
-        let notifications = self
-            .valuation
-            .on_book_update(&FeedBookUpdate::new(feed, update));
-        self.collect_cycle(notifications, timestamp)
+        self.on_market_data_packet(MarketDataPacket::book_update(instrument, update))
     }
 
     pub fn on_trade_update(
@@ -523,12 +761,15 @@ impl StrategyEngine {
         instrument: impl Into<InstrumentId>,
         update: TradeUpdate,
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
-        let timestamp = update.timestamp;
-        let feed = self.feed_mut(instrument.into()).clone();
-        let notifications = self
-            .valuation
-            .on_trade_update(&FeedTradeUpdate::new(feed, update));
-        self.collect_cycle(notifications, timestamp)
+        self.on_market_data_packet(MarketDataPacket::trade_update(instrument, update))
+    }
+
+    pub fn on_market_data_packet(
+        &mut self,
+        packet: MarketDataPacket,
+    ) -> Result<StrategyEngineCycle, OrderManagerError> {
+        let cycle = self.market_data.on_packet(packet);
+        self.collect_cycle(cycle.signal_notifications().to_vec(), cycle.timestamp())
     }
 
     pub fn on_order_event(
@@ -585,12 +826,6 @@ impl StrategyEngine {
         })
     }
 
-    fn feed_mut(&mut self, instrument: InstrumentId) -> &mut Feed {
-        self.feeds
-            .entry(instrument.clone())
-            .or_insert_with(|| Feed::new(instrument))
-    }
-
     fn collect_cycle(
         &mut self,
         signal_notifications: Vec<SignalNotification>,
@@ -637,22 +872,11 @@ impl StrategyEngine {
     }
 
     fn signal_snapshots(&self) -> BTreeMap<SignalId, SignalSnapshot> {
-        self.valuation
-            .topological_order()
-            .iter()
-            .filter_map(|id| {
-                self.valuation
-                    .signal_snapshot(id)
-                    .map(|snapshot| (id.clone(), snapshot))
-            })
-            .collect()
+        self.market_data.signal_snapshots()
     }
 
     fn aggregate_books(&self) -> BTreeMap<InstrumentId, BookEvent> {
-        self.feeds
-            .iter()
-            .map(|(instrument, feed)| (instrument.clone(), feed.to_book_event()))
-            .collect()
+        self.market_data.aggregate_books()
     }
 
     fn action_records_for_requests(
@@ -1579,6 +1803,45 @@ mod tests {
             runtime
                 .collect_actor_intents_from_order_event(&fair_values, &books(), &other_actor_event)
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn market_data_engine_processes_snapshot_packets() {
+        let configs = [SignalConfig {
+            id: Some(SignalId::from("Midpoint:spot")),
+            signal_type: Some("Midpoint".to_owned()),
+            params: Map::from_iter([(
+                "instrument".to_owned(),
+                Value::String("KURU.MONUSDC".to_owned()),
+            )]),
+        }];
+        let mut engine =
+            MarketDataEngine::from_signal_configs(&configs, &SignalRegistry::with_builtins())
+                .unwrap();
+
+        let cycle = engine.on_packet(MarketDataPacket::book_snapshot(BookSnapshot::new(
+            123,
+            "KURU.MONUSDC",
+            vec![BookLevel::new(99.0, 10.0)],
+            vec![BookLevel::new(101.0, 11.0)],
+        )));
+
+        assert_eq!(cycle.timestamp(), 123);
+        assert_eq!(
+            engine.signal_snapshot(&SignalId::from("Midpoint:spot")),
+            Some(SignalSnapshot {
+                value: SignalValue::Number(100.0),
+                is_valid: true,
+            })
+        );
+        assert_eq!(
+            engine
+                .aggregate_books()
+                .get(&InstrumentId::from("KURU.MONUSDC"))
+                .unwrap()
+                .best_bid(),
+            Some(BookLevel::new(99.0, 10.0))
         );
     }
 

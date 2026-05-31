@@ -124,6 +124,19 @@ Strategy running and Signal Dump Mode use the same Signal infrastructure. Signal
 
 When a Feed update or upstream Signal update changes the graph, dependent Signals are updated by walking the relevant topologically sorted order. This ensures that a Signal which depends on another Signal observes the dependency's current value, both in Strategy Runner mode and in Signal Dump Mode.
 
+Downstream processing starts at a normalized packet boundary. Live streams and historical file readers both produce `MarketDataPacket` values; `MarketDataEngine` applies those packets to persistent Feeds and runs the same topologically sorted Signal graph.
+
+```mermaid
+flowchart TD
+    LiveBus[live market data bus] --> Packet[MarketDataPacket]
+    Files[normalized market data files] --> Packet
+    Packet --> Engine[MarketDataEngine]
+    Engine --> Feeds[Persistent Feeds]
+    Engine --> Signals[Topologically sorted Signals]
+    Signals --> Strategy[Strategy Runner terminal subscriber]
+    Signals --> Dump[Signal Dump terminal subscriber]
+```
+
 ## 3. Market Data Publisher
 
 The Market Data Publisher is a long-running production process. It listens to one or more exchange-specific live market data endpoints and turns those messages into normalized market data events.
@@ -224,6 +237,8 @@ Signal Dump Mode uses part of the strategy-layer infrastructure:
 - Sampling configuration.
 
 It does not invoke the Strategy or Actor components. It does not produce order intents, send orders, simulate orders, update Strategy position, or produce fills.
+
+Samplers are Feed subscribers. The DataCapture process depends on its configured Signals and runs as a terminal subscriber after the Signal graph has settled for each packet. If one of its Samplers fires for that packet, it records a row using the current Signal values.
 
 Responsibilities:
 

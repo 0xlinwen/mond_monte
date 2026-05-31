@@ -64,6 +64,11 @@ dependencies = [
 name = "algo-mm-historical-data"
 version = "0.1.0"
 dependencies = [
+ "algo-mm-config",
+ "algo-mm-core",
+ "algo-mm-feed",
+ "algo-mm-strategy",
+ "algo-mm-valuation",
  "anyhow",
  "apache-avro",
  "chrono",

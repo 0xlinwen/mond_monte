@@ -1,0 +1,1063 @@
+use algo_mm_config::{DataCaptureConfig, SamplerConfig};
+use algo_mm_core::{BookLevel, InstrumentId, Side, SignalId, Timestamp};
+use algo_mm_feed::{BookUpdate, TradeUpdate};
+use algo_mm_strategy::{BookSnapshot, MarketDataEngine, MarketDataEngineCycle, MarketDataPacket};
+use algo_mm_valuation::{SignalRegistry, SignalValue};
+use anyhow::{Context, Result, anyhow, bail};
+use apache_avro::{Reader, types::Value as AvroValue};
+use chrono::{DateTime, Datelike, TimeZone, Utc};
+use num_bigint::BigInt;
+use num_traits::ToPrimitive;
+use serde::Deserialize;
+use serde_json::Value as JsonValue;
+use std::{
+    collections::BTreeMap,
+    env,
+    fs::{self, File},
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
+
+const THREE_HOURS_NS: i64 = 3 * 60 * 60 * 1_000_000_000;
+
+fn main() -> Result<()> {
+    dotenvy::dotenv().ok();
+
+    let args = Args::parse(env::args().skip(1))?;
+    let spec_json = args.read_spec()?;
+    let config = DataCaptureConfig::from_json(&spec_json)?;
+    let output_path = args
+        .output_path
+        .or_else(|| config.output_path.as_ref().map(PathBuf::from))
+        .context("output_path is required in the spec or as --output-path")?;
+
+    let mut engine = SignalDumpEngine::new(config, args.market_data_root, args.market_data_config)?;
+    let csv = engine.run_csv()?;
+    fs::write(&output_path, csv)
+        .with_context(|| format!("failed to write {}", output_path.display()))?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct Args {
+    spec_path: Option<PathBuf>,
+    output_path: Option<PathBuf>,
+    market_data_root: Option<PathBuf>,
+    market_data_config: Option<PathBuf>,
+}
+
+impl Args {
+    fn parse<I>(mut args: I) -> Result<Self>
+    where
+        I: Iterator<Item = String>,
+    {
+        let mut parsed = Self::default();
+
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--spec" => {
+                    parsed.spec_path = Some(PathBuf::from(required_arg(&mut args, "--spec")?))
+                }
+                "--output-path" => {
+                    parsed.output_path =
+                        Some(PathBuf::from(required_arg(&mut args, "--output-path")?))
+                }
+                "--market-data-root" => {
+                    parsed.market_data_root = Some(PathBuf::from(required_arg(
+                        &mut args,
+                        "--market-data-root",
+                    )?))
+                }
+                "--market-data-config" => {
+                    parsed.market_data_config = Some(PathBuf::from(required_arg(
+                        &mut args,
+                        "--market-data-config",
+                    )?))
+                }
+                "--help" | "-h" => {
+                    print_usage();
+                    std::process::exit(0);
+                }
+                other => bail!("unknown argument {other}"),
+            }
+        }
+
+        Ok(parsed)
+    }
+
+    fn read_spec(&self) -> Result<String> {
+        if let Some(path) = &self.spec_path {
+            return fs::read_to_string(path)
+                .with_context(|| format!("failed to read spec {}", path.display()));
+        }
+
+        let mut input = String::new();
+        io::stdin()
+            .read_to_string(&mut input)
+            .context("failed to read spec from stdin")?;
+        Ok(input)
+    }
+}
+
+fn required_arg<I>(args: &mut I, flag: &str) -> Result<String>
+where
+    I: Iterator<Item = String>,
+{
+    args.next()
+        .ok_or_else(|| anyhow!("{flag} requires a value"))
+}
+
+fn print_usage() {
+    eprintln!(
+        "usage: signal_dump [--spec <PATH>] [--output-path <PATH>] [--market-data-root <PATH>] [--market-data-config <PATH>]"
+    );
+}
+
+struct SignalDumpEngine {
+    config: DataCaptureConfig,
+    start_ns: Timestamp,
+    end_ns: Timestamp,
+    source: MarketDataSource,
+    market_data: MarketDataEngine,
+    data_capture: DataCaptureProcess,
+}
+
+impl SignalDumpEngine {
+    fn new(
+        config: DataCaptureConfig,
+        market_data_root: Option<PathBuf>,
+        market_data_config: Option<PathBuf>,
+    ) -> Result<Self> {
+        let output_format = config.output_format.as_deref().unwrap_or("csv");
+        if output_format != "csv" {
+            bail!("SignalDump currently supports csv output, got {output_format}");
+        }
+
+        let start_ns = required_timestamp_ns(config.start_ts.as_ref(), "start_ts")?;
+        let end_ns = required_timestamp_ns(config.end_ts.as_ref(), "end_ts")?;
+        if start_ns >= end_ns {
+            bail!("start_ts must be < end_ts");
+        }
+
+        let registry = SignalRegistry::with_builtins();
+        let market_data = MarketDataEngine::from_signal_configs(&config.signals, &registry)?;
+        let data_capture = DataCaptureProcess::new(&config, start_ns, end_ns)?;
+        let source = MarketDataSource::new(market_data_root, market_data_config)?;
+
+        Ok(Self {
+            config,
+            start_ns,
+            end_ns,
+            source,
+            market_data,
+            data_capture,
+        })
+    }
+
+    fn run_csv(&mut self) -> Result<String> {
+        let mut packets = self.load_packets()?;
+        packets.sort_by(|left, right| {
+            (left.timestamp(), left.instrument()).cmp(&(right.timestamp(), right.instrument()))
+        });
+
+        for packet in packets {
+            let cycle = self.market_data.on_packet(packet);
+            self.data_capture
+                .on_market_data_cycle(&cycle, &self.market_data);
+        }
+
+        Ok(self.data_capture.to_csv())
+    }
+
+    fn load_packets(&self) -> Result<Vec<MarketDataPacket>> {
+        let mut packets = Vec::new();
+        let instruments = self.feed_instruments()?;
+
+        for instrument in instruments {
+            packets.extend(
+                self.source
+                    .load_packets(&instrument, self.start_ns, self.end_ns)?,
+            );
+        }
+        Ok(packets)
+    }
+
+    fn feed_instruments(&self) -> Result<std::collections::BTreeSet<InstrumentId>> {
+        let mut instruments = std::collections::BTreeSet::new();
+        for feed in &self.config.feeds {
+            match feed.params.get("instrument") {
+                Some(JsonValue::String(instrument)) => {
+                    instruments.insert(InstrumentId::from(instrument.as_str()));
+                }
+                Some(_) => bail!("feeds[].instrument must be a string"),
+                None => bail!("feeds[] missing instrument"),
+            }
+        }
+
+        if instruments.is_empty() {
+            for sampler in &self.config.samplers {
+                if matches!(
+                    sampler.sampler_type.as_deref(),
+                    Some("BookSampler" | "TradeSampler")
+                ) {
+                    instruments.insert(InstrumentId::from(string_param(sampler, "instrument")?));
+                }
+            }
+        }
+        Ok(instruments)
+    }
+}
+
+struct DataCaptureProcess {
+    start_ns: Timestamp,
+    end_ns: Timestamp,
+    samplers: Vec<SamplerNode>,
+    signal_ids: Vec<SignalId>,
+    columns: Vec<String>,
+    rows: Vec<String>,
+}
+
+impl DataCaptureProcess {
+    fn new(config: &DataCaptureConfig, start_ns: Timestamp, end_ns: Timestamp) -> Result<Self> {
+        let samplers = config
+            .samplers
+            .iter()
+            .map(SamplerNode::from_config)
+            .collect::<Result<Vec<_>>>()?;
+        if samplers.is_empty() {
+            bail!("SignalDump requires at least one sampler");
+        }
+
+        let signal_ids = config
+            .signals
+            .iter()
+            .map(|signal| {
+                signal
+                    .id
+                    .clone()
+                    .ok_or_else(|| anyhow!("validated signal missing id"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut columns = vec!["timestamp".to_owned()];
+        columns.extend(config.signals.iter().map(signal_column));
+
+        Ok(Self {
+            start_ns,
+            end_ns,
+            samplers,
+            signal_ids,
+            columns,
+            rows: Vec::new(),
+        })
+    }
+
+    fn on_market_data_cycle(&mut self, cycle: &MarketDataEngineCycle, engine: &MarketDataEngine) {
+        let timestamp_ns = cycle.timestamp();
+        if timestamp_ns < self.start_ns || timestamp_ns >= self.end_ns {
+            for sampler in &mut self.samplers {
+                sampler.on_market_data_cycle(cycle);
+            }
+            return;
+        }
+
+        let mut sampled = false;
+        for sampler in &mut self.samplers {
+            sampled |= sampler.on_market_data_cycle(cycle);
+        }
+        if sampled {
+            self.rows.push(self.csv_row(timestamp_ns, engine));
+        }
+    }
+
+    fn to_csv(&self) -> String {
+        let mut rows = Vec::with_capacity(self.rows.len() + 1);
+        rows.push(self.columns.join(","));
+        rows.extend(self.rows.iter().cloned());
+        rows.join("\n") + "\n"
+    }
+
+    fn csv_row(&self, timestamp_ns: Timestamp, engine: &MarketDataEngine) -> String {
+        let mut columns = vec![timestamp_ns.to_string()];
+        for id in &self.signal_ids {
+            columns.push(
+                engine
+                    .signal_snapshot(id)
+                    .filter(|snapshot| snapshot.is_valid)
+                    .map(|snapshot| format_signal_value(&snapshot.value))
+                    .unwrap_or_default(),
+            );
+        }
+        columns.join(",")
+    }
+}
+
+enum SamplerNode {
+    Book(BookSamplerState),
+    Trade(TradeSamplerState),
+}
+
+impl SamplerNode {
+    fn from_config(config: &SamplerConfig) -> Result<Self> {
+        let sampler_type = config
+            .sampler_type
+            .as_deref()
+            .ok_or_else(|| anyhow!("sampler missing type"))?;
+        match sampler_type {
+            "BookSampler" => Ok(Self::Book(BookSamplerState::from_config(config)?)),
+            "TradeSampler" => Ok(Self::Trade(TradeSamplerState::from_config(config)?)),
+            other => {
+                bail!("SignalDump currently supports BookSampler and TradeSampler, got {other}")
+            }
+        }
+    }
+
+    fn on_market_data_cycle(&mut self, cycle: &MarketDataEngineCycle) -> bool {
+        match self {
+            Self::Book(sampler) => sampler.on_market_data_cycle(cycle),
+            Self::Trade(sampler) => sampler.on_market_data_cycle(cycle),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct BookSamplerState {
+    instrument: InstrumentId,
+    bbo_only: bool,
+    last_bbo: Option<BookBbo>,
+}
+
+impl BookSamplerState {
+    fn from_config(config: &SamplerConfig) -> Result<Self> {
+        let sampler_type = config
+            .sampler_type
+            .as_deref()
+            .ok_or_else(|| anyhow!("sampler missing type"))?;
+        if sampler_type != "BookSampler" {
+            bail!("SignalDump currently supports BookSampler, got {sampler_type}");
+        }
+        let instrument = string_param(config, "instrument")?.into();
+        let bbo_only = config
+            .params
+            .get("bbo_only")
+            .map(|value| {
+                value
+                    .as_bool()
+                    .ok_or_else(|| anyhow!("BookSampler.bbo_only must be a boolean"))
+            })
+            .transpose()?
+            .unwrap_or(false);
+
+        Ok(Self {
+            instrument,
+            bbo_only,
+            last_bbo: None,
+        })
+    }
+
+    fn on_market_data_cycle(&mut self, cycle: &MarketDataEngineCycle) -> bool {
+        let MarketDataEngineCycle::Book { update, .. } = cycle else {
+            return false;
+        };
+        if update.feed.instrument() != &self.instrument {
+            return false;
+        }
+        if !self.bbo_only {
+            return true;
+        }
+
+        let bbo = BookBbo {
+            bid: update
+                .feed
+                .best_bid()
+                .map(|level| (level.price, level.quantity)),
+            ask: update
+                .feed
+                .best_ask()
+                .map(|level| (level.price, level.quantity)),
+        };
+        if self.last_bbo.as_ref() == Some(&bbo) {
+            return false;
+        }
+        self.last_bbo = Some(bbo);
+        true
+    }
+}
+
+#[derive(Clone)]
+struct TradeSamplerState {
+    instrument: InstrumentId,
+    min_quantity: f64,
+}
+
+impl TradeSamplerState {
+    fn from_config(config: &SamplerConfig) -> Result<Self> {
+        let instrument = string_param(config, "instrument")?.into();
+        let min_quantity = config
+            .params
+            .get("min_quantity")
+            .map(|value| {
+                value
+                    .as_f64()
+                    .ok_or_else(|| anyhow!("TradeSampler.min_quantity must be a number"))
+            })
+            .transpose()?
+            .unwrap_or(0.0);
+        if min_quantity < 0.0 || !min_quantity.is_finite() {
+            bail!("TradeSampler.min_quantity must be non-negative and finite");
+        }
+
+        Ok(Self {
+            instrument,
+            min_quantity,
+        })
+    }
+
+    fn on_market_data_cycle(&mut self, cycle: &MarketDataEngineCycle) -> bool {
+        let MarketDataEngineCycle::Trade { update, .. } = cycle else {
+            return false;
+        };
+        update.feed.instrument() == &self.instrument && update.update.size >= self.min_quantity
+    }
+}
+
+fn string_param(config: &SamplerConfig, field: &str) -> Result<String> {
+    match config.params.get(field) {
+        Some(JsonValue::String(value)) => Ok(value.clone()),
+        Some(_) => bail!("Sampler.{field} must be a string"),
+        None => bail!("Sampler missing {field}"),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct BookBbo {
+    bid: Option<(f64, f64)>,
+    ask: Option<(f64, f64)>,
+}
+
+struct MarketDataSource {
+    market_data_root: PathBuf,
+    kuru: KuruHistoricalSource,
+}
+
+impl MarketDataSource {
+    fn new(market_data_root: Option<PathBuf>, market_data_config: Option<PathBuf>) -> Result<Self> {
+        let market_data_root = market_data_root
+            .or_else(|| env_var_any(&["MARKET_DATA_ROOT", "DATA_DIR"]).map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("data"));
+        let kuru = KuruHistoricalSource::new(market_data_config)?;
+        Ok(Self {
+            market_data_root,
+            kuru,
+        })
+    }
+
+    fn load_packets(
+        &self,
+        instrument: &InstrumentId,
+        start_ns: Timestamp,
+        end_ns: Timestamp,
+    ) -> Result<Vec<MarketDataPacket>> {
+        let (exchange, _) = instrument
+            .as_str()
+            .split_once('.')
+            .ok_or_else(|| anyhow!("instrument must have exchange prefix: {instrument}"))?;
+        match exchange {
+            "KURU" => self
+                .kuru
+                .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
+            other => bail!("unsupported historical market data exchange {other}"),
+        }
+    }
+}
+
+struct KuruHistoricalSource {
+    markets: Vec<KuruMarketConfig>,
+}
+
+impl KuruHistoricalSource {
+    fn new(market_data_config: Option<PathBuf>) -> Result<Self> {
+        let config = KuruMarketDataConfigFile::load(market_data_config)?;
+        if config.markets.is_empty() {
+            bail!("market data config must contain at least one market");
+        }
+        Ok(Self {
+            markets: config
+                .markets
+                .into_iter()
+                .map(|market| {
+                    Ok(KuruMarketConfig {
+                        symbol: market.symbol,
+                        address: normalize_address(&market.address)?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?,
+        })
+    }
+
+    fn load_packets(
+        &self,
+        market_data_root: &Path,
+        instrument: &InstrumentId,
+        start_ns: Timestamp,
+        end_ns: Timestamp,
+    ) -> Result<Vec<MarketDataPacket>> {
+        let market = self.market_for_instrument(instrument)?;
+        let start_ns_i64 = i64::try_from(start_ns).context("start_ts exceeds i64")?;
+        let end_ns_i64 = i64::try_from(end_ns).context("end_ts exceeds i64")?;
+        let seed_start_ns = start_ns_i64.saturating_sub(THREE_HOURS_NS);
+        let mut raw_events = Vec::new();
+        self.read_snapshots(
+            market_data_root,
+            &market.address,
+            seed_start_ns,
+            end_ns_i64,
+            &mut raw_events,
+        )?;
+        self.read_incrementals(
+            market_data_root,
+            &market.address,
+            seed_start_ns,
+            end_ns_i64,
+            &mut raw_events,
+        )?;
+
+        raw_events.sort_by_key(KuruRawBookEvent::sort_key);
+
+        let mut book = KuruBookState::default();
+        let mut packets = Vec::new();
+        for raw_event in raw_events {
+            let timestamp_ns = raw_event.timestamp_ns;
+            packets.extend(book.apply_to_packets(
+                raw_event.kind,
+                timestamp_ns,
+                instrument.clone(),
+            )?);
+        }
+        Ok(packets)
+    }
+
+    fn read_snapshots(
+        &self,
+        market_data_root: &Path,
+        market_address: &str,
+        start_ns: i64,
+        end_ns: i64,
+        events: &mut Vec<KuruRawBookEvent>,
+    ) -> Result<()> {
+        let mut window_start_ns = floor_to_window_start(start_ns);
+        while window_start_ns < end_ns {
+            let path = market_data_file_path(
+                market_data_root,
+                "snapshot",
+                market_address,
+                window_start_ns,
+            );
+            if path.exists() {
+                read_snapshot_file(&path, start_ns, end_ns, events)?;
+            }
+            window_start_ns += THREE_HOURS_NS;
+        }
+        Ok(())
+    }
+
+    fn read_incrementals(
+        &self,
+        market_data_root: &Path,
+        market_address: &str,
+        start_ns: i64,
+        end_ns: i64,
+        events: &mut Vec<KuruRawBookEvent>,
+    ) -> Result<()> {
+        let mut window_start_ns = floor_to_window_start(start_ns);
+        while window_start_ns < end_ns {
+            let path = market_data_file_path(
+                market_data_root,
+                "incremental",
+                market_address,
+                window_start_ns,
+            );
+            if path.exists() {
+                read_incremental_file(&path, start_ns, end_ns, events)?;
+            }
+            window_start_ns += THREE_HOURS_NS;
+        }
+        Ok(())
+    }
+
+    fn market_for_instrument(&self, instrument: &InstrumentId) -> Result<&KuruMarketConfig> {
+        self.markets
+            .iter()
+            .find(|market| market.instrument() == instrument.as_str())
+            .ok_or_else(|| anyhow!("no Kuru market configured for instrument {instrument}"))
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct KuruMarketDataConfigFile {
+    #[serde(default)]
+    markets: Vec<KuruMarketDataConfigMarket>,
+}
+
+impl KuruMarketDataConfigFile {
+    fn load(path: Option<PathBuf>) -> Result<Self> {
+        let path = path
+            .or_else(|| {
+                env_var_any(&["MARKET_DATA_CONFIG", "KURU_MARKET_DATA_CONFIG"]).map(PathBuf::from)
+            })
+            .context(
+                "MARKET_DATA_CONFIG is required to map instruments to historical market files",
+            )?;
+        let raw = fs::read_to_string(&path)
+            .with_context(|| format!("failed to read config {}", path.display()))?;
+        serde_json::from_str(&raw)
+            .with_context(|| format!("failed to parse config {}", path.display()))
+    }
+}
+
+#[derive(Deserialize)]
+struct KuruMarketDataConfigMarket {
+    symbol: String,
+    address: String,
+}
+
+struct KuruMarketConfig {
+    symbol: String,
+    address: String,
+}
+
+impl KuruMarketConfig {
+    fn instrument(&self) -> String {
+        format!("KURU.{}", self.symbol.replace('/', "").to_ascii_uppercase())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum KuruRawBookEventKindOrder {
+    Snapshot,
+    Incremental,
+}
+
+#[derive(Clone, Debug)]
+struct KuruRawBookEvent {
+    timestamp_ns: i64,
+    source_order: u64,
+    kind: KuruBookEventKind,
+}
+
+impl KuruRawBookEvent {
+    fn sort_key(&self) -> (i64, KuruRawBookEventKindOrder, u64) {
+        (
+            self.timestamp_ns,
+            match self.kind {
+                KuruBookEventKind::Snapshot { .. } => KuruRawBookEventKindOrder::Snapshot,
+                KuruBookEventKind::Incremental { .. } => KuruRawBookEventKindOrder::Incremental,
+            },
+            self.source_order,
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
+enum KuruBookEventKind {
+    Snapshot { orders: Vec<KuruRestingOrder> },
+    Incremental { action: KuruIncrementalAction },
+}
+
+#[derive(Clone, Debug)]
+enum KuruIncrementalAction {
+    OrderCreated(KuruRestingOrder),
+    OrderCanceled {
+        order_id: i64,
+    },
+    Trade {
+        resting_order: KuruRestingOrder,
+        filled_size: f64,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct KuruRestingOrder {
+    order_id: i64,
+    side: Side,
+    price: f64,
+    size: f64,
+}
+
+#[derive(Default)]
+struct KuruBookState {
+    orders: BTreeMap<i64, KuruRestingOrder>,
+}
+
+impl KuruBookState {
+    fn apply_to_packets(
+        &mut self,
+        event: KuruBookEventKind,
+        timestamp_ns: i64,
+        instrument: InstrumentId,
+    ) -> Result<Vec<MarketDataPacket>> {
+        let timestamp =
+            Timestamp::try_from(timestamp_ns).context("market-data timestamp is negative")?;
+        match event {
+            KuruBookEventKind::Snapshot { orders } => {
+                self.orders = orders
+                    .into_iter()
+                    .map(|order| (order.order_id, order))
+                    .collect();
+                Ok(vec![MarketDataPacket::book_snapshot(BookSnapshot::new(
+                    timestamp,
+                    instrument,
+                    self.aggregate_levels(Side::Buy),
+                    self.aggregate_levels(Side::Sell),
+                ))])
+            }
+            KuruBookEventKind::Incremental { action } => {
+                self.apply_incremental_action(action, timestamp, instrument)
+            }
+        }
+    }
+
+    fn apply_incremental_action(
+        &mut self,
+        action: KuruIncrementalAction,
+        timestamp: Timestamp,
+        instrument: InstrumentId,
+    ) -> Result<Vec<MarketDataPacket>> {
+        match action {
+            KuruIncrementalAction::OrderCreated(order) => {
+                let side = order.side;
+                let price = order.price;
+                let qty_before = self.quantity_at(side, price);
+                self.orders.insert(order.order_id, order);
+                let qty_after = self.quantity_at(side, price);
+                Ok(vec![MarketDataPacket::book_update(
+                    instrument,
+                    BookUpdate::new(timestamp, side, price, qty_before, qty_after),
+                )])
+            }
+            KuruIncrementalAction::OrderCanceled { order_id } => {
+                let Some(order) = self.orders.remove(&order_id) else {
+                    return Ok(Vec::new());
+                };
+                let qty_after = self.quantity_at(order.side, order.price);
+                Ok(vec![MarketDataPacket::book_update(
+                    instrument,
+                    BookUpdate::new(
+                        timestamp,
+                        order.side,
+                        order.price,
+                        qty_after + order.size,
+                        qty_after,
+                    ),
+                )])
+            }
+            KuruIncrementalAction::Trade {
+                resting_order,
+                filled_size,
+            } => {
+                let side = resting_order.side;
+                let price = resting_order.price;
+                let qty_before = self.quantity_at(side, price);
+                if resting_order.size > 0.0 {
+                    self.orders.insert(resting_order.order_id, resting_order);
+                } else {
+                    self.orders.remove(&resting_order.order_id);
+                }
+                let qty_after = self.quantity_at(side, price);
+                Ok(vec![
+                    MarketDataPacket::book_update(
+                        instrument.clone(),
+                        BookUpdate::new(timestamp, side, price, qty_before, qty_after),
+                    ),
+                    MarketDataPacket::trade_update(
+                        instrument,
+                        TradeUpdate::new(timestamp, side, price, filled_size),
+                    ),
+                ])
+            }
+        }
+    }
+
+    fn quantity_at(&self, side: Side, price: f64) -> f64 {
+        self.orders
+            .values()
+            .filter(|order| order.side == side && order.price == price)
+            .map(|order| order.size)
+            .sum()
+    }
+
+    fn aggregate_levels(&self, side: Side) -> Vec<BookLevel> {
+        let mut levels: Vec<(f64, f64)> = Vec::new();
+        for order in self.orders.values().filter(|order| order.side == side) {
+            if let Some((_, quantity)) = levels.iter_mut().find(|(price, _)| *price == order.price)
+            {
+                *quantity += order.size;
+            } else {
+                levels.push((order.price, order.size));
+            }
+        }
+
+        match side {
+            Side::Buy => levels.sort_by(|left, right| {
+                right
+                    .0
+                    .partial_cmp(&left.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }),
+            Side::Sell => levels.sort_by(|left, right| {
+                left.0
+                    .partial_cmp(&right.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }),
+        }
+        levels
+            .into_iter()
+            .map(|(price, quantity)| BookLevel::new(price, quantity))
+            .collect()
+    }
+}
+
+fn read_snapshot_file(
+    path: &Path,
+    start_ns: i64,
+    end_ns: i64,
+    events: &mut Vec<KuruRawBookEvent>,
+) -> Result<()> {
+    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let reader = Reader::new(file).with_context(|| format!("failed to read {}", path.display()))?;
+    for (source_order, value) in reader.enumerate() {
+        let value = value.with_context(|| format!("failed to decode {}", path.display()))?;
+        let fields = record_fields(&value)?;
+        let timestamp_ns = long_field(fields, "snapshotTimestampNs")?;
+        if timestamp_ns < start_ns || timestamp_ns >= end_ns {
+            continue;
+        }
+        let mut orders = Vec::new();
+        orders.extend(snapshot_orders(array_field(fields, "bids")?, Side::Buy)?);
+        orders.extend(snapshot_orders(array_field(fields, "asks")?, Side::Sell)?);
+        events.push(KuruRawBookEvent {
+            timestamp_ns,
+            source_order: u64::try_from(source_order).context("snapshot row index exceeds u64")?,
+            kind: KuruBookEventKind::Snapshot { orders },
+        });
+    }
+    Ok(())
+}
+
+fn snapshot_orders(values: &[AvroValue], side: Side) -> Result<Vec<KuruRestingOrder>> {
+    let mut orders = Vec::new();
+    for value in values {
+        let fields = record_fields(value)?;
+        orders.push(KuruRestingOrder {
+            order_id: long_field(fields, "orderId")?,
+            side,
+            price: decimal_to_f64(fields, "price", 6)?,
+            size: decimal_to_f64(fields, "size", 6)?,
+        });
+    }
+    Ok(orders)
+}
+
+fn read_incremental_file(
+    path: &Path,
+    start_ns: i64,
+    end_ns: i64,
+    events: &mut Vec<KuruRawBookEvent>,
+) -> Result<()> {
+    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let reader = Reader::new(file).with_context(|| format!("failed to read {}", path.display()))?;
+    for (source_order, value) in reader.enumerate() {
+        let value = value.with_context(|| format!("failed to decode {}", path.display()))?;
+        let fields = record_fields(&value)?;
+        let timestamp_ns = long_field(fields, "timestampNs")?;
+        if timestamp_ns < start_ns || timestamp_ns >= end_ns {
+            continue;
+        }
+        events.push(KuruRawBookEvent {
+            timestamp_ns,
+            source_order: u64::try_from(source_order)
+                .context("incremental row index exceeds u64")?,
+            kind: KuruBookEventKind::Incremental {
+                action: incremental_action(fields)?,
+            },
+        });
+    }
+    Ok(())
+}
+
+fn incremental_action(fields: &[(String, AvroValue)]) -> Result<KuruIncrementalAction> {
+    let (payload_index, payload_fields) = union_record_field(fields, "payload")?;
+    match payload_index {
+        0 => Ok(KuruIncrementalAction::OrderCreated(KuruRestingOrder {
+            order_id: long_field(payload_fields, "orderId")?,
+            side: side_field(payload_fields, "side")?,
+            price: decimal_to_f64(payload_fields, "price", 6)?,
+            size: decimal_to_f64(payload_fields, "size", 6)?,
+        })),
+        1 => Ok(KuruIncrementalAction::OrderCanceled {
+            order_id: long_field(payload_fields, "orderId")?,
+        }),
+        2 => Ok(KuruIncrementalAction::Trade {
+            resting_order: KuruRestingOrder {
+                order_id: long_field(payload_fields, "orderId")?,
+                side: side_field(payload_fields, "side")?,
+                price: decimal_to_f64(payload_fields, "price", 6)?,
+                size: decimal_to_f64(payload_fields, "remainingSize", 6)?,
+            },
+            filled_size: decimal_to_f64(payload_fields, "filledSize", 6)?,
+        }),
+        other => bail!("unsupported Kuru incremental payload union index {other}"),
+    }
+}
+
+fn record_fields(value: &AvroValue) -> Result<&[(String, AvroValue)]> {
+    match value {
+        AvroValue::Record(fields) => Ok(fields),
+        other => bail!("expected record, got {other:?}"),
+    }
+}
+
+fn field<'a>(fields: &'a [(String, AvroValue)], name: &str) -> Result<&'a AvroValue> {
+    fields
+        .iter()
+        .find_map(|(field_name, value)| (field_name == name).then_some(value))
+        .ok_or_else(|| anyhow!("missing field {name}"))
+}
+
+fn long_field(fields: &[(String, AvroValue)], name: &str) -> Result<i64> {
+    match field(fields, name)? {
+        AvroValue::Long(value) => Ok(*value),
+        other => bail!("field {name} expected long, got {other:?}"),
+    }
+}
+
+fn array_field<'a>(fields: &'a [(String, AvroValue)], name: &str) -> Result<&'a [AvroValue]> {
+    match field(fields, name)? {
+        AvroValue::Array(values) => Ok(values),
+        other => bail!("field {name} expected array, got {other:?}"),
+    }
+}
+
+fn union_record_field<'a>(
+    fields: &'a [(String, AvroValue)],
+    name: &str,
+) -> Result<(u32, &'a [(String, AvroValue)])> {
+    match field(fields, name)? {
+        AvroValue::Union(index, value) => Ok((*index, record_fields(value)?)),
+        other => bail!("field {name} expected union record, got {other:?}"),
+    }
+}
+
+fn side_field(fields: &[(String, AvroValue)], name: &str) -> Result<Side> {
+    match field(fields, name)? {
+        AvroValue::Enum(_, value) if value == "Buy" => Ok(Side::Buy),
+        AvroValue::Enum(_, value) if value == "Sell" => Ok(Side::Sell),
+        other => bail!("field {name} expected Buy/Sell enum, got {other:?}"),
+    }
+}
+
+fn decimal_field(fields: &[(String, AvroValue)], name: &str) -> Result<BigInt> {
+    match field(fields, name)? {
+        AvroValue::Decimal(value) => Ok(BigInt::from(value.clone())),
+        other => bail!("field {name} expected decimal, got {other:?}"),
+    }
+}
+
+fn decimal_to_f64(fields: &[(String, AvroValue)], name: &str, scale: i32) -> Result<f64> {
+    scaled_decimal_to_f64(&decimal_field(fields, name)?, scale)
+}
+
+fn signal_column(signal: &algo_mm_config::SignalConfig) -> String {
+    if signal.signal_type.as_deref() == Some("BookField") {
+        let side = signal.params.get("side").and_then(JsonValue::as_str);
+        let field = signal.params.get("field").and_then(JsonValue::as_str);
+        let level = signal.params.get("level").and_then(JsonValue::as_u64);
+        if let (Some(side), Some(field), Some(level)) = (side, field, level) {
+            return format!("best_{side}_{field}_{level}");
+        }
+    }
+
+    signal
+        .id
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "signal".to_owned())
+}
+
+fn format_signal_value(value: &SignalValue) -> String {
+    match value {
+        SignalValue::Number(value) => format!("{value:.6}"),
+    }
+}
+
+fn required_timestamp_ns(value: Option<&JsonValue>, field: &str) -> Result<Timestamp> {
+    let value = value.ok_or_else(|| anyhow!("{field} is required"))?;
+    match value {
+        JsonValue::Number(number) => {
+            if let Some(value) = number.as_u64() {
+                Ok(value)
+            } else if let Some(value) = number.as_i64() {
+                Timestamp::try_from(value).with_context(|| format!("{field} must be non-negative"))
+            } else {
+                bail!("{field} must be an integer nanosecond timestamp")
+            }
+        }
+        JsonValue::String(value) => parse_timestamp_ns(value),
+        _ => bail!("{field} must be an integer nanosecond timestamp or RFC3339 string"),
+    }
+}
+
+fn parse_timestamp_ns(value: &str) -> Result<Timestamp> {
+    let mut normalized = value.replace(" GMT", "Z");
+    if normalized.ends_with('Z') {
+        normalized.truncate(normalized.len() - 1);
+        normalized.push_str("+00:00");
+    }
+    let parsed = DateTime::parse_from_rfc3339(&normalized)
+        .with_context(|| format!("invalid timestamp {value}"))?;
+    let timestamp_ns = parsed
+        .timestamp_nanos_opt()
+        .ok_or_else(|| anyhow!("timestamp out of range: {value}"))?;
+    Timestamp::try_from(timestamp_ns)
+        .with_context(|| format!("timestamp must be non-negative: {value}"))
+}
+
+fn scaled_decimal_to_f64(value: &BigInt, scale: i32) -> Result<f64> {
+    let value = value
+        .to_f64()
+        .ok_or_else(|| anyhow!("decimal value does not fit in f64"))?;
+    Ok(value / 10_f64.powi(scale))
+}
+
+fn market_data_file_path(
+    market_data_root: &Path,
+    dataset: &str,
+    market_address: &str,
+    window_start_ns: i64,
+) -> PathBuf {
+    let dt = Utc.timestamp_nanos(window_start_ns);
+    market_data_root
+        .join("kuru")
+        .join(dataset)
+        .join(market_address)
+        .join(format!("{:04}", dt.year()))
+        .join(format!("{:02}", dt.month()))
+        .join(format!("{:02}", dt.day()))
+        .join(format!("{window_start_ns}.avro"))
+}
+
+fn floor_to_window_start(timestamp_ns: i64) -> i64 {
+    timestamp_ns.div_euclid(THREE_HOURS_NS) * THREE_HOURS_NS
+}
+
+fn normalize_address(value: &str) -> Result<String> {
+    let raw = value.trim_start_matches("0x");
+    let bytes = hex::decode(raw).with_context(|| format!("invalid hex address {value}"))?;
+    if bytes.len() != 20 {
+        bail!("expected 20 byte address, got {} for {value}", bytes.len());
+    }
+    Ok(format!("0x{}", hex::encode(bytes)))
+}
+
+fn env_var_any(keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| env::var(key).ok())
+}

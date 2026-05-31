@@ -345,6 +345,7 @@ The two primary kinds of Subscribers are:
 
 - Signals.
 - Actors.
+- DataCapture processes.
 
 A Signal is a Subscriber that outputs a single value and an `is_valid` boolean. The value is only safe to consume when `is_valid = true`. A Signal may also maintain internal state. A Signal has its own subscription list containing Subscribers that depend on it.
 
@@ -408,6 +409,21 @@ Similarly, if a Signal mutates its own `is_valid` state while responding to eith
 The ordering is local to each Subscriber: if both dependency value and dependency validity changed, `on_signal_update` is delivered first, then `on_signal_valid_update`, before the system moves on to the next Subscriber in topological order.
 
 Actors are typically near the end of the topological order. They usually depend on high-level Signals, and nothing usually depends on Actors.
+
+DataCapture processes are terminal subscribers. A DataCapture process subscribes to Feeds through its Samplers and depends on the Signals it records as columns. It must run after the Signal dependency update phase for a packet, so a captured row always sees the final Signal values for that packet.
+
+In the Rust implementation, live and historical modes share the downstream packet path through `MarketDataEngine`:
+
+```mermaid
+flowchart TD
+    Live[Live exchange packet source] --> Packet[MarketDataPacket]
+    Historical[Historical normalized-file packet source] --> Packet
+    Packet --> Engine[MarketDataEngine]
+    Engine --> Feed[Feed update]
+    Feed --> Signals[Signals in topological order]
+    Signals --> Actors[Strategy Actors]
+    Signals --> Capture[DataCapture terminal subscriber]
+```
 
 ## 8. PnL Monitor
 
