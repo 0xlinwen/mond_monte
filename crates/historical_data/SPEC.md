@@ -75,11 +75,7 @@ data/
           DD/
             <window_start_ns>.avro
   checkpoints/
-    <market_address>/
-      YYYY/
-        MM/
-          DD/
-            <window_start_ns>.seed.json
+    <writer_run_id>.checkpoint.json
 ```
 
 Where:
@@ -87,6 +83,7 @@ Where:
 - `<market_address>` is lowercase hex with `0x` prefix
 - `YYYY/MM/DD` is derived from the 3-hour window start in UTC
 - `<window_start_ns>` is the inclusive 3-hour window start in Unix epoch nanoseconds
+- `<writer_run_id>` identifies the writer run or configured market set
 
 The authoritative Avro schemas are:
 
@@ -338,6 +335,8 @@ contains:
 - last processed log index
 - last processed transaction hash
 - last snapshot minute emitted per market
+- active order state per market
+- current Avro file append state per market and dataset, including sync markers
 
 On startup, the program:
 
@@ -352,6 +351,13 @@ mutation rules as live ingestion.
 
 Checkpoint writes should be atomic: write to a temporary file, flush it, then
 rename it into place.
+
+The checkpoint is a writer-level resume file, not a market data partition. A
+single writer process may be responsible for multiple markets, so one
+`checkpoint_path` should contain the global ingestion cursor plus the per-market
+state needed to resume every configured market. Do not put a market address in
+the checkpoint path unless the writer run is intentionally scoped to that one
+market.
 
 ## Reorg Handling
 
@@ -370,20 +376,40 @@ documented as best-effort and downstream consumers must tolerate corrections.
 
 ## Configuration
 
-Recommended configuration fields:
+Market selection belongs in a dedicated market data config file. A checked-in
+example lives at
+[config/kuru-market-data.json.example](config/kuru-market-data.json.example).
 
-```toml
-http_rpc_url = "https://rpc.monad.xyz"
-ws_rpc_url = "wss://rpc.monad.xyz"
-markets = ["0x065c9d28e428a0db40191a54d33d5b7c71a9c394"]
-market_symbols = ["MON/USDC"]
-start_block = 0
-confirmations = 3
-data_dir = "data"
-checkpoint_path = "data/checkpoints/0x065c9d28e428a0db40191a54d33d5b7c71a9c394/YYYY/MM/DD/<window_start_ns>.seed.json"
-snapshot_interval_seconds = 60
-avro_codec = "zstandard"
+Example:
+
+```json
+{
+  "markets": [
+    {
+      "symbol": "MON/USDC",
+      "address": "0x065c9d28e428a0db40191a54d33d5b7c71a9c394"
+    },
+    {
+      "symbol": "WETH/USDC",
+      "address": "0xa6aFD386135B7D41A6C40C525abC4A1019b0D132"
+    }
+  ]
+}
 ```
+
+The writer reads this file from `MARKET_DATA_CONFIG` or
+`KURU_MARKET_DATA_CONFIG`.
+
+```text
+MARKET_DATA_CONFIG=crates/historical_data/config/kuru-market-data.json.example
+```
+
+The environment variable name for the root market data folder remains
+`MARKET_DATA_ROOT`. `DATA_DIR` is accepted as a legacy fallback.
+
+Runtime controls such as `CONFIRMATIONS`, `FOLLOW`, `AVRO_CODEC`, and
+`CHECKPOINT_PATH` are not market selection and should be configured separately
+from the checked-in market data config.
 
 All timestamps are UTC.
 

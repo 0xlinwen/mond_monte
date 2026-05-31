@@ -625,11 +625,14 @@ struct Config {
 
 impl Config {
     fn from_env() -> Result<Self> {
+        let market_data_config = KuruMarketDataConfigFile::load_from_env()?;
         let http_rpc_url = env_var_any(&["RPC_URL", "HTTP_RPC_URL", "http_rpc_url"])
             .unwrap_or_else(|| "https://rpc.monad.xyz".to_string());
         let ws_rpc_url = env_var_any(&["RPC_WEBSOCKET_URL", "WS_RPC_URL", "ws_rpc_url"])
             .unwrap_or_else(|| "wss://rpc.monad.xyz".to_string());
-        let data_dir = PathBuf::from(env::var("DATA_DIR").unwrap_or_else(|_| "data".to_string()));
+        let data_dir = env_var_any(&["MARKET_DATA_ROOT", "DATA_DIR"])
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("data"));
         let confirmations = env::var("CONFIRMATIONS")
             .ok()
             .map(|v| v.parse())
@@ -672,11 +675,11 @@ impl Config {
             .map(|v| AvroCodecChoice::parse(&v))
             .transpose()?
             .unwrap_or(AvroCodecChoice::Zstandard);
-        let markets = parse_markets()?;
+        let markets = parse_markets(market_data_config.as_ref())?;
         let checkpoint_path = if let Ok(path) = env::var("CHECKPOINT_PATH") {
             PathBuf::from(path)
         } else {
-            default_checkpoint_path(&data_dir, &markets, write_start_ns)?
+            default_checkpoint_path(&data_dir)
         };
 
         let config = Self {
@@ -718,6 +721,32 @@ impl Config {
 struct MarketConfig {
     symbol: String,
     address: Address20,
+}
+
+#[derive(Default, Deserialize)]
+struct KuruMarketDataConfigFile {
+    #[serde(default)]
+    markets: Vec<KuruMarketDataConfigMarket>,
+}
+
+impl KuruMarketDataConfigFile {
+    fn load_from_env() -> Result<Option<Self>> {
+        let Some(path) = env_var_any(&["MARKET_DATA_CONFIG", "KURU_MARKET_DATA_CONFIG"]) else {
+            return Ok(None);
+        };
+
+        let raw =
+            fs::read_to_string(&path).with_context(|| format!("failed to read config {path}"))?;
+        let config =
+            serde_json::from_str(&raw).with_context(|| format!("failed to parse config {path}"))?;
+        Ok(Some(config))
+    }
+}
+
+#[derive(Deserialize)]
+struct KuruMarketDataConfigMarket {
+    symbol: String,
+    address: String,
 }
 
 #[derive(Clone, Copy)]
@@ -1581,25 +1610,12 @@ fn parse_new_head_message(message: Message, subscription_id: &str) -> Result<Opt
     }
 }
 
-fn parse_markets() -> Result<Vec<MarketConfig>> {
-    if let Ok(raw) = env::var("MARKETS") {
-        let markets = raw
-            .split(',')
-            .filter(|entry| !entry.trim().is_empty())
-            .map(|entry| {
-                let (symbol, address) = entry.split_once('@').ok_or_else(|| {
-                    anyhow!("invalid MARKETS entry {entry}, expected SYMBOL@ADDRESS")
-                })?;
-                Ok(MarketConfig {
-                    symbol: symbol.trim().to_string(),
-                    address: parse_address(address.trim())?,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        if markets.is_empty() {
-            bail!("MARKETS was provided but no entries were parsed");
+fn parse_markets(file_config: Option<&KuruMarketDataConfigFile>) -> Result<Vec<MarketConfig>> {
+    if let Some(file_config) = file_config {
+        if file_config.markets.is_empty() {
+            bail!("market data config must contain at least one market");
         }
-        return Ok(markets);
+        return market_configs_from_file(&file_config.markets);
     }
 
     let symbol = env::var("MARKET_SYMBOL").unwrap_or_else(|_| DEFAULT_MARKET_SYMBOL.to_string());
@@ -1610,32 +1626,26 @@ fn parse_markets() -> Result<Vec<MarketConfig>> {
     }])
 }
 
+fn market_configs_from_file(markets: &[KuruMarketDataConfigMarket]) -> Result<Vec<MarketConfig>> {
+    markets
+        .iter()
+        .map(|market| {
+            Ok(MarketConfig {
+                symbol: market.symbol.clone(),
+                address: parse_address(&market.address)?,
+            })
+        })
+        .collect()
+}
+
 fn env_var_any(keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| env::var(key).ok())
 }
 
-fn default_checkpoint_path(
-    data_dir: &Path,
-    markets: &[MarketConfig],
-    write_start_ns: Option<i64>,
-) -> Result<PathBuf> {
-    if markets.len() != 1 {
-        bail!("CHECKPOINT_PATH is required when MARKETS contains more than one market");
-    }
-
-    let timestamp_ns = match write_start_ns {
-        Some(value) => value,
-        None => Utc::now()
-            .timestamp_nanos_opt()
-            .context("system clock returned no nanos")?,
-    };
-    let window_start_ns = floor_to_window_start(timestamp_ns);
-    Ok(market_window_dir(
-        &data_dir.join("checkpoints"),
-        &markets[0].address,
-        window_start_ns,
-    )
-    .join(format!("{window_start_ns}.seed.json")))
+fn default_checkpoint_path(data_dir: &Path) -> PathBuf {
+    data_dir
+        .join("checkpoints")
+        .join("kuru-market-data.checkpoint.json")
 }
 
 fn parse_bool_env(value: &str) -> Result<bool> {
@@ -1817,5 +1827,32 @@ mod tests {
         let scale = BigUint::from(100_000_000u64);
         let scaled = round_to_scale_6(&raw, &scale);
         assert_eq!(scaled.to_str_radix(10), "24619");
+    }
+
+    #[test]
+    fn parses_market_data_config_markets() {
+        let config: KuruMarketDataConfigFile = serde_json::from_str(
+            r#"{
+              "markets": [
+                {
+                  "symbol": "MON/USDC",
+                  "address": "0x065c9d28e428a0db40191a54d33d5b7c71a9c394"
+                },
+                {
+                  "symbol": "WETH/USDC",
+                  "address": "0xa6aFD386135B7D41A6C40C525abC4A1019b0D132"
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
+
+        let markets = market_configs_from_file(&config.markets).unwrap();
+        assert_eq!(markets.len(), 2);
+        assert_eq!(markets[0].symbol, "MON/USDC");
+        assert_eq!(
+            address_hex(&markets[1].address),
+            "0xa6afd386135b7d41a6c40c525abc4a1019b0d132"
+        );
     }
 }

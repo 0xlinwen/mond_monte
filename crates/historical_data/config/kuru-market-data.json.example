@@ -1,0 +1,12 @@
+{
+  "markets": [
+    {
+      "symbol": "MON/USDC",
+      "address": "0x065c9d28e428a0db40191a54d33d5b7c71a9c394"
+    },
+    {
+      "symbol": "WETH/USDC",
+      "address": "0xa6aFD386135B7D41A6C40C525abC4A1019b0D132"
+    }
+  ]
+}
