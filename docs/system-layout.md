@@ -1,6 +1,6 @@
 # Overall System Layout
 
-This document describes the target process layout for the market-making system. The current codebase covers part of the Strategy Runner and already implements Signal Dump Mode. The Market Data Publisher and Historical Market Data Writer are planned additions.
+This document describes the target process layout for the market-making system. The current codebase covers part of the Strategy Runner, already implements Signal Dump Mode, and has an initial Kuru Historical Market Data Writer. The Market Data Publisher and additional Historical Market Data Writer exchange integrations are planned additions.
 
 The system has four major architecture sections:
 
@@ -319,19 +319,20 @@ Exchange adapters:
 
 ## 9. Implementation Status
 
-Current code covers part of the Strategy Runner path and Signal Dump Mode:
+Current code covers part of the Strategy Runner path, Signal Dump Mode, and the first Historical Market Data Writer integration:
 
 - Strategy definitions and behavior.
 - Feed and Signal abstractions.
 - Actor-driven order intent generation.
 - Execution boundaries.
 - Kuru-specific market data and execution adapter boundaries.
+- Kuru Historical Market Data Writer for normalized on-disk market data.
 - Post-trade record boundaries.
 - Python-side Strategy and Signal Dump spec helpers.
 
 Planned additions:
 
 - A Market Data Publisher process for live capture, persistence, and fanout.
-- A Historical Market Data Writer for exchange-specific backpopulation.
+- Historical Market Data Writer support for additional exchanges.
 - A replay reader for the normalized market data file format.
 - A historical Exchange Simulator integrated with Strategy Runner historical mode.

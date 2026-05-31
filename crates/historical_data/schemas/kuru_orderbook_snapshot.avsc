@@ -1,0 +1,158 @@
+{
+  "type": "record",
+  "name": "OrderBookSnapshot",
+  "namespace": "io.kuru.marketdata.snapshot.v1",
+  "doc": "One-minute full order-by-order Kuru order book snapshot row stored in an Avro Object Container File.",
+  "fields": [
+    {
+      "name": "snapshotTimestampNs",
+      "type": "long",
+      "doc": "Unix epoch nanoseconds in UTC for the snapshot boundary."
+    },
+    {
+      "name": "lastBlockNumber",
+      "type": ["null", "long"],
+      "default": null
+    },
+    {
+      "name": "lastTransactionHash",
+      "type": [
+        "null",
+        {
+          "type": "fixed",
+          "name": "Hash32",
+          "size": 32
+        }
+      ],
+      "default": null,
+      "doc": "32-byte transaction hash of the last event included in the snapshot."
+    },
+    {
+      "name": "lastLogIndex",
+      "type": ["null", "long"],
+      "default": null
+    },
+    {
+      "name": "bids",
+      "type": {
+        "type": "array",
+        "items": {
+          "type": "record",
+          "name": "BookOrder",
+          "fields": [
+            {
+              "name": "orderId",
+              "type": "long"
+            },
+            {
+              "name": "owner",
+              "type": {
+                "type": "fixed",
+                "name": "BidAddress20",
+                "size": 20
+              },
+              "doc": "20-byte EVM address."
+            },
+            {
+              "name": "priceRaw",
+              "type": "long",
+              "doc": "Raw uint32 book price widened to long."
+            },
+            {
+              "name": "price",
+              "type": {
+                "type": "bytes",
+                "logicalType": "decimal",
+                "precision": 20,
+                "scale": 6
+              }
+            },
+            {
+              "name": "sizeRaw",
+              "type": {
+                "type": "fixed",
+                "name": "BidUint96Decimal",
+                "size": 13,
+                "logicalType": "decimal",
+                "precision": 29,
+                "scale": 0
+              },
+              "doc": "Raw uint96 resting order size encoded as a fixed-width Avro decimal."
+            },
+            {
+              "name": "size",
+              "type": {
+                "type": "bytes",
+                "logicalType": "decimal",
+                "precision": 35,
+                "scale": 6
+              },
+              "doc": "Display resting order size formatted with sizePrecision."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "asks",
+      "type": {
+        "type": "array",
+        "items": {
+          "type": "record",
+          "name": "AskBookOrder",
+          "fields": [
+            {
+              "name": "orderId",
+              "type": "long"
+            },
+            {
+              "name": "owner",
+              "type": {
+                "type": "fixed",
+                "name": "AskAddress20",
+                "size": 20
+              },
+              "doc": "20-byte EVM address."
+            },
+            {
+              "name": "priceRaw",
+              "type": "long",
+              "doc": "Raw uint32 book price widened to long."
+            },
+            {
+              "name": "price",
+              "type": {
+                "type": "bytes",
+                "logicalType": "decimal",
+                "precision": 20,
+                "scale": 6
+              }
+            },
+            {
+              "name": "sizeRaw",
+              "type": {
+                "type": "fixed",
+                "name": "AskUint96Decimal",
+                "size": 13,
+                "logicalType": "decimal",
+                "precision": 29,
+                "scale": 0
+              },
+              "doc": "Raw uint96 resting order size encoded as a fixed-width Avro decimal."
+            },
+            {
+              "name": "size",
+              "type": {
+                "type": "bytes",
+                "logicalType": "decimal",
+                "precision": 35,
+                "scale": 6
+              },
+              "doc": "Display resting order size formatted with sizePrecision."
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

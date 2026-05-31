@@ -1,0 +1,272 @@
+{
+  "type": "record",
+  "name": "MarketEvent",
+  "namespace": "io.kuru.marketdata.incremental.v1",
+  "doc": "Incremental Kuru market event row stored in an Avro Object Container File.",
+  "fields": [
+    {
+      "name": "eventType",
+      "type": {
+        "type": "enum",
+        "name": "EventType",
+        "symbols": ["Reserved0", "OrderCreated", "OrderCanceled", "Trade"]
+      },
+      "doc": "Valid binary enum codes are OrderCreated=1, OrderCanceled=2, Trade=3. Reserved0 is invalid."
+    },
+    {
+      "name": "blockNumber",
+      "type": "long"
+    },
+    {
+      "name": "logIndex",
+      "type": "long"
+    },
+    {
+      "name": "timestampNs",
+      "type": "long",
+      "doc": "Unix epoch nanoseconds in UTC."
+    },
+    {
+      "name": "transactionHash",
+      "type": {
+        "type": "fixed",
+        "name": "Hash32",
+        "size": 32
+      },
+      "doc": "32-byte transaction hash."
+    },
+    {
+      "name": "payload",
+      "type": [
+        {
+          "type": "record",
+          "name": "OrderCreatedPayload",
+          "fields": [
+            {
+              "name": "orderId",
+              "type": "long"
+            },
+            {
+              "name": "owner",
+              "type": {
+                "type": "fixed",
+                "name": "OrderCreatedAddress20",
+                "size": 20
+              },
+              "doc": "20-byte EVM address."
+            },
+            {
+              "name": "side",
+              "type": {
+                "type": "enum",
+                "name": "OrderCreatedSide",
+                "symbols": ["Reserved0", "Buy", "Sell"]
+              },
+              "doc": "Valid binary enum codes are Buy=1 and Sell=2. Reserved0 is invalid."
+            },
+            {
+              "name": "priceRaw",
+              "type": "long",
+              "doc": "Raw uint32 book price widened to long."
+            },
+            {
+              "name": "price",
+              "type": {
+                "type": "bytes",
+                "logicalType": "decimal",
+                "precision": 20,
+                "scale": 6
+              }
+            },
+            {
+              "name": "sizeRaw",
+              "type": {
+                "type": "fixed",
+                "name": "OrderCreatedUint96Decimal",
+                "size": 13,
+                "logicalType": "decimal",
+                "precision": 29,
+                "scale": 0
+              },
+              "doc": "Raw uint96 value encoded as a fixed-width Avro decimal."
+            },
+            {
+              "name": "size",
+              "type": {
+                "type": "bytes",
+                "logicalType": "decimal",
+                "precision": 35,
+                "scale": 6
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "OrderCanceledPayload",
+          "fields": [
+            {
+              "name": "orderId",
+              "type": "long"
+            },
+            {
+              "name": "owner",
+              "type": {
+                "type": "fixed",
+                "name": "OrderCanceledAddress20",
+                "size": 20
+              }
+            },
+            {
+              "name": "side",
+              "type": {
+                "type": "enum",
+                "name": "OrderCanceledSide",
+                "symbols": ["Reserved0", "Buy", "Sell"]
+              }
+            },
+            {
+              "name": "priceRaw",
+              "type": "long",
+              "doc": "Raw uint32 canceled order price widened to long."
+            },
+            {
+              "name": "price",
+              "type": {
+                "type": "bytes",
+                "logicalType": "decimal",
+                "precision": 20,
+                "scale": 6
+              }
+            },
+            {
+              "name": "sizeRaw",
+              "type": {
+                "type": "fixed",
+                "name": "OrderCanceledUint96Decimal",
+                "size": 13,
+                "logicalType": "decimal",
+                "precision": 29,
+                "scale": 0
+              }
+            },
+            {
+              "name": "size",
+              "type": {
+                "type": "bytes",
+                "logicalType": "decimal",
+                "precision": 35,
+                "scale": 6
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "TradePayload",
+          "fields": [
+            {
+              "name": "orderId",
+              "type": "long"
+            },
+            {
+              "name": "side",
+              "type": {
+                "type": "enum",
+                "name": "TradeSide",
+                "symbols": ["Reserved0", "Buy", "Sell"]
+              }
+            },
+            {
+              "name": "maker",
+              "type": {
+                "type": "fixed",
+                "name": "TradeMakerAddress20",
+                "size": 20
+              }
+            },
+            {
+              "name": "taker",
+              "type": {
+                "type": "fixed",
+                "name": "TradeTakerAddress20",
+                "size": 20
+              }
+            },
+            {
+              "name": "priceRaw",
+              "type": {
+                "type": "fixed",
+                "name": "TradeUint256Decimal",
+                "size": 33,
+                "logicalType": "decimal",
+                "precision": 78,
+                "scale": 0
+              },
+              "doc": "Raw uint256 trade price encoded as a fixed-width Avro decimal."
+            },
+            {
+              "name": "price",
+              "type": {
+                "type": "bytes",
+                "logicalType": "decimal",
+                "precision": 84,
+                "scale": 6
+              }
+            },
+            {
+              "name": "filledSizeRaw",
+              "type": {
+                "type": "fixed",
+                "name": "TradeFilledUint96Decimal",
+                "size": 13,
+                "logicalType": "decimal",
+                "precision": 29,
+                "scale": 0
+              }
+            },
+            {
+              "name": "filledSize",
+              "type": {
+                "type": "bytes",
+                "logicalType": "decimal",
+                "precision": 35,
+                "scale": 6
+              }
+            },
+            {
+              "name": "remainingSizeRaw",
+              "type": {
+                "type": "fixed",
+                "name": "TradeRemainingUint96Decimal",
+                "size": 13,
+                "logicalType": "decimal",
+                "precision": 29,
+                "scale": 0
+              }
+            },
+            {
+              "name": "remainingSize",
+              "type": {
+                "type": "bytes",
+                "logicalType": "decimal",
+                "precision": 35,
+                "scale": 6
+              }
+            },
+            {
+              "name": "notional",
+              "type": {
+                "type": "bytes",
+                "logicalType": "decimal",
+                "precision": 110,
+                "scale": 6
+              }
+            }
+          ]
+        }
+      ],
+      "doc": "Event-specific payload. The branch must agree with eventType."
+    }
+  ]
+}

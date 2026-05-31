@@ -9,6 +9,7 @@ members = [
     "crates/execution",
     "crates/post_trade",
     "crates/kuru",
+    "crates/historical_data",
     "crates/bot",
 ]
 resolver = "3"
@@ -29,8 +30,17 @@ algo-mm-execution = { path = "crates/execution" }
 algo-mm-strategy = { path = "crates/strategy" }
 algo-mm-post-trade = { path = "crates/post_trade" }
 algo-mm-kuru = { path = "crates/kuru" }
+algo-mm-historical-data = { path = "crates/historical_data" }
 algo-mm-bot = { path = "crates/bot" }
+anyhow = "1"
+apache-avro = { version = "0.18", features = ["zstandard"] }
+chrono = { version = "0.4", features = ["clock", "serde"] }
+dotenvy = "0.15"
 futures-util = "0.3"
+hex = "0.4"
+num-bigint = "0.4"
+num-traits = "0.2"
+rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
