@@ -21,6 +21,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 const DEFAULT_MARKET_SYMBOL: &str = "MON/USDC";
 const DEFAULT_MARKET_ADDRESS: &str = "0x065c9d28e428a0db40191a54d33d5b7c71a9c394";
+const KURU_DATA_DIR_NAME: &str = "kuru";
 const GET_MARKET_PARAMS_SELECTOR: &str = "0x90c9427c";
 const MINUTE_NS: i64 = 60 * 1_000_000_000;
 const THREE_HOURS_NS: i64 = 3 * 60 * 60 * 1_000_000_000;
@@ -630,9 +631,10 @@ impl Config {
             .unwrap_or_else(|| "https://rpc.monad.xyz".to_string());
         let ws_rpc_url = env_var_any(&["RPC_WEBSOCKET_URL", "WS_RPC_URL", "ws_rpc_url"])
             .unwrap_or_else(|| "wss://rpc.monad.xyz".to_string());
-        let data_dir = env_var_any(&["MARKET_DATA_ROOT", "DATA_DIR"])
+        let market_data_root = env_var_any(&["MARKET_DATA_ROOT", "DATA_DIR"])
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("data"));
+        let data_dir = market_data_root.join(KURU_DATA_DIR_NAME);
         let confirmations = env::var("CONFIRMATIONS")
             .ok()
             .map(|v| v.parse())
@@ -677,7 +679,7 @@ impl Config {
             .unwrap_or(AvroCodecChoice::Zstandard);
         let markets = parse_markets(market_data_config.as_ref())?;
         let checkpoint_path = if let Ok(path) = env::var("CHECKPOINT_PATH") {
-            PathBuf::from(path)
+            resolve_data_path(&data_dir, PathBuf::from(path))
         } else {
             default_checkpoint_path(&data_dir)
         };
@@ -1640,6 +1642,14 @@ fn market_configs_from_file(markets: &[KuruMarketDataConfigMarket]) -> Result<Ve
 
 fn env_var_any(keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| env::var(key).ok())
+}
+
+fn resolve_data_path(data_dir: &Path, path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        path
+    } else {
+        data_dir.join(path)
+    }
 }
 
 fn default_checkpoint_path(data_dir: &Path) -> PathBuf {

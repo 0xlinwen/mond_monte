@@ -62,20 +62,21 @@ Recommended path layout:
 
 ```text
 data/
-  incremental/
-    <market_address>/
-      YYYY/
-        MM/
-          DD/
-            <window_start_ns>.avro
-  snapshot/
-    <market_address>/
-      YYYY/
-        MM/
-          DD/
-            <window_start_ns>.avro
-  checkpoints/
-    <writer_run_id>.checkpoint.json
+  kuru/
+    incremental/
+      <market_address>/
+        YYYY/
+          MM/
+            DD/
+              <window_start_ns>.avro
+    snapshot/
+      <market_address>/
+        YYYY/
+          MM/
+            DD/
+              <window_start_ns>.avro
+    checkpoints/
+      <writer_run_id>.checkpoint.json
 ```
 
 Where:
@@ -405,7 +406,8 @@ MARKET_DATA_CONFIG=crates/historical_data/config/kuru-market-data.json.example
 ```
 
 The environment variable name for the root market data folder remains
-`MARKET_DATA_ROOT`. `DATA_DIR` is accepted as a legacy fallback.
+`MARKET_DATA_ROOT`. `DATA_DIR` is accepted as a legacy fallback. Kuru data is
+stored under `MARKET_DATA_ROOT/kuru`.
 
 Runtime controls such as `CONFIRMATIONS`, `FOLLOW`, `AVRO_CODEC`, and
 `CHECKPOINT_PATH` are not market selection and should be configured separately
