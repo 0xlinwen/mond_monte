@@ -621,7 +621,7 @@ Signals include:
   - `side`: `bid` or `ask`
   - `field`: `price` or `quantity`
   - `level`: zero-indexed book level
-`BlockchainAttr` Signals expose Kuru blockchain metadata for an instrument. Supported `attr` values are `BlockNumber` and `TransactionIndex`.
+`BlockchainAttr` Signals expose Kuru blockchain metadata for an instrument. Supported `attr` values are `BlockNumber`, `TransactionIndex`, and `LogIndex`.
 
 
 ## 12. Languages

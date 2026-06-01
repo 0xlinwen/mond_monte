@@ -671,7 +671,7 @@ When any sampler fires, the writer records:
 
 Example Signals include:
 - `BookField` Signals expose `price` or `quantity` for a zero-indexed bid or ask book level.
-- `BlockchainAttr` Signals expose Kuru blockchain metadata such as `BlockNumber` and `TransactionIndex` for an instrument.
+- `BlockchainAttr` Signals expose Kuru blockchain metadata such as `BlockNumber`, `TransactionIndex`, and `LogIndex` for an instrument.
 DataCapture supports two output formats:
 
 - `hdf5` for production captures. The HDF5 file should include metadata containing the full DataCapture JSON spec, Signal column order, software version, and capture start/end timestamps.

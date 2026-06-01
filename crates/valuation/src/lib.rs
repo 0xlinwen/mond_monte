@@ -481,6 +481,7 @@ enum BookFieldKind {
 enum BlockchainAttrKind {
     BlockNumber,
     TransactionIndex,
+    LogIndex,
 }
 
 #[derive(Clone, Debug)]
@@ -556,6 +557,7 @@ impl Signal for BlockchainAttrSignal {
         let next = match self.attr {
             BlockchainAttrKind::BlockNumber => event.feed.block_number(),
             BlockchainAttrKind::TransactionIndex => event.feed.transaction_index(),
+            BlockchainAttrKind::LogIndex => event.feed.log_index(),
         }
         .map(|value| value as f64);
         self.set_number_and_validity(next)
@@ -783,11 +785,12 @@ fn build_blockchain_attr_signal(config: &SignalConfig) -> Result<Box<dyn Signal>
     let attr = match required_string_param(config, "attr")?.as_str() {
         "BlockNumber" => BlockchainAttrKind::BlockNumber,
         "TransactionIndex" => BlockchainAttrKind::TransactionIndex,
+        "LogIndex" => BlockchainAttrKind::LogIndex,
         other => {
             return Err(BuildError::InvalidField {
                 signal: config.id.clone(),
                 field: "attr".to_owned(),
-                message: format!("must be BlockNumber or TransactionIndex, got {other}"),
+                message: format!("must be BlockNumber, TransactionIndex, or LogIndex, got {other}"),
             });
         }
     };
@@ -1315,6 +1318,14 @@ mod tests {
                         ("attr", Value::String("TransactionIndex".to_owned())),
                     ],
                 ),
+                signal_config(
+                    "BlockchainAttr:log",
+                    "BlockchainAttr",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("LogIndex".to_owned())),
+                    ],
+                ),
             ],
             &SignalRegistry::with_builtins(),
         )
@@ -1326,12 +1337,13 @@ mod tests {
             vec![FeedBookLevel::aggregate(10.0, 7.0)],
         );
         let update = BookUpdate::new(1, Side::Buy, 9.0, 5.0, 6.0)
-            .with_blockchain_attrs(BlockchainAttrs::new(77_013_785, 12));
+            .with_blockchain_attrs(BlockchainAttrs::new(77_013_785, 12, 34));
         feed.apply_book_update(&update);
         let updates = runtime.on_book_update(&FeedBookUpdate::new(feed, update));
 
         assert_notification(&updates, "BlockchainAttr:block", true, true);
         assert_notification(&updates, "BlockchainAttr:tx", true, true);
+        assert_notification(&updates, "BlockchainAttr:log", true, true);
         assert_eq!(
             runtime.signal_value(&SignalId::from("BlockchainAttr:block")),
             Some(SignalValue::Number(77_013_785.0))
@@ -1339,6 +1351,10 @@ mod tests {
         assert_eq!(
             runtime.signal_value(&SignalId::from("BlockchainAttr:tx")),
             Some(SignalValue::Number(12.0))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("BlockchainAttr:log")),
+            Some(SignalValue::Number(34.0))
         );
     }
 

@@ -207,6 +207,10 @@ impl Feed {
             .and_then(|attrs| attrs.transaction_index)
     }
 
+    pub fn log_index(&self) -> Option<u64> {
+        self.blockchain_attrs.map(|attrs| attrs.log_index)
+    }
+
     pub fn best_bid(&self) -> Option<AggregateBookLevel> {
         self.buy_book.best().map(FeedBookLevel::aggregate_level)
     }
@@ -318,17 +322,19 @@ impl BookUpdate {
 pub struct BlockchainAttrs {
     pub block_number: u64,
     pub transaction_index: Option<u64>,
+    pub log_index: u64,
 }
 
 impl BlockchainAttrs {
-    pub fn new(block_number: u64, transaction_index: u64) -> Self {
-        Self::new_optional(block_number, Some(transaction_index))
+    pub fn new(block_number: u64, transaction_index: u64, log_index: u64) -> Self {
+        Self::new_optional(block_number, Some(transaction_index), log_index)
     }
 
-    pub fn new_optional(block_number: u64, transaction_index: Option<u64>) -> Self {
+    pub fn new_optional(block_number: u64, transaction_index: Option<u64>, log_index: u64) -> Self {
         Self {
             block_number,
             transaction_index,
+            log_index,
         }
     }
 }

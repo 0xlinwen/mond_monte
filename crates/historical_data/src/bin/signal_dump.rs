@@ -1008,9 +1008,12 @@ fn blockchain_attrs(fields: &[(String, AvroValue)]) -> Result<BlockchainAttrs> {
     let transaction_index = optional_long_field(fields, "transactionIndex")?
         .map(|value| u64::try_from(value).context("transactionIndex must be non-negative"))
         .transpose()?;
+    let log_index =
+        u64::try_from(long_field(fields, "logIndex")?).context("logIndex must be non-negative")?;
     Ok(BlockchainAttrs::new_optional(
         block_number,
         transaction_index,
+        log_index,
     ))
 }
 
@@ -1096,6 +1099,7 @@ fn signal_column(signal: &algo_mm_config::SignalConfig) -> String {
             return match attr {
                 "BlockNumber" => "block_number".to_owned(),
                 "TransactionIndex" => "transaction_index".to_owned(),
+                "LogIndex" => "log_index".to_owned(),
                 _ => signal
                     .id
                     .as_ref()

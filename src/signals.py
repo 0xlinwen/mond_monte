@@ -91,8 +91,10 @@ class BookField(Signal):
 @dataclass(frozen=True)
 class BlockchainAttr(Signal):
     def __init__(self, instrument: str, attr: str) -> None:
-        if attr not in {"BlockNumber", "TransactionIndex"}:
-            raise ValueError("attr must be 'BlockNumber' or 'TransactionIndex'")
+        if attr not in {"BlockNumber", "TransactionIndex", "LogIndex"}:
+            raise ValueError(
+                "attr must be 'BlockNumber', 'TransactionIndex', or 'LogIndex'"
+            )
         super().__init__(
             name="BlockchainAttr",
             params={"instrument": instrument, "attr": attr},

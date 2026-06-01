@@ -230,6 +230,7 @@ class DataCaptureSpecTests(unittest.TestCase):
             BookField(instrument, "ask", "quantity", 0),
             BlockchainAttr(instrument, "BlockNumber"),
             BlockchainAttr(instrument, "TransactionIndex"),
+            BlockchainAttr(instrument, "LogIndex"),
         ]
         fixture_stem = "kuru_monusdc_bbo_2026-05-26_000000_000300"
 
