@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+import hashlib
 import json
 import os
 import subprocess
@@ -39,6 +40,34 @@ def _find_instruments(value: Any) -> set[str]:
     return instruments
 
 
+def _sampler_id(sampler_type: str, params: Mapping[str, Any]) -> str:
+    identity = {"type": sampler_type, **_json_value(params)}
+    digest = hashlib.sha256(
+        json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:16]
+    return f"{sampler_type}:{digest}"
+
+
+def _sampler_json(sampler: Any) -> Any:
+    if isinstance(sampler, Sampler):
+        return sampler.to_json()
+
+    value = _json_value(sampler)
+    if not isinstance(value, Mapping):
+        return value
+
+    sampler_type = value.get("type")
+    if not isinstance(sampler_type, str):
+        return value
+
+    params = {
+        str(key): item
+        for key, item in value.items()
+        if key not in {"id", "type"}
+    }
+    return {"id": _sampler_id(sampler_type, params), "type": sampler_type, **params}
+
+
 @dataclass(frozen=True)
 class Sampler:
     """Generic Sampler definition used to generate DataCapture JSON specs."""
@@ -46,8 +75,12 @@ class Sampler:
     type: str
     params: Mapping[str, Any] = field(default_factory=dict)
 
+    @property
+    def id(self) -> str:
+        return _sampler_id(self.type, self.params)
+
     def to_json(self) -> JsonObject:
-        return {"type": self.type, **_json_value(self.params)}
+        return {"id": self.id, "type": self.type, **_json_value(self.params)}
 
     def instruments(self) -> set[str]:
         return _find_instruments(self.to_json())
@@ -97,7 +130,7 @@ class DataCaptureSpec:
             if not isinstance(signal, Signal)
         ]
         signals = [signal.to_json() for signal in signal_objects] + literal_signals
-        samplers = [_json_value(sampler) for sampler in self.samplers]
+        samplers = [_sampler_json(sampler) for sampler in self.samplers]
 
         spec: JsonObject = {
             "samplers": samplers,

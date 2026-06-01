@@ -220,6 +220,8 @@ pub struct ActorConfig {
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct SamplerConfig {
+    #[serde(default)]
+    pub id: Option<String>,
     #[serde(default, rename = "type")]
     pub sampler_type: Option<String>,
     #[serde(flatten)]
@@ -570,8 +572,18 @@ fn validate_samplers(
     registry: &ValidationRegistry,
     errors: &mut Vec<ValidationError>,
 ) {
+    let mut sampler_ids = BTreeSet::new();
     for (index, sampler) in samplers.iter().enumerate() {
         let path = format!("samplers[{index}]");
+        if let Some(id) = &sampler.id
+            && !sampler_ids.insert(id.clone())
+        {
+            errors.push(ValidationError::new(
+                format!("{path}.id"),
+                format!("duplicate sampler id {id}"),
+            ));
+        }
+
         let Some(sampler_type) = &sampler.sampler_type else {
             errors.push(ValidationError::new(
                 format!("{path}.type"),
@@ -1235,16 +1247,19 @@ mod tests {
         {
           "samplers": [
             {
+              "id": "BookSampler:coinbase_bbo",
               "type": "BookSampler",
               "instrument": "COINBASE.MONUSD",
               "bbo_only": true
             },
             {
+              "id": "TradeSampler:coinbase_large_trade",
               "type": "TradeSampler",
               "instrument": "COINBASE.MONUSD",
               "min_quantity": 1000
             },
             {
+              "id": "ClockSampler:500ms",
               "type": "ClockSampler",
               "interval_ms": 500
             }
@@ -1280,6 +1295,10 @@ mod tests {
         let config = DataCaptureConfig::from_json(json).unwrap();
 
         assert_eq!(config.samplers.len(), 3);
+        assert_eq!(
+            config.samplers[0].id.as_deref(),
+            Some("BookSampler:coinbase_bbo")
+        );
         assert_eq!(
             config.signals[0].id,
             Some(SignalId::from("PriceForSize:coinbase"))
@@ -1324,6 +1343,33 @@ mod tests {
         assert_validation_message_contains(
             DataCaptureConfig::from_json(json),
             "samplers[0].interval_ms: must be positive",
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_sampler_ids() {
+        let json = r#"
+        {
+          "samplers": [
+            {
+              "id": "BookSampler:duplicate",
+              "type": "BookSampler",
+              "instrument": "COINBASE.MONUSD"
+            },
+            {
+              "id": "BookSampler:duplicate",
+              "type": "BookSampler",
+              "instrument": "OKX.MONUSDT"
+            }
+          ],
+          "signals": [],
+          "feeds": []
+        }
+        "#;
+
+        assert_validation_message_contains(
+            DataCaptureConfig::from_json(json),
+            "samplers[1].id: duplicate sampler id BookSampler:duplicate",
         );
     }
 

@@ -239,6 +239,7 @@ impl DataCaptureProcess {
             })
             .collect::<Result<Vec<_>>>()?;
         let mut columns = vec!["timestamp".to_owned()];
+        columns.extend(samplers.iter().map(|sampler| sampler.id.clone()));
         columns.extend(config.signals.iter().map(signal_column));
 
         Ok(Self {
@@ -260,12 +261,13 @@ impl DataCaptureProcess {
             return;
         }
 
-        let mut sampled = false;
+        let mut sampler_fired = Vec::with_capacity(self.samplers.len());
         for sampler in &mut self.samplers {
-            sampled |= sampler.on_market_data_cycle(cycle);
+            sampler_fired.push(sampler.on_market_data_cycle(cycle));
         }
-        if sampled {
-            self.rows.push(self.csv_row(timestamp_ns, engine));
+        if sampler_fired.iter().any(|fired| *fired) {
+            self.rows
+                .push(self.csv_row(timestamp_ns, &sampler_fired, engine));
         }
     }
 
@@ -276,8 +278,18 @@ impl DataCaptureProcess {
         rows.join("\n") + "\n"
     }
 
-    fn csv_row(&self, timestamp_ns: Timestamp, engine: &MarketDataEngine) -> String {
+    fn csv_row(
+        &self,
+        timestamp_ns: Timestamp,
+        sampler_fired: &[bool],
+        engine: &MarketDataEngine,
+    ) -> String {
         let mut columns = vec![timestamp_ns.to_string()];
+        columns.extend(
+            sampler_fired
+                .iter()
+                .map(|fired| if *fired { "1" } else { "0" }.to_owned()),
+        );
         for id in &self.signal_ids {
             columns.push(
                 engine
@@ -291,30 +303,40 @@ impl DataCaptureProcess {
     }
 }
 
-enum SamplerNode {
+struct SamplerNode {
+    id: String,
+    state: SamplerState,
+}
+
+enum SamplerState {
     Book(BookSamplerState),
     Trade(TradeSamplerState),
 }
 
 impl SamplerNode {
     fn from_config(config: &SamplerConfig) -> Result<Self> {
+        let id = config
+            .id
+            .clone()
+            .ok_or_else(|| anyhow!("sampler missing id"))?;
         let sampler_type = config
             .sampler_type
             .as_deref()
             .ok_or_else(|| anyhow!("sampler missing type"))?;
-        match sampler_type {
-            "BookSampler" => Ok(Self::Book(BookSamplerState::from_config(config)?)),
-            "TradeSampler" => Ok(Self::Trade(TradeSamplerState::from_config(config)?)),
+        let state = match sampler_type {
+            "BookSampler" => SamplerState::Book(BookSamplerState::from_config(config)?),
+            "TradeSampler" => SamplerState::Trade(TradeSamplerState::from_config(config)?),
             other => {
                 bail!("SignalDump currently supports BookSampler and TradeSampler, got {other}")
             }
-        }
+        };
+        Ok(Self { id, state })
     }
 
     fn on_market_data_cycle(&mut self, cycle: &MarketDataEngineCycle) -> bool {
-        match self {
-            Self::Book(sampler) => sampler.on_market_data_cycle(cycle),
-            Self::Trade(sampler) => sampler.on_market_data_cycle(cycle),
+        match &mut self.state {
+            SamplerState::Book(sampler) => sampler.on_market_data_cycle(cycle),
+            SamplerState::Trade(sampler) => sampler.on_market_data_cycle(cycle),
         }
     }
 }

@@ -47,6 +47,15 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertNotEqual(first.id, different.id)
         self.assertTrue(first.id.startswith("PriceForSize:"))
 
+    def test_sampler_id_is_deterministic_for_same_params(self) -> None:
+        first = BookSampler(instrument="COINBASE.MONUSD", bbo_only=True)
+        second = BookSampler(instrument="COINBASE.MONUSD", bbo_only=True)
+        different = BookSampler(instrument="COINBASE.MONUSD", bbo_only=False)
+
+        self.assertEqual(first.id, second.id)
+        self.assertNotEqual(first.id, different.id)
+        self.assertTrue(first.id.startswith("BookSampler:"))
+
     def test_signal_dependencies_are_referenced_by_id(self) -> None:
         coinbase = PriceForSize("COINBASE.MONUSD", 10000)
         okx = Midpoint("OKX.MONUSDT")
@@ -81,16 +90,22 @@ class DataCaptureSpecTests(unittest.TestCase):
             {
                 "samplers": [
                     {
+                        "id": samplers[0].id,
                         "type": "BookSampler",
                         "instrument": "COINBASE.MONUSD",
                         "bbo_only": True,
                     },
                     {
+                        "id": samplers[1].id,
                         "type": "TradeSampler",
                         "instrument": "COINBASE.MONUSD",
                         "min_quantity": 1000,
                     },
-                    {"type": "ClockSampler", "interval_ms": 500},
+                    {
+                        "id": samplers[2].id,
+                        "type": "ClockSampler",
+                        "interval_ms": 500,
+                    },
                 ],
                 "signals": [
                     {
@@ -144,7 +159,23 @@ class DataCaptureSpecTests(unittest.TestCase):
         payload = json.loads(spec.to_json())
 
         self.assertEqual(payload["signals"], signals)
-        self.assertEqual(payload["samplers"], samplers)
+        self.assertEqual(
+            payload["samplers"],
+            [
+                {
+                    "id": "BookSampler:6e87f9eda097597a",
+                    "type": "BookSampler",
+                    "instrument": "COINBASE.MONUSD",
+                    "bbo_only": True,
+                },
+                {
+                    "id": "TradeSampler:385db72f0be0b1f7",
+                    "type": "TradeSampler",
+                    "instrument": "COINBASE.MONUSD",
+                    "min_quantity": 1000,
+                },
+            ],
+        )
         self.assertEqual(payload["feeds"], [{"instrument": "COINBASE.MONUSD"}])
 
     def test_generic_signal_and_nested_signal_serialize(self) -> None:
