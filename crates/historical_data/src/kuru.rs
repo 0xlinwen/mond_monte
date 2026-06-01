@@ -1444,6 +1444,10 @@ fn build_incremental_avro(event: &DecodedEvent, params: &MarketParams) -> Result
             "blockNumber".to_string(),
             Value::Long(event.block_number as i64),
         ),
+        (
+            "transactionIndex".to_string(),
+            Value::Long(event.transaction_index as i64),
+        ),
         ("logIndex".to_string(), Value::Long(event.log_index as i64)),
         ("timestampNs".to_string(), Value::Long(event.timestamp_ns)),
         (

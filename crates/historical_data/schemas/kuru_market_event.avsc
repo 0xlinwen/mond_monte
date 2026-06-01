@@ -18,6 +18,10 @@
       "type": "long"
     },
     {
+      "name": "transactionIndex",
+      "type": "long"
+    },
+    {
       "name": "logIndex",
       "type": "long"
     },

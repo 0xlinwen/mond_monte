@@ -12,7 +12,14 @@ from data_capture import (
     DataCaptureSpec,
     TradeSampler,
 )
-from signals import BookField, LinearCombination, Midpoint, PriceForSize, Signal
+from signals import (
+    BlockchainAttr,
+    BookField,
+    LinearCombination,
+    Midpoint,
+    PriceForSize,
+    Signal,
+)
 
 
 class DataCaptureSpecTests(unittest.TestCase):
@@ -221,6 +228,8 @@ class DataCaptureSpecTests(unittest.TestCase):
             BookField(instrument, "bid", "quantity", 0),
             BookField(instrument, "ask", "price", 0),
             BookField(instrument, "ask", "quantity", 0),
+            BlockchainAttr(instrument, "BlockNumber"),
+            BlockchainAttr(instrument, "TransactionIndex"),
         ]
         fixture_stem = "kuru_monusdc_bbo_2026-05-26_000000_000300"
 

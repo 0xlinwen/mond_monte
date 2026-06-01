@@ -280,7 +280,13 @@ impl ValidationRegistry {
 impl Default for ValidationRegistry {
     fn default() -> Self {
         Self::new(
-            ["PriceForSize", "Midpoint", "LinearCombination", "BookField"],
+            [
+                "PriceForSize",
+                "Midpoint",
+                "LinearCombination",
+                "BookField",
+                "BlockchainAttr",
+            ],
             ["Quoter", "Aggressor"],
             ["BookSampler", "TradeSampler", "ClockSampler"],
         )

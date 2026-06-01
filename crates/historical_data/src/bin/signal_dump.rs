@@ -1,6 +1,6 @@
 use algo_mm_config::{DataCaptureConfig, SamplerConfig};
 use algo_mm_core::{BookLevel, InstrumentId, Side, SignalId, Timestamp};
-use algo_mm_feed::{BookUpdate, TradeUpdate};
+use algo_mm_feed::{BlockchainAttrs, BookUpdate, TradeUpdate};
 use algo_mm_strategy::{BookSnapshot, MarketDataEngine, MarketDataEngineCycle, MarketDataPacket};
 use algo_mm_valuation::{SignalRegistry, SignalValue};
 use anyhow::{Context, Result, anyhow, bail};
@@ -586,6 +586,7 @@ impl KuruHistoricalSource {
             packets.extend(book.apply_to_packets(
                 raw_event.kind,
                 timestamp_ns,
+                raw_event.blockchain_attrs,
                 instrument.clone(),
             )?);
         }
@@ -697,6 +698,7 @@ enum KuruRawBookEventKindOrder {
 struct KuruRawBookEvent {
     timestamp_ns: i64,
     source_order: u64,
+    blockchain_attrs: Option<BlockchainAttrs>,
     kind: KuruBookEventKind,
 }
 
@@ -749,6 +751,7 @@ impl KuruBookState {
         &mut self,
         event: KuruBookEventKind,
         timestamp_ns: i64,
+        blockchain_attrs: Option<BlockchainAttrs>,
         instrument: InstrumentId,
     ) -> Result<Vec<MarketDataPacket>> {
         let timestamp =
@@ -767,7 +770,7 @@ impl KuruBookState {
                 ))])
             }
             KuruBookEventKind::Incremental { action } => {
-                self.apply_incremental_action(action, timestamp, instrument)
+                self.apply_incremental_action(action, timestamp, blockchain_attrs, instrument)
             }
         }
     }
@@ -776,6 +779,7 @@ impl KuruBookState {
         &mut self,
         action: KuruIncrementalAction,
         timestamp: Timestamp,
+        blockchain_attrs: Option<BlockchainAttrs>,
         instrument: InstrumentId,
     ) -> Result<Vec<MarketDataPacket>> {
         match action {
@@ -787,7 +791,14 @@ impl KuruBookState {
                 let qty_after = self.quantity_at(side, price);
                 Ok(vec![MarketDataPacket::book_update(
                     instrument,
-                    BookUpdate::new(timestamp, side, price, qty_before, qty_after),
+                    book_update_with_attrs(
+                        timestamp,
+                        side,
+                        price,
+                        qty_before,
+                        qty_after,
+                        blockchain_attrs,
+                    ),
                 )])
             }
             KuruIncrementalAction::OrderCanceled { order_id } => {
@@ -797,12 +808,13 @@ impl KuruBookState {
                 let qty_after = self.quantity_at(order.side, order.price);
                 Ok(vec![MarketDataPacket::book_update(
                     instrument,
-                    BookUpdate::new(
+                    book_update_with_attrs(
                         timestamp,
                         order.side,
                         order.price,
                         qty_after + order.size,
                         qty_after,
+                        blockchain_attrs,
                     ),
                 )])
             }
@@ -822,7 +834,14 @@ impl KuruBookState {
                 Ok(vec![
                     MarketDataPacket::book_update(
                         instrument.clone(),
-                        BookUpdate::new(timestamp, side, price, qty_before, qty_after),
+                        book_update_with_attrs(
+                            timestamp,
+                            side,
+                            price,
+                            qty_before,
+                            qty_after,
+                            blockchain_attrs,
+                        ),
                     ),
                     MarketDataPacket::trade_update(
                         instrument,
@@ -872,6 +891,22 @@ impl KuruBookState {
     }
 }
 
+fn book_update_with_attrs(
+    timestamp: Timestamp,
+    side: Side,
+    price: f64,
+    qty_before: f64,
+    qty_after: f64,
+    blockchain_attrs: Option<BlockchainAttrs>,
+) -> BookUpdate {
+    let update = BookUpdate::new(timestamp, side, price, qty_before, qty_after);
+    if let Some(attrs) = blockchain_attrs {
+        update.with_blockchain_attrs(attrs)
+    } else {
+        update
+    }
+}
+
 fn read_snapshot_file(
     path: &Path,
     start_ns: i64,
@@ -893,6 +928,7 @@ fn read_snapshot_file(
         events.push(KuruRawBookEvent {
             timestamp_ns,
             source_order: u64::try_from(source_order).context("snapshot row index exceeds u64")?,
+            blockchain_attrs: None,
             kind: KuruBookEventKind::Snapshot { orders },
         });
     }
@@ -932,6 +968,7 @@ fn read_incremental_file(
             timestamp_ns,
             source_order: u64::try_from(source_order)
                 .context("incremental row index exceeds u64")?,
+            blockchain_attrs: Some(blockchain_attrs(fields)?),
             kind: KuruBookEventKind::Incremental {
                 action: incremental_action(fields)?,
             },
@@ -965,6 +1002,18 @@ fn incremental_action(fields: &[(String, AvroValue)]) -> Result<KuruIncrementalA
     }
 }
 
+fn blockchain_attrs(fields: &[(String, AvroValue)]) -> Result<BlockchainAttrs> {
+    let block_number = u64::try_from(long_field(fields, "blockNumber")?)
+        .context("blockNumber must be non-negative")?;
+    let transaction_index = optional_long_field(fields, "transactionIndex")?
+        .map(|value| u64::try_from(value).context("transactionIndex must be non-negative"))
+        .transpose()?;
+    Ok(BlockchainAttrs::new_optional(
+        block_number,
+        transaction_index,
+    ))
+}
+
 fn record_fields(value: &AvroValue) -> Result<&[(String, AvroValue)]> {
     match value {
         AvroValue::Record(fields) => Ok(fields),
@@ -983,6 +1032,17 @@ fn long_field(fields: &[(String, AvroValue)], name: &str) -> Result<i64> {
     match field(fields, name)? {
         AvroValue::Long(value) => Ok(*value),
         other => bail!("field {name} expected long, got {other:?}"),
+    }
+}
+
+fn optional_long_field(fields: &[(String, AvroValue)], name: &str) -> Result<Option<i64>> {
+    match fields
+        .iter()
+        .find_map(|(field_name, value)| (field_name == name).then_some(value))
+    {
+        Some(AvroValue::Long(value)) => Ok(Some(*value)),
+        Some(other) => bail!("field {name} expected long, got {other:?}"),
+        None => Ok(None),
     }
 }
 
@@ -1029,6 +1089,19 @@ fn signal_column(signal: &algo_mm_config::SignalConfig) -> String {
         let level = signal.params.get("level").and_then(JsonValue::as_u64);
         if let (Some(side), Some(field), Some(level)) = (side, field, level) {
             return format!("best_{side}_{field}_{level}");
+        }
+    }
+    if signal.signal_type.as_deref() == Some("BlockchainAttr") {
+        if let Some(attr) = signal.params.get("attr").and_then(JsonValue::as_str) {
+            return match attr {
+                "BlockNumber" => "block_number".to_owned(),
+                "TransactionIndex" => "transaction_index".to_owned(),
+                _ => signal
+                    .id
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| "signal".to_owned()),
+            };
         }
     }
 

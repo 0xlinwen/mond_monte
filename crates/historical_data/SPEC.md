@@ -123,6 +123,7 @@ Each incremental row uses:
 | --- | --- | --- |
 | `eventType` | Avro enum | Valid codes are `OrderCreated=1`, `OrderCanceled=2`, `Trade=3`. The schema reserves `0` as `Reserved0`. |
 | `blockNumber` | `long` | Block number. |
+| `transactionIndex` | `long` | Transaction index within the block. |
 | `logIndex` | `long` | Log index within the block. |
 | `timestampNs` | `long` | Unix epoch nanoseconds in UTC. |
 | `transactionHash` | `fixed(32)` | 32-byte transaction hash. |

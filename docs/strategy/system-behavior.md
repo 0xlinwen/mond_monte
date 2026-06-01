@@ -615,11 +615,13 @@ Samplers include:
 - TradeSampler (takes an instrument and a param called min_quantity - if nonzero, this filters to only fire on trades of a certain size)
 - ClockSampler (takes a param called interval_ms)
 
-For order-book regression captures, a `BookField` Signal can select a field from a book level:
-- `instrument`
-- `side`: `bid` or `ask`
-- `field`: `price` or `quantity`
-- `level`: zero-indexed book level
+Signals include:
+- a `BookField` Signal can select a field from a book level:
+  - `instrument`
+  - `side`: `bid` or `ask`
+  - `field`: `price` or `quantity`
+  - `level`: zero-indexed book level
+`BlockchainAttr` Signals expose Kuru blockchain metadata for an instrument. Supported `attr` values are `BlockNumber` and `TransactionIndex`.
 
 
 ## 12. Languages

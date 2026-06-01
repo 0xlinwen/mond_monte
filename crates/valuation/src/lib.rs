@@ -114,6 +114,7 @@ impl SignalRegistry {
         registry.register("PriceForSize", build_price_for_size_signal);
         registry.register("LinearCombination", build_linear_combination_signal);
         registry.register("BookField", build_book_field_signal);
+        registry.register("BlockchainAttr", build_blockchain_attr_signal);
         registry
     }
 
@@ -476,6 +477,12 @@ enum BookFieldKind {
     Quantity,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BlockchainAttrKind {
+    BlockNumber,
+    TransactionIndex,
+}
+
 #[derive(Clone, Debug)]
 struct BookFieldSignal {
     id: SignalId,
@@ -510,6 +517,47 @@ impl Signal for BookFieldSignal {
             BookFieldKind::Price => level.price,
             BookFieldKind::Quantity => level.quantity,
         });
+        self.set_number_and_validity(next)
+    }
+
+    fn value(&self) -> SignalValue {
+        self.value.clone()
+    }
+
+    fn is_valid(&self) -> bool {
+        self.is_valid
+    }
+}
+
+#[derive(Clone, Debug)]
+struct BlockchainAttrSignal {
+    id: SignalId,
+    instrument: InstrumentId,
+    attr: BlockchainAttrKind,
+    value: SignalValue,
+    is_valid: bool,
+    dependencies: Vec<SignalId>,
+}
+
+impl Signal for BlockchainAttrSignal {
+    fn id(&self) -> &SignalId {
+        &self.id
+    }
+
+    fn dependencies(&self) -> &[SignalId] {
+        &self.dependencies
+    }
+
+    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
+        if event.feed.instrument() != &self.instrument {
+            return SignalUpdate::none();
+        }
+
+        let next = match self.attr {
+            BlockchainAttrKind::BlockNumber => event.feed.block_number(),
+            BlockchainAttrKind::TransactionIndex => event.feed.transaction_index(),
+        }
+        .map(|value| value as f64);
         self.set_number_and_validity(next)
     }
 
@@ -645,6 +693,16 @@ impl MutableSignalState for BookFieldSignal {
     }
 }
 
+impl MutableSignalState for BlockchainAttrSignal {
+    fn value_mut(&mut self) -> &mut SignalValue {
+        &mut self.value
+    }
+
+    fn valid_mut(&mut self) -> &mut bool {
+        &mut self.is_valid
+    }
+}
+
 impl MutableSignalState for LinearCombinationSignal {
     fn value_mut(&mut self) -> &mut SignalValue {
         &mut self.value
@@ -715,6 +773,29 @@ fn build_book_field_signal(config: &SignalConfig) -> Result<Box<dyn Signal>, Bui
         side,
         field,
         level: required_usize_param(config, "level")?,
+        value: SignalValue::default(),
+        is_valid: false,
+        dependencies: Vec::new(),
+    }))
+}
+
+fn build_blockchain_attr_signal(config: &SignalConfig) -> Result<Box<dyn Signal>, BuildError> {
+    let attr = match required_string_param(config, "attr")?.as_str() {
+        "BlockNumber" => BlockchainAttrKind::BlockNumber,
+        "TransactionIndex" => BlockchainAttrKind::TransactionIndex,
+        other => {
+            return Err(BuildError::InvalidField {
+                signal: config.id.clone(),
+                field: "attr".to_owned(),
+                message: format!("must be BlockNumber or TransactionIndex, got {other}"),
+            });
+        }
+    };
+
+    Ok(Box::new(BlockchainAttrSignal {
+        id: required_id(config)?,
+        instrument: required_string_param(config, "instrument")?.into(),
+        attr,
         value: SignalValue::default(),
         is_valid: false,
         dependencies: Vec::new(),
@@ -934,7 +1015,7 @@ fn display_signal(signal: &Option<SignalId>) -> String {
 mod tests {
     use super::*;
     use algo_mm_core::Side;
-    use algo_mm_feed::{BookUpdate, Feed, FeedBookLevel, FeedBookUpdate};
+    use algo_mm_feed::{BlockchainAttrs, BookUpdate, Feed, FeedBookLevel, FeedBookUpdate};
 
     #[test]
     fn builds_runtime_in_topological_order() {
@@ -1212,6 +1293,53 @@ mod tests {
 
         assert!(updates.is_empty());
         assert!(!runtime.is_valid(&SignalId::from("BookField:missing")));
+    }
+
+    #[test]
+    fn blockchain_attr_reads_latest_feed_attrs() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "BlockchainAttr:block",
+                    "BlockchainAttr",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("BlockNumber".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "BlockchainAttr:tx",
+                    "BlockchainAttr",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("TransactionIndex".to_owned())),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        let mut feed = Feed::from_levels(
+            "EX.A",
+            vec![FeedBookLevel::aggregate(9.0, 5.0)],
+            vec![FeedBookLevel::aggregate(10.0, 7.0)],
+        );
+        let update = BookUpdate::new(1, Side::Buy, 9.0, 5.0, 6.0)
+            .with_blockchain_attrs(BlockchainAttrs::new(77_013_785, 12));
+        feed.apply_book_update(&update);
+        let updates = runtime.on_book_update(&FeedBookUpdate::new(feed, update));
+
+        assert_notification(&updates, "BlockchainAttr:block", true, true);
+        assert_notification(&updates, "BlockchainAttr:tx", true, true);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("BlockchainAttr:block")),
+            Some(SignalValue::Number(77_013_785.0))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("BlockchainAttr:tx")),
+            Some(SignalValue::Number(12.0))
+        );
     }
 
     #[test]

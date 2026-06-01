@@ -156,6 +156,7 @@ pub struct Feed {
     instrument: InstrumentId,
     buy_book: BuyBook,
     sell_book: SellBook,
+    blockchain_attrs: Option<BlockchainAttrs>,
 }
 
 impl Feed {
@@ -164,6 +165,7 @@ impl Feed {
             instrument: instrument.into(),
             buy_book: BuyBook::default(),
             sell_book: SellBook::default(),
+            blockchain_attrs: None,
         }
     }
 
@@ -176,6 +178,7 @@ impl Feed {
             instrument: instrument.into(),
             buy_book: BuyBook::new(buy_levels),
             sell_book: SellBook::new(sell_levels),
+            blockchain_attrs: None,
         }
     }
 
@@ -189,6 +192,19 @@ impl Feed {
 
     pub fn sell_book(&self) -> &SellBook {
         &self.sell_book
+    }
+
+    pub fn blockchain_attrs(&self) -> Option<BlockchainAttrs> {
+        self.blockchain_attrs
+    }
+
+    pub fn block_number(&self) -> Option<u64> {
+        self.blockchain_attrs.map(|attrs| attrs.block_number)
+    }
+
+    pub fn transaction_index(&self) -> Option<u64> {
+        self.blockchain_attrs
+            .and_then(|attrs| attrs.transaction_index)
     }
 
     pub fn best_bid(&self) -> Option<AggregateBookLevel> {
@@ -216,6 +232,7 @@ impl Feed {
             price,
             qty_before,
             qty_after,
+            blockchain_attrs: None,
         }
     }
 
@@ -229,6 +246,9 @@ impl Feed {
                 self.sell_book
                     .set_level_quantity(update.price, update.qty_after);
             }
+        }
+        if let Some(attrs) = update.blockchain_attrs {
+            self.blockchain_attrs = Some(attrs);
         }
     }
 
@@ -267,6 +287,7 @@ pub struct BookUpdate {
     pub price: f64,
     pub qty_before: f64,
     pub qty_after: f64,
+    pub blockchain_attrs: Option<BlockchainAttrs>,
 }
 
 impl BookUpdate {
@@ -283,6 +304,31 @@ impl BookUpdate {
             price,
             qty_before,
             qty_after,
+            blockchain_attrs: None,
+        }
+    }
+
+    pub fn with_blockchain_attrs(mut self, attrs: BlockchainAttrs) -> Self {
+        self.blockchain_attrs = Some(attrs);
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockchainAttrs {
+    pub block_number: u64,
+    pub transaction_index: Option<u64>,
+}
+
+impl BlockchainAttrs {
+    pub fn new(block_number: u64, transaction_index: u64) -> Self {
+        Self::new_optional(block_number, Some(transaction_index))
+    }
+
+    pub fn new_optional(block_number: u64, transaction_index: Option<u64>) -> Self {
+        Self {
+            block_number,
+            transaction_index,
         }
     }
 }
