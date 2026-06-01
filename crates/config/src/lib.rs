@@ -602,8 +602,17 @@ fn validate_samplers(
         match sampler_type.as_str() {
             "BookSampler" => {
                 validate_string_param(&sampler.params, &path, "instrument", errors);
-                if let Some(value) = sampler.params.get("bbo_only") {
-                    validate_bool_value(value, &path, "bbo_only", errors);
+                if sampler.params.contains_key("bbo_only") {
+                    errors.push(ValidationError::new(
+                        format!("{path}.bbo_only"),
+                        "use bbo_price_only or bbo_quantity_only",
+                    ));
+                }
+                if let Some(value) = sampler.params.get("bbo_price_only") {
+                    validate_bool_value(value, &path, "bbo_price_only", errors);
+                }
+                if let Some(value) = sampler.params.get("bbo_quantity_only") {
+                    validate_bool_value(value, &path, "bbo_quantity_only", errors);
                 }
             }
             "TradeSampler" => {
@@ -1250,7 +1259,8 @@ mod tests {
               "id": "BookSampler:coinbase_bbo",
               "type": "BookSampler",
               "instrument": "COINBASE.MONUSD",
-              "bbo_only": true
+              "bbo_price_only": true,
+              "bbo_quantity_only": false
             },
             {
               "id": "TradeSampler:coinbase_large_trade",
@@ -1343,6 +1353,29 @@ mod tests {
         assert_validation_message_contains(
             DataCaptureConfig::from_json(json),
             "samplers[0].interval_ms: must be positive",
+        );
+    }
+
+    #[test]
+    fn rejects_legacy_book_sampler_bbo_only_param() {
+        let json = r#"
+        {
+          "samplers": [
+            {
+              "id": "BookSampler:legacy",
+              "type": "BookSampler",
+              "instrument": "COINBASE.MONUSD",
+              "bbo_only": true
+            }
+          ],
+          "signals": [],
+          "feeds": []
+        }
+        "#;
+
+        assert_validation_message_contains(
+            DataCaptureConfig::from_json(json),
+            "samplers[0].bbo_only: use bbo_price_only or bbo_quantity_only",
         );
     }
 

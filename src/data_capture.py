@@ -88,10 +88,19 @@ class Sampler:
 
 @dataclass(frozen=True)
 class BookSampler(Sampler):
-    def __init__(self, instrument: str, bbo_only: bool = False) -> None:
+    def __init__(
+        self,
+        instrument: str,
+        bbo_price_only: bool = False,
+        bbo_quantity_only: bool = False,
+    ) -> None:
         super().__init__(
             type="BookSampler",
-            params={"instrument": instrument, "bbo_only": bbo_only},
+            params={
+                "instrument": instrument,
+                "bbo_price_only": bbo_price_only,
+                "bbo_quantity_only": bbo_quantity_only,
+            },
         )
 
 

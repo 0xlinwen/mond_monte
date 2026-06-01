@@ -344,7 +344,7 @@ impl SamplerNode {
 #[derive(Clone)]
 struct BookSamplerState {
     instrument: InstrumentId,
-    bbo_only: bool,
+    mode: BookSamplerMode,
     last_bbo: Option<BookBbo>,
 }
 
@@ -358,20 +358,37 @@ impl BookSamplerState {
             bail!("SignalDump currently supports BookSampler, got {sampler_type}");
         }
         let instrument = string_param(config, "instrument")?.into();
-        let bbo_only = config
+        let bbo_price_only = config
             .params
-            .get("bbo_only")
+            .get("bbo_price_only")
             .map(|value| {
                 value
                     .as_bool()
-                    .ok_or_else(|| anyhow!("BookSampler.bbo_only must be a boolean"))
+                    .ok_or_else(|| anyhow!("BookSampler.bbo_price_only must be a boolean"))
             })
             .transpose()?
             .unwrap_or(false);
+        let bbo_quantity_only = config
+            .params
+            .get("bbo_quantity_only")
+            .map(|value| {
+                value
+                    .as_bool()
+                    .ok_or_else(|| anyhow!("BookSampler.bbo_quantity_only must be a boolean"))
+            })
+            .transpose()?
+            .unwrap_or(false);
+        let mode = if bbo_price_only {
+            BookSamplerMode::BboPrice
+        } else if bbo_quantity_only {
+            BookSamplerMode::BboPriceOrQuantity
+        } else {
+            BookSamplerMode::AnyBookUpdate
+        };
 
         Ok(Self {
             instrument,
-            bbo_only,
+            mode,
             last_bbo: None,
         })
     }
@@ -383,7 +400,7 @@ impl BookSamplerState {
         if update.feed.instrument() != &self.instrument {
             return false;
         }
-        if !self.bbo_only {
+        if self.mode == BookSamplerMode::AnyBookUpdate {
             return true;
         }
 
@@ -397,11 +414,34 @@ impl BookSamplerState {
                 .best_ask()
                 .map(|level| (level.price, level.quantity)),
         };
-        if self.last_bbo.as_ref() == Some(&bbo) {
-            return false;
-        }
+        let should_sample = match (&self.mode, &self.last_bbo) {
+            (_, None) => true,
+            (BookSamplerMode::BboPrice, Some(last_bbo)) => !last_bbo.same_prices(&bbo),
+            (BookSamplerMode::BboPriceOrQuantity, Some(last_bbo)) => last_bbo != &bbo,
+            (BookSamplerMode::AnyBookUpdate, Some(_)) => true,
+        };
         self.last_bbo = Some(bbo);
-        true
+        should_sample
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BookSamplerMode {
+    AnyBookUpdate,
+    BboPrice,
+    BboPriceOrQuantity,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct BookBbo {
+    bid: Option<(f64, f64)>,
+    ask: Option<(f64, f64)>,
+}
+
+impl BookBbo {
+    fn same_prices(&self, other: &Self) -> bool {
+        self.bid.map(|(price, _)| price) == other.bid.map(|(price, _)| price)
+            && self.ask.map(|(price, _)| price) == other.ask.map(|(price, _)| price)
     }
 }
 
@@ -448,12 +488,6 @@ fn string_param(config: &SamplerConfig, field: &str) -> Result<String> {
         Some(_) => bail!("Sampler.{field} must be a string"),
         None => bail!("Sampler missing {field}"),
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct BookBbo {
-    bid: Option<(f64, f64)>,
-    ask: Option<(f64, f64)>,
 }
 
 struct MarketDataSource {

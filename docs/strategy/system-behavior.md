@@ -611,7 +611,7 @@ A DataCapture spec is a json with several params:
 This produces a dataset with len(signals) columns, with one row each time any of the samplers fires. Timestamps in output rows are integer nanoseconds since the Unix epoch. The dataset may be written as `hdf5` for production captures or `csv` for small checked-in regression captures.
 
 Samplers include:
-- BookSampler (takes an instrument and a param called bbo_only - if True, this causes the sampler to only fire on changes to the best bid or offer)
+- BookSampler (takes an instrument plus bbo_price_only and bbo_quantity_only params. If bbo_price_only is True, it fires on best bid or offer price changes. If bbo_price_only is False and bbo_quantity_only is True, it fires on best bid or offer price or quantity changes. If both are False, it fires on any book update.)
 - TradeSampler (takes an instrument and a param called min_quantity - if nonzero, this filters to only fire on trades of a certain size)
 - ClockSampler (takes a param called interval_ms)
 
@@ -641,7 +641,8 @@ samplers = [
     {
         'type': 'BookSampler',
         'instrument': 'COINBASE.MONUSD',
-        'bbo_only': True,
+        'bbo_price_only': True,
+        'bbo_quantity_only': False,
     },
     {
         'type': 'TradeSampler',

@@ -48,9 +48,9 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertTrue(first.id.startswith("PriceForSize:"))
 
     def test_sampler_id_is_deterministic_for_same_params(self) -> None:
-        first = BookSampler(instrument="COINBASE.MONUSD", bbo_only=True)
-        second = BookSampler(instrument="COINBASE.MONUSD", bbo_only=True)
-        different = BookSampler(instrument="COINBASE.MONUSD", bbo_only=False)
+        first = BookSampler(instrument="COINBASE.MONUSD", bbo_price_only=True)
+        second = BookSampler(instrument="COINBASE.MONUSD", bbo_price_only=True)
+        different = BookSampler(instrument="COINBASE.MONUSD", bbo_quantity_only=True)
 
         self.assertEqual(first.id, second.id)
         self.assertNotEqual(first.id, different.id)
@@ -73,7 +73,7 @@ class DataCaptureSpecTests(unittest.TestCase):
             for size in sizes
         ]
         samplers = [
-            BookSampler(instrument="COINBASE.MONUSD", bbo_only=True),
+            BookSampler(instrument="COINBASE.MONUSD", bbo_price_only=True),
             TradeSampler(instrument="COINBASE.MONUSD", min_quantity=1000),
             ClockSampler(interval_ms=500),
         ]
@@ -93,7 +93,8 @@ class DataCaptureSpecTests(unittest.TestCase):
                         "id": samplers[0].id,
                         "type": "BookSampler",
                         "instrument": "COINBASE.MONUSD",
-                        "bbo_only": True,
+                        "bbo_price_only": True,
+                        "bbo_quantity_only": False,
                     },
                     {
                         "id": samplers[1].id,
@@ -146,7 +147,8 @@ class DataCaptureSpecTests(unittest.TestCase):
             {
                 "type": "BookSampler",
                 "instrument": "COINBASE.MONUSD",
-                "bbo_only": True,
+                "bbo_price_only": False,
+                "bbo_quantity_only": True,
             },
             {
                 "type": "TradeSampler",
@@ -163,10 +165,11 @@ class DataCaptureSpecTests(unittest.TestCase):
             payload["samplers"],
             [
                 {
-                    "id": "BookSampler:6e87f9eda097597a",
+                    "id": "BookSampler:a56c303abb3949af",
                     "type": "BookSampler",
                     "instrument": "COINBASE.MONUSD",
-                    "bbo_only": True,
+                    "bbo_price_only": False,
+                    "bbo_quantity_only": True,
                 },
                 {
                     "id": "TradeSampler:385db72f0be0b1f7",
@@ -225,7 +228,10 @@ class DataCaptureSpecTests(unittest.TestCase):
             output_path = Path(tmpdir) / "capture.csv"
             spec = DataCaptureSpec(
                 signals=fields,
-                samplers=[BookSampler(instrument=instrument, bbo_only=True)],
+                samplers=[
+                    BookSampler(instrument=instrument, bbo_price_only=True),
+                    BookSampler(instrument=instrument, bbo_quantity_only=True),
+                ],
                 start_ts="2026-05-26T00:00:00 GMT",
                 end_ts="2026-05-26T00:03:00 GMT",
                 output_path=str(output_path),

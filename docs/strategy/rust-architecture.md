@@ -655,7 +655,7 @@ Historical SignalDump mode differs from live Strategy mode only at the packet so
 
 Samplers decide when to write a row:
 
-- `BookSampler` fires on book updates for an instrument. With `bbo_only = true`, it fires only when best bid or best ask quantity changes.
+- `BookSampler` fires on book updates for an instrument. With `bbo_price_only = true`, it fires only when the best bid or ask price changes. With `bbo_price_only = false` and `bbo_quantity_only = true`, it fires when the best bid or ask price or quantity changes. With both flags false, it fires on any book update.
 - `TradeSampler` fires on trades for an instrument, optionally filtered by `min_quantity`.
 - `ClockSampler` fires every `interval_ms`.
 - `BookField` Signals expose `price` or `quantity` for a zero-indexed bid or ask book level.
