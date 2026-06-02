@@ -1,0 +1,144 @@
+{
+  "type": "record",
+  "name": "MarketEvent",
+  "namespace": "io.hyperliquid.marketdata.v1",
+  "doc": "Hyperliquid public market data event row stored in an Avro Object Container File.",
+  "fields": [
+    {
+      "name": "eventType",
+      "type": {
+        "type": "enum",
+        "name": "EventType",
+        "symbols": ["Reserved0", "L2Book", "Bbo", "Trade"]
+      },
+      "doc": "Valid binary enum codes are L2Book=1, Bbo=2, Trade=3. Reserved0 is invalid."
+    },
+    {
+      "name": "sequenceNumber",
+      "type": "long",
+      "doc": "Writer-local monotonic sequence number used to preserve websocket receive order."
+    },
+    {
+      "name": "timestampNs",
+      "type": "long",
+      "doc": "Hyperliquid server event time converted from milliseconds to Unix epoch nanoseconds."
+    },
+    {
+      "name": "receivedTimestampNs",
+      "type": "long",
+      "doc": "Local receive time in Unix epoch nanoseconds."
+    },
+    {
+      "name": "payload",
+      "type": [
+        {
+          "type": "record",
+          "name": "L2BookPayload",
+          "fields": [
+            {
+              "name": "bids",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "L2BidLevel",
+                  "fields": [
+                    { "name": "price", "type": "double" },
+                    { "name": "size", "type": "double" },
+                    {
+                      "name": "numOrders",
+                      "type": "long",
+                      "doc": "Number of orders Hyperliquid reports at this aggregate level."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "asks",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "L2AskLevel",
+                  "fields": [
+                    { "name": "price", "type": "double" },
+                    { "name": "size", "type": "double" },
+                    {
+                      "name": "numOrders",
+                      "type": "long",
+                      "doc": "Number of orders Hyperliquid reports at this aggregate level."
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "BboPayload",
+          "fields": [
+            {
+              "name": "bid",
+              "type": [
+                "null",
+                {
+                  "type": "record",
+                  "name": "BboBidLevel",
+                  "fields": [
+                    { "name": "price", "type": "double" },
+                    { "name": "size", "type": "double" },
+                    { "name": "numOrders", "type": "long" }
+                  ]
+                }
+              ],
+              "default": null
+            },
+            {
+              "name": "ask",
+              "type": [
+                "null",
+                {
+                  "type": "record",
+                  "name": "BboAskLevel",
+                  "fields": [
+                    { "name": "price", "type": "double" },
+                    { "name": "size", "type": "double" },
+                    { "name": "numOrders", "type": "long" }
+                  ]
+                }
+              ],
+              "default": null
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "TradePayload",
+          "fields": [
+            {
+              "name": "side",
+              "type": {
+                "type": "enum",
+                "name": "TradeSide",
+                "symbols": ["Reserved0", "Buy", "Sell"]
+              },
+              "doc": "Aggressor side inferred from Hyperliquid's B/A side code."
+            },
+            { "name": "price", "type": "double" },
+            { "name": "size", "type": "double" },
+            { "name": "hash", "type": "string" },
+            { "name": "tradeId", "type": "string" },
+            {
+              "name": "users",
+              "type": { "type": "array", "items": "string" },
+              "doc": "User addresses from Hyperliquid's public trade payload, in source order."
+            }
+          ]
+        }
+      ],
+      "doc": "Event-specific payload. The branch must agree with eventType."
+    }
+  ]
+}

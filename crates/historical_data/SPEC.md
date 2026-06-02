@@ -1,3 +1,43 @@
+# Historical Market Data Writer Specification
+
+## Hyperliquid Public Market Data
+
+Hyperliquid support captures public websocket market data for aggregate L2
+books and trades. The writer subscribes to all three public feeds for each
+configured coin:
+
+- `l2Book`
+- `bbo`
+- `trades`
+
+The on-disk event stream is written as Avro OCF files under:
+
+```text
+data/
+  hyperliquid/
+    events/
+      <coin>/
+        YYYY/
+          MM/
+            DD/
+              <window_start_ns>.avro
+```
+
+The authoritative schema is
+[schemas/hyperliquid_market_event.avsc](schemas/hyperliquid_market_event.avsc).
+
+`l2Book` rows are full aggregate book snapshots for the levels Hyperliquid
+publishes. `bbo` rows are top-of-book corrections between `l2Book` snapshots.
+Replay applies each `bbo` atomically to the latest aggregate-book baseline: it
+sets the reported best bid/ask levels and removes any stale levels that would
+otherwise be better than the reported BBO. This keeps top-of-book signals
+consistent between `l2Book` snapshots, but it does not create order-by-order
+depth; Hyperliquid's public feed exposes aggregate level size and order count,
+not public order ids or per-order quantities.
+
+Trade rows are public trade prints from the `trades` feed. Hyperliquid trade
+side codes are normalized as `B`/`Buy` -> `Buy` and `A`/`Sell` -> `Sell`.
+
 # Kuru Historical Market Data Writer Specification
 
 ## Purpose

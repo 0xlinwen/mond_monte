@@ -264,6 +264,47 @@ class DataCaptureSpecTests(unittest.TestCase):
                 (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
             )
 
+    def test_hyperliquid_mon_bbo_csv_signal_dump_uses_rust_engine(self) -> None:
+        instrument = "HYPERLIQUID.MON"
+        fields = [
+            BookField(instrument, "bid", "price", 0),
+            BookField(instrument, "bid", "quantity", 0),
+            BookField(instrument, "ask", "price", 0),
+            BookField(instrument, "ask", "quantity", 0),
+            Midpoint(instrument),
+        ]
+        fixture_stem = "hyperliquid_mon_bbo_2026-06-02_165726_165732"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=fields,
+                samplers=[
+                    BookSampler(instrument=instrument, bbo_price_only=True),
+                    BookSampler(instrument=instrument, bbo_quantity_only=True),
+                    TradeSampler(instrument=instrument),
+                ],
+                start_ts="2026-06-02T16:57:26 GMT",
+                end_ts="2026-06-02T16:57:32 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                    "HYPERLIQUID_MARKET_DATA_CONFIG": Path(
+                        "crates/historical_data/config/hyperliquid-market-data.json.example"
+                    ),
+                },
+            )
+
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
     def test_kuru_monusdc_trade_csv_signal_dump_uses_rust_engine(self) -> None:
         instrument = "KURU.MONUSDC"
         fields = [
