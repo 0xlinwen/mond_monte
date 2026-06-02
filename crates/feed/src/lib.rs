@@ -52,6 +52,12 @@ impl FeedBookLevel {
     }
 }
 
+impl From<AggregateBookLevel> for FeedBookLevel {
+    fn from(level: AggregateBookLevel) -> Self {
+        Self::aggregate(level.price, level.quantity)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BuyBook {
     levels: Vec<FeedBookLevel>,
@@ -83,6 +89,18 @@ impl BuyBook {
         set_level_quantity(&mut self.levels, price, quantity);
         self.sort();
         (before, quantity.max(0.0))
+    }
+
+    pub fn set_order_quantity(
+        &mut self,
+        price: f64,
+        order_id: &OrderId,
+        quantity: f64,
+    ) -> (f64, f64) {
+        let before = self.quantity_at(price);
+        set_order_quantity(&mut self.levels, price, order_id, quantity);
+        self.sort();
+        (before, self.quantity_at(price))
     }
 
     pub fn aggregate_levels(&self) -> Vec<AggregateBookLevel> {
@@ -133,6 +151,18 @@ impl SellBook {
         set_level_quantity(&mut self.levels, price, quantity);
         self.sort();
         (before, quantity.max(0.0))
+    }
+
+    pub fn set_order_quantity(
+        &mut self,
+        price: f64,
+        order_id: &OrderId,
+        quantity: f64,
+    ) -> (f64, f64) {
+        let before = self.quantity_at(price);
+        set_order_quantity(&mut self.levels, price, order_id, quantity);
+        self.sort();
+        (before, self.quantity_at(price))
     }
 
     pub fn aggregate_levels(&self) -> Vec<AggregateBookLevel> {
@@ -236,19 +266,79 @@ impl Feed {
             price,
             qty_before,
             qty_after,
+            order_id: None,
+            order_qty_after: None,
+            previous_order_side: None,
+            previous_order_price: None,
             blockchain_attrs: None,
         }
     }
 
+    pub fn update_order_quantity(
+        &mut self,
+        timestamp: Timestamp,
+        side: Side,
+        price: f64,
+        order_id: impl Into<OrderId>,
+        order_qty_after: f64,
+    ) -> BookUpdate {
+        let order_id = order_id.into();
+        let (qty_before, qty_after) = match side {
+            Side::Buy => self
+                .buy_book
+                .set_order_quantity(price, &order_id, order_qty_after),
+            Side::Sell => self
+                .sell_book
+                .set_order_quantity(price, &order_id, order_qty_after),
+        };
+        BookUpdate::new(timestamp, side, price, qty_before, qty_after)
+            .with_order_quantity(order_id, order_qty_after)
+    }
+
     pub fn apply_book_update(&mut self, update: &BookUpdate) {
+        if let Some(order_id) = update.order_id.as_ref() {
+            if let (Some(previous_side), Some(previous_price)) =
+                (update.previous_order_side, update.previous_order_price)
+            {
+                if previous_side != update.side || previous_price != update.price {
+                    match previous_side {
+                        Side::Buy => {
+                            self.buy_book
+                                .set_order_quantity(previous_price, order_id, 0.0);
+                        }
+                        Side::Sell => {
+                            self.sell_book
+                                .set_order_quantity(previous_price, order_id, 0.0);
+                        }
+                    }
+                }
+            }
+        }
+
         match update.side {
             Side::Buy => {
-                self.buy_book
-                    .set_level_quantity(update.price, update.qty_after);
+                if let Some(order_id) = update.order_id.as_ref() {
+                    self.buy_book.set_order_quantity(
+                        update.price,
+                        order_id,
+                        update.order_qty_after.unwrap_or(update.qty_after),
+                    );
+                } else {
+                    self.buy_book
+                        .set_level_quantity(update.price, update.qty_after);
+                }
             }
             Side::Sell => {
-                self.sell_book
-                    .set_level_quantity(update.price, update.qty_after);
+                if let Some(order_id) = update.order_id.as_ref() {
+                    self.sell_book.set_order_quantity(
+                        update.price,
+                        order_id,
+                        update.order_qty_after.unwrap_or(update.qty_after),
+                    );
+                } else {
+                    self.sell_book
+                        .set_level_quantity(update.price, update.qty_after);
+                }
             }
         }
         if let Some(attrs) = update.blockchain_attrs {
@@ -284,13 +374,17 @@ impl TradeUpdate {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BookUpdate {
     pub timestamp: Timestamp,
     pub side: Side,
     pub price: f64,
     pub qty_before: f64,
     pub qty_after: f64,
+    pub order_id: Option<OrderId>,
+    pub order_qty_after: Option<f64>,
+    pub previous_order_side: Option<Side>,
+    pub previous_order_price: Option<f64>,
     pub blockchain_attrs: Option<BlockchainAttrs>,
 }
 
@@ -308,8 +402,28 @@ impl BookUpdate {
             price,
             qty_before,
             qty_after,
+            order_id: None,
+            order_qty_after: None,
+            previous_order_side: None,
+            previous_order_price: None,
             blockchain_attrs: None,
         }
+    }
+
+    pub fn with_order_quantity(
+        mut self,
+        order_id: impl Into<OrderId>,
+        order_qty_after: f64,
+    ) -> Self {
+        self.order_id = Some(order_id.into());
+        self.order_qty_after = Some(order_qty_after.max(0.0));
+        self
+    }
+
+    pub fn with_previous_order_location(mut self, side: Side, price: f64) -> Self {
+        self.previous_order_side = Some(side);
+        self.previous_order_price = Some(price);
+        self
     }
 
     pub fn with_blockchain_attrs(mut self, attrs: BlockchainAttrs) -> Self {
@@ -388,6 +502,59 @@ fn set_level_quantity(levels: &mut Vec<FeedBookLevel>, price: f64, quantity: f64
     }
 }
 
+fn set_order_quantity(
+    levels: &mut Vec<FeedBookLevel>,
+    price: f64,
+    order_id: &OrderId,
+    quantity: f64,
+) {
+    let quantity = quantity.max(0.0);
+    let Some(level_index) = levels.iter().position(|level| level.price == price) else {
+        if quantity > 0.0 {
+            levels.push(FeedBookLevel::new(
+                price,
+                vec![BookOrder::new(order_id.clone(), quantity)],
+            ));
+        }
+        return;
+    };
+
+    let remove_level = {
+        let level = &mut levels[level_index];
+        level.orders.retain(|order| order.order_id.is_some());
+        if quantity <= 0.0 {
+            level
+                .orders
+                .retain(|order| order.order_id.as_ref() != Some(order_id));
+        } else if let Some(order) = level
+            .orders
+            .iter_mut()
+            .find(|order| order.order_id.as_ref() == Some(order_id))
+        {
+            order.quantity = quantity;
+        } else {
+            level
+                .orders
+                .push(BookOrder::new(order_id.clone(), quantity));
+        }
+
+        level.orders.sort_by(|left, right| {
+            left.order_id
+                .as_ref()
+                .cmp(&right.order_id.as_ref())
+                .then_with(|| {
+                    left.quantity
+                        .partial_cmp(&right.quantity)
+                        .unwrap_or(Ordering::Equal)
+                })
+        });
+        level.orders.is_empty()
+    };
+    if remove_level {
+        levels.retain(|level| level.price != price);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,6 +592,48 @@ mod tests {
             BookUpdate::new(2, Side::Buy, 100.0, 5.0, 7.0)
         );
         assert_eq!(feed.buy_book().quantity_at(100.0), 7.0);
+    }
+
+    #[test]
+    fn feed_updates_order_quantities_without_collapsing_level_orders() {
+        let mut feed = Feed::new("KURU.MONUSDC");
+
+        let first = feed.update_order_quantity(1, Side::Buy, 100.0, "1", 2.0);
+        assert_eq!(
+            first,
+            BookUpdate::new(1, Side::Buy, 100.0, 0.0, 2.0).with_order_quantity("1", 2.0)
+        );
+
+        let second = feed.update_order_quantity(2, Side::Buy, 100.0, "2", 3.0);
+        assert_eq!(
+            second,
+            BookUpdate::new(2, Side::Buy, 100.0, 2.0, 5.0).with_order_quantity("2", 3.0)
+        );
+        assert_eq!(
+            feed.buy_book().levels()[0].orders,
+            vec![BookOrder::new("1", 2.0), BookOrder::new("2", 3.0)]
+        );
+
+        feed.apply_book_update(
+            &BookUpdate::new(3, Side::Buy, 100.0, 5.0, 3.0).with_order_quantity("1", 0.0),
+        );
+        assert_eq!(
+            feed.buy_book().levels()[0].orders,
+            vec![BookOrder::new("2", 3.0)]
+        );
+        assert_eq!(feed.buy_book().quantity_at(100.0), 3.0);
+
+        feed.apply_book_update(
+            &BookUpdate::new(4, Side::Buy, 101.0, 0.0, 3.0)
+                .with_order_quantity("2", 3.0)
+                .with_previous_order_location(Side::Buy, 100.0),
+        );
+        assert_eq!(feed.buy_book().quantity_at(100.0), 0.0);
+        assert_eq!(
+            feed.buy_book().levels()[0].orders,
+            vec![BookOrder::new("2", 3.0)]
+        );
+        assert_eq!(feed.buy_book().levels()[0].price, 101.0);
     }
 
     #[test]

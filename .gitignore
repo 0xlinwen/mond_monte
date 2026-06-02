@@ -16,3 +16,5 @@ target/
 # Database files
 *.db
 *.session
+
+*.swp

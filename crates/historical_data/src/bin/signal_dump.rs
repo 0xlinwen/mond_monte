@@ -1,6 +1,6 @@
 use algo_mm_config::{DataCaptureConfig, SamplerConfig};
-use algo_mm_core::{BookLevel, InstrumentId, Side, SignalId, Timestamp};
-use algo_mm_feed::{BlockchainAttrs, BookUpdate, TradeUpdate};
+use algo_mm_core::{InstrumentId, Side, SignalId, Timestamp};
+use algo_mm_feed::{BlockchainAttrs, BookOrder, BookUpdate, FeedBookLevel, TradeUpdate};
 use algo_mm_strategy::{BookSnapshot, MarketDataEngine, MarketDataEngineCycle, MarketDataPacket};
 use algo_mm_valuation::{SignalRegistry, SignalValue};
 use anyhow::{Context, Result, anyhow, bail};
@@ -753,8 +753,8 @@ impl KuruBookState {
                 Ok(vec![MarketDataPacket::book_snapshot(BookSnapshot::new(
                     timestamp,
                     instrument,
-                    self.aggregate_levels(Side::Buy),
-                    self.aggregate_levels(Side::Sell),
+                    self.feed_levels(Side::Buy),
+                    self.feed_levels(Side::Sell),
                 ))])
             }
             KuruBookEventKind::Incremental { action } => {
@@ -774,9 +774,12 @@ impl KuruBookState {
             KuruIncrementalAction::OrderCreated(order) => {
                 let side = order.side;
                 let price = order.price;
+                let order_id = order.order_id;
+                let order_size = order.size;
                 let qty_before = self.quantity_at(side, price);
-                self.orders.insert(order.order_id, order);
+                let replaced = self.orders.insert(order_id, order);
                 let qty_after = self.quantity_at(side, price);
+                let previous_location = previous_order_location(replaced.as_ref(), side, price);
                 Ok(vec![MarketDataPacket::book_update(
                     instrument,
                     book_update_with_attrs(
@@ -785,6 +788,9 @@ impl KuruBookState {
                         price,
                         qty_before,
                         qty_after,
+                        Some(order_id),
+                        Some(order_size),
+                        previous_location,
                         blockchain_attrs,
                     ),
                 )])
@@ -802,6 +808,9 @@ impl KuruBookState {
                         order.price,
                         qty_after + order.size,
                         qty_after,
+                        Some(order.order_id),
+                        Some(0.0),
+                        None,
                         blockchain_attrs,
                     ),
                 )])
@@ -812,30 +821,36 @@ impl KuruBookState {
             } => {
                 let side = resting_order.side;
                 let price = resting_order.price;
+                let order_id = resting_order.order_id;
+                let order_size = resting_order.size;
                 let qty_before = self.quantity_at(side, price);
-                if resting_order.size > 0.0 {
-                    self.orders.insert(resting_order.order_id, resting_order);
+                let replaced = if resting_order.size > 0.0 {
+                    self.orders.insert(resting_order.order_id, resting_order)
                 } else {
-                    self.orders.remove(&resting_order.order_id);
-                }
+                    self.orders.remove(&resting_order.order_id)
+                };
                 let qty_after = self.quantity_at(side, price);
-                Ok(vec![
-                    MarketDataPacket::book_update(
-                        instrument.clone(),
-                        book_update_with_attrs(
-                            timestamp,
-                            side,
-                            price,
-                            qty_before,
-                            qty_after,
-                            blockchain_attrs,
-                        ),
+                let previous_location = previous_order_location(replaced.as_ref(), side, price);
+                let mut packets = Vec::new();
+                packets.push(MarketDataPacket::book_update(
+                    instrument.clone(),
+                    book_update_with_attrs(
+                        timestamp,
+                        side,
+                        price,
+                        qty_before,
+                        qty_after,
+                        Some(order_id),
+                        Some(order_size),
+                        previous_location,
+                        blockchain_attrs,
                     ),
-                    MarketDataPacket::trade_update(
-                        instrument,
-                        TradeUpdate::new(timestamp, side, price, filled_size),
-                    ),
-                ])
+                ));
+                packets.push(MarketDataPacket::trade_update(
+                    instrument,
+                    TradeUpdate::new(timestamp, side, price, filled_size),
+                ));
+                Ok(packets)
             }
         }
     }
@@ -848,35 +863,46 @@ impl KuruBookState {
             .sum()
     }
 
-    fn aggregate_levels(&self, side: Side) -> Vec<BookLevel> {
-        let mut levels: Vec<(f64, f64)> = Vec::new();
+    fn feed_levels(&self, side: Side) -> Vec<FeedBookLevel> {
+        let mut levels: Vec<FeedBookLevel> = Vec::new();
         for order in self.orders.values().filter(|order| order.side == side) {
-            if let Some((_, quantity)) = levels.iter_mut().find(|(price, _)| *price == order.price)
-            {
-                *quantity += order.size;
+            if let Some(level) = levels.iter_mut().find(|level| level.price == order.price) {
+                level
+                    .orders
+                    .push(BookOrder::new(order.order_id.to_string(), order.size));
             } else {
-                levels.push((order.price, order.size));
+                levels.push(FeedBookLevel::new(
+                    order.price,
+                    vec![BookOrder::new(order.order_id.to_string(), order.size)],
+                ));
             }
         }
 
         match side {
             Side::Buy => levels.sort_by(|left, right| {
                 right
-                    .0
-                    .partial_cmp(&left.0)
+                    .price
+                    .partial_cmp(&left.price)
                     .unwrap_or(std::cmp::Ordering::Equal)
             }),
             Side::Sell => levels.sort_by(|left, right| {
-                left.0
-                    .partial_cmp(&right.0)
+                left.price
+                    .partial_cmp(&right.price)
                     .unwrap_or(std::cmp::Ordering::Equal)
             }),
         }
         levels
-            .into_iter()
-            .map(|(price, quantity)| BookLevel::new(price, quantity))
-            .collect()
     }
+}
+
+fn previous_order_location(
+    previous: Option<&KuruRestingOrder>,
+    next_side: Side,
+    next_price: f64,
+) -> Option<(Side, f64)> {
+    previous.and_then(|order| {
+        (order.side != next_side || order.price != next_price).then_some((order.side, order.price))
+    })
 }
 
 fn book_update_with_attrs(
@@ -885,9 +911,18 @@ fn book_update_with_attrs(
     price: f64,
     qty_before: f64,
     qty_after: f64,
+    order_id: Option<i64>,
+    order_qty_after: Option<f64>,
+    previous_order_location: Option<(Side, f64)>,
     blockchain_attrs: Option<BlockchainAttrs>,
 ) -> BookUpdate {
-    let update = BookUpdate::new(timestamp, side, price, qty_before, qty_after);
+    let mut update = BookUpdate::new(timestamp, side, price, qty_before, qty_after);
+    if let (Some(order_id), Some(order_qty_after)) = (order_id, order_qty_after) {
+        update = update.with_order_quantity(order_id.to_string(), order_qty_after);
+    }
+    if let Some((previous_side, previous_price)) = previous_order_location {
+        update = update.with_previous_order_location(previous_side, previous_price);
+    }
     if let Some(attrs) = blockchain_attrs {
         update.with_blockchain_attrs(attrs)
     } else {

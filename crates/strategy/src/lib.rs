@@ -4,9 +4,7 @@ use algo_mm_actors::{
     RestingOrder,
 };
 use algo_mm_config::{ActorConfig, PnlMonitorParams, SignalConfig, StrategyConfig};
-use algo_mm_core::{
-    ActorId, BookEvent, BookLevel, InstrumentId, Side, SignalId, StrategyId, Timestamp,
-};
+use algo_mm_core::{ActorId, BookEvent, InstrumentId, Side, SignalId, StrategyId, Timestamp};
 use algo_mm_execution::{
     ExecutionError, ExecutionVenue, LiveOrder, OrderEvent, OrderManager, OrderManagerError,
     OrderRequest, OrderStatus,
@@ -296,22 +294,28 @@ impl RuntimeBuildOptions {
 pub struct BookSnapshot {
     pub timestamp: Timestamp,
     pub instrument: InstrumentId,
-    pub bids: Vec<BookLevel>,
-    pub asks: Vec<BookLevel>,
+    pub bids: Vec<FeedBookLevel>,
+    pub asks: Vec<FeedBookLevel>,
 }
 
 impl BookSnapshot {
-    pub fn new(
+    pub fn new<Bids, Asks, BidLevel, AskLevel>(
         timestamp: Timestamp,
         instrument: impl Into<InstrumentId>,
-        bids: impl Into<Vec<BookLevel>>,
-        asks: impl Into<Vec<BookLevel>>,
-    ) -> Self {
+        bids: Bids,
+        asks: Asks,
+    ) -> Self
+    where
+        Bids: IntoIterator<Item = BidLevel>,
+        BidLevel: Into<FeedBookLevel>,
+        Asks: IntoIterator<Item = AskLevel>,
+        AskLevel: Into<FeedBookLevel>,
+    {
         Self {
             timestamp,
             instrument: instrument.into(),
-            bids: bids.into(),
-            asks: asks.into(),
+            bids: bids.into_iter().map(Into::into).collect(),
+            asks: asks.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -445,19 +449,7 @@ impl MarketDataEngine {
     pub fn on_book_snapshot(&mut self, snapshot: BookSnapshot) -> MarketDataEngineCycle {
         let timestamp = snapshot.timestamp;
         let instrument = snapshot.instrument.clone();
-        let feed = Feed::from_levels(
-            instrument,
-            snapshot
-                .bids
-                .iter()
-                .map(|level| FeedBookLevel::aggregate(level.price, level.quantity))
-                .collect::<Vec<_>>(),
-            snapshot
-                .asks
-                .iter()
-                .map(|level| FeedBookLevel::aggregate(level.price, level.quantity))
-                .collect::<Vec<_>>(),
-        );
+        let feed = Feed::from_levels(instrument, snapshot.bids, snapshot.asks);
         let update = BookUpdate::new(timestamp, Side::Buy, 0.0, 0.0, 0.0);
         let feed_update = FeedBookUpdate::new(feed.clone(), update);
         self.feeds.insert(feed.instrument().clone(), feed);
@@ -1500,6 +1492,7 @@ mod tests {
     use algo_mm_actors::{Actor, ActorContext, ActorParams, Aggressor, Quoter};
     use algo_mm_core::{ActorId, BookLevel, ClientOrderId, OrderType, TimeInForce, VenueOrderId};
     use algo_mm_execution::RecordingExecutionVenue;
+    use algo_mm_feed::BookOrder;
     use algo_mm_post_trade::{ActionType, InMemoryPostTradeSink, PostTradeRecord};
     use algo_mm_valuation::{SignalNotification, SignalUpdate, SignalValue};
 
@@ -1823,7 +1816,10 @@ mod tests {
         let cycle = engine.on_packet(MarketDataPacket::book_snapshot(BookSnapshot::new(
             123,
             "KURU.MONUSDC",
-            vec![BookLevel::new(99.0, 10.0)],
+            vec![FeedBookLevel::new(
+                99.0,
+                vec![BookOrder::new("bid-1", 4.0), BookOrder::new("bid-2", 6.0)],
+            )],
             vec![BookLevel::new(101.0, 11.0)],
         )));
 
@@ -1842,6 +1838,16 @@ mod tests {
                 .unwrap()
                 .best_bid(),
             Some(BookLevel::new(99.0, 10.0))
+        );
+        assert_eq!(
+            engine
+                .feeds
+                .get(&InstrumentId::from("KURU.MONUSDC"))
+                .unwrap()
+                .buy_book()
+                .levels()[0]
+                .orders,
+            vec![BookOrder::new("bid-1", 4.0), BookOrder::new("bid-2", 6.0)]
         );
     }
 
