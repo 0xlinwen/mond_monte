@@ -320,8 +320,12 @@ impl BookUpdate {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockchainAttrs {
+    /// EVM block number containing the source market-data log.
     pub block_number: u64,
+    /// Transaction position within the block.
     pub transaction_index: Option<u64>,
+    /// Log position within the block, across all transactions. This does not
+    /// reset for each transaction.
     pub log_index: u64,
 }
 

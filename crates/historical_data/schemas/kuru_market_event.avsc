@@ -23,7 +23,8 @@
     },
     {
       "name": "logIndex",
-      "type": "long"
+      "type": "long",
+      "doc": "Log index within the block, across all transactions. This is not the index within the transaction."
     },
     {
       "name": "timestampNs",
