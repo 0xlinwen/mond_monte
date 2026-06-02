@@ -241,9 +241,51 @@ class DataCaptureSpecTests(unittest.TestCase):
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True),
                     BookSampler(instrument=instrument, bbo_quantity_only=True),
+                    TradeSampler(instrument=instrument),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
                 end_ts="2026-05-26T00:03:00 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                    "MARKET_DATA_CONFIG": Path(
+                        "crates/historical_data/config/kuru-market-data.json.example"
+                    ),
+                },
+            )
+
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
+    def test_kuru_monusdc_trade_csv_signal_dump_uses_rust_engine(self) -> None:
+        instrument = "KURU.MONUSDC"
+        fields = [
+            BookField(instrument, "bid", "price", 0),
+            BookField(instrument, "bid", "quantity", 0),
+            BookField(instrument, "ask", "price", 0),
+            BookField(instrument, "ask", "quantity", 0),
+            BlockchainAttr(instrument, "BlockNumber"),
+            BlockchainAttr(instrument, "TransactionIndex"),
+            BlockchainAttr(instrument, "LogIndex"),
+        ]
+        fixture_stem = "kuru_monusdc_trade_2026-05-26_000000_000500"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=fields,
+                samplers=[
+                    TradeSampler(instrument=instrument),
+                ],
+                start_ts="2026-05-26T00:00:00 GMT",
+                end_ts="2026-05-26T00:05:00 GMT",
                 output_path=str(output_path),
                 output_format="csv",
             )
