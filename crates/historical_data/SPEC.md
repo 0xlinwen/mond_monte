@@ -43,10 +43,17 @@ Required event classes:
 - `Trade(uint40,address,bool,uint256,uint96,address,address,uint96)`
 - `OrderCreated(uint40,address,uint96,uint32,bool)`
 - `OrderCanceled(uint40,address,uint32,uint96,bool)`
+- `FlipOrderCreated(uint40,uint40,address,uint96,uint32,uint32,bool)`
+- `FlippedOrderCreated(uint40,uint40,address,uint96,uint32,uint32,bool)`
 
 `OrdersCanceled(uint40[],address)` may be decoded for diagnostics or consistency
 checks, but it should not be persisted in the default incremental feed because
 it duplicates the per-order cancellations.
+
+`FlipOrderCreated` and `FlippedOrderCreated` must be normalized to
+`OrderCreated` feed rows. The live book order is represented by `orderId`,
+`owner`, `size`, `price`, and `isBuy`; `flippedId` and `flippedPrice` describe
+the paired flip behavior and are not persisted in the normalized row.
 
 Events must be processed in canonical chain order:
 

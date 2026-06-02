@@ -305,6 +305,45 @@ class DataCaptureSpecTests(unittest.TestCase):
                 (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
             )
 
+    def test_kuru_monusdc_flip_order_created_csv_signal_dump_uses_rust_engine(
+        self,
+    ) -> None:
+        instrument = "KURU.MONUSDC"
+        fields = [
+            BlockchainAttr(instrument, "BlockNumber"),
+            BlockchainAttr(instrument, "TransactionIndex"),
+            BlockchainAttr(instrument, "LogIndex"),
+        ]
+        fixture_stem = "kuru_monusdc_flip_order_2026-05-29_170932_170933"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=fields,
+                samplers=[
+                    BookSampler(instrument=instrument),
+                ],
+                start_ts="2026-05-29T17:09:32 GMT",
+                end_ts="2026-05-29T17:09:33 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                    "MARKET_DATA_CONFIG": Path(
+                        "crates/historical_data/config/kuru-market-data.json.example"
+                    ),
+                },
+            )
+
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,10 @@ const ORDER_CREATED_TOPIC0: &str =
     "0xb81bbaf150467ef3096ed6220cb963abc169bffd2eb88f26c47359ef344cf94c";
 const ORDER_CANCELED_TOPIC0: &str =
     "0xd9c089818ef223629c2af53488dc47cf2867f157caca778ce77aaa742b8c1079";
+const FLIP_ORDER_CREATED_TOPIC0: &str =
+    "0xf81d3fdea8a7ee9c5c09179882e1bce1c513a741146e453167d9e8912c8eb3aa";
+const FLIPPED_ORDER_CREATED_TOPIC0: &str =
+    "0x49496a41b922bdba3ff7f57bb0992ab1a1a3ee95b5ae5bd7271c67861f018352";
 
 type Address20 = [u8; 20];
 type Hash32 = [u8; 32];
@@ -302,14 +306,9 @@ impl App {
                 remaining_size_raw: word_to_biguint(&data_words[4])?,
             }
         } else if topic0 == ORDER_CREATED_TOPIC0 {
-            ensure_words(&data_words, 5, "OrderCreated")?;
-            EventPayload::OrderCreated {
-                order_id: uint_word_to_u64(&data_words[0])?,
-                owner: word_to_address(&data_words[1])?,
-                side: bool_word_to_side(&data_words[4])?,
-                price_raw: word_to_u64(&data_words[3])?,
-                size_raw: word_to_biguint(&data_words[2])?,
-            }
+            decode_order_created_payload(&data_words)?
+        } else if topic0 == FLIP_ORDER_CREATED_TOPIC0 || topic0 == FLIPPED_ORDER_CREATED_TOPIC0 {
+            decode_flip_order_created_payload(&data_words, &topic0)?
         } else if topic0 == ORDER_CANCELED_TOPIC0 {
             ensure_words(&data_words, 5, "OrderCanceled")?;
             EventPayload::OrderCanceled {
@@ -548,7 +547,7 @@ struct ActiveOrder {
     last_timestamp_ns: i64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Side {
     Buy,
     Sell,
@@ -857,7 +856,13 @@ impl RpcClient {
                 "address": address_hex(&address),
                 "fromBlock": to_hex_quantity(from_block),
                 "toBlock": to_hex_quantity(to_block),
-                "topics": [[TRADE_TOPIC0, ORDER_CREATED_TOPIC0, ORDER_CANCELED_TOPIC0]],
+                "topics": [[
+                    TRADE_TOPIC0,
+                    ORDER_CREATED_TOPIC0,
+                    ORDER_CANCELED_TOPIC0,
+                    FLIP_ORDER_CREATED_TOPIC0,
+                    FLIPPED_ORDER_CREATED_TOPIC0
+                ]],
             }]),
         )
         .await
@@ -1772,6 +1777,36 @@ fn ensure_words(words: &[Vec<u8>], expected: usize, label: &str) -> Result<()> {
     Ok(())
 }
 
+fn decode_order_created_payload(data_words: &[Vec<u8>]) -> Result<EventPayload> {
+    ensure_words(data_words, 5, "OrderCreated")?;
+    Ok(EventPayload::OrderCreated {
+        order_id: uint_word_to_u64(&data_words[0])?,
+        owner: word_to_address(&data_words[1])?,
+        side: bool_word_to_side(&data_words[4])?,
+        price_raw: word_to_u64(&data_words[3])?,
+        size_raw: word_to_biguint(&data_words[2])?,
+    })
+}
+
+fn decode_flip_order_created_payload(data_words: &[Vec<u8>], topic0: &str) -> Result<EventPayload> {
+    let label = if topic0 == FLIP_ORDER_CREATED_TOPIC0 {
+        "FlipOrderCreated"
+    } else {
+        "FlippedOrderCreated"
+    };
+    ensure_words(data_words, 7, label)?;
+
+    // Both flip creation events carry flippedId and flippedPrice, but the
+    // active book order is represented by orderId, owner, size, price, isBuy.
+    Ok(EventPayload::OrderCreated {
+        order_id: uint_word_to_u64(&data_words[0])?,
+        owner: word_to_address(&data_words[2])?,
+        side: bool_word_to_side(&data_words[6])?,
+        price_raw: word_to_u64(&data_words[4])?,
+        size_raw: word_to_biguint(&data_words[3])?,
+    })
+}
+
 fn word_to_biguint(word: &[u8]) -> Result<BigUint> {
     if word.len() != 32 {
         bail!("expected 32-byte word, got {}", word.len());
@@ -1868,5 +1903,42 @@ mod tests {
             address_hex(&markets[1].address),
             "0xa6afd386135b7d41a6c40c525abc4a1019b0d132"
         );
+    }
+
+    #[test]
+    fn decodes_flipped_order_created_as_order_created() {
+        let data_words = abi_words(
+            "0x\
+             0000000000000000000000000000000000000000000000000000000002ec7130\
+             0000000000000000000000000000000000000000000000000000000000000000\
+             000000000000000000000000f7fb0e8ee62d9fcb03400da745ca6e7bf3ca4a09\
+             000000000000000000000000000000000000000000000000000001e264acb54f\
+             000000000000000000000000000000000000000000000000000000000024eb2c\
+             000000000000000000000000000000000000000000000000000000000024ed20\
+             0000000000000000000000000000000000000000000000000000000000000001",
+        )
+        .unwrap();
+
+        let payload =
+            decode_flip_order_created_payload(&data_words, FLIPPED_ORDER_CREATED_TOPIC0).unwrap();
+        match payload {
+            EventPayload::OrderCreated {
+                order_id,
+                owner,
+                side,
+                price_raw,
+                size_raw,
+            } => {
+                assert_eq!(order_id, 49_049_904);
+                assert_eq!(
+                    address_hex(&owner),
+                    "0xf7fb0e8ee62d9fcb03400da745ca6e7bf3ca4a09"
+                );
+                assert_eq!(side, Side::Buy);
+                assert_eq!(price_raw, 2_419_500);
+                assert_eq!(size_raw, BigUint::from(2_071_863_276_879u64));
+            }
+            _ => panic!("expected normalized OrderCreated payload"),
+        }
     }
 }
