@@ -14,6 +14,7 @@ use std::{
 
 const THREE_HOURS_NS: i64 = 3 * 60 * 60 * 1_000_000_000;
 const BOOK_DEPTH: usize = 10;
+const LEVEL_INDEX_WIDTH: usize = 2;
 const FIELD_NAME_WIDTH: usize = 20;
 
 fn main() -> Result<()> {
@@ -28,6 +29,7 @@ struct Args {
     date: NaiveDate,
     start_time: NaiveTime,
     stop_time: NaiveTime,
+    event_filter: EventTypeFilter,
     market_data_root: PathBuf,
     market_data_config: Option<PathBuf>,
 }
@@ -41,6 +43,8 @@ impl Args {
         let mut date = None;
         let mut start_time = None;
         let mut stop_time = None;
+        let mut event_filter = EventTypeFilter::empty();
+        let mut saw_event_type = false;
         let mut market_data_root = None;
         let mut market_data_config = None;
 
@@ -60,6 +64,11 @@ impl Args {
                 }
                 "--stop-time" => {
                     stop_time = Some(parse_time(&required_arg(&mut args, "--stop-time")?)?);
+                }
+                "--type" => {
+                    saw_event_type = true;
+                    let value = required_arg(&mut args, "--type")?;
+                    event_filter.add_arg(&value)?;
                 }
                 "--market-data-root" => {
                     market_data_root = Some(PathBuf::from(required_arg(
@@ -90,6 +99,11 @@ impl Args {
             date: date.context("--date is required")?,
             start_time: start_time.context("--start-time is required")?,
             stop_time: stop_time.context("--stop-time is required")?,
+            event_filter: if saw_event_type {
+                event_filter
+            } else {
+                EventTypeFilter::all()
+            },
             market_data_root,
             market_data_config,
         })
@@ -110,8 +124,82 @@ impl Args {
 
 fn print_usage() {
     eprintln!(
-        "usage: feed_replay --instrument KURU.MONUSDC --date YYYY-MM-DD --start-time HH:MM[:SS[.frac]] --stop-time HH:MM[:SS[.frac]] [--market-data-root PATH] [--market-data-config PATH]"
+        "usage: feed_replay --instrument KURU.MONUSDC --date YYYY-MM-DD --start-time HH:MM[:SS[.frac]] --stop-time HH:MM[:SS[.frac]] [--type trade|trades|bbo|bbo_quantity|bbo_price|all]... [--market-data-root PATH] [--market-data-config PATH]"
     );
+    eprintln!();
+    eprintln!("event type filters:");
+    eprintln!("  --type can be repeated, and each value may be comma-separated.");
+    eprintln!("  If no --type is provided, feed_replay prints all events.");
+    eprintln!("  If multiple filters are provided, an update is printed if it matches any filter.");
+    eprintln!("  trade, trades     print trade events.");
+    eprintln!(
+        "  bbo, bbo_quantity print updates where best bid/ask price or aggregate quantity changes."
+    );
+    eprintln!("  bbo_price         print updates where best bid/ask price changes.");
+    eprintln!("  all               print every update in the requested time range.");
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EventTypeFilter {
+    all: bool,
+    trade: bool,
+    bbo_quantity: bool,
+    bbo_price: bool,
+}
+
+impl EventTypeFilter {
+    // Multiple --type values are combined with OR semantics. The all flag is
+    // intentionally dominant so "--type all --type trade" still prints all events.
+    fn empty() -> Self {
+        Self {
+            all: false,
+            trade: false,
+            bbo_quantity: false,
+            bbo_price: false,
+        }
+    }
+
+    fn all() -> Self {
+        Self {
+            all: true,
+            trade: false,
+            bbo_quantity: false,
+            bbo_price: false,
+        }
+    }
+
+    fn add_arg(&mut self, value: &str) -> Result<()> {
+        for raw_flag in value.split(',') {
+            let flag = raw_flag.trim();
+            if flag.is_empty() {
+                bail!("--type contains an empty flag");
+            }
+            match flag {
+                "trade" | "trades" => self.trade = true,
+                "bbo" | "bbo_quantity" => self.bbo_quantity = true,
+                "bbo_price" => self.bbo_price = true,
+                "all" => self.all = true,
+                other => bail!(
+                    "unknown --type {other}; expected trade/trades, bbo/bbo_quantity, bbo_price, or all"
+                ),
+            }
+        }
+        Ok(())
+    }
+
+    fn matches(&self, event_type: EventTypeMatch) -> bool {
+        self.all
+            || (self.trade && event_type.trade)
+            || (self.bbo_quantity && event_type.bbo_quantity)
+            || (self.bbo_price && event_type.bbo_price)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct EventTypeMatch {
+    trade: bool,
+    bbo_quantity: bool,
+    bbo_price: bool,
 }
 
 fn required_arg<I>(args: &mut I, flag: &str) -> Result<String>
@@ -185,10 +273,12 @@ impl KuruBookReplay {
 
         let mut event_index = 0usize;
         self.read_incrementals(incremental_start_ns, self.stop_ns, |event| {
+            let before_bbo = book.bbo();
+            let warning = book.apply_event(event);
+            let event_type_match = EventTypeMatch::from_event(event, &before_bbo, &book.bbo());
             let should_print =
                 event.timestamp_ns >= self.start_ns && event.timestamp_ns < self.stop_ns;
-            let warning = book.apply_event(event);
-            if should_print {
+            if should_print && self.args.event_filter.matches(event_type_match) {
                 event_index += 1;
                 print_event(event_index, event, warning.as_deref(), &book);
             }
@@ -338,12 +428,35 @@ enum KuruAction {
     },
 }
 
+impl EventTypeMatch {
+    fn from_event(event: &KuruIncrementalEvent, before_bbo: &KuruBbo, after_bbo: &KuruBbo) -> Self {
+        Self {
+            trade: matches!(&event.action, KuruAction::Trade { .. }),
+            bbo_quantity: before_bbo != after_bbo,
+            bbo_price: !before_bbo.same_prices(after_bbo),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct KuruRestingOrder {
     order_id: i64,
     side: Side,
     price: f64,
     size: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct KuruBbo {
+    bid: Option<(f64, f64)>,
+    ask: Option<(f64, f64)>,
+}
+
+impl KuruBbo {
+    fn same_prices(&self, other: &Self) -> bool {
+        self.bid.map(|(price, _)| price) == other.bid.map(|(price, _)| price)
+            && self.ask.map(|(price, _)| price) == other.ask.map(|(price, _)| price)
+    }
 }
 
 #[derive(Default)]
@@ -357,6 +470,33 @@ impl KuruBookState {
             .into_iter()
             .map(|order| (order.order_id, order))
             .collect();
+    }
+
+    fn bbo(&self) -> KuruBbo {
+        KuruBbo {
+            bid: self.best_level(Side::Buy),
+            ask: self.best_level(Side::Sell),
+        }
+    }
+
+    fn best_level(&self, side: Side) -> Option<(f64, f64)> {
+        let mut best_price = None;
+        let mut total = 0.0;
+        for order in self.orders.values().filter(|order| order.side == side) {
+            match best_price {
+                None => {
+                    best_price = Some(order.price);
+                    total = order.size;
+                }
+                Some(price) if better_price(side, order.price, price) => {
+                    best_price = Some(order.price);
+                    total = order.size;
+                }
+                Some(price) if order.price == price => total += order.size,
+                Some(_) => {}
+            }
+        }
+        best_price.map(|price| (price, total))
     }
 
     fn apply_event(&mut self, event: &KuruIncrementalEvent) -> Option<String> {
@@ -544,13 +684,15 @@ fn print_field(name: &str, value: impl std::fmt::Display) {
 
 fn print_book(book: &KuruBookState) {
     println!("book top_{}:", BOOK_DEPTH);
-    print_side("asks", book.levels(Side::Sell));
-    print_side("bids", book.levels(Side::Buy));
+    print_side("asks", book.levels(Side::Sell), false);
+    print_side("bids", book.levels(Side::Buy), true);
 }
 
-fn print_side(label: &str, levels: Vec<BookLevelView<'_>>) {
+fn print_side(label: &str, levels: Vec<BookLevelView<'_>>, innermost_first: bool) {
     println!("  {label}:");
-    for (idx, level) in levels.iter().take(BOOK_DEPTH).enumerate() {
+    let displayed_levels = levels.iter().take(BOOK_DEPTH).collect::<Vec<_>>();
+    for (display_idx, level) in displayed_levels.iter().enumerate() {
+        let level_idx = level_index(display_idx, displayed_levels.len(), innermost_first);
         let total: f64 = level.orders.iter().map(|order| order.size).sum();
         let orders = level
             .orders
@@ -559,12 +701,21 @@ fn print_side(label: &str, levels: Vec<BookLevelView<'_>>) {
             .collect::<Vec<_>>()
             .join(", ");
         println!(
-            "    {} price={:.6} total={:14.6} orders=[{}]",
-            idx + 1,
+            "    {:>index_width$} price={:.6} total={:14.6} orders=[{}]",
+            level_idx,
             level.price,
             total,
-            orders
+            orders,
+            index_width = LEVEL_INDEX_WIDTH
         );
+    }
+}
+
+fn level_index(display_idx: usize, displayed_len: usize, innermost_first: bool) -> usize {
+    if innermost_first {
+        display_idx
+    } else {
+        displayed_len.saturating_sub(display_idx + 1)
     }
 }
 
@@ -790,6 +941,13 @@ fn side_label(side: Side) -> &'static str {
     }
 }
 
+fn better_price(side: Side, candidate: f64, current: f64) -> bool {
+    match side {
+        Side::Buy => candidate > current,
+        Side::Sell => candidate < current,
+    }
+}
+
 fn normalize_address(value: &str) -> Result<String> {
     let raw = value.trim_start_matches("0x");
     let bytes = hex::decode(raw).with_context(|| format!("invalid hex address {value}"))?;
@@ -801,4 +959,127 @@ fn normalize_address(value: &str) -> Result<String> {
 
 fn env_var_any(keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| env::var(key).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_args(extra: &[&str]) -> Args {
+        let mut args = vec![
+            "--instrument",
+            "KURU.MONUSDC",
+            "--date",
+            "2026-05-26",
+            "--start-time",
+            "00:00:00",
+            "--stop-time",
+            "00:01:00",
+        ];
+        args.extend_from_slice(extra);
+        Args::parse(args.into_iter().map(str::to_owned)).unwrap()
+    }
+
+    fn event(action: KuruAction) -> KuruIncrementalEvent {
+        KuruIncrementalEvent {
+            event_type: "event".to_owned(),
+            block_number: 1,
+            transaction_index: 2,
+            log_index: 3,
+            timestamp_ns: 4,
+            transaction_hash: "0x00".to_owned(),
+            action,
+        }
+    }
+
+    fn create_order(order_id: i64, side: Side, price: f64, size: f64) -> KuruAction {
+        KuruAction::OrderCreated {
+            order_id,
+            owner: "0x00".to_owned(),
+            side,
+            price_raw: "0".to_owned(),
+            price,
+            size_raw: "0".to_owned(),
+            size,
+        }
+    }
+
+    #[test]
+    fn args_default_event_type_filter_prints_all() {
+        let args = parse_args(&[]);
+
+        assert_eq!(args.event_filter, EventTypeFilter::all());
+    }
+
+    #[test]
+    fn args_accept_repeated_and_comma_separated_event_type_filters() {
+        let args = parse_args(&["--type", "trade,bbo", "--type", "bbo_price"]);
+
+        assert_eq!(
+            args.event_filter,
+            EventTypeFilter {
+                all: false,
+                trade: true,
+                bbo_quantity: true,
+                bbo_price: true,
+            }
+        );
+    }
+
+    #[test]
+    fn event_type_filter_matches_any_requested_flag() {
+        let mut filter = EventTypeFilter::empty();
+        filter.add_arg("trades,bbo_price").unwrap();
+
+        assert!(filter.matches(EventTypeMatch {
+            trade: true,
+            ..EventTypeMatch::default()
+        }));
+        assert!(filter.matches(EventTypeMatch {
+            bbo_price: true,
+            ..EventTypeMatch::default()
+        }));
+        assert!(!filter.matches(EventTypeMatch {
+            bbo_quantity: true,
+            ..EventTypeMatch::default()
+        }));
+    }
+
+    #[test]
+    fn event_type_match_distinguishes_bbo_quantity_from_bbo_price() {
+        let mut book = KuruBookState::default();
+        book.apply_event(&event(create_order(1, Side::Buy, 100.0, 5.0)));
+        book.apply_event(&event(create_order(2, Side::Sell, 101.0, 4.0)));
+
+        let quantity_event = event(create_order(3, Side::Buy, 100.0, 2.0));
+        let before_bbo = book.bbo();
+        book.apply_event(&quantity_event);
+        let quantity_match = EventTypeMatch::from_event(&quantity_event, &before_bbo, &book.bbo());
+
+        assert!(quantity_match.bbo_quantity);
+        assert!(!quantity_match.bbo_price);
+        assert!(!quantity_match.trade);
+
+        let price_event = event(create_order(4, Side::Sell, 99.0, 1.0));
+        let before_bbo = book.bbo();
+        book.apply_event(&price_event);
+        let price_match = EventTypeMatch::from_event(&price_event, &before_bbo, &book.bbo());
+
+        assert!(price_match.bbo_quantity);
+        assert!(price_match.bbo_price);
+        assert!(!price_match.trade);
+    }
+
+    #[test]
+    fn level_index_numbers_innermost_as_zero() {
+        let bid_indices = (0..BOOK_DEPTH)
+            .map(|idx| level_index(idx, BOOK_DEPTH, true))
+            .collect::<Vec<_>>();
+        let ask_indices = (0..BOOK_DEPTH)
+            .map(|idx| level_index(idx, BOOK_DEPTH, false))
+            .collect::<Vec<_>>();
+
+        assert_eq!(bid_indices, vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(ask_indices, vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+    }
 }
