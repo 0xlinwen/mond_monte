@@ -155,12 +155,7 @@ impl SignalDumpEngine {
     }
 
     fn run_csv(&mut self) -> Result<String> {
-        let mut packets = self.load_packets()?;
-        packets.sort_by(|left, right| {
-            (left.timestamp(), left.instrument()).cmp(&(right.timestamp(), right.instrument()))
-        });
-
-        for packet in packets {
+        for packet in self.load_packets()? {
             let cycle = self.market_data.on_packet(packet);
             self.data_capture
                 .on_market_data_cycle(&cycle, &self.market_data);
@@ -561,26 +556,38 @@ impl KuruHistoricalSource {
         let start_ns_i64 = i64::try_from(start_ns).context("start_ts exceeds i64")?;
         let end_ns_i64 = i64::try_from(end_ns).context("end_ts exceeds i64")?;
         let seed_start_ns = start_ns_i64.saturating_sub(THREE_HOURS_NS);
-        let mut raw_events = Vec::new();
-        self.read_snapshots(
+        // Preserve Avro replay order: use one seed snapshot, then consume
+        // incremental records in their file order without timestamp sorting.
+        let seed_snapshot = self.latest_snapshot(
             market_data_root,
             &market.address,
             seed_start_ns,
-            end_ns_i64,
-            &mut raw_events,
+            start_ns_i64,
         )?;
-        self.read_incrementals(
-            market_data_root,
-            &market.address,
-            seed_start_ns,
-            end_ns_i64,
-            &mut raw_events,
-        )?;
-
-        raw_events.sort_by_key(KuruRawBookEvent::sort_key);
+        let incremental_start_ns = seed_snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.timestamp_ns)
+            .unwrap_or(seed_start_ns);
 
         let mut book = KuruBookState::default();
         let mut packets = Vec::new();
+        if let Some(raw_event) = seed_snapshot {
+            packets.extend(book.apply_to_packets(
+                raw_event.kind,
+                raw_event.timestamp_ns,
+                raw_event.blockchain_attrs,
+                instrument.clone(),
+            )?);
+        }
+
+        let mut raw_events = Vec::new();
+        self.read_incrementals(
+            market_data_root,
+            &market.address,
+            incremental_start_ns,
+            end_ns_i64,
+            &mut raw_events,
+        )?;
         for raw_event in raw_events {
             let timestamp_ns = raw_event.timestamp_ns;
             packets.extend(book.apply_to_packets(
@@ -593,16 +600,17 @@ impl KuruHistoricalSource {
         Ok(packets)
     }
 
-    fn read_snapshots(
+    fn latest_snapshot(
         &self,
         market_data_root: &Path,
         market_address: &str,
         start_ns: i64,
-        end_ns: i64,
-        events: &mut Vec<KuruRawBookEvent>,
-    ) -> Result<()> {
+        target_ns: i64,
+    ) -> Result<Option<KuruRawBookEvent>> {
         let mut window_start_ns = floor_to_window_start(start_ns);
-        while window_start_ns < end_ns {
+        let target_window_start_ns = floor_to_window_start(target_ns);
+        let mut latest = None;
+        while window_start_ns <= target_window_start_ns {
             let path = market_data_file_path(
                 market_data_root,
                 "snapshot",
@@ -610,11 +618,11 @@ impl KuruHistoricalSource {
                 window_start_ns,
             );
             if path.exists() {
-                read_snapshot_file(&path, start_ns, end_ns, events)?;
+                read_latest_snapshot_file(&path, start_ns, target_ns, &mut latest)?;
             }
             window_start_ns += THREE_HOURS_NS;
         }
-        Ok(())
+        Ok(latest)
     }
 
     fn read_incrementals(
@@ -688,31 +696,11 @@ impl KuruMarketConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum KuruRawBookEventKindOrder {
-    Snapshot,
-    Incremental,
-}
-
 #[derive(Clone, Debug)]
 struct KuruRawBookEvent {
     timestamp_ns: i64,
-    source_order: u64,
     blockchain_attrs: Option<BlockchainAttrs>,
     kind: KuruBookEventKind,
-}
-
-impl KuruRawBookEvent {
-    fn sort_key(&self) -> (i64, KuruRawBookEventKindOrder, u64) {
-        (
-            self.timestamp_ns,
-            match self.kind {
-                KuruBookEventKind::Snapshot { .. } => KuruRawBookEventKindOrder::Snapshot,
-                KuruBookEventKind::Incremental { .. } => KuruRawBookEventKindOrder::Incremental,
-            },
-            self.source_order,
-        )
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -907,27 +895,29 @@ fn book_update_with_attrs(
     }
 }
 
-fn read_snapshot_file(
+fn read_latest_snapshot_file(
     path: &Path,
     start_ns: i64,
-    end_ns: i64,
-    events: &mut Vec<KuruRawBookEvent>,
+    target_ns: i64,
+    latest: &mut Option<KuruRawBookEvent>,
 ) -> Result<()> {
     let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let reader = Reader::new(file).with_context(|| format!("failed to read {}", path.display()))?;
-    for (source_order, value) in reader.enumerate() {
+    for value in reader {
         let value = value.with_context(|| format!("failed to decode {}", path.display()))?;
         let fields = record_fields(&value)?;
         let timestamp_ns = long_field(fields, "snapshotTimestampNs")?;
-        if timestamp_ns < start_ns || timestamp_ns >= end_ns {
+        if timestamp_ns < start_ns {
             continue;
+        }
+        if timestamp_ns > target_ns {
+            break;
         }
         let mut orders = Vec::new();
         orders.extend(snapshot_orders(array_field(fields, "bids")?, Side::Buy)?);
         orders.extend(snapshot_orders(array_field(fields, "asks")?, Side::Sell)?);
-        events.push(KuruRawBookEvent {
+        *latest = Some(KuruRawBookEvent {
             timestamp_ns,
-            source_order: u64::try_from(source_order).context("snapshot row index exceeds u64")?,
             blockchain_attrs: None,
             kind: KuruBookEventKind::Snapshot { orders },
         });
@@ -957,7 +947,7 @@ fn read_incremental_file(
 ) -> Result<()> {
     let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let reader = Reader::new(file).with_context(|| format!("failed to read {}", path.display()))?;
-    for (source_order, value) in reader.enumerate() {
+    for value in reader {
         let value = value.with_context(|| format!("failed to decode {}", path.display()))?;
         let fields = record_fields(&value)?;
         let timestamp_ns = long_field(fields, "timestampNs")?;
@@ -966,8 +956,6 @@ fn read_incremental_file(
         }
         events.push(KuruRawBookEvent {
             timestamp_ns,
-            source_order: u64::try_from(source_order)
-                .context("incremental row index exceeds u64")?,
             blockchain_attrs: Some(blockchain_attrs(fields)?),
             kind: KuruBookEventKind::Incremental {
                 action: incremental_action(fields)?,
