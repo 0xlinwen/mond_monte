@@ -142,6 +142,40 @@ impl StrategyConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct StrategyRunConfig {
+    pub strategy: StrategyConfig,
+    #[serde(default)]
+    pub init_ts: Option<Value>,
+    pub start_ts: Value,
+    pub end_ts: Value,
+    #[serde(flatten)]
+    pub params: Map<String, Value>,
+}
+
+impl StrategyRunConfig {
+    pub fn from_json(input: &str) -> Result<Self, ConfigError> {
+        let config = serde_json::from_str(input)?;
+        Self::validate_and_return(config, &ValidationRegistry::default())
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        self.validate_with_registry(&ValidationRegistry::default())
+    }
+
+    pub fn validate_with_registry(&self, registry: &ValidationRegistry) -> Result<(), ConfigError> {
+        self.strategy.validate_with_registry(registry)
+    }
+
+    fn validate_and_return(
+        config: Self,
+        registry: &ValidationRegistry,
+    ) -> Result<Self, ConfigError> {
+        config.validate_with_registry(registry)?;
+        Ok(config)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct DataCaptureConfig {
     #[serde(default)]
     pub samplers: Vec<SamplerConfig>,
@@ -149,6 +183,8 @@ pub struct DataCaptureConfig {
     pub signals: Vec<SignalConfig>,
     #[serde(default)]
     pub feeds: Vec<FeedConfig>,
+    #[serde(default)]
+    pub init_ts: Option<Value>,
     #[serde(default)]
     pub start_ts: Option<Value>,
     #[serde(default)]
@@ -1073,6 +1109,30 @@ mod tests {
     }
 
     #[test]
+    fn parses_valid_strategy_run_json() {
+        let json = format!(
+            r#"{{
+              "strategy": {VALID_STRATEGY},
+              "init_ts": "2026-06-03T09:00:00 GMT",
+              "start_ts": "2026-06-03T09:49:48 GMT",
+              "end_ts": "2026-06-03T09:49:58 GMT"
+            }}"#
+        );
+
+        let config = StrategyRunConfig::from_json(&json).unwrap();
+
+        assert_eq!(
+            config.init_ts.as_ref().and_then(Value::as_str),
+            Some("2026-06-03T09:00:00 GMT")
+        );
+        assert_eq!(config.start_ts.as_str(), Some("2026-06-03T09:49:48 GMT"));
+        assert_eq!(config.end_ts.as_str(), Some("2026-06-03T09:49:58 GMT"));
+        assert_eq!(config.strategy.actors.len(), 2);
+        assert_eq!(config.strategy.signals.len(), 3);
+        assert_eq!(config.strategy.feeds.len(), 3);
+    }
+
+    #[test]
     fn parses_valid_bot_json() {
         let config = BotConfig::from_json(&valid_bot_json()).unwrap();
 
@@ -1316,6 +1376,7 @@ mod tests {
               "instrument": "COINBASE.MONUSD"
             }
           ],
+          "init_ts": 1699999900,
           "start_ts": 1700000000,
           "end_ts": 1700003600,
           "output_path": "capture.csv",
@@ -1335,6 +1396,10 @@ mod tests {
             Some(SignalId::from("PriceForSize:coinbase"))
         );
         assert_eq!(config.signals.len(), 2);
+        assert_eq!(
+            config.init_ts.as_ref().and_then(Value::as_i64),
+            Some(1699999900)
+        );
         assert_eq!(config.output_path.as_deref(), Some("capture.csv"));
         assert_eq!(config.output_format.as_deref(), Some("csv"));
     }

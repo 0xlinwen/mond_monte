@@ -654,11 +654,14 @@ samplers = [
 ]
 
 
-dc = DataCaptureSpec(signals=pfss, samplers=samplers, start_ts=..., end_ts=...)
+dc = DataCaptureSpec(signals=pfss, samplers=samplers, init_ts=..., start_ts=..., end_ts=...)
 data = Capturer.capture_data(dc)  # this invokes the binary
 
 signal_1 = data.signals[0]
 ```
+
+`init_ts` is the first requested replay timestamp. `start_ts` is the first timestamp
+eligible for CSV output, so the dump can warm feeds and Signals before writing rows.
 
 The generated DataCapture JSON includes deterministic Signal IDs:
 

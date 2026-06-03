@@ -115,7 +115,7 @@ fn print_usage() {
 
 struct SignalDumpEngine {
     config: DataCaptureConfig,
-    start_ns: Timestamp,
+    init_ns: Timestamp,
     end_ns: Timestamp,
     source: MarketDataSource,
     market_data: MarketDataEngine,
@@ -135,6 +135,13 @@ impl SignalDumpEngine {
 
         let start_ns = required_timestamp_ns(config.start_ts.as_ref(), "start_ts")?;
         let end_ns = required_timestamp_ns(config.end_ts.as_ref(), "end_ts")?;
+        let init_ns = match config.init_ts.as_ref() {
+            Some(value) => required_timestamp_ns(Some(value), "init_ts")?,
+            None => start_ns,
+        };
+        if init_ns > start_ns {
+            bail!("init_ts must be <= start_ts");
+        }
         if start_ns >= end_ns {
             bail!("start_ts must be < end_ts");
         }
@@ -148,7 +155,7 @@ impl SignalDumpEngine {
 
         Ok(Self {
             config,
-            start_ns,
+            init_ns,
             end_ns,
             source,
             market_data,
@@ -173,7 +180,7 @@ impl SignalDumpEngine {
         for instrument in instruments {
             packets.extend(
                 self.source
-                    .load_packets(&instrument, self.start_ns, self.end_ns)?,
+                    .load_packets(&instrument, self.init_ns, self.end_ns)?,
             );
         }
         Ok(packets)

@@ -89,6 +89,7 @@ class DataCaptureSpecTests(unittest.TestCase):
         spec = DataCaptureSpec(
             signals=signals,
             samplers=samplers,
+            init_ts=1_699_999_900,
             start_ts=1_700_000_000,
             end_ts=1_700_003_600,
         )
@@ -137,6 +138,7 @@ class DataCaptureSpecTests(unittest.TestCase):
                     },
                 ],
                 "feeds": [{"instrument": "COINBASE.MONUSD"}],
+                "init_ts": 1_699_999_900,
                 "start_ts": 1_700_000_000,
                 "end_ts": 1_700_003_600,
             },

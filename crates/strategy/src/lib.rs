@@ -648,6 +648,18 @@ where
         Ok(cycle)
     }
 
+    pub fn on_market_data_packet_with_start_time(
+        &mut self,
+        packet: MarketDataPacket,
+        start_ns: Timestamp,
+    ) -> Result<StrategyEngineCycle, StrategyRunnerError<S::Error>> {
+        let cycle = self
+            .engine
+            .on_market_data_packet_with_start_time(packet, start_ns)?;
+        self.handle_market_data_cycle_outputs(&cycle)?;
+        Ok(cycle)
+    }
+
     pub fn on_order_event(
         &mut self,
         event: OrderEvent,
@@ -797,7 +809,40 @@ impl StrategyEngine {
         packet: MarketDataPacket,
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
         let cycle = self.market_data.on_packet(packet);
-        self.collect_cycle(cycle.signal_notifications().to_vec(), cycle.timestamp())
+        self.collect_cycle(
+            cycle.signal_notifications().to_vec(),
+            cycle.timestamp(),
+            false,
+        )
+    }
+
+    pub fn warm_up_market_data_packet(&mut self, packet: MarketDataPacket) -> StrategyEngineCycle {
+        let cycle = self.market_data.on_packet(packet);
+        StrategyEngineCycle {
+            signal_notifications: cycle.signal_notifications().to_vec(),
+            metrics: None,
+            order_intents: Vec::new(),
+            order_requests: Vec::new(),
+            action_records: Vec::new(),
+        }
+    }
+
+    pub fn on_market_data_packet_with_start_time(
+        &mut self,
+        packet: MarketDataPacket,
+        start_ns: Timestamp,
+    ) -> Result<StrategyEngineCycle, OrderManagerError> {
+        if packet.timestamp() < start_ns {
+            Ok(self.warm_up_market_data_packet(packet))
+        } else {
+            let force_actor_evaluation = !self.strategy.state.launch_fair_value_initialized;
+            let cycle = self.market_data.on_packet(packet);
+            self.collect_cycle(
+                cycle.signal_notifications().to_vec(),
+                cycle.timestamp(),
+                force_actor_evaluation,
+            )
+        }
     }
 
     pub fn on_order_event(
@@ -858,17 +903,18 @@ impl StrategyEngine {
         &mut self,
         signal_notifications: Vec<SignalNotification>,
         timestamp: Timestamp,
+        force_actor_evaluation: bool,
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
         let prior_mode = self.strategy.state.mode;
         let fair_values = self.signal_snapshots();
         let metrics = self.mark_to_fair_value_from(&fair_values);
-        let mode_changed = self.strategy.state.mode != prior_mode;
+        let force_all = force_actor_evaluation || self.strategy.state.mode != prior_mode;
         self.strategy.sync_resting_orders(&self.order_manager);
         let order_intents = self.strategy.collect_actor_intents_from_updates(
             &fair_values,
             &self.aggregate_books(),
             &signal_notifications,
-            mode_changed,
+            force_all,
         );
         let order_requests = self
             .order_manager
@@ -2150,6 +2196,116 @@ mod tests {
         assert!(idle_cycle.order_intents.is_empty());
         assert!(idle_cycle.order_requests.is_empty());
         assert!(idle_cycle.action_records.is_empty());
+    }
+
+    #[test]
+    fn engine_warmup_updates_market_data_without_trading() {
+        let config = StrategyConfig::from_json(
+            r#"
+            {
+              "actors": [
+                {
+                  "id": "Quoter:engine",
+                  "type": "Quoter",
+                  "valuation": "Midpoint:fair",
+                  "instrument": "KURU.MONUSDC",
+                  "quantity": 1000,
+                  "max_position": 100000,
+                  "baseline_edge_bps": 2,
+                  "prop_skew_entry": 0.5,
+                  "prop_skew_exit": 0.25,
+                  "prop_maintain": 0.3
+                }
+              ],
+              "signals": [
+                {
+                  "id": "Midpoint:fair",
+                  "type": "Midpoint",
+                  "instrument": "REF.MONUSDC"
+                }
+              ],
+              "feeds": [
+                {
+                  "instrument": "KURU.MONUSDC"
+                },
+                {
+                  "instrument": "REF.MONUSDC"
+                }
+              ],
+              "starting_position": 0,
+              "pnl_monitor_params": {
+                "drawdown_reduce": 500,
+                "drawdown_shutdown": 1500
+              }
+            }
+            "#,
+        )
+        .unwrap();
+        let mut engine = StrategyEngine::from_config(
+            &config,
+            &RuntimeBuildOptions::new(0.01),
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        for packet in [
+            MarketDataPacket::book_update(
+                "REF.MONUSDC",
+                BookUpdate::new(1, Side::Buy, 99.0, 0.0, 10_000.0),
+            ),
+            MarketDataPacket::book_update(
+                "REF.MONUSDC",
+                BookUpdate::new(2, Side::Sell, 101.0, 0.0, 10_000.0),
+            ),
+            MarketDataPacket::book_update(
+                "KURU.MONUSDC",
+                BookUpdate::new(3, Side::Buy, 99.0, 0.0, 10_000.0),
+            ),
+            MarketDataPacket::book_update(
+                "KURU.MONUSDC",
+                BookUpdate::new(4, Side::Sell, 101.0, 0.0, 10_000.0),
+            ),
+        ] {
+            let cycle = engine
+                .on_market_data_packet_with_start_time(packet, 5)
+                .unwrap();
+            assert!(cycle.order_intents.is_empty());
+            assert!(cycle.order_requests.is_empty());
+            assert!(cycle.action_records.is_empty());
+            assert!(cycle.metrics.is_none());
+        }
+
+        assert_eq!(
+            engine
+                .market_data
+                .signal_snapshot(&SignalId::from("Midpoint:fair")),
+            Some(SignalSnapshot {
+                value: SignalValue::Number(100.0),
+                is_valid: true,
+            })
+        );
+        assert!(!engine.strategy.state.launch_fair_value_initialized);
+
+        let quote_cycle = engine
+            .on_market_data_packet_with_start_time(
+                MarketDataPacket::book_update(
+                    "KURU.MONUSDC",
+                    BookUpdate::new(5, Side::Buy, 99.0, 10_000.0, 10_000.0),
+                ),
+                5,
+            )
+            .unwrap();
+
+        assert!(engine.strategy.state.launch_fair_value_initialized);
+        assert_eq!(quote_cycle.order_requests.len(), 2);
+        assert!(matches!(
+            quote_cycle.order_requests[0],
+            OrderRequest::Submit(_)
+        ));
+        assert!(matches!(
+            quote_cycle.order_requests[1],
+            OrderRequest::Submit(_)
+        ));
     }
 
     #[test]

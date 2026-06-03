@@ -47,3 +47,24 @@ class Strategy:
         for signal in signals:
             instruments.update(signal.instruments())
         return [{"instrument": instrument} for instrument in sorted(instruments)]
+
+
+@dataclass(frozen=True)
+class StrategyRun:
+    strategy: Strategy
+    start_ts: int | str
+    end_ts: int | str
+    init_ts: int | str | None = None
+
+    def to_dict(self) -> JsonObject:
+        payload: JsonObject = {
+            "strategy": self.strategy.to_dict(),
+            "start_ts": self.start_ts,
+            "end_ts": self.end_ts,
+        }
+        if self.init_ts is not None:
+            payload["init_ts"] = self.init_ts
+        return payload
+
+    def to_json(self, *, indent: int | None = 2) -> str:
+        return json.dumps(self.to_dict(), indent=indent)

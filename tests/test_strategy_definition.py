@@ -5,7 +5,7 @@ import unittest
 
 from actors import Aggressor, Quoter
 from signals import LinearCombination, Midpoint, PriceForSize
-from strategy import Strategy
+from strategy import Strategy, StrategyRun
 
 
 class StrategyDefinitionTests(unittest.TestCase):
@@ -166,6 +166,39 @@ class StrategyDefinitionTests(unittest.TestCase):
         self.assertEqual(payload["actors"][0]["valuation"], midpoint.id)
         self.assertEqual(payload["starting_position"], -500)
         self.assertEqual(payload["max_short_position"], 10_000)
+        self.assertNotIn("init_ts", payload)
+        self.assertNotIn("start_ts", payload)
+        self.assertNotIn("end_ts", payload)
+
+    def test_strategy_run_wraps_strategy_with_window(self) -> None:
+        midpoint = Midpoint("OKX.MONUSDT")
+        quoter = Quoter(
+            valuation=midpoint,
+            instrument="KURU.MONUSDC",
+            quantity=1000,
+            max_position=100_000,
+            baseline_edge_bps=2,
+            prop_skew_entry=0.5,
+            prop_skew_exit=0.25,
+            prop_maintain=0.3,
+        )
+        strategy = Strategy(
+            actors=[quoter],
+            pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1500},
+        )
+
+        payload = StrategyRun(
+            strategy=strategy,
+            init_ts="2026-06-03T09:00:00 GMT",
+            start_ts="2026-06-03T09:49:48 GMT",
+            end_ts="2026-06-03T09:49:58 GMT",
+        ).to_dict()
+
+        self.assertEqual(payload["init_ts"], "2026-06-03T09:00:00 GMT")
+        self.assertEqual(payload["start_ts"], "2026-06-03T09:49:48 GMT")
+        self.assertEqual(payload["end_ts"], "2026-06-03T09:49:58 GMT")
+        self.assertEqual(payload["strategy"]["actors"][0]["valuation"], midpoint.id)
+        self.assertNotIn("init_ts", payload["strategy"])
 
 
 if __name__ == "__main__":

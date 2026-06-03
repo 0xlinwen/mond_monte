@@ -13,10 +13,9 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 const KURU_MONUSDC_ADDRESS: &str = "0x065c9d28e428a0db40191a54d33d5b7c71a9c394";
-const THREE_HOURS_NS: i64 = 3 * 60 * 60 * 1_000_000_000;
-
 #[test]
 fn simple_strategy_replays_coinbase_valuation_and_kuru_orders() -> Result<()> {
+    let init_ns = 1_780_477_200_000_000_000;
     let start_ns = 1_780_480_188_000_000_000;
     let end_ns = 1_780_480_198_000_000_000;
 
@@ -71,15 +70,14 @@ fn simple_strategy_replays_coinbase_valuation_and_kuru_orders() -> Result<()> {
         StrategyEngine::from_config(&config, &options, &SignalRegistry::with_builtins())?;
 
     let mut packets = Vec::new();
-    let fixture_start_ns = floor_to_window_start(start_ns);
     packets.extend(load_coinbase_packets(
         &coinbase_fixture_path(),
-        fixture_start_ns,
+        init_ns,
         end_ns,
     )?);
     packets.extend(load_kuru_packets(
         &kuru_fixture_path(),
-        start_ns,
+        init_ns,
         end_ns,
         "KURU.MONUSDC",
     )?);
@@ -89,7 +87,7 @@ fn simple_strategy_replays_coinbase_valuation_and_kuru_orders() -> Result<()> {
 
     let mut submitted_prices = Vec::new();
     for (_, packet) in sequenced_packets {
-        let cycle = engine.on_market_data_packet(packet)?;
+        let cycle = engine.on_market_data_packet_with_start_time(packet, start_ns)?;
         for request in cycle.order_requests {
             if let OrderRequest::Submit(request) = request {
                 submitted_prices.push((request.side, request.price));
@@ -633,9 +631,4 @@ fn decimal_to_f64(fields: &[(String, AvroValue)], name: &str, scale: i32) -> Res
         .to_f64()
         .ok_or_else(|| anyhow!("decimal value does not fit in f64"))?;
     Ok(value / 10_f64.powi(scale))
-}
-
-fn floor_to_window_start(timestamp_ns: Timestamp) -> Timestamp {
-    let timestamp_ns = i64::try_from(timestamp_ns).expect("fixture timestamp exceeds i64");
-    timestamp_ns.div_euclid(THREE_HOURS_NS) as Timestamp * THREE_HOURS_NS as Timestamp
 }

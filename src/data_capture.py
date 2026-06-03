@@ -126,6 +126,7 @@ class DataCaptureSpec:
     signals: Sequence[Any]
     samplers: Sequence[Any]
     feeds: Sequence[Mapping[str, Any]] | None = None
+    init_ts: int | str | None = None
     start_ts: int | str | None = None
     end_ts: int | str | None = None
     output_path: str | None = None
@@ -146,6 +147,8 @@ class DataCaptureSpec:
             "signals": signals,
             "feeds": list(self.feeds) if self.feeds is not None else self._infer_feeds(signals, samplers),
         }
+        if self.init_ts is not None:
+            spec["init_ts"] = self.init_ts
         if self.start_ts is not None:
             spec["start_ts"] = self.start_ts
         if self.end_ts is not None:
