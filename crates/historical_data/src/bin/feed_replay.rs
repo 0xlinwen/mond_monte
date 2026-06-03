@@ -15,6 +15,7 @@ use std::{
 const THREE_HOURS_NS: i64 = 3 * 60 * 60 * 1_000_000_000;
 const BOOK_DEPTH: usize = 10;
 const LEVEL_INDEX_WIDTH: usize = 2;
+const TOTAL_WIDTH: usize = 15;
 const FIELD_NAME_WIDTH: usize = 24;
 
 fn main() -> Result<()> {
@@ -1302,10 +1303,10 @@ fn print_side(label: &str, levels: Vec<BookLevelView<'_>>, innermost_first: bool
             .collect::<Vec<_>>()
             .join(", ");
         println!(
-            "    {:>index_width$} price={:.6} total={:14.6} orders=[{}]",
+            "    {:>index_width$} price={:.6} total={} orders=[{}]",
             level_idx,
             level.price,
-            total,
+            format_total(total),
             orders,
             index_width = LEVEL_INDEX_WIDTH
         );
@@ -1387,10 +1388,10 @@ fn print_hyperliquid_side(
     for (display_idx, level) in displayed_levels.iter().enumerate() {
         let level_idx = level_index(display_idx, displayed_levels.len(), innermost_first);
         println!(
-            "    {:>index_width$} price={:.6} total={:14.6} num_orders={}",
+            "    {:>index_width$} price={:.6} total={} num_orders={}",
             level_idx,
             level.price,
-            level.size,
+            format_total(level.size),
             level.num_orders,
             index_width = LEVEL_INDEX_WIDTH
         );
@@ -1461,13 +1462,17 @@ fn print_coinbase_side(label: &str, displayed_levels: Vec<&CoinbaseLevel>, inner
     for (display_idx, level) in displayed_levels.iter().enumerate() {
         let level_idx = level_index(display_idx, displayed_levels.len(), innermost_first);
         println!(
-            "    {:>index_width$} price={:.6} total={:14.6}",
+            "    {:>index_width$} price={:.6} total={}",
             level_idx,
             level.price,
-            level.size,
+            format_total(level.size),
             index_width = LEVEL_INDEX_WIDTH
         );
     }
+}
+
+fn format_total(value: f64) -> String {
+    format!("{value:>width$.6}", width = TOTAL_WIDTH)
 }
 
 fn level_index(display_idx: usize, displayed_len: usize, innermost_first: bool) -> usize {
@@ -2154,6 +2159,14 @@ mod tests {
 
         assert_eq!(bid_indices, vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
         assert_eq!(ask_indices, vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn total_width_accommodates_large_coinbase_size() {
+        let total = format_total(11_287_288.0);
+
+        assert_eq!(total, "11287288.000000");
+        assert_eq!(total.len(), TOTAL_WIDTH);
     }
 
     #[test]
