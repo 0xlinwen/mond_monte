@@ -520,6 +520,8 @@ impl MarketDataSource {
             ),
             "HYPERLIQUID" => HyperliquidHistoricalSource::new(self.market_data_config.clone())?
                 .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
+            "COINBASE" => CoinbaseHistoricalSource::new(self.market_data_config.clone())?
+                .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
             other => bail!("unsupported historical market data exchange {other}"),
         }
     }
@@ -1000,6 +1002,298 @@ impl HyperliquidBookState {
     }
 }
 
+struct CoinbaseHistoricalSource {
+    markets: Vec<CoinbaseMarketConfig>,
+}
+
+impl CoinbaseHistoricalSource {
+    fn new(market_data_config: Option<PathBuf>) -> Result<Self> {
+        let config = CoinbaseMarketDataConfigFile::load(market_data_config)?;
+        Ok(Self {
+            markets: config
+                .markets
+                .into_iter()
+                .filter_map(|market| {
+                    let product_id = market.product_id.clone().or_else(|| {
+                        market
+                            .symbol
+                            .as_deref()
+                            .map(coinbase_product_id_from_symbol)
+                    })?;
+                    let symbol = market
+                        .symbol
+                        .unwrap_or_else(|| normalize_coinbase_symbol(&product_id));
+                    Some(CoinbaseMarketConfig {
+                        product_id: normalize_coinbase_product_id(&product_id),
+                        symbol: normalize_coinbase_symbol(&symbol),
+                    })
+                })
+                .collect(),
+        })
+    }
+
+    fn load_packets(
+        &self,
+        market_data_root: &Path,
+        instrument: &InstrumentId,
+        start_ns: Timestamp,
+        end_ns: Timestamp,
+    ) -> Result<Vec<MarketDataPacket>> {
+        let market = self.market_for_instrument(instrument)?;
+        let start_ns_i64 = i64::try_from(start_ns).context("start_ts exceeds i64")?;
+        let end_ns_i64 = i64::try_from(end_ns).context("end_ts exceeds i64")?;
+        let replay_start_ns = start_ns_i64.saturating_sub(THREE_HOURS_NS);
+        let mut raw_events = Vec::new();
+        self.read_events(
+            market_data_root,
+            &market.product_id,
+            replay_start_ns,
+            end_ns_i64,
+            &mut raw_events,
+        )?;
+
+        let mut book = CoinbaseBookState::default();
+        let mut packets = Vec::new();
+        for raw_event in raw_events {
+            let timestamp_ns = raw_event.timestamp_ns;
+            packets.extend(book.apply_to_packets(raw_event, instrument.clone())?);
+            if timestamp_ns >= end_ns_i64 {
+                break;
+            }
+        }
+        Ok(packets)
+    }
+
+    fn read_events(
+        &self,
+        market_data_root: &Path,
+        product_id: &str,
+        start_ns: i64,
+        end_ns: i64,
+        events: &mut Vec<CoinbaseRawEvent>,
+    ) -> Result<()> {
+        let mut window_start_ns = floor_to_window_start(start_ns);
+        while window_start_ns < end_ns {
+            let path =
+                coinbase_market_data_file_path(market_data_root, product_id, window_start_ns);
+            if path.exists() {
+                read_coinbase_event_file(&path, start_ns, end_ns, events)?;
+            }
+            window_start_ns += THREE_HOURS_NS;
+        }
+        Ok(())
+    }
+
+    fn market_for_instrument(&self, instrument: &InstrumentId) -> Result<CoinbaseMarketConfig> {
+        if let Some(market) = self
+            .markets
+            .iter()
+            .find(|market| market.instrument() == instrument.as_str())
+        {
+            return Ok(market.clone());
+        }
+
+        let (_, symbol) = instrument
+            .as_str()
+            .split_once('.')
+            .ok_or_else(|| anyhow!("instrument must have exchange prefix: {instrument}"))?;
+        Ok(CoinbaseMarketConfig {
+            product_id: coinbase_product_id_from_symbol(symbol),
+            symbol: normalize_coinbase_symbol(symbol),
+        })
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct CoinbaseMarketDataConfigFile {
+    #[serde(default)]
+    markets: Vec<CoinbaseMarketDataConfigMarket>,
+}
+
+impl CoinbaseMarketDataConfigFile {
+    fn load(path: Option<PathBuf>) -> Result<Self> {
+        let path = path.or_else(|| {
+            env_var_any(&["COINBASE_MARKET_DATA_CONFIG", "MARKET_DATA_CONFIG"]).map(PathBuf::from)
+        });
+        let Some(path) = path else {
+            return Ok(Self {
+                markets: vec![CoinbaseMarketDataConfigMarket {
+                    product_id: Some("MON-USD".to_owned()),
+                    symbol: Some("MONUSD".to_owned()),
+                }],
+            });
+        };
+        let raw = fs::read_to_string(&path)
+            .with_context(|| format!("failed to read config {}", path.display()))?;
+        serde_json::from_str(&raw)
+            .with_context(|| format!("failed to parse config {}", path.display()))
+    }
+}
+
+#[derive(Deserialize)]
+struct CoinbaseMarketDataConfigMarket {
+    #[serde(default, alias = "productId")]
+    product_id: Option<String>,
+    #[serde(default)]
+    symbol: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct CoinbaseMarketConfig {
+    product_id: String,
+    symbol: String,
+}
+
+impl CoinbaseMarketConfig {
+    fn instrument(&self) -> String {
+        format!("COINBASE.{}", self.symbol)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CoinbaseRawEvent {
+    timestamp_ns: i64,
+    kind: CoinbaseRawEventKind,
+}
+
+#[derive(Clone, Debug)]
+enum CoinbaseRawEventKind {
+    Snapshot {
+        bids: Vec<CoinbaseLevel>,
+        asks: Vec<CoinbaseLevel>,
+    },
+    L2Update {
+        changes: Vec<CoinbaseLevelChange>,
+    },
+    Trade {
+        side: Side,
+        price: f64,
+        size: f64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct CoinbaseLevel {
+    price: f64,
+    size: f64,
+}
+
+#[derive(Clone, Debug)]
+struct CoinbaseLevelChange {
+    side: Side,
+    price: f64,
+    size: f64,
+}
+
+#[derive(Default)]
+struct CoinbaseBookState {
+    bids: Vec<CoinbaseLevel>,
+    asks: Vec<CoinbaseLevel>,
+}
+
+impl CoinbaseBookState {
+    fn apply_to_packets(
+        &mut self,
+        event: CoinbaseRawEvent,
+        instrument: InstrumentId,
+    ) -> Result<Vec<MarketDataPacket>> {
+        let timestamp =
+            Timestamp::try_from(event.timestamp_ns).context("market-data timestamp is negative")?;
+        match event.kind {
+            CoinbaseRawEventKind::Snapshot { bids, asks } => {
+                self.bids = bids;
+                self.asks = asks;
+                self.sort();
+                Ok(vec![MarketDataPacket::book_snapshot(BookSnapshot::new(
+                    timestamp,
+                    instrument,
+                    self.feed_levels(Side::Buy),
+                    self.feed_levels(Side::Sell),
+                ))])
+            }
+            CoinbaseRawEventKind::L2Update { changes } => {
+                let has_update = !changes.is_empty();
+                for change in changes {
+                    self.set_level(
+                        change.side,
+                        CoinbaseLevel {
+                            price: change.price,
+                            size: change.size,
+                        },
+                    );
+                }
+                if has_update {
+                    Ok(vec![MarketDataPacket::book_snapshot(BookSnapshot::new(
+                        timestamp,
+                        instrument,
+                        self.feed_levels(Side::Buy),
+                        self.feed_levels(Side::Sell),
+                    ))])
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+            CoinbaseRawEventKind::Trade { side, price, size } => {
+                Ok(vec![MarketDataPacket::trade_update(
+                    instrument,
+                    TradeUpdate::new(timestamp, side, price, size),
+                )])
+            }
+        }
+    }
+
+    fn set_level(&mut self, side: Side, level: CoinbaseLevel) {
+        let levels = match side {
+            Side::Buy => &mut self.bids,
+            Side::Sell => &mut self.asks,
+        };
+        if level.size <= 0.0 {
+            levels.retain(|existing| existing.price != level.price);
+        } else if let Some(existing) = levels
+            .iter_mut()
+            .find(|existing| existing.price == level.price)
+        {
+            existing.size = level.size;
+        } else {
+            levels.push(level);
+        }
+        self.sort();
+    }
+
+    fn feed_levels(&self, side: Side) -> Vec<FeedBookLevel> {
+        let levels = match side {
+            Side::Buy => &self.bids,
+            Side::Sell => &self.asks,
+        };
+        levels
+            .iter()
+            .map(|level| {
+                FeedBookLevel::new(
+                    level.price,
+                    vec![BookOrder::new(
+                        format!("coinbase-level:{:.12}", level.price),
+                        level.size,
+                    )],
+                )
+            })
+            .collect()
+    }
+
+    fn sort(&mut self) {
+        self.bids.sort_by(|left, right| {
+            right
+                .price
+                .partial_cmp(&left.price)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        self.asks.sort_by(|left, right| {
+            left.price
+                .partial_cmp(&right.price)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
+}
+
 #[derive(Clone, Debug)]
 struct KuruRawBookEvent {
     timestamp_ns: i64,
@@ -1397,6 +1691,77 @@ fn hyperliquid_level(fields: &[(String, AvroValue)]) -> Result<HyperliquidLevel>
     })
 }
 
+fn read_coinbase_event_file(
+    path: &Path,
+    start_ns: i64,
+    end_ns: i64,
+    events: &mut Vec<CoinbaseRawEvent>,
+) -> Result<()> {
+    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let reader = Reader::new(file).with_context(|| format!("failed to read {}", path.display()))?;
+    for value in reader {
+        let value = value.with_context(|| format!("failed to decode {}", path.display()))?;
+        let fields = record_fields(&value)?;
+        let timestamp_ns = long_field(fields, "timestampNs")?;
+        if timestamp_ns < start_ns || timestamp_ns >= end_ns {
+            continue;
+        }
+        events.push(CoinbaseRawEvent {
+            timestamp_ns,
+            kind: coinbase_event_kind(fields)?,
+        });
+    }
+    Ok(())
+}
+
+fn coinbase_event_kind(fields: &[(String, AvroValue)]) -> Result<CoinbaseRawEventKind> {
+    let (payload_index, payload_fields) = union_record_field(fields, "payload")?;
+    match payload_index {
+        0 => Ok(CoinbaseRawEventKind::Snapshot {
+            bids: coinbase_levels(array_field(payload_fields, "bids")?)?,
+            asks: coinbase_levels(array_field(payload_fields, "asks")?)?,
+        }),
+        1 => Ok(CoinbaseRawEventKind::L2Update {
+            changes: coinbase_level_changes(array_field(payload_fields, "changes")?)?,
+        }),
+        2 => Ok(CoinbaseRawEventKind::Trade {
+            side: side_field(payload_fields, "side")?,
+            price: double_field(payload_fields, "price")?,
+            size: double_field(payload_fields, "size")?,
+        }),
+        other => bail!("unsupported Coinbase payload union index {other}"),
+    }
+}
+
+fn coinbase_levels(values: &[AvroValue]) -> Result<Vec<CoinbaseLevel>> {
+    values
+        .iter()
+        .map(|value| coinbase_level(record_fields(value)?))
+        .collect()
+}
+
+fn coinbase_level(fields: &[(String, AvroValue)]) -> Result<CoinbaseLevel> {
+    Ok(CoinbaseLevel {
+        price: double_field(fields, "price")?,
+        size: double_field(fields, "size")?,
+    })
+}
+
+fn coinbase_level_changes(values: &[AvroValue]) -> Result<Vec<CoinbaseLevelChange>> {
+    values
+        .iter()
+        .map(|value| coinbase_level_change(record_fields(value)?))
+        .collect()
+}
+
+fn coinbase_level_change(fields: &[(String, AvroValue)]) -> Result<CoinbaseLevelChange> {
+    Ok(CoinbaseLevelChange {
+        side: side_field(fields, "side")?,
+        price: double_field(fields, "price")?,
+        size: double_field(fields, "size")?,
+    })
+}
+
 fn blockchain_attrs(fields: &[(String, AvroValue)]) -> Result<BlockchainAttrs> {
     let block_number = u64::try_from(long_field(fields, "blockNumber")?)
         .context("blockNumber must be non-negative")?;
@@ -1596,6 +1961,22 @@ fn hyperliquid_market_data_file_path(
         .join(format!("{window_start_ns}.avro"))
 }
 
+fn coinbase_market_data_file_path(
+    market_data_root: &Path,
+    product_id: &str,
+    window_start_ns: i64,
+) -> PathBuf {
+    let dt = Utc.timestamp_nanos(window_start_ns);
+    market_data_root
+        .join("coinbase")
+        .join("events")
+        .join(product_id)
+        .join(format!("{:04}", dt.year()))
+        .join(format!("{:02}", dt.month()))
+        .join(format!("{:02}", dt.day()))
+        .join(format!("{window_start_ns}.avro"))
+}
+
 fn floor_to_window_start(timestamp_ns: i64) -> i64 {
     timestamp_ns.div_euclid(THREE_HOURS_NS) * THREE_HOURS_NS
 }
@@ -1606,6 +1987,30 @@ fn normalize_hyperliquid_coin(value: &str) -> String {
 
 fn normalize_hyperliquid_symbol(value: &str) -> String {
     value.replace('/', "").to_ascii_uppercase()
+}
+
+fn normalize_coinbase_product_id(value: &str) -> String {
+    value.trim().replace('/', "-").to_ascii_uppercase()
+}
+
+fn normalize_coinbase_symbol(value: &str) -> String {
+    value.replace(['/', '-', '_'], "").to_ascii_uppercase()
+}
+
+fn coinbase_product_id_from_symbol(value: &str) -> String {
+    let normalized = value.trim().replace('/', "-").to_ascii_uppercase();
+    if normalized.contains('-') {
+        return normalized;
+    }
+
+    for quote in ["USDC", "USDT", "USD", "BTC", "ETH", "EUR", "GBP"] {
+        if let Some(base) = normalized.strip_suffix(quote) {
+            if !base.is_empty() {
+                return format!("{base}-{quote}");
+            }
+        }
+    }
+    normalized
 }
 
 fn better_price(side: Side, candidate: f64, current: f64) -> bool {

@@ -38,6 +38,44 @@ not public order ids or per-order quantities.
 Trade rows are public trade prints from the `trades` feed. Hyperliquid trade
 side codes are normalized as `B`/`Buy` -> `Buy` and `A`/`Sell` -> `Sell`.
 
+## Coinbase Advanced Trade Public Market Data
+
+Coinbase support captures public Advanced Trade websocket market data. Coinbase
+Exchange's unauthenticated `level2` websocket channel now rejects public
+subscriptions, so this integration uses the Advanced Trade Market Data endpoint.
+The writer subscribes to:
+
+- `level2`
+- `market_trades`
+- `heartbeats`
+
+The on-disk event stream is written as Avro OCF files under:
+
+```text
+data/
+  coinbase/
+    events/
+      <product_id>/
+        YYYY/
+          MM/
+            DD/
+              <window_start_ns>.avro
+```
+
+The authoritative schema is
+[schemas/coinbase_market_event.avsc](schemas/coinbase_market_event.avsc).
+
+`snapshot` rows replace the full aggregate L2 book. `l2update` rows apply
+Coinbase's `side`/`price_level`/`new_quantity` price-level updates, where
+`new_quantity` is the new aggregate quantity at that price and zero removes the
+level. Coinbase public `level2` data does not expose order ids or per-order
+quantities, so replay uses one synthetic order per aggregate price level when
+feeding the common book API.
+
+`Trade` rows are public trade prints from the `market_trades` feed. Coinbase
+documents the market-trade `side` field as the maker side, and the
+persisted/replayed trade side keeps that source semantic.
+
 # Kuru Historical Market Data Writer Specification
 
 ## Purpose
