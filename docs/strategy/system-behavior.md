@@ -601,14 +601,14 @@ SellFillEdgeBps = (FillPrice / FairValueAtFill - 1) * 10,000
 To aid in training strategies, the system also includes a module for generating datasets. This allows the user to capture the values of
 any number of Signals at any kinds of sampling points.
 
-A DataCapture spec is a json with several params:
+A DataCapture spec is a JSON object with several params:
 - samplers
 - signals
 - feeds
 - output_path
 - output_format
 
-This produces a dataset with len(signals) columns, with one row each time any of the samplers fires. Timestamps in output rows are integer nanoseconds since the Unix epoch. The dataset may be written as `hdf5` for production captures or `csv` for small checked-in regression captures.
+This produces a dataset with len(signals) columns, with one row each time any of the samplers fires. Timestamps in output rows are integer nanoseconds since the Unix epoch. The current SignalDump implementation writes `csv`; `hdf5` or another columnar production output remains planned.
 
 Samplers include:
 - BookSampler (takes an instrument plus bbo_price_only and bbo_quantity_only params. If bbo_price_only is True, it fires on best bid or offer price changes. If bbo_price_only is False and bbo_quantity_only is True, it fires on best bid or offer price or quantity changes. If both are False, it fires on any book update.)
@@ -616,12 +616,14 @@ Samplers include:
 - ClockSampler (takes a param called interval_ms)
 
 Signals include:
+
 - a `BookField` Signal can select a field from a book level:
   - `instrument`
   - `side`: `bid` or `ask`
   - `field`: `price` or `quantity`
   - `level`: zero-indexed book level
-`BlockchainAttr` Signals expose Kuru blockchain metadata for an instrument. Supported `attr` values are `BlockNumber`, `TransactionIndex`, and `LogIndex`.
+- `BlockchainAttr` Signals expose Kuru blockchain metadata for an instrument. Supported `attr` values are `BlockNumber`, `TransactionIndex`, and `LogIndex`.
+- `TradeAttrImpulse` Signals expose trade-event attributes for an instrument. Supported `attr` values are `side`, `price`, `quantity`, and `signed_quantity`.
 
 
 ## 12. Languages

@@ -22,27 +22,34 @@ Non-goals for the first version:
 - Distributed execution across multiple machines.
 - Dynamic loading of arbitrary user code at runtime.
 
-## 2. Proposed Workspace Layout
+## 2. Current Workspace Layout
 
-The system should be organized as a Rust workspace with small crates that have explicit ownership boundaries.
+The system is organized as a Rust workspace with small crates that have explicit ownership boundaries.
 
 ```text
 crates/
+  actors/
+  bot/
   core/
   config/
-  feed/
-  valuation/
-  actors/
-  strategy/
   execution/
-  data_capture/
-  post_trade/
+  feed/
+  historical_data/
   kuru/
-  bot/
-bins/
-  algo_mm_bot/
-  data-capture/
+  post_trade/
+  strategy/
+  valuation/
+
+current binaries:
+  crates/bot/src/bin/algo_mm_bot.rs
+  crates/historical_data/src/bin/kuru_historical_market_data_writer.rs
+  crates/historical_data/src/bin/coinbase_market_data_writer.rs
+  crates/historical_data/src/bin/hyperliquid_market_data_writer.rs
+  crates/historical_data/src/bin/signal_dump.rs
+  crates/historical_data/src/bin/feed_replay.rs
 ```
+
+Future publisher or dedicated data-capture processes may move into separate crates or binaries, but the current shipped implementation keeps normalized file writers, SignalDump, and replay inspection in `historical_data`.
 
 ### `core`
 
@@ -196,17 +203,20 @@ Responsibilities:
 - Provide the `algo_mm_bot` CLI for config validation and dry-run assembly until live Kuru transport is implemented.
 - Keep process setup separate from Strategy logic and Kuru transport implementation.
 
-### `data_capture`
+### `historical_data`
 
-Dataset generation runtime.
+Normalized market-data persistence, historical backpopulation, replay inspection, and SignalDump runtime.
 
 Responsibilities:
 
-- Run the same Feed and Signal graph used by Strategy runtime.
-- Instantiate `BookSampler`, `TradeSampler`, and `ClockSampler`.
-- Write rows when any sampler fires.
-- Write Signal columns to HDF5.
-- Store enough metadata to map dataset columns back to Signal IDs and configs.
+- Write normalized on-disk market data files.
+- Backpopulate Kuru order-book data from Monad JSON-RPC logs.
+- Capture live Coinbase and Hyperliquid websocket data into normalized files.
+- Read normalized files for SignalDump and feed replay.
+- Run the same Feed and Signal graph used by Strategy runtime for SignalDump.
+- Instantiate `BookSampler`, `TradeSampler`, and `ClockSampler` from DataCapture JSON.
+- Write CSV SignalDump rows when any sampler fires.
+- Keep exchange-specific Avro schemas, configs, and file readers out of Strategy and Valuation crates.
 
 ### `post_trade`
 
@@ -221,9 +231,15 @@ Responsibilities:
 
 ## 3. Runtime Modes
 
-The system has two top-level binaries.
+The target system has separate live strategy, market-data publisher, historical writer, and SignalDump processes. The current workspace exposes these binaries:
 
-### `strategy-runner`
+- `algo_mm_bot` validates bot configs and assembles the live Kuru runner in dry-run mode.
+- `kuru_historical_market_data_writer` backpopulates Kuru normalized files from Monad logs.
+- `coinbase_market_data_writer` and `hyperliquid_market_data_writer` capture live websocket market data into normalized files.
+- `signal_dump` runs DataCapture JSON over normalized files and writes CSV output.
+- `feed_replay` prints replayed feed state for inspection.
+
+### `algo_mm_bot` / Future `strategy-runner`
 
 Consumes Strategy JSON and runs live trading.
 
@@ -256,9 +272,11 @@ Update balances, position, PnL
 Persist fill records
 ```
 
-### `data-capture`
+The current CLI supports config validation and dry-run assembly. Continuous live trading is the target runtime path for the assembled `StrategyRunner`.
 
-Consumes DataCapture JSON and writes a dataset.
+### `signal_dump`
+
+Consumes DataCapture JSON, reads normalized market data files, and writes a sampled Signal dataset.
 
 Startup flow:
 
@@ -269,7 +287,7 @@ Instantiate Feeds
 Instantiate Signals
 Build valuation graph
 Instantiate Samplers
-Open HDF5 writer
+Open CSV output path
 Enter event loop
 ```
 
@@ -285,7 +303,7 @@ Run Samplers subscribed to the changed Feed
 If any Sampler fires, write one row of Signal values
 ```
 
-DataCapture does not instantiate Strategies, Actors, execution venues, or PnL monitors.
+SignalDump does not instantiate Strategies, Actors, execution venues, or PnL monitors. The current implementation writes CSV output only; HDF5 or another columnar production output remains planned.
 
 ## 4. JSON Ingestion And Validation
 
@@ -670,12 +688,15 @@ When any sampler fires, the writer records:
 - Optional metadata for source event type and instrument.
 
 Example Signals include:
+
 - `BookField` Signals expose `price` or `quantity` for a zero-indexed bid or ask book level.
 - `BlockchainAttr` Signals expose Kuru blockchain metadata such as `BlockNumber`, `TransactionIndex`, and `LogIndex` for an instrument.
-DataCapture supports two output formats:
+- `TradeAttrImpulse` Signals expose the most recent trade event's `side`, `price`, `quantity`, or `signed_quantity` for an instrument. The signal updates on trade packets and acts as an impulse-style value for samplers that fire on trades.
 
-- `hdf5` for production captures. The HDF5 file should include metadata containing the full DataCapture JSON spec, Signal column order, software version, and capture start/end timestamps.
-- `csv` for small regression captures that should be checked into the repository. CSV timestamps are written as integer nanoseconds since the Unix epoch.
+Current SignalDump output:
+
+- `csv` is implemented and used for small regression captures that can be checked into the repository. CSV timestamps are written as integer nanoseconds since the Unix epoch.
+- `hdf5` or another columnar production output is planned. That output should include metadata containing the full DataCapture JSON spec, Signal column order, software version, and capture start/end timestamps.
 
 ## 11. Post-Trade Records
 
@@ -760,12 +781,13 @@ Replay tests:
 
 ## 14. Open Decisions
 
-These should be decided before implementing the first live runner:
+These remain open or incomplete for production operation:
 
-- Fixed-point decimal type and precision.
-- HDF5 crate and dataset schema.
-- Async runtime choice.
-- Post-trade storage sink for first version: JSONL, Parquet, SQLite, or Postgres.
-- Exact Kuru transport implementation: SDK binding versus direct contract/RPC/WebSocket clients.
+- Fixed-point decimal type and precision for order placement, PnL accounting, and durable schemas.
+- HDF5 or another columnar dataset format and schema for production SignalDump outputs.
+- Production Market Data Publisher transport and fanout model.
+- Durable post-trade storage beyond the implemented JSONL sink, such as Parquet, SQLite, or Postgres.
+- Production Kuru order-entry client implementation behind `KuruExecutionClient`.
+- Historical Exchange Simulator fill, queue-position, and IOC assumptions.
 - Whether Rust startup should reject Signal IDs whose deterministic hash does not match parameters.
 - Whether Strategy-level PnL uses one designated fair value Signal or per-Actor fair values with an aggregation policy.

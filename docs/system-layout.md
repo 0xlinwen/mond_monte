@@ -1,6 +1,6 @@
 # Overall System Layout
 
-This document describes the target process layout for the market-making system. The current codebase covers part of the Strategy Runner, already implements Signal Dump Mode, and has an initial Kuru Historical Market Data Writer. The Market Data Publisher and additional Historical Market Data Writer exchange integrations are planned additions.
+This document describes the target process layout for the market-making system. The current codebase covers part of the Strategy Runner, implements Signal Dump Mode over normalized historical files, includes a Kuru Historical Market Data Writer for Monad log backpopulation, and includes standalone normalized live-capture writers for Coinbase and Hyperliquid. The full Market Data Publisher fanout process and additional non-Kuru historical backpopulation integrations are planned additions.
 
 The system has four major architecture sections:
 
@@ -93,6 +93,8 @@ The Market Data Publisher is the only process that should connect directly to li
 Live market data has two outputs: normalized market data files for future replay, and Strategy Runner live mode through the live market data bus. Signal Dump Mode does not consume live market data directly.
 
 Historical data follows the same contract. The Historical Market Data Writer writes old exchange data into the same normalized on-disk format that the Market Data Publisher would have produced from the live feed. Historical Strategy Runner mode and Signal Dump Mode then read those files instead of consuming the live bus. They should not branch on whether a file was produced by live capture or historical backfill.
+
+Current implementation note: Coinbase and Hyperliquid have standalone live-capture writer binaries that persist normalized files from websocket streams. They cover part of the publisher persistence path, but they are not yet the full production Market Data Publisher because they do not provide centralized fanout to live Strategy Runner processes.
 
 ## 2. Shared Market Data Contract
 
@@ -280,6 +282,8 @@ exchange historical endpoints
   -> normalized market data files
 ```
 
+Live capture for Coinbase and Hyperliquid currently uses standalone exchange writer binaries that write normalized files directly. In the target production layout, those responsibilities move behind the Market Data Publisher.
+
 Historical simulation:
 
 ```text
@@ -334,7 +338,7 @@ Exchange adapters:
 
 ## 9. Implementation Status
 
-Current code covers part of the Strategy Runner path, Signal Dump Mode, and the first Historical Market Data Writer integration:
+Current code covers part of the Strategy Runner path, Signal Dump Mode, Kuru historical backpopulation, and live normalized capture for Coinbase and Hyperliquid:
 
 - Strategy definitions and behavior.
 - Feed and Signal abstractions.
@@ -342,12 +346,15 @@ Current code covers part of the Strategy Runner path, Signal Dump Mode, and the 
 - Execution boundaries.
 - Kuru-specific market data and execution adapter boundaries.
 - Kuru Historical Market Data Writer for normalized on-disk market data.
+- Coinbase and Hyperliquid live market-data writer binaries for normalized on-disk files.
+- Historical file readers used by Signal Dump Mode and feed replay.
+- CSV Signal Dump output over normalized Kuru, Coinbase, and Hyperliquid files.
 - Post-trade record boundaries.
 - Python-side Strategy and Signal Dump spec helpers.
 
 Planned additions:
 
 - A Market Data Publisher process for live capture, persistence, and fanout.
-- Historical Market Data Writer support for additional exchanges.
-- A replay reader for the normalized market data file format.
+- Historical backpopulation support for additional exchanges beyond Kuru.
+- HDF5 output for production-scale Signal Dump datasets.
 - A historical Exchange Simulator integrated with Strategy Runner historical mode.
