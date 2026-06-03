@@ -90,6 +90,7 @@ class DataCaptureSpecTests(unittest.TestCase):
         spec = DataCaptureSpec(
             signals=signals,
             samplers=samplers,
+            capture_signals=signals,
             init_ts=1_699_999_900,
             start_ts=1_700_000_000,
             end_ts=1_700_003_600,
@@ -138,6 +139,11 @@ class DataCaptureSpecTests(unittest.TestCase):
                         "target_qty": 10000,
                     },
                 ],
+                "capture_signals": [
+                    signals[0].id,
+                    signals[1].id,
+                    signals[2].id,
+                ],
                 "feeds": [{"instrument": "COINBASE.MONUSD"}],
                 "init_ts": 1_699_999_900,
                 "start_ts": 1_700_000_000,
@@ -168,7 +174,7 @@ class DataCaptureSpecTests(unittest.TestCase):
             },
         ]
 
-        spec = DataCaptureSpec(signals=signals, samplers=samplers)
+        spec = DataCaptureSpec(signals=signals, samplers=samplers, capture_signals=[])
         payload = json.loads(spec.to_json())
 
         self.assertEqual(payload["signals"], signals)
@@ -191,6 +197,7 @@ class DataCaptureSpecTests(unittest.TestCase):
             ],
         )
         self.assertEqual(payload["feeds"], [{"instrument": "COINBASE.MONUSD"}])
+        self.assertEqual(payload["capture_signals"], [])
 
     def test_generic_signal_and_nested_signal_serialize(self) -> None:
         okx = Midpoint("OKX.MONUSDT")
@@ -218,12 +225,30 @@ class DataCaptureSpecTests(unittest.TestCase):
 
         payload = DataCaptureSpec(
             signals=[fair_value, coinbase],
+            capture_signals=[fair_value],
             samplers=[ClockSampler(interval_ms=1000)],
         ).to_dict()
 
         signal_ids = [signal["id"] for signal in payload["signals"]]
         self.assertEqual(signal_ids, [coinbase.id, okx.id, fair_value.id])
         self.assertEqual(payload["signals"][2]["signals"], [coinbase.id, okx.id])
+        self.assertEqual(payload["capture_signals"], [fair_value.id])
+
+    def test_data_capture_can_select_outputs_separately_from_dependencies(self) -> None:
+        trade = TradeAttrImpulse("KURU.MONUSDC", "signed_quantity")
+        trade1 = LinearCombination(weights=[1.0], signals=[trade])
+
+        payload = DataCaptureSpec(
+            signals=[trade1],
+            capture_signals=[trade1],
+            samplers=[TradeSampler(instrument="KURU.MONUSDC")],
+        ).to_dict()
+
+        self.assertEqual(
+            [signal["id"] for signal in payload["signals"]],
+            [trade.id, trade1.id],
+        )
+        self.assertEqual(payload["capture_signals"], [trade1.id])
 
     def test_kuru_monusdc_bbo_csv_signal_dump_uses_rust_engine(self) -> None:
         instrument = "KURU.MONUSDC"
@@ -242,6 +267,7 @@ class DataCaptureSpecTests(unittest.TestCase):
             output_path = Path(tmpdir) / "capture.csv"
             spec = DataCaptureSpec(
                 signals=fields,
+                capture_signals=fields,
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True),
                     BookSampler(instrument=instrument, bbo_quantity_only=True),
@@ -277,6 +303,7 @@ class DataCaptureSpecTests(unittest.TestCase):
             output_path = Path(tmpdir) / "capture.csv"
             spec = DataCaptureSpec(
                 signals=[mid1],
+                capture_signals=[mid, mid1],
                 samplers=[BookSampler(instrument=instrument, bbo_price_only=True)],
                 start_ts="2026-05-26T00:00:00 GMT",
                 end_ts="2026-05-26T00:03:00 GMT",
@@ -315,6 +342,7 @@ class DataCaptureSpecTests(unittest.TestCase):
             output_path = Path(tmpdir) / "capture.csv"
             spec = DataCaptureSpec(
                 signals=fields,
+                capture_signals=fields,
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True),
                     BookSampler(instrument=instrument, bbo_quantity_only=True),
@@ -356,6 +384,7 @@ class DataCaptureSpecTests(unittest.TestCase):
             output_path = Path(tmpdir) / "capture.csv"
             spec = DataCaptureSpec(
                 signals=fields,
+                capture_signals=fields,
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True),
                     BookSampler(instrument=instrument, bbo_quantity_only=True),
@@ -399,6 +428,7 @@ class DataCaptureSpecTests(unittest.TestCase):
             output_path = Path(tmpdir) / "capture.csv"
             spec = DataCaptureSpec(
                 signals=fields,
+                capture_signals=fields,
                 samplers=[
                     TradeSampler(instrument=instrument),
                 ],
@@ -440,6 +470,7 @@ class DataCaptureSpecTests(unittest.TestCase):
             output_path = Path(tmpdir) / "capture.csv"
             spec = DataCaptureSpec(
                 signals=fields,
+                capture_signals=fields,
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True),
                     TradeSampler(instrument=instrument),
@@ -465,6 +496,47 @@ class DataCaptureSpecTests(unittest.TestCase):
                 (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
             )
 
+    def test_kuru_monusdc_trade_attr_impulse_dependent_only_csv_signal_dump_uses_rust_engine(
+        self,
+    ) -> None:
+        instrument = "KURU.MONUSDC"
+        ts = TradeAttrImpulse(instrument, "signed_quantity")
+        ts1 = LinearCombination(weights=[1.0], signals=[ts])
+        fixture_stem = "kuru_monusdc_trade_attr_impulse_dependent_only_2026-05-26_000000_000005"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=[ts1],
+                capture_signals=[ts1],
+                samplers=[
+                    BookSampler(instrument=instrument, bbo_price_only=True),
+                    TradeSampler(instrument=instrument),
+                ],
+                start_ts="2026-05-26T00:00:00 GMT",
+                end_ts="2026-05-26T00:00:05 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                    "MARKET_DATA_CONFIG": Path(
+                        "crates/historical_data/config/kuru-market-data.json.example"
+                    ),
+                },
+            )
+
+            header = output_path.read_text().splitlines()[0]
+            self.assertIn(ts1.id, header)
+            self.assertNotIn("trade_signed_quantity", header)
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
     def test_kuru_monusdc_flip_order_created_csv_signal_dump_uses_rust_engine(
         self,
     ) -> None:
@@ -480,6 +552,7 @@ class DataCaptureSpecTests(unittest.TestCase):
             output_path = Path(tmpdir) / "capture.csv"
             spec = DataCaptureSpec(
                 signals=fields,
+                capture_signals=fields,
                 samplers=[
                     BookSampler(instrument=instrument),
                 ],

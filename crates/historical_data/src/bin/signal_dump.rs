@@ -231,19 +231,26 @@ impl DataCaptureProcess {
             bail!("SignalDump requires at least one sampler");
         }
 
-        let signal_ids = config
+        let signals_by_id = config
             .signals
             .iter()
             .map(|signal| {
-                signal
+                let id = signal
                     .id
                     .clone()
-                    .ok_or_else(|| anyhow!("validated signal missing id"))
+                    .ok_or_else(|| anyhow!("validated signal missing id"))?;
+                Ok((id, signal))
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+        let signal_ids = config.capture_signals.clone();
         let mut columns = vec!["timestamp".to_owned()];
         columns.extend(samplers.iter().map(|sampler| sampler.id.clone()));
-        columns.extend(config.signals.iter().map(signal_column));
+        for id in &signal_ids {
+            let signal = signals_by_id
+                .get(id)
+                .ok_or_else(|| anyhow!("capture signal {id} is not defined"))?;
+            columns.push(signal_column(signal));
+        }
 
         Ok(Self {
             start_ns,

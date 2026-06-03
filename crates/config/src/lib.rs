@@ -181,6 +181,7 @@ pub struct DataCaptureConfig {
     pub samplers: Vec<SamplerConfig>,
     #[serde(default)]
     pub signals: Vec<SignalConfig>,
+    pub capture_signals: Vec<SignalId>,
     #[serde(default)]
     pub feeds: Vec<FeedConfig>,
     #[serde(default)]
@@ -207,7 +208,8 @@ impl DataCaptureConfig {
 
     pub fn validate_with_registry(&self, registry: &ValidationRegistry) -> Result<(), ConfigError> {
         let mut errors = Vec::new();
-        validate_signals(&self.signals, registry, &mut errors);
+        let signal_graph = validate_signals(&self.signals, registry, &mut errors);
+        validate_capture_signals(&self.capture_signals, &signal_graph.signal_ids, &mut errors);
         validate_samplers(&self.samplers, registry, &mut errors);
         validate_feeds(&self.feeds, &mut errors);
         validate_output_format(self.output_format.as_deref(), &mut errors);
@@ -482,6 +484,28 @@ fn validate_signals(
     }
 
     graph
+}
+
+fn validate_capture_signals(
+    capture_signals: &[SignalId],
+    signal_ids: &BTreeSet<SignalId>,
+    errors: &mut Vec<ValidationError>,
+) {
+    let mut seen = BTreeSet::new();
+    for (index, signal_id) in capture_signals.iter().enumerate() {
+        if !signal_ids.contains(signal_id) {
+            errors.push(ValidationError::new(
+                format!("capture_signals[{index}]"),
+                format!("unknown capture signal {signal_id}"),
+            ));
+        }
+        if !seen.insert(signal_id.clone()) {
+            errors.push(ValidationError::new(
+                format!("capture_signals[{index}]"),
+                format!("duplicate capture signal {signal_id}"),
+            ));
+        }
+    }
 }
 
 fn validate_actors(
@@ -1377,6 +1401,7 @@ mod tests {
               "instrument": "COINBASE.MONUSD"
             }
           ],
+          "capture_signals": ["BookField:kuru_best_bid_price"],
           "init_ts": 1699999900,
           "start_ts": 1700000000,
           "end_ts": 1700003600,
@@ -1398,6 +1423,10 @@ mod tests {
         );
         assert_eq!(config.signals.len(), 2);
         assert_eq!(
+            config.capture_signals,
+            vec![SignalId::from("BookField:kuru_best_bid_price")]
+        );
+        assert_eq!(
             config.init_ts.as_ref().and_then(Value::as_i64),
             Some(1699999900)
         );
@@ -1411,6 +1440,7 @@ mod tests {
         {
           "samplers": [],
           "signals": [],
+          "capture_signals": [],
           "feeds": [],
           "output_format": "parquet"
         }
@@ -1419,6 +1449,43 @@ mod tests {
         assert_validation_message_contains(
             DataCaptureConfig::from_json(json),
             "unknown output format parquet",
+        );
+    }
+
+    #[test]
+    fn rejects_missing_data_capture_signal_outputs() {
+        let json = r#"
+        {
+          "samplers": [],
+          "signals": [],
+          "feeds": []
+        }
+        "#;
+
+        let Err(ConfigError::Json(error)) = DataCaptureConfig::from_json(json) else {
+            panic!("expected JSON parse error");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("missing field `capture_signals`")
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_data_capture_signal_output() {
+        let json = r#"
+        {
+          "samplers": [],
+          "signals": [],
+          "feeds": [],
+          "capture_signals": ["Midpoint:missing"]
+        }
+        "#;
+
+        assert_validation_message_contains(
+            DataCaptureConfig::from_json(json),
+            "capture_signals[0]: unknown capture signal Midpoint:missing",
         );
     }
 
@@ -1433,6 +1500,7 @@ mod tests {
             }
           ],
           "signals": [],
+          "capture_signals": [],
           "feeds": []
         }
         "#;
@@ -1456,6 +1524,7 @@ mod tests {
             }
           ],
           "signals": [],
+          "capture_signals": [],
           "feeds": []
         }
         "#;
@@ -1483,6 +1552,7 @@ mod tests {
             }
           ],
           "signals": [],
+          "capture_signals": [],
           "feeds": []
         }
         "#;
@@ -1499,6 +1569,7 @@ mod tests {
         {
           "samplers": [],
           "signals": [],
+          "capture_signals": [],
           "feeds": [
             {
               "exchange": "COINBASE"

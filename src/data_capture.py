@@ -68,6 +68,23 @@ def _sampler_json(sampler: Any) -> Any:
     return {"id": _sampler_id(sampler_type, params), "type": sampler_type, **params}
 
 
+def _signal_ref(signal: Any) -> str:
+    if isinstance(signal, Signal):
+        return signal.id
+    if isinstance(signal, str):
+        return signal
+
+    value = _json_value(signal)
+    if isinstance(value, Mapping):
+        signal_id = value.get("id")
+        if isinstance(signal_id, str):
+            return signal_id
+
+    raise ValueError(
+        "capture_signals entries must be Signal objects, signal ids, or mappings with id"
+    )
+
+
 @dataclass(frozen=True)
 class Sampler:
     """Generic Sampler definition used to generate DataCapture JSON specs."""
@@ -125,6 +142,7 @@ class ClockSampler(Sampler):
 class DataCaptureSpec:
     signals: Sequence[Any]
     samplers: Sequence[Any]
+    capture_signals: Sequence[Any]
     feeds: Sequence[Mapping[str, Any]] | None = None
     init_ts: int | str | None = None
     start_ts: int | str | None = None
@@ -145,6 +163,7 @@ class DataCaptureSpec:
         spec: JsonObject = {
             "samplers": samplers,
             "signals": signals,
+            "capture_signals": [_signal_ref(signal) for signal in self.capture_signals],
             "feeds": list(self.feeds) if self.feeds is not None else self._infer_feeds(signals, samplers),
         }
         if self.init_ts is not None:
