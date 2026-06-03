@@ -1,0 +1,192 @@
+use algo_mm_config::SamplerConfig;
+use algo_mm_core::InstrumentId;
+use algo_mm_strategy::MarketDataEngineCycle;
+use anyhow::{Result, anyhow, bail};
+use serde_json::Value as JsonValue;
+
+pub(crate) struct SamplerNode {
+    pub(crate) id: String,
+    state: SamplerState,
+}
+
+enum SamplerState {
+    Book(BookSamplerState),
+    Trade(TradeSamplerState),
+}
+
+impl SamplerNode {
+    pub(crate) fn from_config(config: &SamplerConfig) -> Result<Self> {
+        let id = config
+            .id
+            .clone()
+            .ok_or_else(|| anyhow!("sampler missing id"))?;
+        let sampler_type = config
+            .sampler_type
+            .as_deref()
+            .ok_or_else(|| anyhow!("sampler missing type"))?;
+        let state = match sampler_type {
+            "BookSampler" => SamplerState::Book(BookSamplerState::from_config(config)?),
+            "TradeSampler" => SamplerState::Trade(TradeSamplerState::from_config(config)?),
+            other => {
+                bail!("SignalDump currently supports BookSampler and TradeSampler, got {other}")
+            }
+        };
+        Ok(Self { id, state })
+    }
+
+    pub(crate) fn on_market_data_cycle(&mut self, cycle: &MarketDataEngineCycle) -> bool {
+        match &mut self.state {
+            SamplerState::Book(sampler) => sampler.on_market_data_cycle(cycle),
+            SamplerState::Trade(sampler) => sampler.on_market_data_cycle(cycle),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct BookSamplerState {
+    instrument: InstrumentId,
+    mode: BookSamplerMode,
+    last_bbo: Option<BookBbo>,
+}
+
+impl BookSamplerState {
+    fn from_config(config: &SamplerConfig) -> Result<Self> {
+        let sampler_type = config
+            .sampler_type
+            .as_deref()
+            .ok_or_else(|| anyhow!("sampler missing type"))?;
+        if sampler_type != "BookSampler" {
+            bail!("SignalDump currently supports BookSampler, got {sampler_type}");
+        }
+        let instrument = string_param(config, "instrument")?.into();
+        let bbo_price_only = config
+            .params
+            .get("bbo_price_only")
+            .map(|value| {
+                value
+                    .as_bool()
+                    .ok_or_else(|| anyhow!("BookSampler.bbo_price_only must be a boolean"))
+            })
+            .transpose()?
+            .unwrap_or(false);
+        let bbo_quantity_only = config
+            .params
+            .get("bbo_quantity_only")
+            .map(|value| {
+                value
+                    .as_bool()
+                    .ok_or_else(|| anyhow!("BookSampler.bbo_quantity_only must be a boolean"))
+            })
+            .transpose()?
+            .unwrap_or(false);
+        let mode = if bbo_price_only {
+            BookSamplerMode::BboPrice
+        } else if bbo_quantity_only {
+            BookSamplerMode::BboPriceOrQuantity
+        } else {
+            BookSamplerMode::AnyBookUpdate
+        };
+
+        Ok(Self {
+            instrument,
+            mode,
+            last_bbo: None,
+        })
+    }
+
+    fn on_market_data_cycle(&mut self, cycle: &MarketDataEngineCycle) -> bool {
+        let MarketDataEngineCycle::Book { update, .. } = cycle else {
+            return false;
+        };
+        if update.feed.instrument() != &self.instrument {
+            return false;
+        }
+        if self.mode == BookSamplerMode::AnyBookUpdate {
+            return true;
+        }
+
+        let bbo = BookBbo {
+            bid: update
+                .feed
+                .best_bid()
+                .map(|level| (level.price, level.quantity)),
+            ask: update
+                .feed
+                .best_ask()
+                .map(|level| (level.price, level.quantity)),
+        };
+        let should_sample = match (&self.mode, &self.last_bbo) {
+            (_, None) => true,
+            (BookSamplerMode::BboPrice, Some(last_bbo)) => !last_bbo.same_prices(&bbo),
+            (BookSamplerMode::BboPriceOrQuantity, Some(last_bbo)) => last_bbo != &bbo,
+            (BookSamplerMode::AnyBookUpdate, Some(_)) => true,
+        };
+        self.last_bbo = Some(bbo);
+        should_sample
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BookSamplerMode {
+    AnyBookUpdate,
+    BboPrice,
+    BboPriceOrQuantity,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct BookBbo {
+    bid: Option<(f64, f64)>,
+    ask: Option<(f64, f64)>,
+}
+
+impl BookBbo {
+    fn same_prices(&self, other: &Self) -> bool {
+        self.bid.map(|(price, _)| price) == other.bid.map(|(price, _)| price)
+            && self.ask.map(|(price, _)| price) == other.ask.map(|(price, _)| price)
+    }
+}
+
+#[derive(Clone)]
+struct TradeSamplerState {
+    instrument: InstrumentId,
+    min_quantity: f64,
+}
+
+impl TradeSamplerState {
+    fn from_config(config: &SamplerConfig) -> Result<Self> {
+        let instrument = string_param(config, "instrument")?.into();
+        let min_quantity = config
+            .params
+            .get("min_quantity")
+            .map(|value| {
+                value
+                    .as_f64()
+                    .ok_or_else(|| anyhow!("TradeSampler.min_quantity must be a number"))
+            })
+            .transpose()?
+            .unwrap_or(0.0);
+        if min_quantity < 0.0 || !min_quantity.is_finite() {
+            bail!("TradeSampler.min_quantity must be non-negative and finite");
+        }
+
+        Ok(Self {
+            instrument,
+            min_quantity,
+        })
+    }
+
+    fn on_market_data_cycle(&mut self, cycle: &MarketDataEngineCycle) -> bool {
+        let MarketDataEngineCycle::Trade { update, .. } = cycle else {
+            return false;
+        };
+        update.feed.instrument() == &self.instrument && update.update.size >= self.min_quantity
+    }
+}
+
+fn string_param(config: &SamplerConfig, field: &str) -> Result<String> {
+    match config.params.get(field) {
+        Some(JsonValue::String(value)) => Ok(value.clone()),
+        Some(_) => bail!("Sampler.{field} must be a string"),
+        None => bail!("Sampler missing {field}"),
+    }
+}
