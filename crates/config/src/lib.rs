@@ -325,6 +325,8 @@ impl Default for ValidationRegistry {
                 "PriceForSize",
                 "Midpoint",
                 "LinearCombination",
+                "Constant",
+                "Cond",
                 "BookField",
                 "BlockchainAttr",
                 "TradeAttrImpulse",

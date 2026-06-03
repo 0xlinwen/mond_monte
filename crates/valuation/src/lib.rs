@@ -19,8 +19,9 @@ use std::fmt;
 mod signals;
 
 use signals::{
-    build_blockchain_attr_signal, build_book_field_signal, build_linear_combination_signal,
-    build_midpoint_signal, build_price_for_size_signal, build_trade_attr_impulse_signal,
+    build_blockchain_attr_signal, build_book_field_signal, build_cond_signal,
+    build_constant_signal, build_linear_combination_signal, build_midpoint_signal,
+    build_price_for_size_signal, build_trade_attr_impulse_signal,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -151,6 +152,8 @@ impl SignalRegistry {
         registry.register("Midpoint", build_midpoint_signal);
         registry.register("PriceForSize", build_price_for_size_signal);
         registry.register("LinearCombination", build_linear_combination_signal);
+        registry.register("Constant", build_constant_signal);
+        registry.register("Cond", build_cond_signal);
         registry.register("BookField", build_book_field_signal);
         registry.register("BlockchainAttr", build_blockchain_attr_signal);
         registry.register("TradeAttrImpulse", build_trade_attr_impulse_signal);
@@ -735,6 +738,24 @@ pub(crate) fn required_signal_id_array_param(
         .collect()
 }
 
+pub(crate) fn required_signal_id_param(
+    config: &SignalConfig,
+    field: &str,
+) -> Result<SignalId, BuildError> {
+    match config.params.get(field) {
+        Some(Value::String(value)) => Ok(SignalId::from(value.as_str())),
+        Some(_) => Err(BuildError::InvalidField {
+            signal: config.id.clone(),
+            field: field.to_owned(),
+            message: "must be a signal id string".to_owned(),
+        }),
+        None => Err(BuildError::MissingField {
+            signal: config.id.clone(),
+            field: field.to_owned(),
+        }),
+    }
+}
+
 fn topological_order(
     dependencies: &BTreeMap<SignalId, Vec<SignalId>>,
 ) -> Result<Vec<SignalId>, BuildError> {
@@ -963,6 +984,95 @@ mod tests {
         assert_eq!(
             runtime.signal_value(&SignalId::from("LinearCombination:downstream")),
             Some(SignalValue::Number(11.0))
+        );
+    }
+
+    #[test]
+    fn constant_is_always_valid() {
+        let runtime = ValuationRuntime::from_configs(
+            &[signal_config(
+                "Constant:answer",
+                "Constant",
+                vec![("value", Value::from(42.5))],
+            )],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        assert!(runtime.is_valid(&SignalId::from("Constant:answer")));
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("Constant:answer")),
+            Some(SignalValue::Number(42.5))
+        );
+    }
+
+    #[test]
+    fn cond_selects_branch_from_nonzero_condition() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "TradeAttrImpulse:signed_quantity",
+                    "TradeAttrImpulse",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("signed_quantity".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "Constant:true",
+                    "Constant",
+                    vec![("value", Value::from(1.0))],
+                ),
+                signal_config(
+                    "Constant:false",
+                    "Constant",
+                    vec![("value", Value::from(0.0))],
+                ),
+                signal_config(
+                    "Cond:is_trade",
+                    "Cond",
+                    vec![
+                        (
+                            "condition",
+                            Value::String("TradeAttrImpulse:signed_quantity".to_owned()),
+                        ),
+                        ("signal_if_true", Value::String("Constant:true".to_owned())),
+                        (
+                            "signal_if_false",
+                            Value::String("Constant:false".to_owned()),
+                        ),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        assert!(runtime.is_valid(&SignalId::from("Cond:is_trade")));
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("Cond:is_trade")),
+            Some(SignalValue::Number(0.0))
+        );
+
+        let mut feed = Feed::new("EX.A");
+        runtime.apply_feed_subscriptions(&mut feed);
+        let updates = runtime.on_trade_update(&FeedTradeUpdate::new(
+            feed,
+            TradeUpdate::new(1, Side::Buy, 10.25, 7.5),
+        ));
+
+        assert_notification(&updates, "Cond:is_trade", true, false);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("Cond:is_trade")),
+            Some(SignalValue::Number(1.0))
+        );
+
+        let updates = runtime.on_end_of_packet();
+
+        assert_notification(&updates, "Cond:is_trade", true, false);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("Cond:is_trade")),
+            Some(SignalValue::Number(0.0))
         );
     }
 

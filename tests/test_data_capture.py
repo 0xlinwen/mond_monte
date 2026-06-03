@@ -16,6 +16,8 @@ from data_capture import (
 from signals import (
     BlockchainAttr,
     BookField,
+    Cond,
+    Constant,
     LinearCombination,
     Midpoint,
     PriceForSize,
@@ -531,6 +533,51 @@ class DataCaptureSpecTests(unittest.TestCase):
 
             header = output_path.read_text().splitlines()[0]
             self.assertIn(ts1.id, header)
+            self.assertNotIn("trade_signed_quantity", header)
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
+    def test_kuru_monusdc_cond_on_trade_attr_impulse_csv_signal_dump_uses_rust_engine(
+        self,
+    ) -> None:
+        instrument = "KURU.MONUSDC"
+        trade_size = TradeAttrImpulse(instrument, "signed_quantity")
+        is_trade = Cond(
+            condition=trade_size,
+            signal_if_true=Constant(2.0),
+            signal_if_false=Constant(0.0),
+        )
+        fixture_stem = "kuru_monusdc_cond_trade_attr_impulse_2026-05-26_000000_000005"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=[is_trade],
+                capture_signals=[is_trade],
+                samplers=[
+                    BookSampler(instrument=instrument, bbo_price_only=True),
+                    TradeSampler(instrument=instrument),
+                ],
+                start_ts="2026-05-26T00:00:00 GMT",
+                end_ts="2026-05-26T00:00:05 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                    "MARKET_DATA_CONFIG": Path(
+                        "crates/historical_data/config/kuru-market-data.json.example"
+                    ),
+                },
+            )
+
+            header = output_path.read_text().splitlines()[0]
+            self.assertIn(is_trade.id, header)
             self.assertNotIn("trade_signed_quantity", header)
             self.assertEqual(
                 output_path.read_text(),

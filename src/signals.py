@@ -115,6 +115,30 @@ class TradeAttrImpulse(Signal):
 
 
 @dataclass(frozen=True)
+class Constant(Signal):
+    def __init__(self, value: int | float) -> None:
+        super().__init__(name="Constant", params={"value": value})
+
+
+@dataclass(frozen=True)
+class Cond(Signal):
+    def __init__(
+        self,
+        condition: Signal | Mapping[str, Any],
+        signal_if_true: Signal | Mapping[str, Any],
+        signal_if_false: Signal | Mapping[str, Any],
+    ) -> None:
+        super().__init__(
+            name="Cond",
+            params={
+                "condition": condition,
+                "signal_if_true": signal_if_true,
+                "signal_if_false": signal_if_false,
+            },
+        )
+
+
+@dataclass(frozen=True)
 class LinearCombination(Signal):
     def __init__(self, weights: Sequence[int | float], signals: Sequence[Signal | Mapping[str, Any]]) -> None:
         if len(weights) != len(signals):
