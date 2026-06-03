@@ -15,12 +15,14 @@ class Strategy:
     pnl_monitor_params: Mapping[str, int | float]
     starting_position: int | float = 0
     max_short_position: int | float | None = None
+    feeds: Sequence[Mapping[str, Any]] | None = None
 
     def to_dict(self) -> JsonObject:
         signal_objects = self._signal_closure()
         payload: JsonObject = {
             "actors": [actor.to_json() for actor in self.actors],
             "signals": [signal.to_json() for signal in signal_objects],
+            "feeds": list(self.feeds) if self.feeds is not None else self._infer_feeds(signal_objects),
             "starting_position": self.starting_position,
             "pnl_monitor_params": dict(self.pnl_monitor_params),
         }
@@ -39,3 +41,9 @@ class Strategy:
             for signal in actor.signal_closure():
                 signals.setdefault(signal.id, signal)
         return list(signals.values())
+
+    def _infer_feeds(self, signals: Sequence[Signal]) -> list[JsonObject]:
+        instruments = {actor.instrument for actor in self.actors}
+        for signal in signals:
+            instruments.update(signal.instruments())
+        return [{"instrument": instrument} for instrument in sorted(instruments)]

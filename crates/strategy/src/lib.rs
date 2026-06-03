@@ -3,7 +3,7 @@ use algo_mm_actors::{
     Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, OrderIntent,
     RestingOrder,
 };
-use algo_mm_config::{ActorConfig, PnlMonitorParams, SignalConfig, StrategyConfig};
+use algo_mm_config::{ActorConfig, FeedConfig, PnlMonitorParams, SignalConfig, StrategyConfig};
 use algo_mm_core::{ActorId, BookEvent, InstrumentId, Side, SignalId, StrategyId, Timestamp};
 use algo_mm_execution::{
     ExecutionError, ExecutionVenue, LiveOrder, OrderEvent, OrderManager, OrderManagerError,
@@ -417,21 +417,47 @@ pub struct MarketDataEngine {
 }
 
 impl MarketDataEngine {
-    pub fn new(valuation: ValuationRuntime) -> Self {
-        Self {
+    pub fn new(
+        valuation: ValuationRuntime,
+        feed_instruments: impl IntoIterator<Item = InstrumentId>,
+    ) -> Self {
+        let mut engine = Self {
             valuation,
             feeds: BTreeMap::new(),
+        };
+        for instrument in feed_instruments {
+            engine.insert_empty_feed(instrument);
         }
+        engine
     }
 
     pub fn from_signal_configs(
         configs: &[SignalConfig],
+        feed_instruments: impl IntoIterator<Item = InstrumentId>,
         signal_registry: &SignalRegistry,
     ) -> Result<Self, ValuationBuildError> {
-        Ok(Self::new(ValuationRuntime::from_configs(
+        Ok(Self::new(
+            ValuationRuntime::from_configs(configs, signal_registry)?,
+            feed_instruments,
+        ))
+    }
+
+    fn insert_empty_feed(&mut self, instrument: InstrumentId) {
+        let mut feed = Feed::new(instrument.clone());
+        self.valuation.apply_feed_subscriptions(&mut feed);
+        self.feeds.insert(instrument, feed);
+    }
+
+    pub fn from_signal_configs_and_feeds(
+        configs: &[SignalConfig],
+        feeds: &[FeedConfig],
+        signal_registry: &SignalRegistry,
+    ) -> Result<Self, ValuationBuildError> {
+        Self::from_signal_configs(
             configs,
+            feed_instruments_from_config(feeds),
             signal_registry,
-        )?))
+        )
     }
 
     pub fn on_packet(&mut self, packet: MarketDataPacket) -> MarketDataEngineCycle {
@@ -449,6 +475,10 @@ impl MarketDataEngine {
     pub fn on_book_snapshot(&mut self, snapshot: BookSnapshot) -> MarketDataEngineCycle {
         let timestamp = snapshot.timestamp;
         let instrument = snapshot.instrument.clone();
+        assert!(
+            self.feeds.contains_key(&instrument),
+            "market data feed {instrument} must be constructed at startup"
+        );
         let mut feed = Feed::from_levels(instrument, snapshot.bids, snapshot.asks);
         self.valuation.apply_feed_subscriptions(&mut feed);
         let update = BookUpdate::new(timestamp, Side::Buy, 0.0, 0.0, 0.0);
@@ -513,17 +543,15 @@ impl MarketDataEngine {
     pub fn aggregate_books(&self) -> BTreeMap<InstrumentId, BookEvent> {
         self.feeds
             .iter()
+            .filter(|(_, feed)| feed.has_book_data())
             .map(|(instrument, feed)| (instrument.clone(), feed.to_book_event()))
             .collect()
     }
 
     fn feed_mut(&mut self, instrument: InstrumentId) -> &mut Feed {
-        if !self.feeds.contains_key(&instrument) {
-            let mut feed = Feed::new(instrument.clone());
-            self.valuation.apply_feed_subscriptions(&mut feed);
-            self.feeds.insert(instrument.clone(), feed);
-        }
-        self.feeds.get_mut(&instrument).expect("feed inserted")
+        self.feeds.get_mut(&instrument).unwrap_or_else(|| {
+            panic!("market data feed {instrument} must be constructed at startup")
+        })
     }
 }
 
@@ -729,7 +757,11 @@ impl StrategyEngine {
         options: &RuntimeBuildOptions,
         signal_registry: &SignalRegistry,
     ) -> Result<Self, StrategyEngineBuildError> {
-        let market_data = MarketDataEngine::from_signal_configs(&config.signals, signal_registry)?;
+        let market_data = MarketDataEngine::from_signal_configs_and_feeds(
+            &config.signals,
+            &config.feeds,
+            signal_registry,
+        )?;
         let strategy = StrategyRuntime::from_config(config, options)?;
         let pnl_valuation = pnl_valuation_for_config(config, options)?;
         if market_data.signal_snapshot(&pnl_valuation).is_none() {
@@ -954,6 +986,18 @@ impl StrategyEngine {
             )]),
         )
     }
+}
+
+fn feed_instruments_from_config(feeds: &[FeedConfig]) -> Vec<InstrumentId> {
+    feeds
+        .iter()
+        .filter_map(|feed| {
+            feed.params
+                .get("instrument")
+                .and_then(Value::as_str)
+                .map(InstrumentId::from)
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1813,9 +1857,12 @@ mod tests {
                 Value::String("KURU.MONUSDC".to_owned()),
             )]),
         }];
-        let mut engine =
-            MarketDataEngine::from_signal_configs(&configs, &SignalRegistry::with_builtins())
-                .unwrap();
+        let mut engine = MarketDataEngine::from_signal_configs(
+            &configs,
+            vec![InstrumentId::from("KURU.MONUSDC")],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
 
         let cycle = engine.on_packet(MarketDataPacket::book_snapshot(BookSnapshot::new(
             123,
@@ -1892,6 +1939,14 @@ mod tests {
                   "instrument": "OKX.MONUSDT"
                 }
               ],
+              "feeds": [
+                {
+                  "instrument": "KURU.MONUSDC"
+                },
+                {
+                  "instrument": "OKX.MONUSDT"
+                }
+              ],
               "starting_position": 0,
               "max_short_position": 10000,
               "pnl_monitor_params": {
@@ -1960,6 +2015,14 @@ mod tests {
                 {
                   "id": "Midpoint:fair",
                   "type": "Midpoint",
+                  "instrument": "REF.MONUSDC"
+                }
+              ],
+              "feeds": [
+                {
+                  "instrument": "KURU.MONUSDC"
+                },
+                {
                   "instrument": "REF.MONUSDC"
                 }
               ],
@@ -2080,7 +2143,7 @@ mod tests {
         assert!(maintain_cycle.action_records.is_empty());
 
         let idle_cycle = engine
-            .on_trade_update("OTHER.MONUSDC", TradeUpdate::new(7, Side::Buy, 100.0, 1.0))
+            .on_trade_update("KURU.MONUSDC", TradeUpdate::new(7, Side::Buy, 100.0, 1.0))
             .unwrap();
 
         assert!(idle_cycle.signal_notifications.is_empty());
@@ -2112,6 +2175,14 @@ mod tests {
                 {
                   "id": "Midpoint:fair",
                   "type": "Midpoint",
+                  "instrument": "REF.MONUSDC"
+                }
+              ],
+              "feeds": [
+                {
+                  "instrument": "KURU.MONUSDC"
+                },
+                {
                   "instrument": "REF.MONUSDC"
                 }
               ],
@@ -2258,6 +2329,14 @@ mod tests {
                 {
                   "id": "Midpoint:fair",
                   "type": "Midpoint",
+                  "instrument": "REF.MONUSDC"
+                }
+              ],
+              "feeds": [
+                {
+                  "instrument": "KURU.MONUSDC"
+                },
+                {
                   "instrument": "REF.MONUSDC"
                 }
               ],

@@ -140,7 +140,9 @@ impl SignalDumpEngine {
         }
 
         let registry = SignalRegistry::with_builtins();
-        let market_data = MarketDataEngine::from_signal_configs(&config.signals, &registry)?;
+        let instruments = feed_instruments_from_config(&config)?;
+        let market_data =
+            MarketDataEngine::from_signal_configs(&config.signals, instruments.clone(), &registry)?;
         let data_capture = DataCaptureProcess::new(&config, start_ns, end_ns)?;
         let source = MarketDataSource::new(market_data_root, market_data_config)?;
 
@@ -178,29 +180,27 @@ impl SignalDumpEngine {
     }
 
     fn feed_instruments(&self) -> Result<std::collections::BTreeSet<InstrumentId>> {
-        let mut instruments = std::collections::BTreeSet::new();
-        for feed in &self.config.feeds {
-            match feed.params.get("instrument") {
-                Some(JsonValue::String(instrument)) => {
-                    instruments.insert(InstrumentId::from(instrument.as_str()));
-                }
-                Some(_) => bail!("feeds[].instrument must be a string"),
-                None => bail!("feeds[] missing instrument"),
-            }
-        }
-
-        if instruments.is_empty() {
-            for sampler in &self.config.samplers {
-                if matches!(
-                    sampler.sampler_type.as_deref(),
-                    Some("BookSampler" | "TradeSampler")
-                ) {
-                    instruments.insert(InstrumentId::from(string_param(sampler, "instrument")?));
-                }
-            }
-        }
-        Ok(instruments)
+        feed_instruments_from_config(&self.config)
     }
+}
+
+fn feed_instruments_from_config(
+    config: &DataCaptureConfig,
+) -> Result<std::collections::BTreeSet<InstrumentId>> {
+    let mut instruments = std::collections::BTreeSet::new();
+    for feed in &config.feeds {
+        match feed.params.get("instrument") {
+            Some(JsonValue::String(instrument)) => {
+                instruments.insert(InstrumentId::from(instrument.as_str()));
+            }
+            Some(_) => bail!("feeds[].instrument must be a string"),
+            None => bail!("feeds[] missing instrument"),
+        }
+    }
+    if instruments.is_empty() {
+        bail!("feeds[] must include at least one instrument");
+    }
+    Ok(instruments)
 }
 
 struct DataCaptureProcess {

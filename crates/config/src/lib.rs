@@ -88,6 +88,8 @@ pub struct StrategyConfig {
     #[serde(default)]
     pub signals: Vec<SignalConfig>,
     #[serde(default)]
+    pub feeds: Vec<FeedConfig>,
+    #[serde(default)]
     pub starting_position: Option<f64>,
     #[serde(default)]
     pub max_short_position: Option<f64>,
@@ -113,6 +115,7 @@ impl StrategyConfig {
             registry,
             &mut errors,
         );
+        validate_feeds(&self.feeds, &mut errors);
         validate_optional_number(
             self.starting_position,
             "starting_position",
@@ -1033,6 +1036,17 @@ mod tests {
           "signals": ["PriceForSize:coinbase", "Midpoint:okx"]
         }
       ],
+      "feeds": [
+        {
+          "instrument": "COINBASE.MONUSD"
+        },
+        {
+          "instrument": "KURU.MONUSDC"
+        },
+        {
+          "instrument": "OKX.MONUSDT"
+        }
+      ],
       "pnl_monitor_params": {
         "drawdown_reduce": 500,
         "drawdown_shutdown": 1500
@@ -1048,6 +1062,7 @@ mod tests {
 
         assert_eq!(config.actors.len(), 2);
         assert_eq!(config.signals.len(), 3);
+        assert_eq!(config.feeds.len(), 3);
         assert_eq!(
             config.signals[2].dependencies(),
             BTreeSet::from([

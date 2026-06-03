@@ -412,6 +412,10 @@ impl Feed {
             self.sell_book.aggregate_levels(),
         )
     }
+
+    pub fn has_book_data(&self) -> bool {
+        !self.buy_book.levels().is_empty() || !self.sell_book.levels().is_empty()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

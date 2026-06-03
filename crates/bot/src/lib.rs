@@ -609,6 +609,11 @@ mod tests {
                     "signals": ["Midpoint:spot"]
                   }
                 ],
+                "feeds": [
+                  {
+                    "instrument": "KURU.MONUSDC"
+                  }
+                ],
                 "pnl_monitor_params": {
                   "drawdown_reduce": 500,
                   "drawdown_shutdown": 1500
