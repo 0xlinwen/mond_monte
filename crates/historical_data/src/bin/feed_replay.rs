@@ -1,4 +1,5 @@
-use algo_mm_core::Side;
+use algo_mm_core::{InstrumentId, Side, Timestamp};
+use algo_mm_feed::{BlockchainAttrs, BookOrder, BookUpdate, Feed, FeedBookLevel};
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Reader, types::Value as AvroValue};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Utc};
@@ -36,6 +37,7 @@ struct Args {
     start_time: NaiveTime,
     stop_time: NaiveTime,
     event_filter: EventTypeFilter,
+    print_feed_book: bool,
     market_data_root: PathBuf,
     market_data_config: Option<PathBuf>,
 }
@@ -51,6 +53,7 @@ impl Args {
         let mut stop_time = None;
         let mut event_filter = EventTypeFilter::empty();
         let mut saw_event_type = false;
+        let mut print_feed_book = false;
         let mut market_data_root = None;
         let mut market_data_config = None;
 
@@ -75,6 +78,9 @@ impl Args {
                     saw_event_type = true;
                     let value = required_arg(&mut args, "--type")?;
                     event_filter.add_arg(&value)?;
+                }
+                "--feed-book" => {
+                    print_feed_book = true;
                 }
                 "--market-data-root" => {
                     market_data_root = Some(PathBuf::from(required_arg(
@@ -110,6 +116,7 @@ impl Args {
             } else {
                 EventTypeFilter::all()
             },
+            print_feed_book,
             market_data_root,
             market_data_config,
         })
@@ -130,13 +137,16 @@ impl Args {
 
 fn print_usage() {
     eprintln!(
-        "usage: feed_replay --instrument KURU.MONUSDC|HYPERLIQUID.MON|COINBASE.MONUSD --date YYYY-MM-DD --start-time HH:MM[:SS[.frac]] --stop-time HH:MM[:SS[.frac]] [--type trade|trades|bbo|bbo_quantity|bbo_price|all]... [--market-data-root PATH] [--market-data-config PATH]"
+        "usage: feed_replay --instrument KURU.MONUSDC|HYPERLIQUID.MON|COINBASE.MONUSD --date YYYY-MM-DD --start-time HH:MM[:SS[.frac]] --stop-time HH:MM[:SS[.frac]] [--type trade|trades|bbo|bbo_quantity|bbo_price|all]... [--feed-book] [--market-data-root PATH] [--market-data-config PATH]"
     );
     eprintln!();
     eprintln!("book output:");
     eprintln!("  Kuru books print order-granularity quantities at each price level.");
     eprintln!("  Hyperliquid books print aggregate L2 size and num_orders at each price level.");
     eprintln!("  Coinbase books print aggregate L2 size at each price level.");
+    eprintln!(
+        "  --feed-book also prints the book held by an algo-mm Feed after applying the same update."
+    );
     eprintln!();
     eprintln!("event type filters:");
     eprintln!("  --type can be repeated, and each value may be comma-separated.");
@@ -270,7 +280,14 @@ impl KuruBookReplay {
             .unwrap_or(seed_start_ns);
 
         let mut book = KuruBookState::default();
+        let mut feed_book = self
+            .args
+            .print_feed_book
+            .then(|| Feed::new(self.args.instrument.clone()));
         if let Some(snapshot) = seed_snapshot {
+            if let Some(feed) = feed_book.as_mut() {
+                *feed = feed_from_kuru_orders(&self.args.instrument, &snapshot.orders);
+            }
             book.seed(snapshot.orders);
             println!(
                 "seed_snapshot timestamp_ns={} timestamp_utc={} orders={}",
@@ -292,13 +309,27 @@ impl KuruBookReplay {
         let mut event_index = 0usize;
         self.read_incrementals(incremental_start_ns, self.stop_ns, |event| {
             let before_bbo = book.bbo();
+            let feed_update = if feed_book.is_some() {
+                kuru_feed_book_update(event, &book)?
+            } else {
+                None
+            };
             let warning = book.apply_event(event);
+            if let (Some(feed), Some(update)) = (feed_book.as_mut(), feed_update) {
+                feed.apply_book_update(&update);
+            }
             let event_type_match = EventTypeMatch::from_event(event, &before_bbo, &book.bbo());
             let should_print =
                 event.timestamp_ns >= self.start_ns && event.timestamp_ns < self.stop_ns;
             if should_print && self.args.event_filter.matches(event_type_match) {
                 event_index += 1;
-                print_kuru_event(event_index, event, warning.as_deref(), &book);
+                print_kuru_event(
+                    event_index,
+                    event,
+                    warning.as_deref(),
+                    &book,
+                    feed_book.as_ref(),
+                );
             }
             Ok(())
         })?;
@@ -517,6 +548,14 @@ impl KuruBookState {
         best_price.map(|price| (price, total))
     }
 
+    fn quantity_at(&self, side: Side, price: f64) -> f64 {
+        self.orders
+            .values()
+            .filter(|order| order.side == side && order.price == price)
+            .map(|order| order.size)
+            .sum()
+    }
+
     fn apply_event(&mut self, event: &KuruIncrementalEvent) -> Option<String> {
         match &event.action {
             KuruAction::OrderCreated {
@@ -590,9 +629,8 @@ impl KuruBookState {
                     .unwrap_or(std::cmp::Ordering::Equal)
             }),
             Side::Sell => levels.sort_by(|left, right| {
-                right
-                    .price
-                    .partial_cmp(&left.price)
+                left.price
+                    .partial_cmp(&right.price)
                     .unwrap_or(std::cmp::Ordering::Equal)
             }),
         }
@@ -606,6 +644,145 @@ impl KuruBookState {
 struct BookLevelView<'a> {
     price: f64,
     orders: Vec<&'a KuruRestingOrder>,
+}
+
+fn feed_from_kuru_orders(instrument: &str, orders: &[KuruRestingOrder]) -> Feed {
+    let mut bids: Vec<FeedBookLevel> = Vec::new();
+    let mut asks: Vec<FeedBookLevel> = Vec::new();
+    for order in orders {
+        let levels = match order.side {
+            Side::Buy => &mut bids,
+            Side::Sell => &mut asks,
+        };
+        if let Some(level) = levels.iter_mut().find(|level| level.price == order.price) {
+            level
+                .orders
+                .push(BookOrder::new(order.order_id.to_string(), order.size));
+        } else {
+            levels.push(FeedBookLevel::new(
+                order.price,
+                vec![BookOrder::new(order.order_id.to_string(), order.size)],
+            ));
+        }
+    }
+    Feed::from_levels(InstrumentId::from(instrument), bids, asks)
+}
+
+fn kuru_feed_book_update(
+    event: &KuruIncrementalEvent,
+    book: &KuruBookState,
+) -> Result<Option<BookUpdate>> {
+    let timestamp = timestamp_u64(event.timestamp_ns)?;
+    let attrs = blockchain_attrs_from_event(event)?;
+    match &event.action {
+        KuruAction::OrderCreated {
+            order_id,
+            side,
+            price,
+            size,
+            ..
+        } => Ok(Some(kuru_book_update_with_attrs(
+            timestamp,
+            *side,
+            *price,
+            book.quantity_at(*side, *price),
+            quantity_after_order_update(book, *order_id, *side, *price, *size),
+            Some(*order_id),
+            Some(*size),
+            previous_order_location(book.orders.get(order_id), *side, *price),
+            attrs,
+        ))),
+        KuruAction::OrderCanceled { order_id, .. } => {
+            let Some(order) = book.orders.get(order_id) else {
+                return Ok(None);
+            };
+            let qty_before = book.quantity_at(order.side, order.price);
+            Ok(Some(kuru_book_update_with_attrs(
+                timestamp,
+                order.side,
+                order.price,
+                qty_before,
+                (qty_before - order.size).max(0.0),
+                Some(*order_id),
+                Some(0.0),
+                None,
+                attrs,
+            )))
+        }
+        KuruAction::Trade {
+            order_id,
+            side,
+            price,
+            remaining_size,
+            ..
+        } => Ok(Some(kuru_book_update_with_attrs(
+            timestamp,
+            *side,
+            *price,
+            book.quantity_at(*side, *price),
+            quantity_after_order_update(book, *order_id, *side, *price, *remaining_size),
+            Some(*order_id),
+            Some(*remaining_size),
+            previous_order_location(book.orders.get(order_id), *side, *price),
+            attrs,
+        ))),
+    }
+}
+
+fn quantity_after_order_update(
+    book: &KuruBookState,
+    order_id: i64,
+    side: Side,
+    price: f64,
+    order_qty_after: f64,
+) -> f64 {
+    let previous = book.orders.get(&order_id);
+    let mut total = book.quantity_at(side, price);
+    if let Some(previous) = previous {
+        if previous.side == side && previous.price == price {
+            total -= previous.size;
+        }
+    }
+    (total + order_qty_after.max(0.0)).max(0.0)
+}
+
+fn previous_order_location(
+    previous: Option<&KuruRestingOrder>,
+    next_side: Side,
+    next_price: f64,
+) -> Option<(Side, f64)> {
+    previous.and_then(|order| {
+        (order.side != next_side || order.price != next_price).then_some((order.side, order.price))
+    })
+}
+
+fn kuru_book_update_with_attrs(
+    timestamp: Timestamp,
+    side: Side,
+    price: f64,
+    qty_before: f64,
+    qty_after: f64,
+    order_id: Option<i64>,
+    order_qty_after: Option<f64>,
+    previous_order_location: Option<(Side, f64)>,
+    attrs: BlockchainAttrs,
+) -> BookUpdate {
+    let mut update = BookUpdate::new(timestamp, side, price, qty_before, qty_after);
+    if let (Some(order_id), Some(order_qty_after)) = (order_id, order_qty_after) {
+        update = update.with_order_quantity(order_id.to_string(), order_qty_after);
+    }
+    if let Some((previous_side, previous_price)) = previous_order_location {
+        update = update.with_previous_order_location(previous_side, previous_price);
+    }
+    update.with_blockchain_attrs(attrs)
+}
+
+fn blockchain_attrs_from_event(event: &KuruIncrementalEvent) -> Result<BlockchainAttrs> {
+    Ok(BlockchainAttrs::new(
+        u64::try_from(event.block_number).context("blockNumber must be non-negative")?,
+        u64::try_from(event.transaction_index).context("transactionIndex must be non-negative")?,
+        u64::try_from(event.log_index).context("logIndex must be non-negative")?,
+    ))
 }
 
 struct HyperliquidFeedReplay {
@@ -631,6 +808,10 @@ impl HyperliquidFeedReplay {
     fn run(&self) -> Result<()> {
         let replay_start_ns = self.start_ns.saturating_sub(THREE_HOURS_NS);
         let mut book = HyperliquidBookState::default();
+        let mut feed_book = self
+            .args
+            .print_feed_book
+            .then(|| Feed::new(self.args.instrument.clone()));
         println!(
             "replay instrument={} market={} start={} stop={}",
             self.args.instrument,
@@ -643,13 +824,16 @@ impl HyperliquidFeedReplay {
         self.read_events(replay_start_ns, self.stop_ns, |event| {
             let before_bbo = book.bbo();
             book.apply_event(event);
+            if let Some(feed) = feed_book.as_mut() {
+                apply_hyperliquid_feed_event(feed, event)?;
+            }
             let event_type_match =
                 EventTypeMatch::from_hyperliquid_event(event, &before_bbo, &book.bbo());
             let should_print =
                 event.timestamp_ns >= self.start_ns && event.timestamp_ns < self.stop_ns;
             if should_print && self.args.event_filter.matches(event_type_match) {
                 event_index += 1;
-                print_hyperliquid_event(event_index, event, &book);
+                print_hyperliquid_event(event_index, event, &book, feed_book.as_ref());
             }
             Ok(())
         })?;
@@ -904,6 +1088,43 @@ impl HyperliquidBookState {
     }
 }
 
+fn apply_hyperliquid_feed_event(feed: &mut Feed, event: &HyperliquidMarketEvent) -> Result<()> {
+    match &event.payload {
+        HyperliquidPayload::L2Book { bids, asks } => {
+            replace_feed(
+                feed,
+                hyperliquid_feed_levels(bids),
+                hyperliquid_feed_levels(asks),
+            );
+        }
+        HyperliquidPayload::Bbo { bid, ask } => {
+            apply_hyperliquid_feed_bbo_level(feed, Side::Buy, bid.as_ref());
+            apply_hyperliquid_feed_bbo_level(feed, Side::Sell, ask.as_ref());
+        }
+        HyperliquidPayload::Trade { .. } => {}
+    }
+    Ok(())
+}
+
+fn apply_hyperliquid_feed_bbo_level(feed: &mut Feed, side: Side, level: Option<&HyperliquidLevel>) {
+    let Some(level) = level else {
+        replace_feed_side(feed, side, Vec::new());
+        return;
+    };
+
+    let mut levels = feed_levels(feed, side);
+    levels.retain(|existing| !better_price(side, existing.price, level.price));
+    set_aggregate_feed_level(&mut levels, level.price, level.size);
+    replace_feed_side(feed, side, levels);
+}
+
+fn hyperliquid_feed_levels(levels: &[HyperliquidLevel]) -> Vec<FeedBookLevel> {
+    levels
+        .iter()
+        .map(|level| FeedBookLevel::aggregate(level.price, level.size))
+        .collect()
+}
+
 struct CoinbaseFeedReplay {
     args: Args,
     market: CoinbaseMarketConfig,
@@ -927,6 +1148,10 @@ impl CoinbaseFeedReplay {
     fn run(&self) -> Result<()> {
         let replay_start_ns = self.start_ns.saturating_sub(THREE_HOURS_NS);
         let mut book = CoinbaseBookState::default();
+        let mut feed_book = self
+            .args
+            .print_feed_book
+            .then(|| Feed::new(self.args.instrument.clone()));
         println!(
             "replay instrument={} product_id={} start={} stop={}",
             self.args.instrument,
@@ -939,13 +1164,16 @@ impl CoinbaseFeedReplay {
         self.read_events(replay_start_ns, self.stop_ns, |event| {
             let before_bbo = book.bbo();
             book.apply_event(event);
+            if let Some(feed) = feed_book.as_mut() {
+                apply_coinbase_feed_event(feed, event)?;
+            }
             let event_type_match =
                 EventTypeMatch::from_coinbase_event(event, &before_bbo, &book.bbo());
             let should_print =
                 event.timestamp_ns >= self.start_ns && event.timestamp_ns < self.stop_ns;
             if should_print && self.args.event_filter.matches(event_type_match) {
                 event_index += 1;
-                print_coinbase_event(event_index, event, &book);
+                print_coinbase_event(event_index, event, &book, feed_book.as_ref());
             }
             Ok(())
         })?;
@@ -1192,11 +1420,81 @@ impl CoinbaseBookState {
     }
 }
 
+fn apply_coinbase_feed_event(feed: &mut Feed, event: &CoinbaseMarketEvent) -> Result<()> {
+    match &event.payload {
+        CoinbasePayload::Snapshot { bids, asks } => {
+            replace_feed(feed, coinbase_feed_levels(bids), coinbase_feed_levels(asks));
+        }
+        CoinbasePayload::L2Update { changes } => {
+            let timestamp = timestamp_u64(event.timestamp_ns)?;
+            for change in changes {
+                let qty_before = feed_quantity_at(feed, change.side, change.price);
+                feed.apply_book_update(&BookUpdate::new(
+                    timestamp,
+                    change.side,
+                    change.price,
+                    qty_before,
+                    change.size,
+                ));
+            }
+        }
+        CoinbasePayload::Trade { .. } => {}
+    }
+    Ok(())
+}
+
+fn coinbase_feed_levels(levels: &[CoinbaseLevel]) -> Vec<FeedBookLevel> {
+    levels
+        .iter()
+        .map(|level| FeedBookLevel::aggregate(level.price, level.size))
+        .collect()
+}
+
+fn replace_feed(feed: &mut Feed, bids: Vec<FeedBookLevel>, asks: Vec<FeedBookLevel>) {
+    let instrument = feed.instrument().clone();
+    *feed = Feed::from_levels(instrument, bids, asks);
+}
+
+fn replace_feed_side(feed: &mut Feed, side: Side, levels: Vec<FeedBookLevel>) {
+    let mut bids = feed_levels(feed, Side::Buy);
+    let mut asks = feed_levels(feed, Side::Sell);
+    match side {
+        Side::Buy => bids = levels,
+        Side::Sell => asks = levels,
+    }
+    replace_feed(feed, bids, asks);
+}
+
+fn feed_levels(feed: &Feed, side: Side) -> Vec<FeedBookLevel> {
+    match side {
+        Side::Buy => feed.buy_book().levels().to_vec(),
+        Side::Sell => feed.sell_book().levels().to_vec(),
+    }
+}
+
+fn feed_quantity_at(feed: &Feed, side: Side, price: f64) -> f64 {
+    match side {
+        Side::Buy => feed.buy_book().quantity_at(price),
+        Side::Sell => feed.sell_book().quantity_at(price),
+    }
+}
+
+fn set_aggregate_feed_level(levels: &mut Vec<FeedBookLevel>, price: f64, quantity: f64) {
+    if quantity <= 0.0 {
+        levels.retain(|level| level.price != price);
+    } else if let Some(level) = levels.iter_mut().find(|level| level.price == price) {
+        *level = FeedBookLevel::aggregate(price, quantity);
+    } else {
+        levels.push(FeedBookLevel::aggregate(price, quantity));
+    }
+}
+
 fn print_kuru_event(
     event_index: usize,
     event: &KuruIncrementalEvent,
     warning: Option<&str>,
     book: &KuruBookState,
+    feed: Option<&Feed>,
 ) {
     println!();
     println!("event:");
@@ -1277,6 +1575,9 @@ fn print_kuru_event(
         println!("warning {warning}");
     }
     print_book(book);
+    if let Some(feed) = feed {
+        print_feed_book(feed);
+    }
 }
 
 fn print_field(name: &str, value: impl std::fmt::Display) {
@@ -1292,7 +1593,10 @@ fn print_book(book: &KuruBookState) {
 
 fn print_side(label: &str, levels: Vec<BookLevelView<'_>>, innermost_first: bool) {
     println!("  {label}:");
-    let displayed_levels = levels.iter().take(BOOK_DEPTH).collect::<Vec<_>>();
+    let mut displayed_levels = levels.iter().take(BOOK_DEPTH).collect::<Vec<_>>();
+    if !innermost_first {
+        displayed_levels.reverse();
+    }
     for (display_idx, level) in displayed_levels.iter().enumerate() {
         let level_idx = level_index(display_idx, displayed_levels.len(), innermost_first);
         let total: f64 = level.orders.iter().map(|order| order.size).sum();
@@ -1317,6 +1621,7 @@ fn print_hyperliquid_event(
     event_index: usize,
     event: &HyperliquidMarketEvent,
     book: &HyperliquidBookState,
+    feed: Option<&Feed>,
 ) {
     println!();
     println!("event:");
@@ -1360,6 +1665,9 @@ fn print_hyperliquid_event(
         }
     }
     print_hyperliquid_book(book);
+    if let Some(feed) = feed {
+        print_feed_book(feed);
+    }
 }
 
 fn print_optional_hyperliquid_level(prefix: &str, level: Option<&HyperliquidLevel>) {
@@ -1398,7 +1706,12 @@ fn print_hyperliquid_side(
     }
 }
 
-fn print_coinbase_event(event_index: usize, event: &CoinbaseMarketEvent, book: &CoinbaseBookState) {
+fn print_coinbase_event(
+    event_index: usize,
+    event: &CoinbaseMarketEvent,
+    book: &CoinbaseBookState,
+    feed: Option<&Feed>,
+) {
     println!();
     println!("event:");
     print_field("index", event_index);
@@ -1449,6 +1762,9 @@ fn print_coinbase_event(event_index: usize, event: &CoinbaseMarketEvent, book: &
         }
     }
     print_coinbase_book(book);
+    if let Some(feed) = feed {
+        print_feed_book(feed);
+    }
 }
 
 fn print_coinbase_book(book: &CoinbaseBookState) {
@@ -1466,6 +1782,51 @@ fn print_coinbase_side(label: &str, displayed_levels: Vec<&CoinbaseLevel>, inner
             level_idx,
             level.price,
             format_total(level.size),
+            index_width = LEVEL_INDEX_WIDTH
+        );
+    }
+}
+
+fn print_feed_book(feed: &Feed) {
+    println!("feed_book top_{}:", BOOK_DEPTH);
+    let asks = feed
+        .sell_book()
+        .levels()
+        .iter()
+        .take(BOOK_DEPTH)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>();
+    let bids = feed
+        .buy_book()
+        .levels()
+        .iter()
+        .take(BOOK_DEPTH)
+        .collect::<Vec<_>>();
+    print_feed_side("asks", asks, false);
+    print_feed_side("bids", bids, true);
+}
+
+fn print_feed_side(label: &str, displayed_levels: Vec<&FeedBookLevel>, innermost_first: bool) {
+    println!("  {label}:");
+    for (display_idx, level) in displayed_levels.iter().enumerate() {
+        let level_idx = level_index(display_idx, displayed_levels.len(), innermost_first);
+        let orders = level
+            .orders
+            .iter()
+            .map(|order| match &order.order_id {
+                Some(order_id) => format!("{}:{:.6}", order_id, order.quantity),
+                None => format!("aggregate:{:.6}", order.quantity),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "    {:>index_width$} price={:.6} total={} orders=[{}]",
+            level_idx,
+            level.price,
+            format_total(level.quantity()),
+            orders,
             index_width = LEVEL_INDEX_WIDTH
         );
     }
@@ -1936,6 +2297,10 @@ fn format_timestamp(timestamp_ns: i64) -> String {
     DateTime::<Utc>::from_timestamp_nanos(timestamp_ns).to_rfc3339_opts(SecondsFormat::Nanos, true)
 }
 
+fn timestamp_u64(timestamp_ns: i64) -> Result<Timestamp> {
+    Timestamp::try_from(timestamp_ns).context("market-data timestamp must be non-negative")
+}
+
 fn side_label(side: Side) -> &'static str {
     match side {
         Side::Buy => "Buy",
@@ -2102,6 +2467,13 @@ mod tests {
                 bbo_price: true,
             }
         );
+    }
+
+    #[test]
+    fn args_accept_feed_book_flag() {
+        let args = parse_args(&["--feed-book"]);
+
+        assert!(args.print_feed_book);
     }
 
     #[test]
