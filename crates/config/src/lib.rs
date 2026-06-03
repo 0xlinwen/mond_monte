@@ -327,6 +327,7 @@ impl Default for ValidationRegistry {
                 "LinearCombination",
                 "Constant",
                 "Cond",
+                "Expression",
                 "BookField",
                 "BlockchainAttr",
                 "TradeAttrImpulse",

@@ -139,6 +139,19 @@ class Cond(Signal):
 
 
 @dataclass(frozen=True)
+class Expression(Signal):
+    def __init__(
+        self,
+        expression: str,
+        signals: Sequence[Signal | Mapping[str, Any]],
+    ) -> None:
+        super().__init__(
+            name="Expression",
+            params={"expression": expression, "signals": list(signals)},
+        )
+
+
+@dataclass(frozen=True)
 class LinearCombination(Signal):
     def __init__(self, weights: Sequence[int | float], signals: Sequence[Signal | Mapping[str, Any]]) -> None:
         if len(weights) != len(signals):

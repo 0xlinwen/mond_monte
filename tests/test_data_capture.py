@@ -18,6 +18,7 @@ from signals import (
     BookField,
     Cond,
     Constant,
+    Expression,
     LinearCombination,
     Midpoint,
     PriceForSize,
@@ -578,6 +579,59 @@ class DataCaptureSpecTests(unittest.TestCase):
 
             header = output_path.read_text().splitlines()[0]
             self.assertIn(is_trade.id, header)
+            self.assertNotIn("trade_signed_quantity", header)
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
+    def test_kuru_monusdc_expression_on_trade_attr_impulse_csv_signal_dump_uses_rust_engine(
+        self,
+    ) -> None:
+        instrument = "KURU.MONUSDC"
+        trade_size = TradeAttrImpulse(instrument, "signed_quantity")
+        is_trade = Expression("!(s0 == 0)", [trade_size])
+        arithmetic = Expression("s0+s1-s2+1", [Constant(1.0), Constant(2.0), Constant(3.0)])
+        mul_div_neg = Expression("-(s0*s1/s2)", [Constant(2.0), Constant(3.0), Constant(3.0)])
+        functions = Expression(
+            "min(max(s0,s1,s2), exp(0)+s3, s4)",
+            [Constant(1.0), Constant(2.0), Constant(3.0), Constant(1.0), Constant(4.0)],
+        )
+        comparisons = Expression(
+            "(s0>s1)+(s0>=s0)+(s1<s0)+(s1<=s1)+(s0==s0)",
+            [Constant(2.0), Constant(1.0)],
+        )
+        fields = [is_trade, arithmetic, mul_div_neg, functions, comparisons]
+        fixture_stem = "kuru_monusdc_expression_trade_attr_impulse_2026-05-26_000000_000005"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=fields,
+                capture_signals=fields,
+                samplers=[
+                    BookSampler(instrument=instrument, bbo_price_only=True),
+                    TradeSampler(instrument=instrument),
+                ],
+                start_ts="2026-05-26T00:00:00 GMT",
+                end_ts="2026-05-26T00:00:05 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                    "MARKET_DATA_CONFIG": Path(
+                        "crates/historical_data/config/kuru-market-data.json.example"
+                    ),
+                },
+            )
+
+            header = output_path.read_text().splitlines()[0]
+            for field in fields:
+                self.assertIn(field.id, header)
             self.assertNotIn("trade_signed_quantity", header)
             self.assertEqual(
                 output_path.read_text(),

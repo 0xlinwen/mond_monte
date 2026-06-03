@@ -20,8 +20,8 @@ mod signals;
 
 use signals::{
     build_blockchain_attr_signal, build_book_field_signal, build_cond_signal,
-    build_constant_signal, build_linear_combination_signal, build_midpoint_signal,
-    build_price_for_size_signal, build_trade_attr_impulse_signal,
+    build_constant_signal, build_expression_signal, build_linear_combination_signal,
+    build_midpoint_signal, build_price_for_size_signal, build_trade_attr_impulse_signal,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -154,6 +154,7 @@ impl SignalRegistry {
         registry.register("LinearCombination", build_linear_combination_signal);
         registry.register("Constant", build_constant_signal);
         registry.register("Cond", build_cond_signal);
+        registry.register("Expression", build_expression_signal);
         registry.register("BookField", build_book_field_signal);
         registry.register("BlockchainAttr", build_blockchain_attr_signal);
         registry.register("TradeAttrImpulse", build_trade_attr_impulse_signal);
@@ -1073,6 +1074,180 @@ mod tests {
         assert_eq!(
             runtime.signal_value(&SignalId::from("Cond:is_trade")),
             Some(SignalValue::Number(0.0))
+        );
+    }
+
+    #[test]
+    fn expression_evaluates_arithmetic_functions_and_comparisons() {
+        let runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config("Constant:a", "Constant", vec![("value", Value::from(2.0))]),
+                signal_config("Constant:b", "Constant", vec![("value", Value::from(3.0))]),
+                signal_config("Constant:c", "Constant", vec![("value", Value::from(-4.0))]),
+                signal_config(
+                    "Expression:math",
+                    "Expression",
+                    vec![
+                        (
+                            "expression",
+                            Value::String("min(s0 + s1 * 2, max(s2, -1), exp(0))".to_owned()),
+                        ),
+                        (
+                            "signals",
+                            Value::Array(vec![
+                                Value::String("Constant:a".to_owned()),
+                                Value::String("Constant:b".to_owned()),
+                                Value::String("Constant:c".to_owned()),
+                            ]),
+                        ),
+                    ],
+                ),
+                signal_config(
+                    "Expression:compare",
+                    "Expression",
+                    vec![
+                        (
+                            "expression",
+                            Value::String("!(s0 == 0) + (s1 >= 3) + -s2".to_owned()),
+                        ),
+                        (
+                            "signals",
+                            Value::Array(vec![
+                                Value::String("Constant:a".to_owned()),
+                                Value::String("Constant:b".to_owned()),
+                                Value::String("Constant:c".to_owned()),
+                            ]),
+                        ),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        assert!(runtime.is_valid(&SignalId::from("Expression:math")));
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("Expression:math")),
+            Some(SignalValue::Number(-1.0))
+        );
+        assert!(runtime.is_valid(&SignalId::from("Expression:compare")));
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("Expression:compare")),
+            Some(SignalValue::Number(6.0))
+        );
+    }
+
+    #[test]
+    fn expression_updates_with_trade_attr_impulse_and_resets_at_end_of_packet() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "TradeAttrImpulse:signed_quantity",
+                    "TradeAttrImpulse",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("signed_quantity".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "Expression:is_trade",
+                    "Expression",
+                    vec![
+                        ("expression", Value::String("!(s0 == 0)".to_owned())),
+                        (
+                            "signals",
+                            Value::Array(vec![Value::String(
+                                "TradeAttrImpulse:signed_quantity".to_owned(),
+                            )]),
+                        ),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        assert!(runtime.is_valid(&SignalId::from("Expression:is_trade")));
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("Expression:is_trade")),
+            Some(SignalValue::Number(0.0))
+        );
+
+        let mut feed = Feed::new("EX.A");
+        runtime.apply_feed_subscriptions(&mut feed);
+        let updates = runtime.on_trade_update(&FeedTradeUpdate::new(
+            feed,
+            TradeUpdate::new(1, Side::Buy, 10.25, 7.5),
+        ));
+
+        assert_notification(&updates, "Expression:is_trade", true, false);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("Expression:is_trade")),
+            Some(SignalValue::Number(1.0))
+        );
+
+        let updates = runtime.on_end_of_packet();
+
+        assert_notification(&updates, "Expression:is_trade", true, false);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("Expression:is_trade")),
+            Some(SignalValue::Number(0.0))
+        );
+    }
+
+    #[test]
+    fn rejects_expression_signal_with_unknown_variable_reference() {
+        let error = ValuationRuntime::from_configs(
+            &[
+                signal_config("Constant:a", "Constant", vec![("value", Value::from(2.0))]),
+                signal_config(
+                    "Expression:bad",
+                    "Expression",
+                    vec![
+                        ("expression", Value::String("s1 + 1".to_owned())),
+                        (
+                            "signals",
+                            Value::Array(vec![Value::String("Constant:a".to_owned())]),
+                        ),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            error,
+            BuildError::InvalidField {
+                signal: Some(SignalId::from("Expression:bad")),
+                field: "expression".to_owned(),
+                message: "references s1, but only 1 input signals were provided".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_expression_signal_with_invalid_syntax() {
+        let error = ValuationRuntime::from_configs(
+            &[signal_config(
+                "Expression:bad",
+                "Expression",
+                vec![
+                    ("expression", Value::String("min()".to_owned())),
+                    ("signals", Value::Array(Vec::new())),
+                ],
+            )],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            error,
+            BuildError::InvalidField {
+                signal: Some(SignalId::from("Expression:bad")),
+                field: "expression".to_owned(),
+                message: "min requires at least one argument".to_owned(),
+            }
         );
     }
 
