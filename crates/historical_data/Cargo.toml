@@ -25,3 +25,6 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 tokio-tungstenite.workspace = true
+
+[dev-dependencies]
+algo-mm-execution.workspace = true
