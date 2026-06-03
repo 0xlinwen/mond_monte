@@ -102,6 +102,19 @@ class BlockchainAttr(Signal):
 
 
 @dataclass(frozen=True)
+class TradeAttrImpulse(Signal):
+    def __init__(self, instrument: str, attr: str) -> None:
+        if attr not in {"side", "price", "quantity", "signed_quantity"}:
+            raise ValueError(
+                "attr must be 'side', 'price', 'quantity', or 'signed_quantity'"
+            )
+        super().__init__(
+            name="TradeAttrImpulse",
+            params={"instrument": instrument, "attr": attr},
+        )
+
+
+@dataclass(frozen=True)
 class LinearCombination(Signal):
     def __init__(self, weights: Sequence[int | float], signals: Sequence[Signal | Mapping[str, Any]]) -> None:
         if len(weights) != len(signals):

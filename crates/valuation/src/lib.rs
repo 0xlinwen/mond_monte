@@ -9,7 +9,7 @@ mod signals;
 
 use signals::{
     build_blockchain_attr_signal, build_book_field_signal, build_linear_combination_signal,
-    build_midpoint_signal, build_price_for_size_signal,
+    build_midpoint_signal, build_price_for_size_signal, build_trade_attr_impulse_signal,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,6 +130,7 @@ impl SignalRegistry {
         registry.register("LinearCombination", build_linear_combination_signal);
         registry.register("BookField", build_book_field_signal);
         registry.register("BlockchainAttr", build_blockchain_attr_signal);
+        registry.register("TradeAttrImpulse", build_trade_attr_impulse_signal);
         registry
     }
 
@@ -683,7 +684,10 @@ fn display_signal(signal: &Option<SignalId>) -> String {
 mod tests {
     use super::*;
     use algo_mm_core::Side;
-    use algo_mm_feed::{BlockchainAttrs, BookUpdate, Feed, FeedBookLevel, FeedBookUpdate};
+    use algo_mm_feed::{
+        BlockchainAttrs, BookUpdate, Feed, FeedBookLevel, FeedBookUpdate, FeedTradeUpdate,
+        TradeUpdate,
+    };
 
     #[test]
     fn builds_runtime_in_topological_order() {
@@ -1051,6 +1055,105 @@ mod tests {
         assert_eq!(
             runtime.signal_value(&SignalId::from("BlockchainAttr:log")),
             Some(SignalValue::Number(34.0))
+        );
+    }
+
+    #[test]
+    fn trade_attr_impulse_reads_trade_update_attrs() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "TradeAttrImpulse:side",
+                    "TradeAttrImpulse",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("side".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "TradeAttrImpulse:price",
+                    "TradeAttrImpulse",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("price".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "TradeAttrImpulse:quantity",
+                    "TradeAttrImpulse",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("quantity".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "TradeAttrImpulse:signed_quantity",
+                    "TradeAttrImpulse",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("signed_quantity".to_owned())),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        for id in [
+            "TradeAttrImpulse:side",
+            "TradeAttrImpulse:price",
+            "TradeAttrImpulse:quantity",
+            "TradeAttrImpulse:signed_quantity",
+        ] {
+            assert!(runtime.is_valid(&SignalId::from(id)));
+            assert_eq!(
+                runtime.signal_value(&SignalId::from(id)),
+                Some(SignalValue::Number(0.0))
+            );
+        }
+
+        let mut feed = Feed::new("EX.A");
+        runtime.apply_feed_subscriptions(&mut feed);
+        let updates = runtime.on_trade_update(&FeedTradeUpdate::new(
+            feed,
+            TradeUpdate::new(1, Side::Buy, 10.25, 7.5),
+        ));
+
+        assert_notification(&updates, "TradeAttrImpulse:side", true, false);
+        assert_notification(&updates, "TradeAttrImpulse:price", true, false);
+        assert_notification(&updates, "TradeAttrImpulse:quantity", true, false);
+        assert_notification(&updates, "TradeAttrImpulse:signed_quantity", true, false);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("TradeAttrImpulse:side")),
+            Some(SignalValue::Number(1.0))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("TradeAttrImpulse:price")),
+            Some(SignalValue::Number(10.25))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("TradeAttrImpulse:quantity")),
+            Some(SignalValue::Number(7.5))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("TradeAttrImpulse:signed_quantity")),
+            Some(SignalValue::Number(7.5))
+        );
+
+        let mut feed = Feed::new("EX.A");
+        runtime.apply_feed_subscriptions(&mut feed);
+        runtime.on_trade_update(&FeedTradeUpdate::new(
+            feed,
+            TradeUpdate::new(2, Side::Sell, 10.2, 3.0),
+        ));
+
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("TradeAttrImpulse:side")),
+            Some(SignalValue::Number(-1.0))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("TradeAttrImpulse:signed_quantity")),
+            Some(SignalValue::Number(-3.0))
         );
     }
 

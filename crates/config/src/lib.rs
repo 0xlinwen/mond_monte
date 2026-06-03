@@ -325,6 +325,7 @@ impl Default for ValidationRegistry {
                 "LinearCombination",
                 "BookField",
                 "BlockchainAttr",
+                "TradeAttrImpulse",
             ],
             ["Quoter", "Aggressor"],
             ["BookSampler", "TradeSampler", "ClockSampler"],
