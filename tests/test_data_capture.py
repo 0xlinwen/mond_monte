@@ -425,11 +425,14 @@ class DataCaptureSpecTests(unittest.TestCase):
 
     def test_kuru_monusdc_trade_attr_impulse_csv_signal_dump_uses_rust_engine(self) -> None:
         instrument = "KURU.MONUSDC"
+        tai = TradeAttrImpulse(instrument, "signed_quantity")
+        tai1 = LinearCombination(weights=[1.0], signals=[tai])
         fields = [
             TradeAttrImpulse(instrument, "side"),
             TradeAttrImpulse(instrument, "price"),
             TradeAttrImpulse(instrument, "quantity"),
-            TradeAttrImpulse(instrument, "signed_quantity"),
+            tai,
+            tai1,
         ]
         fixture_stem = "kuru_monusdc_trade_attr_impulse_2026-05-26_000000_000005"
 
