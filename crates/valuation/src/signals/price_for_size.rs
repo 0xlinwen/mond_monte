@@ -5,8 +5,9 @@
 //! - `target_qty`: positive quantity to walk on each side of the aggregate book.
 //!
 //! Behavior:
-//! - On each book update for `instrument`, finds the bid price and ask price
-//!   needed to fill `target_qty` using aggregate book depth.
+//! - Subscribes to book updates for `instrument`.
+//! - On each subscribed book update, finds the bid price and ask price needed
+//!   to fill `target_qty` using aggregate book depth.
 //! - Emits the average of those two depth prices.
 //! - Becomes invalid when either side does not have enough displayed quantity.
 
@@ -22,7 +23,7 @@ use crate::{
 #[derive(Clone, Debug)]
 struct PriceForSizeSignal {
     id: SignalId,
-    instrument: InstrumentId,
+    book_update_subscriptions: Vec<InstrumentId>,
     target_qty: f64,
     value: SignalValue,
     is_valid: bool,
@@ -38,11 +39,11 @@ impl Signal for PriceForSizeSignal {
         &self.dependencies
     }
 
-    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
-        if event.feed.instrument() != &self.instrument {
-            return SignalUpdate::none();
-        }
+    fn book_update_subscriptions(&self) -> &[InstrumentId] {
+        &self.book_update_subscriptions
+    }
 
+    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
         let bid_price = price_for_size(&event.feed.buy_book().aggregate_levels(), self.target_qty);
         let ask_price = price_for_size(&event.feed.sell_book().aggregate_levels(), self.target_qty);
         self.set_number_and_validity(match (bid_price, ask_price) {
@@ -84,7 +85,7 @@ pub(crate) fn build_price_for_size_signal(
 
     Ok(Box::new(PriceForSizeSignal {
         id: required_id(config)?,
-        instrument: required_string_param(config, "instrument")?.into(),
+        book_update_subscriptions: vec![required_string_param(config, "instrument")?.into()],
         target_qty,
         value: SignalValue::default(),
         is_valid: false,

@@ -4,7 +4,8 @@
 //! - `instrument`: feed instrument to observe.
 //!
 //! Behavior:
-//! - On each book update for `instrument`, reads the feed best bid and best ask.
+//! - Subscribes to book updates for `instrument`.
+//! - On each subscribed book update, reads the feed best bid and best ask.
 //! - Emits `(best_bid_price + best_ask_price) / 2` when both prices are positive
 //!   and the bid is not greater than the ask.
 //! - Becomes invalid when either side of the book is missing or crossed.
@@ -21,7 +22,7 @@ use crate::{
 #[derive(Clone, Debug)]
 struct MidpointSignal {
     id: SignalId,
-    instrument: InstrumentId,
+    book_update_subscriptions: Vec<InstrumentId>,
     value: SignalValue,
     is_valid: bool,
     dependencies: Vec<SignalId>,
@@ -36,11 +37,11 @@ impl Signal for MidpointSignal {
         &self.dependencies
     }
 
-    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
-        if event.feed.instrument() != &self.instrument {
-            return SignalUpdate::none();
-        }
+    fn book_update_subscriptions(&self) -> &[InstrumentId] {
+        &self.book_update_subscriptions
+    }
 
+    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
         let next = match (event.feed.best_bid(), event.feed.best_ask()) {
             (Some(bid), Some(ask))
                 if bid.price > 0.0 && ask.price > 0.0 && bid.price <= ask.price =>
@@ -74,7 +75,7 @@ impl MutableSignalState for MidpointSignal {
 pub(crate) fn build_midpoint_signal(config: &SignalConfig) -> Result<Box<dyn Signal>, BuildError> {
     Ok(Box::new(MidpointSignal {
         id: required_id(config)?,
-        instrument: required_string_param(config, "instrument")?.into(),
+        book_update_subscriptions: vec![required_string_param(config, "instrument")?.into()],
         value: SignalValue::default(),
         is_valid: false,
         dependencies: Vec::new(),

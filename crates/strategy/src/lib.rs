@@ -449,7 +449,8 @@ impl MarketDataEngine {
     pub fn on_book_snapshot(&mut self, snapshot: BookSnapshot) -> MarketDataEngineCycle {
         let timestamp = snapshot.timestamp;
         let instrument = snapshot.instrument.clone();
-        let feed = Feed::from_levels(instrument, snapshot.bids, snapshot.asks);
+        let mut feed = Feed::from_levels(instrument, snapshot.bids, snapshot.asks);
+        self.valuation.apply_feed_subscriptions(&mut feed);
         let update = BookUpdate::new(timestamp, Side::Buy, 0.0, 0.0, 0.0);
         let feed_update = FeedBookUpdate::new(feed.clone(), update);
         self.feeds.insert(feed.instrument().clone(), feed);
@@ -517,9 +518,12 @@ impl MarketDataEngine {
     }
 
     fn feed_mut(&mut self, instrument: InstrumentId) -> &mut Feed {
-        self.feeds
-            .entry(instrument.clone())
-            .or_insert_with(|| Feed::new(instrument))
+        if !self.feeds.contains_key(&instrument) {
+            let mut feed = Feed::new(instrument.clone());
+            self.valuation.apply_feed_subscriptions(&mut feed);
+            self.feeds.insert(instrument.clone(), feed);
+        }
+        self.feeds.get_mut(&instrument).expect("feed inserted")
     }
 }
 

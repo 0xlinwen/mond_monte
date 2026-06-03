@@ -7,8 +7,9 @@
 //! - `level`: zero-based aggregate book level index.
 //!
 //! Behavior:
-//! - On each book update for `instrument`, reads the requested aggregate book
-//!   level from the requested side.
+//! - Subscribes to book updates for `instrument`.
+//! - On each subscribed book update, reads the requested aggregate book level
+//!   from the requested side.
 //! - Emits either that level's price or aggregate quantity.
 //! - Becomes invalid when the requested level is not present.
 
@@ -36,7 +37,7 @@ enum BookFieldKind {
 #[derive(Clone, Debug)]
 struct BookFieldSignal {
     id: SignalId,
-    instrument: InstrumentId,
+    book_update_subscriptions: Vec<InstrumentId>,
     side: BookFieldSide,
     field: BookFieldKind,
     level: usize,
@@ -54,11 +55,11 @@ impl Signal for BookFieldSignal {
         &self.dependencies
     }
 
-    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
-        if event.feed.instrument() != &self.instrument {
-            return SignalUpdate::none();
-        }
+    fn book_update_subscriptions(&self) -> &[InstrumentId] {
+        &self.book_update_subscriptions
+    }
 
+    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
         let levels = match self.side {
             BookFieldSide::Bid => event.feed.buy_book().aggregate_levels(),
             BookFieldSide::Ask => event.feed.sell_book().aggregate_levels(),
@@ -117,7 +118,7 @@ pub(crate) fn build_book_field_signal(
 
     Ok(Box::new(BookFieldSignal {
         id: required_id(config)?,
-        instrument: required_string_param(config, "instrument")?.into(),
+        book_update_subscriptions: vec![required_string_param(config, "instrument")?.into()],
         side,
         field,
         level: required_usize_param(config, "level")?,

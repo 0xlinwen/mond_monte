@@ -5,7 +5,8 @@
 //! - `attr`: one of `BlockNumber`, `TransactionIndex`, or `LogIndex`.
 //!
 //! Behavior:
-//! - On each book update for `instrument`, reads the latest blockchain
+//! - Subscribes to book updates for `instrument`.
+//! - On each subscribed book update, reads the latest blockchain
 //!   attributes carried by the feed.
 //! - Emits the selected attribute as a numeric value.
 //! - Becomes invalid when the feed does not currently have that attribute.
@@ -29,7 +30,7 @@ enum BlockchainAttrKind {
 #[derive(Clone, Debug)]
 struct BlockchainAttrSignal {
     id: SignalId,
-    instrument: InstrumentId,
+    book_update_subscriptions: Vec<InstrumentId>,
     attr: BlockchainAttrKind,
     value: SignalValue,
     is_valid: bool,
@@ -45,11 +46,11 @@ impl Signal for BlockchainAttrSignal {
         &self.dependencies
     }
 
-    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
-        if event.feed.instrument() != &self.instrument {
-            return SignalUpdate::none();
-        }
+    fn book_update_subscriptions(&self) -> &[InstrumentId] {
+        &self.book_update_subscriptions
+    }
 
+    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
         let next = match self.attr {
             BlockchainAttrKind::BlockNumber => event.feed.block_number(),
             BlockchainAttrKind::TransactionIndex => event.feed.transaction_index(),
@@ -96,7 +97,7 @@ pub(crate) fn build_blockchain_attr_signal(
 
     Ok(Box::new(BlockchainAttrSignal {
         id: required_id(config)?,
-        instrument: required_string_param(config, "instrument")?.into(),
+        book_update_subscriptions: vec![required_string_param(config, "instrument")?.into()],
         attr,
         value: SignalValue::default(),
         is_valid: false,

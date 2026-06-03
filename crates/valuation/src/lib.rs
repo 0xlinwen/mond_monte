@@ -1,6 +1,6 @@
 use algo_mm_config::SignalConfig;
-use algo_mm_core::SignalId;
-use algo_mm_feed::{FeedBookUpdate, FeedTradeUpdate};
+use algo_mm_core::{InstrumentId, SignalId};
+use algo_mm_feed::{Feed, FeedBookUpdate, FeedSubscriptions, FeedTradeUpdate};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -83,6 +83,14 @@ pub trait Signal {
     fn id(&self) -> &SignalId;
     fn dependencies(&self) -> &[SignalId];
 
+    fn book_update_subscriptions(&self) -> &[InstrumentId] {
+        &[]
+    }
+
+    fn trade_update_subscriptions(&self) -> &[InstrumentId] {
+        &[]
+    }
+
     fn on_book_update(&mut self, _ctx: &SignalContext, _event: &FeedBookUpdate) -> SignalUpdate {
         SignalUpdate::none()
     }
@@ -147,12 +155,14 @@ pub struct SignalNotification {
 pub struct ValuationRuntime {
     signals: BTreeMap<SignalId, Box<dyn Signal>>,
     order: Vec<SignalId>,
+    feed_subscriptions: BTreeMap<InstrumentId, FeedSubscriptions>,
 }
 
 impl fmt::Debug for ValuationRuntime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ValuationRuntime")
             .field("order", &self.order)
+            .field("feed_subscriptions", &self.feed_subscriptions)
             .finish_non_exhaustive()
     }
 }
@@ -189,7 +199,12 @@ impl ValuationRuntime {
         }
 
         let order = topological_order(&dependencies)?;
-        Ok(Self { signals, order })
+        let feed_subscriptions = Self::build_feed_subscriptions(&signals, &order);
+        Ok(Self {
+            signals,
+            order,
+            feed_subscriptions,
+        })
     }
 
     pub fn signal_snapshot(&self, id: &SignalId) -> Option<SignalSnapshot> {
@@ -213,26 +228,59 @@ impl ValuationRuntime {
         &self.order
     }
 
+    pub fn feed_subscriptions(&self, instrument: &InstrumentId) -> FeedSubscriptions {
+        self.feed_subscriptions
+            .get(instrument)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn apply_feed_subscriptions(&self, feed: &mut Feed) {
+        let subscriptions = self.feed_subscriptions(feed.instrument());
+        *feed.subscriptions_mut() = subscriptions;
+    }
+
     pub fn on_book_update(&mut self, event: &FeedBookUpdate) -> Vec<SignalNotification> {
-        self.process_event(|signal, ctx| signal.on_book_update(ctx, event))
+        let subscribers = event
+            .feed
+            .subscriptions()
+            .book_update_subscribers()
+            .to_vec();
+        self.process_event_for(&subscribers, |signal, ctx| {
+            signal.on_book_update(ctx, event)
+        })
     }
 
     pub fn on_trade_update(&mut self, event: &FeedTradeUpdate) -> Vec<SignalNotification> {
-        self.process_event(|signal, ctx| signal.on_trade_update(ctx, event))
+        let subscribers = event
+            .feed
+            .subscriptions()
+            .trade_update_subscribers()
+            .to_vec();
+        self.process_event_for(&subscribers, |signal, ctx| {
+            signal.on_trade_update(ctx, event)
+        })
     }
 
-    fn process_event(
+    fn process_event_for(
         &mut self,
+        subscribers: &[SignalId],
         mut callback: impl FnMut(&mut dyn Signal, &SignalContext) -> SignalUpdate,
     ) -> Vec<SignalNotification> {
+        let subscribers = subscribers.iter().cloned().collect::<BTreeSet<_>>();
         let mut value_dirty = BTreeSet::new();
         let mut validity_dirty = BTreeSet::new();
         let mut notifications = Vec::new();
 
         // Feed callback phase.
         for id in self.order.clone() {
+            if !subscribers.contains(&id) {
+                continue;
+            }
             let ctx = self.context();
-            let signal = self.signals.get_mut(&id).expect("topological id exists");
+            let Some(signal) = self.signals.get_mut(&id) else {
+                continue;
+            };
             let update = callback(signal.as_mut(), &ctx);
             Self::record_update(
                 &mut value_dirty,
@@ -292,6 +340,29 @@ impl ValuationRuntime {
         }
 
         notifications
+    }
+
+    fn build_feed_subscriptions(
+        signals: &BTreeMap<SignalId, Box<dyn Signal>>,
+        order: &[SignalId],
+    ) -> BTreeMap<InstrumentId, FeedSubscriptions> {
+        let mut subscriptions = BTreeMap::new();
+        for id in order {
+            let signal = signals.get(id).expect("topological id exists");
+            for instrument in signal.book_update_subscriptions() {
+                subscriptions
+                    .entry(instrument.clone())
+                    .or_insert_with(FeedSubscriptions::new)
+                    .subscribe_book_updates(id.clone());
+            }
+            for instrument in signal.trade_update_subscriptions() {
+                subscriptions
+                    .entry(instrument.clone())
+                    .or_insert_with(FeedSubscriptions::new)
+                    .subscribe_trade_updates(id.clone());
+            }
+        }
+        subscriptions
     }
 
     fn record_update(
@@ -629,14 +700,45 @@ mod tests {
     }
 
     #[test]
+    fn builds_feed_local_book_subscriptions() {
+        let mut runtime = sample_runtime();
+
+        assert_eq!(
+            runtime
+                .feed_subscriptions(&InstrumentId::from("EX.A"))
+                .book_update_subscribers(),
+            &[SignalId::from("Midpoint:a")]
+        );
+        assert_eq!(
+            runtime
+                .feed_subscriptions(&InstrumentId::from("EX.B"))
+                .book_update_subscribers(),
+            &[SignalId::from("Midpoint:b")]
+        );
+
+        let unsubscribed_feed = Feed::from_levels(
+            "EX.A",
+            vec![FeedBookLevel::aggregate(10.0, 1.0)],
+            vec![FeedBookLevel::aggregate(12.0, 1.0)],
+        );
+        let updates = runtime.on_book_update(&FeedBookUpdate::new(
+            unsubscribed_feed,
+            BookUpdate::new(1, Side::Buy, 0.0, 0.0, 0.0),
+        ));
+
+        assert!(updates.is_empty());
+        assert!(!runtime.is_valid(&SignalId::from("Midpoint:a")));
+    }
+
+    #[test]
     fn propagates_value_and_validity_updates_to_dependent_signals() {
         let mut runtime = sample_runtime();
 
-        let first = runtime.on_book_update(&book("EX.A", 10.0, 12.0));
+        let first = apply_book(&mut runtime, "EX.A", 10.0, 12.0);
         assert_notification(&first, "Midpoint:a", true, true);
         assert!(!runtime.is_valid(&SignalId::from("LinearCombination:fair")));
 
-        let second = runtime.on_book_update(&book("EX.B", 100.0, 104.0));
+        let second = apply_book(&mut runtime, "EX.B", 100.0, 104.0);
         assert_notification(&second, "Midpoint:b", true, true);
         assert_notification(&second, "LinearCombination:fair", true, true);
         assert_eq!(
@@ -649,10 +751,10 @@ mod tests {
     #[test]
     fn propagates_validity_changes_without_value_changes() {
         let mut runtime = sample_runtime();
-        runtime.on_book_update(&book("EX.A", 10.0, 12.0));
-        runtime.on_book_update(&book("EX.B", 100.0, 104.0));
+        apply_book(&mut runtime, "EX.A", 10.0, 12.0);
+        apply_book(&mut runtime, "EX.B", 100.0, 104.0);
 
-        let updates = runtime.on_book_update(&book_from_levels("EX.A", vec![(10.0, 1.0)], vec![]));
+        let updates = apply_book_from_levels(&mut runtime, "EX.A", vec![(10.0, 1.0)], vec![]);
 
         assert_notification(&updates, "Midpoint:a", false, true);
         assert_notification(&updates, "LinearCombination:fair", false, true);
@@ -666,11 +768,11 @@ mod tests {
     #[test]
     fn linear_combination_is_invalid_when_any_constituent_is_invalid() {
         let mut runtime = sample_runtime();
-        runtime.on_book_update(&book("EX.A", 10.0, 12.0));
-        runtime.on_book_update(&book("EX.B", 100.0, 104.0));
+        apply_book(&mut runtime, "EX.A", 10.0, 12.0);
+        apply_book(&mut runtime, "EX.B", 100.0, 104.0);
         assert!(runtime.is_valid(&SignalId::from("LinearCombination:fair")));
 
-        let updates = runtime.on_book_update(&book_from_levels("EX.B", vec![(100.0, 1.0)], vec![]));
+        let updates = apply_book_from_levels(&mut runtime, "EX.B", vec![(100.0, 1.0)], vec![]);
 
         assert!(runtime.is_valid(&SignalId::from("Midpoint:a")));
         assert!(!runtime.is_valid(&SignalId::from("Midpoint:b")));
@@ -682,10 +784,10 @@ mod tests {
     #[test]
     fn propagates_value_changes_when_validity_is_unchanged() {
         let mut runtime = sample_runtime();
-        runtime.on_book_update(&book("EX.A", 10.0, 12.0));
-        runtime.on_book_update(&book("EX.B", 100.0, 104.0));
+        apply_book(&mut runtime, "EX.A", 10.0, 12.0);
+        apply_book(&mut runtime, "EX.B", 100.0, 104.0);
 
-        let updates = runtime.on_book_update(&book("EX.A", 12.0, 14.0));
+        let updates = apply_book(&mut runtime, "EX.A", 12.0, 14.0);
 
         assert_notification(&updates, "Midpoint:a", true, false);
         assert_notification(&updates, "LinearCombination:fair", true, false);
@@ -731,7 +833,7 @@ mod tests {
         let mut runtime =
             ValuationRuntime::from_configs(&configs, &SignalRegistry::with_builtins()).unwrap();
 
-        let updates = runtime.on_book_update(&book("EX.A", 10.0, 12.0));
+        let updates = apply_book(&mut runtime, "EX.A", 10.0, 12.0);
 
         assert_notification(&updates, "Midpoint:a", true, true);
         assert_notification(&updates, "LinearCombination:intermediate", true, true);
@@ -774,7 +876,7 @@ mod tests {
         ];
         let mut runtime = ValuationRuntime::from_configs(&configs, &registry).unwrap();
 
-        let updates = runtime.on_book_update(&book("EX.A", 10.0, 12.0));
+        let updates = apply_book(&mut runtime, "EX.A", 10.0, 12.0);
 
         assert_eq!(
             notification_summary(&updates),
@@ -806,11 +908,12 @@ mod tests {
         )
         .unwrap();
 
-        runtime.on_book_update(&book_from_levels(
+        apply_book_from_levels(
+            &mut runtime,
             "EX.A",
             vec![(9.0, 5.0), (8.0, 2.0)],
             vec![(10.0, 5.0), (11.0, 2.0)],
-        ));
+        );
 
         assert_eq!(
             runtime.signal_value(&SignalId::from("PriceForSize:depth")),
@@ -848,11 +951,12 @@ mod tests {
         )
         .unwrap();
 
-        let updates = runtime.on_book_update(&book_from_levels(
+        let updates = apply_book_from_levels(
+            &mut runtime,
             "EX.A",
             vec![(9.0, 5.0), (8.0, 2.0)],
             vec![(10.0, 7.0), (11.0, 3.0)],
-        ));
+        );
 
         assert_notification(&updates, "BookField:bid_price", true, true);
         assert_eq!(
@@ -882,11 +986,8 @@ mod tests {
         )
         .unwrap();
 
-        let updates = runtime.on_book_update(&book_from_levels(
-            "EX.A",
-            vec![(9.0, 5.0)],
-            vec![(10.0, 7.0)],
-        ));
+        let updates =
+            apply_book_from_levels(&mut runtime, "EX.A", vec![(9.0, 5.0)], vec![(10.0, 7.0)]);
 
         assert!(updates.is_empty());
         assert!(!runtime.is_valid(&SignalId::from("BookField:missing")));
@@ -933,6 +1034,7 @@ mod tests {
         let update = BookUpdate::new(1, Side::Buy, 9.0, 5.0, 6.0)
             .with_blockchain_attrs(BlockchainAttrs::new(77_013_785, 12, 34));
         feed.apply_book_update(&update);
+        runtime.apply_feed_subscriptions(&mut feed);
         let updates = runtime.on_book_update(&FeedBookUpdate::new(feed, update));
 
         assert_notification(&updates, "BlockchainAttr:block", true, true);
@@ -1124,16 +1226,37 @@ mod tests {
         }
     }
 
-    fn book(instrument: &str, bid: f64, ask: f64) -> FeedBookUpdate {
-        book_from_levels(instrument, vec![(bid, 1.0)], vec![(ask, 1.0)])
+    fn apply_book(
+        runtime: &mut ValuationRuntime,
+        instrument: &str,
+        bid: f64,
+        ask: f64,
+    ) -> Vec<SignalNotification> {
+        let update = book(runtime, instrument, bid, ask);
+        runtime.on_book_update(&update)
+    }
+
+    fn apply_book_from_levels(
+        runtime: &mut ValuationRuntime,
+        instrument: &str,
+        bids: Vec<(f64, f64)>,
+        asks: Vec<(f64, f64)>,
+    ) -> Vec<SignalNotification> {
+        let update = book_from_levels(runtime, instrument, bids, asks);
+        runtime.on_book_update(&update)
+    }
+
+    fn book(runtime: &ValuationRuntime, instrument: &str, bid: f64, ask: f64) -> FeedBookUpdate {
+        book_from_levels(runtime, instrument, vec![(bid, 1.0)], vec![(ask, 1.0)])
     }
 
     fn book_from_levels(
+        runtime: &ValuationRuntime,
         instrument: &str,
         bids: Vec<(f64, f64)>,
         asks: Vec<(f64, f64)>,
     ) -> FeedBookUpdate {
-        let feed = Feed::from_levels(
+        let mut feed = Feed::from_levels(
             instrument,
             bids.into_iter()
                 .map(|(price, quantity)| FeedBookLevel::aggregate(price, quantity))
@@ -1142,6 +1265,7 @@ mod tests {
                 .map(|(price, quantity)| FeedBookLevel::aggregate(price, quantity))
                 .collect::<Vec<_>>(),
         );
+        runtime.apply_feed_subscriptions(&mut feed);
         FeedBookUpdate::new(feed, BookUpdate::new(1, Side::Buy, 0.0, 0.0, 0.0))
     }
 

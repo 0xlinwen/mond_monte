@@ -1,5 +1,5 @@
 use algo_mm_core::{
-    BookEvent, BookLevel as AggregateBookLevel, InstrumentId, OrderId, Side, Timestamp,
+    BookEvent, BookLevel as AggregateBookLevel, InstrumentId, OrderId, Side, SignalId, Timestamp,
 };
 use std::cmp::Ordering;
 
@@ -182,11 +182,55 @@ impl SellBook {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct FeedSubscriptions {
+    book_update_subscribers: Vec<SignalId>,
+    trade_update_subscribers: Vec<SignalId>,
+}
+
+impl FeedSubscriptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn subscribe_book_updates(&mut self, signal_id: impl Into<SignalId>) {
+        let signal_id = signal_id.into();
+        if !self.book_update_subscribers.contains(&signal_id) {
+            self.book_update_subscribers.push(signal_id);
+        }
+    }
+
+    pub fn subscribe_trade_updates(&mut self, signal_id: impl Into<SignalId>) {
+        let signal_id = signal_id.into();
+        if !self.trade_update_subscribers.contains(&signal_id) {
+            self.trade_update_subscribers.push(signal_id);
+        }
+    }
+
+    pub fn book_update_subscribers(&self) -> &[SignalId] {
+        &self.book_update_subscribers
+    }
+
+    pub fn trade_update_subscribers(&self) -> &[SignalId] {
+        &self.trade_update_subscribers
+    }
+}
+
+impl Default for FeedSubscriptions {
+    fn default() -> Self {
+        Self {
+            book_update_subscribers: Vec::new(),
+            trade_update_subscribers: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Feed {
     instrument: InstrumentId,
     buy_book: BuyBook,
     sell_book: SellBook,
     blockchain_attrs: Option<BlockchainAttrs>,
+    subscriptions: FeedSubscriptions,
 }
 
 impl Feed {
@@ -196,6 +240,7 @@ impl Feed {
             buy_book: BuyBook::default(),
             sell_book: SellBook::default(),
             blockchain_attrs: None,
+            subscriptions: FeedSubscriptions::default(),
         }
     }
 
@@ -209,7 +254,13 @@ impl Feed {
             buy_book: BuyBook::new(buy_levels),
             sell_book: SellBook::new(sell_levels),
             blockchain_attrs: None,
+            subscriptions: FeedSubscriptions::default(),
         }
+    }
+
+    pub fn with_subscriptions(mut self, subscriptions: FeedSubscriptions) -> Self {
+        self.subscriptions = subscriptions;
+        self
     }
 
     pub fn instrument(&self) -> &InstrumentId {
@@ -226,6 +277,14 @@ impl Feed {
 
     pub fn blockchain_attrs(&self) -> Option<BlockchainAttrs> {
         self.blockchain_attrs
+    }
+
+    pub fn subscriptions(&self) -> &FeedSubscriptions {
+        &self.subscriptions
+    }
+
+    pub fn subscriptions_mut(&mut self) -> &mut FeedSubscriptions {
+        &mut self.subscriptions
     }
 
     pub fn block_number(&self) -> Option<u64> {
