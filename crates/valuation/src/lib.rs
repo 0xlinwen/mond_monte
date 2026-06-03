@@ -1,9 +1,16 @@
 use algo_mm_config::SignalConfig;
-use algo_mm_core::{BookLevel, InstrumentId, SignalId};
+use algo_mm_core::SignalId;
 use algo_mm_feed::{FeedBookUpdate, FeedTradeUpdate};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+
+mod signals;
+
+use signals::{
+    build_blockchain_attr_signal, build_book_field_signal, build_linear_combination_signal,
+    build_midpoint_signal, build_price_for_size_signal,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SignalValue {
@@ -381,269 +388,7 @@ impl fmt::Display for BuildError {
 
 impl std::error::Error for BuildError {}
 
-#[derive(Clone, Debug)]
-struct MidpointSignal {
-    id: SignalId,
-    instrument: InstrumentId,
-    value: SignalValue,
-    is_valid: bool,
-    dependencies: Vec<SignalId>,
-}
-
-impl Signal for MidpointSignal {
-    fn id(&self) -> &SignalId {
-        &self.id
-    }
-
-    fn dependencies(&self) -> &[SignalId] {
-        &self.dependencies
-    }
-
-    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
-        if event.feed.instrument() != &self.instrument {
-            return SignalUpdate::none();
-        }
-
-        let next = match (event.feed.best_bid(), event.feed.best_ask()) {
-            (Some(bid), Some(ask))
-                if bid.price > 0.0 && ask.price > 0.0 && bid.price <= ask.price =>
-            {
-                Some((bid.price + ask.price) / 2.0)
-            }
-            _ => None,
-        };
-        self.set_number_and_validity(next)
-    }
-
-    fn value(&self) -> SignalValue {
-        self.value.clone()
-    }
-
-    fn is_valid(&self) -> bool {
-        self.is_valid
-    }
-}
-
-#[derive(Clone, Debug)]
-struct PriceForSizeSignal {
-    id: SignalId,
-    instrument: InstrumentId,
-    target_qty: f64,
-    value: SignalValue,
-    is_valid: bool,
-    dependencies: Vec<SignalId>,
-}
-
-impl Signal for PriceForSizeSignal {
-    fn id(&self) -> &SignalId {
-        &self.id
-    }
-
-    fn dependencies(&self) -> &[SignalId] {
-        &self.dependencies
-    }
-
-    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
-        if event.feed.instrument() != &self.instrument {
-            return SignalUpdate::none();
-        }
-
-        let bid_price = price_for_size(&event.feed.buy_book().aggregate_levels(), self.target_qty);
-        let ask_price = price_for_size(&event.feed.sell_book().aggregate_levels(), self.target_qty);
-        self.set_number_and_validity(match (bid_price, ask_price) {
-            (Some(bid), Some(ask)) => Some((bid + ask) / 2.0),
-            _ => None,
-        })
-    }
-
-    fn value(&self) -> SignalValue {
-        self.value.clone()
-    }
-
-    fn is_valid(&self) -> bool {
-        self.is_valid
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BookFieldSide {
-    Bid,
-    Ask,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BookFieldKind {
-    Price,
-    Quantity,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BlockchainAttrKind {
-    BlockNumber,
-    TransactionIndex,
-    LogIndex,
-}
-
-#[derive(Clone, Debug)]
-struct BookFieldSignal {
-    id: SignalId,
-    instrument: InstrumentId,
-    side: BookFieldSide,
-    field: BookFieldKind,
-    level: usize,
-    value: SignalValue,
-    is_valid: bool,
-    dependencies: Vec<SignalId>,
-}
-
-impl Signal for BookFieldSignal {
-    fn id(&self) -> &SignalId {
-        &self.id
-    }
-
-    fn dependencies(&self) -> &[SignalId] {
-        &self.dependencies
-    }
-
-    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
-        if event.feed.instrument() != &self.instrument {
-            return SignalUpdate::none();
-        }
-
-        let levels = match self.side {
-            BookFieldSide::Bid => event.feed.buy_book().aggregate_levels(),
-            BookFieldSide::Ask => event.feed.sell_book().aggregate_levels(),
-        };
-        let next = levels.get(self.level).map(|level| match self.field {
-            BookFieldKind::Price => level.price,
-            BookFieldKind::Quantity => level.quantity,
-        });
-        self.set_number_and_validity(next)
-    }
-
-    fn value(&self) -> SignalValue {
-        self.value.clone()
-    }
-
-    fn is_valid(&self) -> bool {
-        self.is_valid
-    }
-}
-
-#[derive(Clone, Debug)]
-struct BlockchainAttrSignal {
-    id: SignalId,
-    instrument: InstrumentId,
-    attr: BlockchainAttrKind,
-    value: SignalValue,
-    is_valid: bool,
-    dependencies: Vec<SignalId>,
-}
-
-impl Signal for BlockchainAttrSignal {
-    fn id(&self) -> &SignalId {
-        &self.id
-    }
-
-    fn dependencies(&self) -> &[SignalId] {
-        &self.dependencies
-    }
-
-    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
-        if event.feed.instrument() != &self.instrument {
-            return SignalUpdate::none();
-        }
-
-        let next = match self.attr {
-            BlockchainAttrKind::BlockNumber => event.feed.block_number(),
-            BlockchainAttrKind::TransactionIndex => event.feed.transaction_index(),
-            BlockchainAttrKind::LogIndex => event.feed.log_index(),
-        }
-        .map(|value| value as f64);
-        self.set_number_and_validity(next)
-    }
-
-    fn value(&self) -> SignalValue {
-        self.value.clone()
-    }
-
-    fn is_valid(&self) -> bool {
-        self.is_valid
-    }
-}
-
-fn price_for_size(levels: &[BookLevel], target_qty: f64) -> Option<f64> {
-    let mut remaining = target_qty;
-    for level in levels {
-        remaining -= level.quantity;
-        if remaining <= 0.0 {
-            return Some(level.price);
-        }
-    }
-    None
-}
-
-#[derive(Clone, Debug)]
-struct LinearCombinationSignal {
-    id: SignalId,
-    weights: Vec<f64>,
-    dependencies: Vec<SignalId>,
-    value: SignalValue,
-    is_valid: bool,
-}
-
-impl Signal for LinearCombinationSignal {
-    fn id(&self) -> &SignalId {
-        &self.id
-    }
-
-    fn dependencies(&self) -> &[SignalId] {
-        &self.dependencies
-    }
-
-    fn on_signal_update(&mut self, ctx: &SignalContext) -> SignalUpdate {
-        self.recompute(ctx)
-    }
-
-    fn on_signal_valid_update(&mut self, ctx: &SignalContext) -> SignalUpdate {
-        if !self.all_dependencies_valid(ctx) {
-            return self.set_number_and_validity(None);
-        }
-        self.recompute(ctx)
-    }
-
-    fn value(&self) -> SignalValue {
-        self.value.clone()
-    }
-
-    fn is_valid(&self) -> bool {
-        self.is_valid
-    }
-}
-
-impl LinearCombinationSignal {
-    fn all_dependencies_valid(&self, ctx: &SignalContext) -> bool {
-        self.dependencies
-            .iter()
-            .all(|dependency| ctx.is_valid(dependency))
-    }
-
-    fn recompute(&mut self, ctx: &SignalContext) -> SignalUpdate {
-        let mut total = 0.0;
-        for (weight, dependency) in self.weights.iter().zip(&self.dependencies) {
-            if !ctx.is_valid(dependency) {
-                return self.set_number_and_validity(None);
-            }
-            let Some(value) = ctx.number(dependency) else {
-                return self.set_number_and_validity(None);
-            };
-            total += weight * value;
-        }
-        self.set_number_and_validity(Some(total))
-    }
-}
-
-trait MutableSignalState {
+pub(crate) trait MutableSignalState {
     fn value_mut(&mut self) -> &mut SignalValue;
     fn valid_mut(&mut self) -> &mut bool;
 
@@ -665,167 +410,7 @@ trait MutableSignalState {
     }
 }
 
-impl MutableSignalState for MidpointSignal {
-    fn value_mut(&mut self) -> &mut SignalValue {
-        &mut self.value
-    }
-
-    fn valid_mut(&mut self) -> &mut bool {
-        &mut self.is_valid
-    }
-}
-
-impl MutableSignalState for PriceForSizeSignal {
-    fn value_mut(&mut self) -> &mut SignalValue {
-        &mut self.value
-    }
-
-    fn valid_mut(&mut self) -> &mut bool {
-        &mut self.is_valid
-    }
-}
-
-impl MutableSignalState for BookFieldSignal {
-    fn value_mut(&mut self) -> &mut SignalValue {
-        &mut self.value
-    }
-
-    fn valid_mut(&mut self) -> &mut bool {
-        &mut self.is_valid
-    }
-}
-
-impl MutableSignalState for BlockchainAttrSignal {
-    fn value_mut(&mut self) -> &mut SignalValue {
-        &mut self.value
-    }
-
-    fn valid_mut(&mut self) -> &mut bool {
-        &mut self.is_valid
-    }
-}
-
-impl MutableSignalState for LinearCombinationSignal {
-    fn value_mut(&mut self) -> &mut SignalValue {
-        &mut self.value
-    }
-
-    fn valid_mut(&mut self) -> &mut bool {
-        &mut self.is_valid
-    }
-}
-
-fn build_midpoint_signal(config: &SignalConfig) -> Result<Box<dyn Signal>, BuildError> {
-    Ok(Box::new(MidpointSignal {
-        id: required_id(config)?,
-        instrument: required_string_param(config, "instrument")?.into(),
-        value: SignalValue::default(),
-        is_valid: false,
-        dependencies: Vec::new(),
-    }))
-}
-
-fn build_price_for_size_signal(config: &SignalConfig) -> Result<Box<dyn Signal>, BuildError> {
-    let target_qty = required_f64_param(config, "target_qty")?;
-    if target_qty <= 0.0 {
-        return Err(BuildError::InvalidField {
-            signal: config.id.clone(),
-            field: "target_qty".to_owned(),
-            message: "must be positive".to_owned(),
-        });
-    }
-
-    Ok(Box::new(PriceForSizeSignal {
-        id: required_id(config)?,
-        instrument: required_string_param(config, "instrument")?.into(),
-        target_qty,
-        value: SignalValue::default(),
-        is_valid: false,
-        dependencies: Vec::new(),
-    }))
-}
-
-fn build_book_field_signal(config: &SignalConfig) -> Result<Box<dyn Signal>, BuildError> {
-    let side = match required_string_param(config, "side")?.as_str() {
-        "bid" => BookFieldSide::Bid,
-        "ask" => BookFieldSide::Ask,
-        other => {
-            return Err(BuildError::InvalidField {
-                signal: config.id.clone(),
-                field: "side".to_owned(),
-                message: format!("must be bid or ask, got {other}"),
-            });
-        }
-    };
-    let field = match required_string_param(config, "field")?.as_str() {
-        "price" => BookFieldKind::Price,
-        "quantity" => BookFieldKind::Quantity,
-        other => {
-            return Err(BuildError::InvalidField {
-                signal: config.id.clone(),
-                field: "field".to_owned(),
-                message: format!("must be price or quantity, got {other}"),
-            });
-        }
-    };
-
-    Ok(Box::new(BookFieldSignal {
-        id: required_id(config)?,
-        instrument: required_string_param(config, "instrument")?.into(),
-        side,
-        field,
-        level: required_usize_param(config, "level")?,
-        value: SignalValue::default(),
-        is_valid: false,
-        dependencies: Vec::new(),
-    }))
-}
-
-fn build_blockchain_attr_signal(config: &SignalConfig) -> Result<Box<dyn Signal>, BuildError> {
-    let attr = match required_string_param(config, "attr")?.as_str() {
-        "BlockNumber" => BlockchainAttrKind::BlockNumber,
-        "TransactionIndex" => BlockchainAttrKind::TransactionIndex,
-        "LogIndex" => BlockchainAttrKind::LogIndex,
-        other => {
-            return Err(BuildError::InvalidField {
-                signal: config.id.clone(),
-                field: "attr".to_owned(),
-                message: format!("must be BlockNumber, TransactionIndex, or LogIndex, got {other}"),
-            });
-        }
-    };
-
-    Ok(Box::new(BlockchainAttrSignal {
-        id: required_id(config)?,
-        instrument: required_string_param(config, "instrument")?.into(),
-        attr,
-        value: SignalValue::default(),
-        is_valid: false,
-        dependencies: Vec::new(),
-    }))
-}
-
-fn build_linear_combination_signal(config: &SignalConfig) -> Result<Box<dyn Signal>, BuildError> {
-    let weights = required_f64_array_param(config, "weights")?;
-    let dependencies = required_signal_id_array_param(config, "signals")?;
-    if weights.len() != dependencies.len() {
-        return Err(BuildError::InvalidField {
-            signal: config.id.clone(),
-            field: "weights".to_owned(),
-            message: "weights and signals must have the same length".to_owned(),
-        });
-    }
-
-    Ok(Box::new(LinearCombinationSignal {
-        id: required_id(config)?,
-        weights,
-        dependencies,
-        value: SignalValue::default(),
-        is_valid: false,
-    }))
-}
-
-fn required_id(config: &SignalConfig) -> Result<SignalId, BuildError> {
+pub(crate) fn required_id(config: &SignalConfig) -> Result<SignalId, BuildError> {
     config.id.clone().ok_or_else(|| BuildError::MissingField {
         signal: None,
         field: "id".to_owned(),
@@ -842,7 +427,10 @@ fn required_signal_type(config: &SignalConfig) -> Result<&str, BuildError> {
         })
 }
 
-fn required_string_param(config: &SignalConfig, field: &str) -> Result<String, BuildError> {
+pub(crate) fn required_string_param(
+    config: &SignalConfig,
+    field: &str,
+) -> Result<String, BuildError> {
     match config.params.get(field) {
         Some(Value::String(value)) => Ok(value.clone()),
         Some(_) => Err(BuildError::InvalidField {
@@ -857,7 +445,7 @@ fn required_string_param(config: &SignalConfig, field: &str) -> Result<String, B
     }
 }
 
-fn required_f64_param(config: &SignalConfig, field: &str) -> Result<f64, BuildError> {
+pub(crate) fn required_f64_param(config: &SignalConfig, field: &str) -> Result<f64, BuildError> {
     match config.params.get(field).and_then(Value::as_f64) {
         Some(value) => Ok(value),
         None if config.params.contains_key(field) => Err(BuildError::InvalidField {
@@ -872,7 +460,10 @@ fn required_f64_param(config: &SignalConfig, field: &str) -> Result<f64, BuildEr
     }
 }
 
-fn required_usize_param(config: &SignalConfig, field: &str) -> Result<usize, BuildError> {
+pub(crate) fn required_usize_param(
+    config: &SignalConfig,
+    field: &str,
+) -> Result<usize, BuildError> {
     match config.params.get(field).and_then(Value::as_u64) {
         Some(value) => usize::try_from(value).map_err(|_| BuildError::InvalidField {
             signal: config.id.clone(),
@@ -891,7 +482,10 @@ fn required_usize_param(config: &SignalConfig, field: &str) -> Result<usize, Bui
     }
 }
 
-fn required_f64_array_param(config: &SignalConfig, field: &str) -> Result<Vec<f64>, BuildError> {
+pub(crate) fn required_f64_array_param(
+    config: &SignalConfig,
+    field: &str,
+) -> Result<Vec<f64>, BuildError> {
     let Some(Value::Array(values)) = config.params.get(field) else {
         return if config.params.contains_key(field) {
             Err(BuildError::InvalidField {
@@ -919,7 +513,7 @@ fn required_f64_array_param(config: &SignalConfig, field: &str) -> Result<Vec<f6
         .collect()
 }
 
-fn required_signal_id_array_param(
+pub(crate) fn required_signal_id_array_param(
     config: &SignalConfig,
     field: &str,
 ) -> Result<Vec<SignalId>, BuildError> {

@@ -1,0 +1,82 @@
+//! `Midpoint` signal.
+//!
+//! Parameters:
+//! - `instrument`: feed instrument to observe.
+//!
+//! Behavior:
+//! - On each book update for `instrument`, reads the feed best bid and best ask.
+//! - Emits `(best_bid_price + best_ask_price) / 2` when both prices are positive
+//!   and the bid is not greater than the ask.
+//! - Becomes invalid when either side of the book is missing or crossed.
+
+use algo_mm_config::SignalConfig;
+use algo_mm_core::{InstrumentId, SignalId};
+use algo_mm_feed::FeedBookUpdate;
+
+use crate::{
+    BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue, required_id,
+    required_string_param,
+};
+
+#[derive(Clone, Debug)]
+struct MidpointSignal {
+    id: SignalId,
+    instrument: InstrumentId,
+    value: SignalValue,
+    is_valid: bool,
+    dependencies: Vec<SignalId>,
+}
+
+impl Signal for MidpointSignal {
+    fn id(&self) -> &SignalId {
+        &self.id
+    }
+
+    fn dependencies(&self) -> &[SignalId] {
+        &self.dependencies
+    }
+
+    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
+        if event.feed.instrument() != &self.instrument {
+            return SignalUpdate::none();
+        }
+
+        let next = match (event.feed.best_bid(), event.feed.best_ask()) {
+            (Some(bid), Some(ask))
+                if bid.price > 0.0 && ask.price > 0.0 && bid.price <= ask.price =>
+            {
+                Some((bid.price + ask.price) / 2.0)
+            }
+            _ => None,
+        };
+        self.set_number_and_validity(next)
+    }
+
+    fn value(&self) -> SignalValue {
+        self.value.clone()
+    }
+
+    fn is_valid(&self) -> bool {
+        self.is_valid
+    }
+}
+
+impl MutableSignalState for MidpointSignal {
+    fn value_mut(&mut self) -> &mut SignalValue {
+        &mut self.value
+    }
+
+    fn valid_mut(&mut self) -> &mut bool {
+        &mut self.is_valid
+    }
+}
+
+pub(crate) fn build_midpoint_signal(config: &SignalConfig) -> Result<Box<dyn Signal>, BuildError> {
+    Ok(Box::new(MidpointSignal {
+        id: required_id(config)?,
+        instrument: required_string_param(config, "instrument")?.into(),
+        value: SignalValue::default(),
+        is_valid: false,
+        dependencies: Vec::new(),
+    }))
+}
