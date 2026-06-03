@@ -1,4 +1,4 @@
-//! Historical market data replay loaders.
+//! Historical market data replay readers.
 //!
 //! This module turns persisted exchange Avro files into `MarketDataPacket`s.
 //! Signal dump and historical strategy simulations should use this shared path
@@ -22,12 +22,12 @@ use std::{env, path::PathBuf};
 
 const THREE_HOURS_NS: i64 = 3 * 60 * 60 * 1_000_000_000;
 
-pub struct HistoricalMarketDataSource {
+pub struct HistoricalMarketDataReader {
     market_data_root: PathBuf,
     market_data_config: Option<PathBuf>,
 }
 
-impl HistoricalMarketDataSource {
+impl HistoricalMarketDataReader {
     pub fn new(
         market_data_root: Option<PathBuf>,
         market_data_config: Option<PathBuf>,
@@ -41,6 +41,10 @@ impl HistoricalMarketDataSource {
         })
     }
 
+    /// Load packets for one instrument in the order persisted in the underlying Avro files.
+    ///
+    /// This deliberately does not sort records. Multi-feed historical runs should use
+    /// `HistoricalReplayRun`, which merges already-loaded per-feed streams at the run boundary.
     pub fn load_packets(
         &self,
         instrument: &InstrumentId,
@@ -65,6 +69,108 @@ impl HistoricalMarketDataSource {
             other => bail!("unsupported historical market data exchange {other}"),
         }
     }
+}
+
+pub struct HistoricalReplayRun {
+    reader: HistoricalMarketDataReader,
+    instruments: Vec<InstrumentId>,
+    init_ns: Timestamp,
+    end_ns: Timestamp,
+}
+
+impl HistoricalReplayRun {
+    pub fn new(
+        reader: HistoricalMarketDataReader,
+        instruments: impl IntoIterator<Item = InstrumentId>,
+        init_ns: Timestamp,
+        end_ns: Timestamp,
+    ) -> Result<Self> {
+        let instruments = instruments.into_iter().collect::<Vec<_>>();
+        if instruments.is_empty() {
+            bail!("historical replay requires at least one feed instrument");
+        }
+        if init_ns >= end_ns {
+            bail!("historical replay init_ts must be < end_ts");
+        }
+        Ok(Self {
+            reader,
+            instruments,
+            init_ns,
+            end_ns,
+        })
+    }
+
+    pub fn from_paths(
+        market_data_root: Option<PathBuf>,
+        market_data_config: Option<PathBuf>,
+        instruments: impl IntoIterator<Item = InstrumentId>,
+        init_ns: Timestamp,
+        end_ns: Timestamp,
+    ) -> Result<Self> {
+        Self::new(
+            HistoricalMarketDataReader::new(market_data_root, market_data_config)?,
+            instruments,
+            init_ns,
+            end_ns,
+        )
+    }
+
+    /// Load all feed packets for a historical run.
+    ///
+    /// Exchange readers preserve Avro order within a feed. This method is the single place that
+    /// merges multiple feed streams for a run. It picks the lowest-timestamp stream head each time,
+    /// using the configured feed order for ties, while never reordering packets within one feed.
+    pub fn load_packets(&self) -> Result<Vec<MarketDataPacket>> {
+        let mut streams = Vec::new();
+        for instrument in &self.instruments {
+            streams.push(
+                self.reader
+                    .load_packets(instrument, self.init_ns, self.end_ns)?,
+            );
+        }
+
+        Ok(merge_packet_streams(streams))
+    }
+
+    pub fn for_each_packet(
+        &self,
+        mut on_packet: impl FnMut(MarketDataPacket) -> Result<()>,
+    ) -> Result<()> {
+        for packet in self.load_packets()? {
+            on_packet(packet)?;
+        }
+        Ok(())
+    }
+}
+
+fn merge_packet_streams(streams: Vec<Vec<MarketDataPacket>>) -> Vec<MarketDataPacket> {
+    let mut streams = streams
+        .into_iter()
+        .map(std::collections::VecDeque::from)
+        .collect::<Vec<_>>();
+    let mut merged = Vec::new();
+
+    loop {
+        let Some((stream_index, _)) = streams
+            .iter()
+            .enumerate()
+            .filter_map(|(stream_index, stream)| {
+                stream
+                    .front()
+                    .map(|packet| (stream_index, packet.timestamp()))
+            })
+            .min_by_key(|(stream_index, timestamp)| (*timestamp, *stream_index))
+        else {
+            break;
+        };
+
+        let packet = streams[stream_index]
+            .pop_front()
+            .expect("selected stream has a front packet");
+        merged.push(packet);
+    }
+
+    merged
 }
 
 fn blockchain_attrs(fields: &[(String, AvroValue)]) -> Result<BlockchainAttrs> {
@@ -170,4 +276,50 @@ fn floor_to_window_start(timestamp_ns: i64) -> i64 {
 
 fn env_var_any(keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| env::var(key).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use algo_mm_feed::TradeUpdate;
+
+    #[test]
+    fn merge_packet_streams_orders_heads_without_reordering_a_stream() {
+        let packets = merge_packet_streams(vec![
+            vec![
+                MarketDataPacket::trade_update(
+                    InstrumentId::from("EX.A"),
+                    TradeUpdate::new(30, Side::Buy, 100.0, 1.0),
+                ),
+                MarketDataPacket::trade_update(
+                    InstrumentId::from("EX.A"),
+                    TradeUpdate::new(5, Side::Buy, 101.0, 1.0),
+                ),
+            ],
+            vec![MarketDataPacket::trade_update(
+                InstrumentId::from("EX.B"),
+                TradeUpdate::new(10, Side::Buy, 101.0, 1.0),
+            )],
+            vec![MarketDataPacket::trade_update(
+                InstrumentId::from("EX.C"),
+                TradeUpdate::new(10, Side::Buy, 102.0, 1.0),
+            )],
+        ]);
+
+        assert_eq!(
+            packets
+                .iter()
+                .map(MarketDataPacket::instrument)
+                .map(InstrumentId::as_str)
+                .collect::<Vec<_>>(),
+            vec!["EX.B", "EX.C", "EX.A", "EX.A"]
+        );
+        assert_eq!(
+            packets
+                .iter()
+                .map(MarketDataPacket::timestamp)
+                .collect::<Vec<_>>(),
+            vec![10, 10, 30, 5]
+        );
+    }
 }

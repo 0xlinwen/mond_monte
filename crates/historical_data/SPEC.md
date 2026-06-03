@@ -76,6 +76,24 @@ feeding the common book API.
 documents the market-trade `side` field as the maker side, and the
 persisted/replayed trade side keeps that source semantic.
 
+## Replay Contract
+
+Historical replay is split into two layers:
+
+- `HistoricalMarketDataReader` reads the normalized Avro files for one
+  instrument and converts exchange-specific rows into normalized
+  `MarketDataPacket` values.
+- `HistoricalReplayRun` owns a run's feed list and time window, then merges the
+  per-feed packet streams before handing packets to `MarketDataEngine`.
+
+The reader must preserve the order stored inside each Avro file and must not
+sort packets within one feed. Files are expected to have already been written in
+the correct exchange-specific order. When a run includes multiple feeds,
+`HistoricalReplayRun` performs the only cross-feed merge: it repeatedly selects
+the lowest-timestamp stream head, using the configured feed order to break ties.
+This keeps multi-feed historical runs deterministic without changing the
+authoritative order of events inside a feed.
+
 # Kuru Historical Market Data Writer Specification
 
 ## Purpose

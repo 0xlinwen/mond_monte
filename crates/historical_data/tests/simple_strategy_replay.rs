@@ -1,7 +1,7 @@
 use algo_mm_config::StrategyConfig;
 use algo_mm_core::{InstrumentId, OrderType, Side, TimeInForce};
 use algo_mm_execution::OrderRequest;
-use algo_mm_historical_data::replay::HistoricalMarketDataSource;
+use algo_mm_historical_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
 use algo_mm_strategy::{RuntimeBuildOptions, StrategyEngine};
 use algo_mm_valuation::SignalRegistry;
 use anyhow::Result;
@@ -63,19 +63,17 @@ fn simple_strategy_replays_coinbase_valuation_and_kuru_orders() -> Result<()> {
     let mut engine =
         StrategyEngine::from_config(&config, &options, &SignalRegistry::with_builtins())?;
 
-    let source =
-        HistoricalMarketDataSource::new(Some(fixture_root()), Some(market_data_config_path()))?;
     let coinbase_instrument = InstrumentId::from("COINBASE.MONUSD");
     let kuru_instrument = InstrumentId::from("KURU.MONUSDC");
-    let mut packets = Vec::new();
-    packets.extend(source.load_packets(&coinbase_instrument, init_ns, end_ns)?);
-    packets.extend(source.load_packets(&kuru_instrument, init_ns, end_ns)?);
-
-    let mut sequenced_packets: Vec<_> = packets.into_iter().enumerate().collect();
-    sequenced_packets.sort_by_key(|(sequence, packet)| (packet.timestamp(), *sequence));
+    let replay = HistoricalReplayRun::new(
+        HistoricalMarketDataReader::new(Some(fixture_root()), Some(market_data_config_path()))?,
+        [coinbase_instrument, kuru_instrument],
+        init_ns,
+        end_ns,
+    )?;
 
     let mut submitted_prices = Vec::new();
-    for (_, packet) in sequenced_packets {
+    for packet in replay.load_packets()? {
         let cycle = engine.on_market_data_packet_with_start_time(packet, start_ns)?;
         for request in cycle.order_requests {
             if let OrderRequest::Submit(request) = request {

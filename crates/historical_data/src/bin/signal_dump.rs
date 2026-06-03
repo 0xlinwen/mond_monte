@@ -3,8 +3,8 @@ mod samplers;
 
 use algo_mm_config::DataCaptureConfig;
 use algo_mm_core::{InstrumentId, SignalId, Timestamp};
-use algo_mm_historical_data::replay::HistoricalMarketDataSource;
-use algo_mm_strategy::{MarketDataEngine, MarketDataEngineCycle, MarketDataPacket};
+use algo_mm_historical_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
+use algo_mm_strategy::{MarketDataEngine, MarketDataEngineCycle};
 use algo_mm_valuation::{SignalRegistry, SignalValue};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::DateTime;
@@ -27,8 +27,9 @@ fn main() -> Result<()> {
         .or_else(|| config.output_path.as_ref().map(PathBuf::from))
         .context("output_path is required in the spec or as --output-path")?;
 
-    let mut engine = SignalDumpEngine::new(config, args.market_data_root, args.market_data_config)?;
-    let csv = engine.run_csv()?;
+    let mut run =
+        HistoricalSignalDumpRun::new(config, args.market_data_root, args.market_data_config)?;
+    let csv = run.run_csv()?;
     fs::write(&output_path, csv)
         .with_context(|| format!("failed to write {}", output_path.display()))?;
     Ok(())
@@ -109,16 +110,13 @@ fn print_usage() {
     );
 }
 
-struct SignalDumpEngine {
-    config: DataCaptureConfig,
-    init_ns: Timestamp,
-    end_ns: Timestamp,
-    source: HistoricalMarketDataSource,
+struct HistoricalSignalDumpRun {
+    replay: HistoricalReplayRun,
     market_data: MarketDataEngine,
     data_capture: DataCaptureProcess,
 }
 
-impl SignalDumpEngine {
+impl HistoricalSignalDumpRun {
     fn new(
         config: DataCaptureConfig,
         market_data_root: Option<PathBuf>,
@@ -147,20 +145,22 @@ impl SignalDumpEngine {
         let market_data =
             MarketDataEngine::from_signal_configs(&config.signals, instruments.clone(), &registry)?;
         let data_capture = DataCaptureProcess::new(&config, start_ns, end_ns)?;
-        let source = HistoricalMarketDataSource::new(market_data_root, market_data_config)?;
-
-        Ok(Self {
-            config,
+        let replay = HistoricalReplayRun::new(
+            HistoricalMarketDataReader::new(market_data_root, market_data_config)?,
+            instruments,
             init_ns,
             end_ns,
-            source,
+        )?;
+
+        Ok(Self {
+            replay,
             market_data,
             data_capture,
         })
     }
 
     fn run_csv(&mut self) -> Result<String> {
-        for packet in self.load_packets()? {
+        for packet in self.replay.load_packets()? {
             let cycle = self.market_data.on_packet(packet);
             self.data_capture
                 .on_market_data_cycle(&cycle, &self.market_data);
@@ -168,23 +168,6 @@ impl SignalDumpEngine {
         }
 
         Ok(self.data_capture.to_csv())
-    }
-
-    fn load_packets(&self) -> Result<Vec<MarketDataPacket>> {
-        let mut packets = Vec::new();
-        let instruments = self.feed_instruments()?;
-
-        for instrument in instruments {
-            packets.extend(
-                self.source
-                    .load_packets(&instrument, self.init_ns, self.end_ns)?,
-            );
-        }
-        Ok(packets)
-    }
-
-    fn feed_instruments(&self) -> Result<std::collections::BTreeSet<InstrumentId>> {
-        feed_instruments_from_config(&self.config)
     }
 }
 

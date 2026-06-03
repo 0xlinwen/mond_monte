@@ -126,12 +126,15 @@ Strategy running and Signal Dump Mode use the same Signal infrastructure. Signal
 
 When a Feed update or upstream Signal update changes the graph, dependent Signals are updated by walking the relevant topologically sorted order. This ensures that a Signal which depends on another Signal observes the dependency's current value, both in Strategy Runner mode and in Signal Dump Mode.
 
-Downstream processing starts at a normalized packet boundary. Live streams and historical file readers both produce `MarketDataPacket` values; `MarketDataEngine` applies those packets to persistent Feeds and runs the same topologically sorted Signal graph.
+Downstream processing starts at a normalized packet boundary. Historical files are read by `HistoricalMarketDataReader` and sequenced by `HistoricalReplayRun`; live streams should use an equivalent live reader outside the strategy engine. Both paths produce `MarketDataPacket` values. `MarketDataEngine` then applies those packets to persistent Feeds and runs the same topologically sorted Signal graph.
 
 ```mermaid
 flowchart TD
-    LiveBus[live market data bus] --> Packet[MarketDataPacket]
-    Files[normalized market data files] --> Packet
+    LiveBus[live market data bus] --> LiveReader[Live reader or adapter]
+    Files[normalized market data files] --> HistoricalReader[HistoricalMarketDataReader]
+    HistoricalReader --> Replay[HistoricalReplayRun]
+    LiveReader --> Packet[MarketDataPacket]
+    Replay --> Packet
     Packet --> Engine[MarketDataEngine]
     Engine --> Feeds[Persistent Feeds]
     Engine --> Signals[Topologically sorted Signals]
@@ -202,11 +205,11 @@ Live Strategy Runner processes should not independently connect to exchange live
 
 ### Historical Mode
 
-In historical mode, the Strategy Runner reads normalized market data files instead of subscribing to the live market data bus.
+In historical mode, the Strategy Runner reads normalized market data files instead of subscribing to the live market data bus. The historical file reader preserves the order persisted within each feed's Avro files. When a run needs multiple feeds, `HistoricalReplayRun` merges those per-feed streams by the timestamp of each stream head, using the configured feed order to break ties, without reordering packets within one feed.
 
 Responsibilities:
 
-- Replay persisted normalized market data in timestamp order.
+- Replay persisted normalized market data deterministically across the configured feed set.
 - Maintain the same Feed and topologically sorted Signal graph used in live mode.
 - Run the same Strategy Actors used in live mode.
 - Route order requests to an Exchange Simulator instead of a live exchange adapter.
@@ -227,7 +230,7 @@ Historical mode should be deterministic for a fixed input dataset, Strategy conf
 
 ## 6. Signal Dump Mode
 
-Signal Dump Mode is used for strategy research. It runs Signals over historical market data and records their values at specified sampling points.
+Signal Dump Mode is used for strategy research. It runs Signals over historical market data and records their values at specified sampling points. It is a historical run mode, not a Strategy Runner mode: it uses the same historical reader and replay sequencing boundary as historical strategy replay, but its terminal consumer is DataCapture rather than Strategy/Actors.
 
 Signal Dump Mode uses part of the strategy-layer infrastructure:
 
@@ -244,7 +247,7 @@ Samplers are Feed subscribers. The DataCapture process depends on its configured
 
 Responsibilities:
 
-- Read normalized market data files.
+- Read normalized market data files through the shared historical reader/replay path.
 - Run the same Feed and Signal implementations used by Strategy execution.
 - Maintain the same kind of topologically sorted Signal dependency graph used by Strategy Runner.
 - Capture configured Signal values at configured sampler events.
@@ -288,6 +291,8 @@ Historical simulation:
 
 ```text
 normalized market data files
+  -> HistoricalMarketDataReader
+  -> HistoricalReplayRun
   -> Strategy Runner historical mode
   -> Exchange Simulator
   -> post-trade records and research outputs
@@ -297,6 +302,8 @@ Signal research:
 
 ```text
 normalized market data files
+  -> HistoricalMarketDataReader
+  -> HistoricalReplayRun
   -> Signal Dump Mode
   -> Feed and Signal graph
   -> sampled Signal dataset
@@ -318,7 +325,8 @@ Historical data writing:
 
 Strategy running:
 
-- Owns Feed state, Signal state, Strategy state, Actors, risk transitions, and order intent generation.
+- Owns Strategy state, Actors, risk transitions, and order intent generation.
+- Owns a `MarketDataEngine`, which owns Feed state and Signal state for the run.
 - Owns live execution routing in live mode.
 - Owns simulation routing in historical mode.
 - Does not own live market data capture in production.
@@ -327,7 +335,7 @@ Signal dumping:
 
 - Owns historical Signal sampling.
 - Reads normalized market data files.
-- Uses Feed and Signal infrastructure.
+- Uses `MarketDataEngine` Feed and Signal infrastructure.
 - Does not own Actors, Strategy state, order execution, or exchange simulation.
 
 Exchange adapters:
@@ -347,7 +355,7 @@ Current code covers part of the Strategy Runner path, Signal Dump Mode, Kuru his
 - Kuru-specific market data and execution adapter boundaries.
 - Kuru Historical Market Data Writer for normalized on-disk market data.
 - Coinbase and Hyperliquid live market-data writer binaries for normalized on-disk files.
-- Historical file readers used by Signal Dump Mode and feed replay.
+- `HistoricalMarketDataReader` and `HistoricalReplayRun` used by Signal Dump Mode, historical strategy replay tests, and feed replay diagnostics.
 - CSV Signal Dump output over normalized Kuru, Coinbase, and Hyperliquid files.
 - Post-trade record boundaries.
 - Python-side Strategy and Signal Dump spec helpers.

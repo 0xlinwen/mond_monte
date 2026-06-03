@@ -294,11 +294,12 @@ Enter event loop
 Runtime flow:
 
 ```text
-Historical packet source reads normalized market data files
+HistoricalMarketDataReader reads normalized market data files
+HistoricalReplayRun sequences configured feed streams
 Emit normalized MarketDataPacket
 MarketDataEngine updates Feed book/trades
 MarketDataEngine propagates Signal changes
-DataCapture terminal subscriber receives Feed cycle after Signals
+DataCapture terminal subscriber receives MarketDataEngineCycle after Signals
 Run Samplers subscribed to the changed Feed
 If any Sampler fires, write one row of Signal values
 ```
@@ -421,18 +422,29 @@ The target architecture is a unified graph where Feeds, Signals, and Actors are 
 
 The current Rust code shares market-data processing through `MarketDataEngine`.
 
-`MarketDataEngine` is the boundary between exchange-specific/live/historical packet sources and downstream Strategy or DataCapture logic:
+`MarketDataEngine` is the boundary between normalized packet sources and downstream Strategy or DataCapture logic:
 
 - It receives normalized `MarketDataPacket` values.
-- It owns persistent `Feed` objects keyed by `InstrumentId`.
+- It owns persistent `Feed` objects keyed by `InstrumentId`; those feeds are constructed at startup from the explicit feed list.
 - It owns `ValuationRuntime`.
 - It applies book snapshots, book level updates, and trade updates to the relevant Feed.
 - It emits a `MarketDataEngineCycle` containing the changed Feed view and ordered Signal notifications.
 
+Historical packet production sits outside `MarketDataEngine`:
+
+- `HistoricalMarketDataReader` reads exchange-specific Avro files and converts rows into normalized packets for one instrument, preserving the order in the Avro files.
+- `HistoricalReplayRun` owns a historical run's feed list and replay time range. It loads one stream per feed and merges streams by the timestamp of each stream head, using configured feed order for ties, while preserving order within each feed stream.
+- Historical SignalDump and historical Strategy replay both use this shared reader/replay boundary before handing packets to `MarketDataEngine`.
+
+Live packet production should use an equivalent live reader or adapter outside `MarketDataEngine`. The live reader is responsible for exchange transport and normalization; `MarketDataEngine` remains responsible for Feed mutation and Signal propagation after a normalized packet exists.
+
 ```mermaid
 flowchart TD
-    LiveSource[Live exchange stream] --> Packet[MarketDataPacket]
-    HistoricalSource[Normalized historical files] --> Packet
+    LiveSource[Live exchange stream] --> LiveReader[Live reader or adapter]
+    HistoricalSource[Normalized historical files] --> HistoricalReader[HistoricalMarketDataReader]
+    HistoricalReader --> Replay[HistoricalReplayRun]
+    LiveReader --> Packet[MarketDataPacket]
+    Replay --> Packet
     Packet --> Engine[MarketDataEngine]
     Engine --> Feed[Persistent Feed]
     Engine --> Signals[ValuationRuntime topological Signal walk]
@@ -444,7 +456,8 @@ Valuation is implemented by `ValuationRuntime`:
 
 - It owns Signals.
 - It topologically sorts Signal-to-Signal dependencies.
-- On each Feed event, it visits every Signal in topological order and lets each Signal ignore irrelevant instruments or event types.
+- It builds feed subscription lists from Signal declarations and installs those lists onto startup-constructed Feeds.
+- On each Feed event, it visits only the subscribed Signals, in topological order.
 
 Strategy and Actor dispatch is implemented by `StrategyEngine` and `StrategyRuntime`:
 
@@ -467,14 +480,14 @@ The target `Actor` trait includes future order-event callbacks. The currently im
 
 For a book update, the current code runs the following sequence:
 
-1. A live or historical packet source emits a normalized `MarketDataPacket::BookUpdate`.
+1. A live reader/adapter or `HistoricalReplayRun` emits a normalized `MarketDataPacket::BookUpdate`.
 2. `MarketDataEngine::on_packet` receives the packet.
-3. `MarketDataEngine` gets or creates the persistent `Feed` for that instrument.
+3. `MarketDataEngine` looks up the startup-constructed persistent `Feed` for that instrument. A packet for an undeclared feed is an error.
 4. The `Feed` applies the update to its `BuyBook` or `SellBook`.
 5. The `Feed` remains queryable after the update; its books are not just event payloads.
 6. `MarketDataEngine` clones the updated `Feed` into a `FeedBookUpdate` and passes it to `ValuationRuntime::on_book_update`.
 7. `ValuationRuntime` creates empty value-dirty and validity-dirty sets for this event.
-8. Feed callback phase: `ValuationRuntime` walks every Signal in topological order.
+8. Feed callback phase: `ValuationRuntime` walks the Feed's subscribed Signals in topological order.
 9. Before each Signal callback, `ValuationRuntime` builds a fresh read-only `SignalContext` from current Signal values and validity flags.
 10. The Signal receives `on_book_update`.
 11. If the Signal returns `value_changed`, its Signal ID is inserted into the value-dirty set.
@@ -669,7 +682,7 @@ Fills update balances and relative position before the next Actor decision uses 
 
 DataCapture reuses the same `MarketDataEngine`, Feed, and Signal implementation as live trading. This avoids training on values that differ from the production valuation path.
 
-Historical SignalDump mode differs from live Strategy mode only at the packet source boundary. The historical source reads normalized files from `MARKET_DATA_ROOT`, converts exchange-specific rows into normalized `MarketDataPacket` values, and hands those packets to `MarketDataEngine`. After that point, Feed mutation and Signal propagation are the same path used by live Strategy mode.
+Historical SignalDump mode differs from live Strategy mode only at the packet source and terminal-consumer boundaries. `HistoricalMarketDataReader` reads normalized Avro files from `MARKET_DATA_ROOT` and converts exchange-specific rows into normalized `MarketDataPacket` values. `HistoricalReplayRun` sequences the configured feeds for the requested `init_ts` to `end_ts` window. After that point, Feed mutation and Signal propagation are the same path used by historical Strategy replay and live Strategy mode.
 
 Samplers decide when to write a row:
 

@@ -411,6 +411,12 @@ impl MarketDataEngineCycle {
     }
 }
 
+/// Owns feed state and valuation signal state for normalized market-data packets.
+///
+/// Historical and live readers sit outside this type. They parse exchange-specific input and emit
+/// `MarketDataPacket`s; `MarketDataEngine` applies those packets to the relevant `Feed`, dispatches
+/// feed callbacks to subscribed signals, and exposes the resulting signal notifications to the
+/// mode-specific consumer such as a strategy runner or signal dump.
 pub struct MarketDataEngine {
     pub valuation: ValuationRuntime,
     pub feeds: BTreeMap<InstrumentId, Feed>,

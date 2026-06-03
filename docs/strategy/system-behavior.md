@@ -308,7 +308,7 @@ Each book consists of price levels ordered from best to worst:
 
 Each level may contain multiple orders. If the upstream source does not expose order granularity, the level contains one aggregate order with the full level size.
 
-When new market data arrives, the Feed updates its stored books and determines what changed. If the update includes book changes, the Feed calls `on_book_update` on book subscribers with a `BookUpdate` message:
+When new market data arrives, `MarketDataEngine` applies the normalized packet to the relevant Feed. The Feed stores the current book and its subscription lists; `MarketDataEngine` and `ValuationRuntime` orchestrate callback dispatch after the Feed has been updated. If the update includes book changes, subscribed Signals receive `on_book_update` with a `BookUpdate` message:
 
 ```text
 BookUpdate = {
@@ -320,7 +320,7 @@ BookUpdate = {
 }
 ```
 
-If the update includes trade changes, the Feed calls `on_trade_update` on trade subscribers with a `TradeUpdate` message:
+If the update includes trade changes, subscribed Signals receive `on_trade_update` with a `TradeUpdate` message:
 
 ```text
 TradeUpdate = {
@@ -333,7 +333,7 @@ TradeUpdate = {
 
 The update message describes the incremental change. Subscribers that need the full current book should read the Feed's `BuyBook` or `SellBook`.
 
-Feed subscriber lists are topologically sorted according to the dependency graph described below.
+Feed subscriber lists are derived from Signal dependency declarations and are walked in topological order according to the dependency graph described below.
 
 ### Signals And Subscribers
 
@@ -341,7 +341,7 @@ A Subscriber can subscribe to zero or more Feeds and zero or more Signals.
 
 When a Subscriber is constructed, it declares the Feeds and Signals it depends on. For each Feed dependency, it subscribes to book updates, trade updates, or both. For each Signal dependency, it subscribes to notifications when that Signal changes.
 
-The two primary kinds of Subscribers are:
+The primary kinds of Subscribers are:
 
 - Signals.
 - Actors.
@@ -391,7 +391,7 @@ For each market-data event, callback dispatch has two ordered phases:
 1. Feed update phase.
 2. Signal dependency update phase.
 
-In the Feed update phase, the relevant Feed updates its own `BuyBook` or `SellBook`. Then each Subscriber that is directly subscribed to that Feed's book or trade updates receives `on_book_update` or `on_trade_update`. Feed callbacks are dispatched in topological order so that callbacks on upstream Feed dependencies run before downstream Subscribers that consume their resulting Signals.
+In the Feed update phase, `MarketDataEngine` updates the relevant Feed's `BuyBook` or `SellBook`. Then `ValuationRuntime` dispatches `on_book_update` or `on_trade_update` to each Signal directly subscribed to that Feed's book or trade updates. Feed callbacks are dispatched in topological order so that callbacks on upstream Feed dependencies run before downstream Subscribers that consume their resulting Signals.
 
 If a Feed callback mutates a Signal's value, that Signal's value dirty bit is set. If it mutates a Signal's `is_valid` boolean, that Signal's validity dirty bit is set.
 
@@ -412,12 +412,15 @@ Actors are typically near the end of the topological order. They usually depend 
 
 DataCapture processes are terminal subscribers. A DataCapture process subscribes to Feeds through its Samplers and depends on the Signals it records as columns. It must run after the Signal dependency update phase for a packet, so a captured row always sees the final Signal values for that packet.
 
-In the Rust implementation, live and historical modes share the downstream packet path through `MarketDataEngine`:
+In the Rust implementation, live and historical modes share the downstream packet path through `MarketDataEngine`. Historical mode uses `HistoricalMarketDataReader` to read per-instrument Avro streams and `HistoricalReplayRun` to merge the configured feed streams without reordering packets inside a feed. Live mode should use an equivalent live reader or adapter outside `MarketDataEngine`.
 
 ```mermaid
 flowchart TD
-    Live[Live exchange packet source] --> Packet[MarketDataPacket]
-    Historical[Historical normalized-file packet source] --> Packet
+    Live[Live exchange packet source] --> LiveReader[Live reader or adapter]
+    Historical[Historical normalized files] --> HistoricalReader[HistoricalMarketDataReader]
+    HistoricalReader --> Replay[HistoricalReplayRun]
+    LiveReader --> Packet[MarketDataPacket]
+    Replay --> Packet
     Packet --> Engine[MarketDataEngine]
     Engine --> Feed[Feed update]
     Feed --> Signals[Signals in topological order]
