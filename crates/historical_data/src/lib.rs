@@ -8,3 +8,4 @@
 pub mod coinbase;
 pub mod hyperliquid;
 pub mod kuru;
+pub mod replay;
