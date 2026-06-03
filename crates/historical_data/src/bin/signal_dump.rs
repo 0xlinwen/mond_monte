@@ -168,6 +168,7 @@ impl SignalDumpEngine {
             let cycle = self.market_data.on_packet(packet);
             self.data_capture
                 .on_market_data_cycle(&cycle, &self.market_data);
+            self.market_data.on_end_of_packet();
         }
 
         Ok(self.data_capture.to_csv())

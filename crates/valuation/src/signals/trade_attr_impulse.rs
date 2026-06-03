@@ -10,7 +10,9 @@
 //! - `side` emits `+1` for buys and `-1` for sells.
 //! - `quantity` emits the trade size.
 //! - `signed_quantity` emits trade size multiplied by the side sign.
-//! - Starts valid at `0.0` and updates to a non-zero value only when a trade arrives.
+//! - Starts valid at `0.0`.
+//! - Behaves as an impulse: after downstream packet consumers have observed a
+//!   trade value, the end-of-packet callback resets the value to `0.0`.
 
 use algo_mm_config::SignalConfig;
 use algo_mm_core::{InstrumentId, Side, SignalId};
@@ -52,6 +54,10 @@ impl Signal for TradeAttrImpulseSignal {
         &self.trade_update_subscriptions
     }
 
+    fn end_of_packet_subscribed(&self) -> bool {
+        true
+    }
+
     fn on_trade_update(&mut self, _ctx: &SignalContext, event: &FeedTradeUpdate) -> SignalUpdate {
         let side = side_sign(event.update.side);
         let next = match self.attr {
@@ -61,6 +67,10 @@ impl Signal for TradeAttrImpulseSignal {
             TradeAttrImpulseKind::SignedQuantity => side * event.update.size,
         };
         self.set_number_and_validity(Some(next))
+    }
+
+    fn on_end_of_packet(&mut self, _ctx: &SignalContext) -> SignalUpdate {
+        self.set_number_and_validity(Some(0.0))
     }
 
     fn value(&self) -> SignalValue {

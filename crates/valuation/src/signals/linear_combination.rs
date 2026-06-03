@@ -7,6 +7,8 @@
 //! Behavior:
 //! - Recomputes whenever one of the dependent signal values or validities
 //!   changes.
+//! - Recomputes during the end-of-packet cleanup phase when any dependency
+//!   changed during that phase.
 //! - Emits `sum(weights[i] * signals[i])` while every dependency is valid.
 //! - Becomes invalid when any dependency is invalid.
 
@@ -44,6 +46,10 @@ impl Signal for LinearCombinationSignal {
         if !self.all_dependencies_valid(ctx) {
             return self.set_number_and_validity(None);
         }
+        self.recompute(ctx)
+    }
+
+    fn on_end_of_packet_signal_changed(&mut self, ctx: &SignalContext) -> SignalUpdate {
         self.recompute(ctx)
     }
 

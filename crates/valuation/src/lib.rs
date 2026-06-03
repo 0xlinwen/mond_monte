@@ -1,3 +1,14 @@
+//! Runtime support for signal dependency graphs.
+//!
+//! Signals can subscribe to feed-level book/trade updates and can also depend
+//! on other signals. The runtime invokes callbacks in topological order so
+//! downstream signals observe upstream changes in the same packet.
+//!
+//! An impulse is a signal whose value is meaningful only within the market data
+//! packet that produced it. Impulse signals typically set a non-zero value from
+//! a feed callback, allow downstream readers to observe it, then subscribe to
+//! `on_end_of_packet` and reset themselves before the next packet.
+
 use algo_mm_config::SignalConfig;
 use algo_mm_core::{InstrumentId, SignalId};
 use algo_mm_feed::{Feed, FeedBookUpdate, FeedSubscriptions, FeedTradeUpdate};
@@ -91,6 +102,10 @@ pub trait Signal {
         &[]
     }
 
+    fn end_of_packet_subscribed(&self) -> bool {
+        false
+    }
+
     fn on_book_update(&mut self, _ctx: &SignalContext, _event: &FeedBookUpdate) -> SignalUpdate {
         SignalUpdate::none()
     }
@@ -104,6 +119,14 @@ pub trait Signal {
     }
 
     fn on_signal_valid_update(&mut self, _ctx: &SignalContext) -> SignalUpdate {
+        SignalUpdate::none()
+    }
+
+    fn on_end_of_packet(&mut self, _ctx: &SignalContext) -> SignalUpdate {
+        SignalUpdate::none()
+    }
+
+    fn on_end_of_packet_signal_changed(&mut self, _ctx: &SignalContext) -> SignalUpdate {
         SignalUpdate::none()
     }
 
@@ -201,11 +224,13 @@ impl ValuationRuntime {
 
         let order = topological_order(&dependencies)?;
         let feed_subscriptions = Self::build_feed_subscriptions(&signals, &order);
-        Ok(Self {
+        let mut runtime = Self {
             signals,
             order,
             feed_subscriptions,
-        })
+        };
+        runtime.initialize_dependency_signals();
+        Ok(runtime)
     }
 
     pub fn signal_snapshot(&self, id: &SignalId) -> Option<SignalSnapshot> {
@@ -263,6 +288,39 @@ impl ValuationRuntime {
         })
     }
 
+    pub fn on_end_of_packet(&mut self) -> Vec<SignalNotification> {
+        let mut value_dirty = BTreeSet::new();
+        let mut validity_dirty = BTreeSet::new();
+        let mut notifications = Vec::new();
+
+        for id in self.order.clone() {
+            let Some(signal) = self.signals.get(&id) else {
+                continue;
+            };
+            if !signal.end_of_packet_subscribed() {
+                continue;
+            }
+
+            let ctx = self.context();
+            let signal = self.signals.get_mut(&id).expect("topological id exists");
+            let update = signal.on_end_of_packet(&ctx);
+            Self::record_update(
+                &mut value_dirty,
+                &mut validity_dirty,
+                &mut notifications,
+                id,
+                update,
+            );
+        }
+
+        self.process_end_of_packet_signal_changes(
+            &mut value_dirty,
+            &mut validity_dirty,
+            &mut notifications,
+        );
+        notifications
+    }
+
     fn process_event_for(
         &mut self,
         subscribers: &[SignalId],
@@ -292,6 +350,43 @@ impl ValuationRuntime {
             );
         }
 
+        self.process_signal_dependency_changes(
+            &mut value_dirty,
+            &mut validity_dirty,
+            &mut notifications,
+        );
+
+        notifications
+    }
+
+    fn initialize_dependency_signals(&mut self) {
+        let mut value_dirty = self
+            .order
+            .iter()
+            .filter(|id| {
+                self.signals
+                    .get(*id)
+                    .map(|signal| signal.is_valid())
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let mut validity_dirty = value_dirty.clone();
+        let mut notifications = Vec::new();
+
+        self.process_signal_dependency_changes(
+            &mut value_dirty,
+            &mut validity_dirty,
+            &mut notifications,
+        );
+    }
+
+    fn process_signal_dependency_changes(
+        &mut self,
+        value_dirty: &mut BTreeSet<SignalId>,
+        validity_dirty: &mut BTreeSet<SignalId>,
+        notifications: &mut Vec<SignalNotification>,
+    ) {
         // Signal dependency phase. For each node, value callbacks run before
         // validity callbacks, and any mutation marks that node dirty immediately
         // for downstream nodes later in this same topological walk.
@@ -318,9 +413,9 @@ impl ValuationRuntime {
                 let signal = self.signals.get_mut(&id).expect("topological id exists");
                 let update = signal.on_signal_update(&ctx);
                 Self::record_update(
-                    &mut value_dirty,
-                    &mut validity_dirty,
-                    &mut notifications,
+                    value_dirty,
+                    validity_dirty,
+                    notifications,
                     id.clone(),
                     update,
                 );
@@ -330,17 +425,40 @@ impl ValuationRuntime {
                 let ctx = self.context();
                 let signal = self.signals.get_mut(&id).expect("topological id exists");
                 let update = signal.on_signal_valid_update(&ctx);
-                Self::record_update(
-                    &mut value_dirty,
-                    &mut validity_dirty,
-                    &mut notifications,
-                    id,
-                    update,
-                );
+                Self::record_update(value_dirty, validity_dirty, notifications, id, update);
             }
         }
+    }
 
-        notifications
+    fn process_end_of_packet_signal_changes(
+        &mut self,
+        value_dirty: &mut BTreeSet<SignalId>,
+        validity_dirty: &mut BTreeSet<SignalId>,
+        notifications: &mut Vec<SignalNotification>,
+    ) {
+        for id in self.order.clone() {
+            let dependencies = self
+                .signals
+                .get(&id)
+                .expect("topological id exists")
+                .dependencies()
+                .to_vec();
+            let dependency_changed = dependencies
+                .iter()
+                .any(|dependency| value_dirty.contains(dependency))
+                || dependencies
+                    .iter()
+                    .any(|dependency| validity_dirty.contains(dependency));
+
+            if !dependency_changed {
+                continue;
+            }
+
+            let ctx = self.context();
+            let signal = self.signals.get_mut(&id).expect("topological id exists");
+            let update = signal.on_end_of_packet_signal_changed(&ctx);
+            Self::record_update(value_dirty, validity_dirty, notifications, id, update);
+        }
     }
 
     fn build_feed_subscriptions(
@@ -1158,6 +1276,120 @@ mod tests {
     }
 
     #[test]
+    fn trade_attr_impulse_resets_at_end_of_packet_and_updates_dependencies() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "TradeAttrImpulse:signed_quantity",
+                    "TradeAttrImpulse",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("signed_quantity".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "LinearCombination:tai1",
+                    "LinearCombination",
+                    vec![
+                        ("weights", Value::Array(vec![Value::from(1.0)])),
+                        (
+                            "signals",
+                            Value::Array(vec![Value::String(
+                                "TradeAttrImpulse:signed_quantity".to_owned(),
+                            )]),
+                        ),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        assert!(runtime.is_valid(&SignalId::from("TradeAttrImpulse:signed_quantity")));
+        assert!(runtime.is_valid(&SignalId::from("LinearCombination:tai1")));
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("TradeAttrImpulse:signed_quantity")),
+            Some(SignalValue::Number(0.0))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("LinearCombination:tai1")),
+            Some(SignalValue::Number(0.0))
+        );
+
+        let mut feed = Feed::new("EX.A");
+        runtime.apply_feed_subscriptions(&mut feed);
+        let updates = runtime.on_trade_update(&FeedTradeUpdate::new(
+            feed,
+            TradeUpdate::new(1, Side::Buy, 10.25, 7.5),
+        ));
+
+        assert_notification(&updates, "TradeAttrImpulse:signed_quantity", true, false);
+        assert_notification(&updates, "LinearCombination:tai1", true, false);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("TradeAttrImpulse:signed_quantity")),
+            Some(SignalValue::Number(7.5))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("LinearCombination:tai1")),
+            Some(SignalValue::Number(7.5))
+        );
+
+        let updates = runtime.on_end_of_packet();
+
+        assert_notification(&updates, "TradeAttrImpulse:signed_quantity", true, false);
+        assert_notification(&updates, "LinearCombination:tai1", true, false);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("TradeAttrImpulse:signed_quantity")),
+            Some(SignalValue::Number(0.0))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("LinearCombination:tai1")),
+            Some(SignalValue::Number(0.0))
+        );
+        assert!(runtime.on_end_of_packet().is_empty());
+    }
+
+    #[test]
+    fn end_of_packet_subscribers_run_in_topological_order() {
+        let mut registry = SignalRegistry::with_builtins();
+        registry.register("EndOfPacketProbe", build_end_of_packet_probe_signal);
+        let configs = [
+            signal_config(
+                "EndOfPacketProbe:root",
+                "EndOfPacketProbe",
+                vec![("signals", Value::Array(Vec::new()))],
+            ),
+            signal_config(
+                "EndOfPacketProbe:child",
+                "EndOfPacketProbe",
+                vec![(
+                    "signals",
+                    Value::Array(vec![Value::String("EndOfPacketProbe:root".to_owned())]),
+                )],
+            ),
+        ];
+        let mut runtime = ValuationRuntime::from_configs(&configs, &registry).unwrap();
+
+        let updates = runtime.on_end_of_packet();
+
+        assert_eq!(
+            notification_summary(&updates),
+            vec![
+                ("EndOfPacketProbe:root".to_owned(), true, true),
+                ("EndOfPacketProbe:child".to_owned(), true, true),
+            ]
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("EndOfPacketProbe:root")),
+            Some(SignalValue::Number(1.0))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("EndOfPacketProbe:child")),
+            Some(SignalValue::Number(2.0))
+        );
+    }
+
+    #[test]
     fn rejects_unknown_signal_type() {
         let error = ValuationRuntime::from_configs(
             &[signal_config("Custom:x", "Custom", vec![])],
@@ -1296,6 +1528,58 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Debug)]
+    struct EndOfPacketProbeSignal {
+        id: SignalId,
+        dependencies: Vec<SignalId>,
+        value: SignalValue,
+        is_valid: bool,
+    }
+
+    impl Signal for EndOfPacketProbeSignal {
+        fn id(&self) -> &SignalId {
+            &self.id
+        }
+
+        fn dependencies(&self) -> &[SignalId] {
+            &self.dependencies
+        }
+
+        fn end_of_packet_subscribed(&self) -> bool {
+            true
+        }
+
+        fn on_end_of_packet(&mut self, ctx: &SignalContext) -> SignalUpdate {
+            let dependency_value = self
+                .dependencies
+                .first()
+                .and_then(|dependency| ctx.number(dependency))
+                .unwrap_or(0.0);
+            self.set_value(dependency_value + 1.0)
+        }
+
+        fn value(&self) -> SignalValue {
+            self.value.clone()
+        }
+
+        fn is_valid(&self) -> bool {
+            self.is_valid
+        }
+    }
+
+    impl EndOfPacketProbeSignal {
+        fn set_value(&mut self, value: f64) -> SignalUpdate {
+            let old_value = self.value.clone();
+            let old_validity = self.is_valid;
+            self.value = SignalValue::Number(value);
+            self.is_valid = true;
+            SignalUpdate {
+                value_changed: old_value != self.value,
+                validity_changed: old_validity != self.is_valid,
+            }
+        }
+    }
+
     impl PhaseProbeSignal {
         fn set_value(&mut self, value: f64) -> SignalUpdate {
             let old_value = self.value.clone();
@@ -1311,6 +1595,17 @@ mod tests {
 
     fn build_phase_probe_signal(config: &SignalConfig) -> Result<Box<dyn Signal>, BuildError> {
         Ok(Box::new(PhaseProbeSignal {
+            id: required_id(config)?,
+            dependencies: required_signal_id_array_param(config, "signals")?,
+            value: SignalValue::default(),
+            is_valid: false,
+        }))
+    }
+
+    fn build_end_of_packet_probe_signal(
+        config: &SignalConfig,
+    ) -> Result<Box<dyn Signal>, BuildError> {
+        Ok(Box::new(EndOfPacketProbeSignal {
             id: required_id(config)?,
             dependencies: required_signal_id_array_param(config, "signals")?,
             value: SignalValue::default(),
