@@ -12,6 +12,8 @@ from typing import Any
 from signals import Signal
 
 JsonObject = dict[str, Any]
+SIGNAL_CAPTURE_ROOT_ENV = "SIGNAL_CAPTURE_ROOT"
+CAPTURE_SPEC_FILENAME = "spec.json"
 
 
 def _json_value(value: Any) -> Any:
@@ -217,10 +219,17 @@ class Capturer:
         binary_path: str | Path | Sequence[str | Path] | None = None,
         env: Mapping[str, str | Path] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        return Capturer.capture_json(
-            spec.to_json(indent=None),
-            binary_path=binary_path,
-            env=env,
+        capture_env = _capture_env(env)
+        spec_json = spec.to_json(indent=2)
+        spec_path = _write_capture_spec(spec, spec_json, capture_env)
+
+        return subprocess.run(
+            [*_capture_command(binary_path), "--spec", str(spec_path)],
+            text=True,
+            capture_output=True,
+            check=True,
+            cwd=_repo_root(),
+            env=capture_env,
         )
 
     @staticmethod
@@ -290,7 +299,8 @@ def _default_capture_command() -> list[str]:
 
 
 def _capture_env(env: Mapping[str, str | Path] | None) -> dict[str, str]:
-    merged = dict(os.environ)
+    merged = _dotenv_values(_repo_root() / ".env")
+    merged.update(os.environ)
     if env is not None:
         merged.update({key: str(value) for key, value in env.items()})
     return merged
@@ -298,6 +308,65 @@ def _capture_env(env: Mapping[str, str | Path] | None) -> dict[str, str]:
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[1]
+
+
+def _write_capture_spec(
+    spec: DataCaptureSpec,
+    spec_json: str,
+    env: Mapping[str, str],
+) -> Path:
+    spec_path = _capture_spec_path(spec, env)
+    spec_path.parent.mkdir(parents=True, exist_ok=True)
+    spec_path.write_text(f"{spec_json}\n", encoding="utf-8")
+    return spec_path
+
+
+def _capture_spec_path(spec: DataCaptureSpec, env: Mapping[str, str]) -> Path:
+    return _capture_directory(spec, env) / CAPTURE_SPEC_FILENAME
+
+
+def _capture_directory(spec: DataCaptureSpec, env: Mapping[str, str]) -> Path:
+    if spec.output_path is not None:
+        return _repo_relative_path(spec.output_path).parent
+
+    if spec.name is not None:
+        capture_root = env.get(SIGNAL_CAPTURE_ROOT_ENV)
+        if capture_root is None:
+            raise ValueError(
+                f"{SIGNAL_CAPTURE_ROOT_ENV} is required when "
+                "DataCaptureSpec.name is set and output_path is not specified"
+            )
+        return _repo_relative_path(capture_root) / spec.name
+
+    raise ValueError("DataCaptureSpec.name or output_path is required")
+
+
+def _repo_relative_path(path: str | Path) -> Path:
+    resolved = Path(path)
+    if resolved.is_absolute():
+        return resolved
+    return _repo_root() / resolved
+
+
+def _dotenv_values(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+
+    values: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key:
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        values[key] = value
+    return values
 
 
 def _validate_capture_name(name: str, field_name: str) -> None:

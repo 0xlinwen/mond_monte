@@ -347,6 +347,9 @@ class DataCaptureSpecTests(unittest.TestCase):
                 output_path.read_text(),
                 (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
             )
+            spec_path = output_path.parent / "spec.json"
+            self.assertTrue(spec_path.exists())
+            self.assertEqual(json.loads(spec_path.read_text())["output_path"], str(output_path))
 
     def test_named_signal_capture_writes_under_signal_capture_root(self) -> None:
         instrument = "KURU.MONUSDC"
@@ -376,8 +379,11 @@ class DataCaptureSpecTests(unittest.TestCase):
             )
 
             output_path = capture_root / "kuru_bid_price" / "capture.csv"
+            spec_path = capture_root / "kuru_bid_price" / "spec.json"
             self.assertTrue(output_path.exists())
+            self.assertTrue(spec_path.exists())
             self.assertIn("best_bid_price_0", output_path.read_text().splitlines()[0])
+            self.assertEqual(json.loads(spec_path.read_text())["name"], "kuru_bid_price")
 
     def test_capture_updates_dependent_signals_before_sampling(self) -> None:
         instrument = "KURU.MONUSDC"
