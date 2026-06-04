@@ -268,6 +268,42 @@ class DataCaptureSpecTests(unittest.TestCase):
         )
         self.assertEqual(payload["capture_signals"], [trade1.id])
 
+    def test_data_capture_spec_accepts_capture_name(self) -> None:
+        signal = PriceForSize("COINBASE.MONUSD", 10000)
+
+        payload = DataCaptureSpec(
+            name="coinbase_mon_features",
+            signals=[signal],
+            capture_signals=[signal],
+            samplers=[BookSampler(instrument="COINBASE.MONUSD", bbo_price_only=True)],
+        ).to_dict()
+
+        self.assertEqual(payload["name"], "coinbase_mon_features")
+        self.assertNotIn("output_path", payload)
+
+    def test_data_capture_spec_keeps_explicit_output_path_with_capture_name(self) -> None:
+        signal = PriceForSize("COINBASE.MONUSD", 10000)
+
+        payload = DataCaptureSpec(
+            name="coinbase_mon_features",
+            signals=[signal],
+            capture_signals=[signal],
+            samplers=[BookSampler(instrument="COINBASE.MONUSD", bbo_price_only=True)],
+            output_path="/tmp/explicit_capture.csv",
+        ).to_dict()
+
+        self.assertEqual(payload["name"], "coinbase_mon_features")
+        self.assertEqual(payload["output_path"], "/tmp/explicit_capture.csv")
+
+    def test_data_capture_spec_rejects_path_like_capture_name(self) -> None:
+        with self.assertRaisesRegex(ValueError, "single directory name"):
+            DataCaptureSpec(
+                name="../coinbase_mon_features",
+                signals=[],
+                capture_signals=[],
+                samplers=[],
+            )
+
     def test_kuru_monusdc_bbo_csv_signal_dump_uses_rust_engine(self) -> None:
         instrument = "KURU.MONUSDC"
         fields = [
@@ -311,6 +347,37 @@ class DataCaptureSpecTests(unittest.TestCase):
                 output_path.read_text(),
                 (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
             )
+
+    def test_named_signal_capture_writes_under_signal_capture_root(self) -> None:
+        instrument = "KURU.MONUSDC"
+        signal = BookField(instrument, "bid", "price", 0)
+
+        with TemporaryDirectory() as tmpdir:
+            capture_root = Path(tmpdir) / "captures"
+            spec = DataCaptureSpec(
+                name="kuru_bid_price",
+                signals=[signal],
+                capture_signals=[signal],
+                samplers=[BookSampler(instrument=instrument, bbo_price_only=True)],
+                start_ts="2026-05-26T00:00:00 GMT",
+                end_ts="2026-05-26T00:03:00 GMT",
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                    "MARKET_DATA_CONFIG": Path(
+                        "crates/historical_data/config/kuru-market-data.json.example"
+                    ),
+                    "SIGNAL_CAPTURE_ROOT": capture_root,
+                },
+            )
+
+            output_path = capture_root / "kuru_bid_price" / "capture.csv"
+            self.assertTrue(output_path.exists())
+            self.assertIn("best_bid_price_0", output_path.read_text().splitlines()[0])
 
     def test_capture_updates_dependent_signals_before_sampling(self) -> None:
         instrument = "KURU.MONUSDC"

@@ -149,6 +149,11 @@ class DataCaptureSpec:
     end_ts: int | str | None = None
     output_path: str | None = None
     output_format: str | None = None
+    name: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.name is not None:
+            _validate_capture_name(self.name, "DataCaptureSpec.name")
 
     def to_dict(self) -> JsonObject:
         signal_objects = self._signal_closure(self.signals)
@@ -164,7 +169,11 @@ class DataCaptureSpec:
             "samplers": samplers,
             "signals": signals,
             "capture_signals": [_signal_ref(signal) for signal in self.capture_signals],
-            "feeds": list(self.feeds) if self.feeds is not None else self._infer_feeds(signals, samplers),
+            "feeds": (
+                list(self.feeds)
+                if self.feeds is not None
+                else self._infer_feeds(signals, samplers)
+            ),
         }
         if self.init_ts is not None:
             spec["init_ts"] = self.init_ts
@@ -172,6 +181,8 @@ class DataCaptureSpec:
             spec["start_ts"] = self.start_ts
         if self.end_ts is not None:
             spec["end_ts"] = self.end_ts
+        if self.name is not None:
+            spec["name"] = self.name
         if self.output_path is not None:
             spec["output_path"] = self.output_path
         if self.output_format is not None:
@@ -287,3 +298,15 @@ def _capture_env(env: Mapping[str, str | Path] | None) -> dict[str, str]:
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[1]
+
+
+def _validate_capture_name(name: str, field_name: str) -> None:
+    if (
+        not name
+        or "/" in name
+        or "\\" in name
+        or Path(name).is_absolute()
+        or Path(name).name != name
+        or name in {".", ".."}
+    ):
+        raise ValueError(f"{field_name} must be a single directory name")

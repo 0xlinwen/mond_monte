@@ -191,6 +191,8 @@ pub struct DataCaptureConfig {
     #[serde(default)]
     pub end_ts: Option<Value>,
     #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
     pub output_path: Option<String>,
     #[serde(default)]
     pub output_format: Option<String>,
@@ -1409,6 +1411,7 @@ mod tests {
           "init_ts": 1699999900,
           "start_ts": 1700000000,
           "end_ts": 1700003600,
+          "name": "coinbase_mon",
           "output_path": "capture.csv",
           "output_format": "csv"
         }
@@ -1434,6 +1437,7 @@ mod tests {
             config.init_ts.as_ref().and_then(Value::as_i64),
             Some(1699999900)
         );
+        assert_eq!(config.name.as_deref(), Some("coinbase_mon"));
         assert_eq!(config.output_path.as_deref(), Some("capture.csv"));
         assert_eq!(config.output_format.as_deref(), Some("csv"));
     }

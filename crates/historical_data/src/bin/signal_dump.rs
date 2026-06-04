@@ -13,8 +13,10 @@ use serde_json::Value as JsonValue;
 use std::{
     env, fs,
     io::{self, Read},
-    path::PathBuf,
+    path::{Component, Path, PathBuf},
 };
+
+const SIGNAL_CAPTURE_ROOT_ENV: &str = "SIGNAL_CAPTURE_ROOT";
 
 fn main() -> Result<()> {
     dotenvy::dotenv().ok();
@@ -22,16 +24,61 @@ fn main() -> Result<()> {
     let args = Args::parse(env::args().skip(1))?;
     let spec_json = args.read_spec()?;
     let config = DataCaptureConfig::from_json(&spec_json)?;
-    let output_path = args
-        .output_path
-        .or_else(|| config.output_path.as_ref().map(PathBuf::from))
-        .context("output_path is required in the spec or as --output-path")?;
+    let output_path = resolve_output_path(args.output_path, &config)?;
 
     let mut run =
         HistoricalSignalDumpRun::new(config, args.market_data_root, args.market_data_config)?;
     let csv = run.run_csv()?;
+    create_output_parent(&output_path)?;
     fs::write(&output_path, csv)
         .with_context(|| format!("failed to write {}", output_path.display()))?;
+    Ok(())
+}
+
+fn resolve_output_path(
+    cli_output_path: Option<PathBuf>,
+    config: &DataCaptureConfig,
+) -> Result<PathBuf> {
+    if let Some(output_path) = cli_output_path {
+        return Ok(output_path);
+    }
+    if let Some(output_path) = &config.output_path {
+        return Ok(PathBuf::from(output_path));
+    }
+
+    let name = config.name.as_deref().context(
+        "output_path is required in the spec or as --output-path unless name is provided",
+    )?;
+    capture_output_path(name)
+}
+
+fn capture_output_path(name: &str) -> Result<PathBuf> {
+    validate_capture_name(name)?;
+    let capture_root = env::var_os(SIGNAL_CAPTURE_ROOT_ENV).with_context(|| {
+        format!("{SIGNAL_CAPTURE_ROOT_ENV} is required when name is provided without output_path")
+    })?;
+    Ok(PathBuf::from(capture_root).join(name).join("capture.csv"))
+}
+
+fn validate_capture_name(name: &str) -> Result<()> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') {
+        bail!("name must be a single directory name");
+    }
+
+    let mut components = Path::new(name).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => bail!("name must be a single directory name"),
+    }
+}
+
+fn create_output_parent(output_path: &Path) -> Result<()> {
+    if let Some(parent) = output_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+    }
     Ok(())
 }
 
