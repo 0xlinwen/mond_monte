@@ -1232,7 +1232,9 @@ mod tests {
                     vec![
                         (
                             "expression",
-                            Value::String("!(s0 == 0) + (s1 >= 3) + -s2".to_owned()),
+                            Value::String(
+                                "!(s0 == 0) + (s1 >= 3) + (s0 != s1) + (s0 != 2) + -s2".to_owned(),
+                            ),
                         ),
                         (
                             "signals",
@@ -1257,7 +1259,7 @@ mod tests {
         assert!(runtime.is_valid(&SignalId::from("Expression:compare")));
         assert_eq!(
             runtime.signal_value(&SignalId::from("Expression:compare")),
-            Some(SignalValue::Number(6.0))
+            Some(SignalValue::Number(7.0))
         );
     }
 

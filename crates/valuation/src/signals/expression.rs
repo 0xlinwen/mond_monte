@@ -8,7 +8,7 @@
 //! - Depends on every signal in `signals`.
 //! - Recomputes whenever any dependency value or validity changes.
 //! - Supports numeric literals, variables, parentheses, `+`, `-`, `*`, `/`,
-//!   unary `-`, unary `!`, comparisons (`>`, `>=`, `<`, `<=`, `==`), and
+//!   unary `-`, unary `!`, comparisons (`>`, `>=`, `<`, `<=`, `==`, `!=`), and
 //!   functions `min(...)`, `max(...)`, and `exp(...)`.
 //! - Comparisons emit `1.0` for true and `0.0` for false.
 //! - Unary `!` emits `1.0` when its input is `0.0`, otherwise `0.0`.
@@ -40,6 +40,7 @@ enum CompareOp {
     Lt,
     Lte,
     Eq,
+    Neq,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +87,7 @@ enum Token {
     Lt,
     Lte,
     EqEq,
+    BangEq,
     LParen,
     RParen,
     Comma,
@@ -185,6 +187,7 @@ impl Expr {
                     CompareOp::Lt => left < right,
                     CompareOp::Lte => left <= right,
                     CompareOp::Eq => left == right,
+                    CompareOp::Neq => left != right,
                 };
                 Some(if result { 1.0 } else { 0.0 })
             }
@@ -287,8 +290,13 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                 index += 1;
             }
             '!' => {
-                tokens.push(Token::Bang);
-                index += 1;
+                if input[index + 1..].starts_with('=') {
+                    tokens.push(Token::BangEq);
+                    index += 2;
+                } else {
+                    tokens.push(Token::Bang);
+                    index += 1;
+                }
             }
             '(' => {
                 tokens.push(Token::LParen);
@@ -554,6 +562,7 @@ impl Parser {
             Token::Lt => CompareOp::Lt,
             Token::Lte => CompareOp::Lte,
             Token::EqEq => CompareOp::Eq,
+            Token::BangEq => CompareOp::Neq,
             _ => return None,
         };
         self.index += 1;
@@ -606,6 +615,7 @@ fn describe_token(token: &Token) -> String {
         Token::Lt => "<".to_owned(),
         Token::Lte => "<=".to_owned(),
         Token::EqEq => "==".to_owned(),
+        Token::BangEq => "!=".to_owned(),
         Token::LParen => "(".to_owned(),
         Token::RParen => ")".to_owned(),
         Token::Comma => ",".to_owned(),
