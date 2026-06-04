@@ -314,6 +314,70 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(payload["output_path"], "/tmp/explicit_capture.csv")
         self.assertEqual(spec.output_path, "/tmp/explicit_capture.csv")
 
+    def test_capture_data_uses_deterministic_hash_folder_without_name(self) -> None:
+        script = """
+from pathlib import Path
+import os
+import sys
+
+output_path = Path(sys.argv[sys.argv.index("--output-path") + 1])
+output_path.parent.mkdir(parents=True, exist_ok=True)
+count_path = Path(os.environ["COUNT_PATH"])
+count = int(count_path.read_text()) if count_path.exists() else 0
+count_path.write_text(str(count + 1))
+output_path.write_text("timestamp,value\\n1,2\\n")
+"""
+        with TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            capture_root = tmp_path / "captures"
+            count_path = tmp_path / "count.txt"
+            binary_path = tmp_path / "fake_signal_dump.py"
+            binary_path.write_text(script)
+            spec = DataCaptureSpec(
+                signals=[],
+                capture_signals=[],
+                samplers=[],
+                start_ts=1,
+                end_ts=2,
+            )
+            env = {
+                "COUNT_PATH": count_path,
+                "MARKET_DATA_ROOT": tmp_path / "market_data",
+                "SIGNAL_CAPTURE_ROOT": capture_root,
+            }
+            command = [sys.executable, binary_path]
+
+            first = Capturer.capture_data(spec, binary_path=command, env=env)
+            output_path = Path(first.args[first.args.index("--output-path") + 1])
+            capture_id = output_path.parent.name
+
+            self.assertRegex(capture_id, r"^[0-9a-f]{15}$")
+            self.assertEqual(output_path, capture_root / capture_id / "capture.csv")
+            self.assertTrue((capture_root / capture_id / "spec.json").exists())
+            metadata_path = capture_root / capture_id / "capture_metadata.json"
+            metadata = json.loads(metadata_path.read_text())
+            self.assertEqual(metadata["capture_id"], capture_id)
+            self.assertEqual(metadata["output_path"], str(output_path))
+
+            reused = Capturer.capture_data(spec, binary_path=command, env=env)
+            reused_output_path = Path(
+                reused.args[reused.args.index("--output-path") + 1]
+            )
+            self.assertEqual(count_path.read_text(), "1")
+            self.assertEqual(reused_output_path, output_path)
+            self.assertIn("reused capture", reused.stdout)
+
+            changed_spec = DataCaptureSpec(
+                signals=[],
+                capture_signals=[],
+                samplers=[],
+                start_ts=1,
+                end_ts=3,
+            )
+            Capturer.capture_data(changed_spec, binary_path=command, env=env)
+            capture_dirs = [path for path in capture_root.iterdir() if path.is_dir()]
+            self.assertEqual(len(capture_dirs), 2)
+
     def test_data_capture_spec_rejects_path_like_capture_name(self) -> None:
         with self.assertRaisesRegex(ValueError, "single directory name"):
             DataCaptureSpec(

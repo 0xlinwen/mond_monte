@@ -19,10 +19,12 @@ CAPTURE_OUTPUT_FILENAME = "capture.csv"
 CAPTURE_METADATA_FILENAME = "capture_metadata.json"
 CAPTURE_METADATA_VERSION = 1
 CAPTURE_SPEC_FILENAME = "spec.json"
+CAPTURE_ID_LENGTH = 15
 CAPTURE_PARAMETER_ENV_KEYS = {
     SIGNAL_CAPTURE_ROOT_ENV,
     "MARKET_DATA_ROOT",
 }
+CAPTURE_ID_ENV_KEYS = CAPTURE_PARAMETER_ENV_KEYS - {SIGNAL_CAPTURE_ROOT_ENV}
 
 
 def _json_value(value: Any) -> Any:
@@ -264,22 +266,38 @@ class Capturer:
         capture_env = _capture_env(env)
         command, binary = _capture_command_and_binary(binary_path, capture_env)
         spec_json = spec.to_json(indent=2)
-        output_path = _capture_output_path(spec, capture_env)
+        capture_id = _capture_run_id(
+            spec_json=spec_json,
+            command=command,
+            env=capture_env,
+            binary=binary,
+        )
+        output_path = _capture_output_path(spec, capture_env, capture_id=capture_id)
         if output_path is None:
-            raise ValueError("DataCaptureSpec.name or output_path is required")
+            raise ValueError(
+                "DataCaptureSpec.output_path or SIGNAL_CAPTURE_ROOT is required"
+            )
 
-        capture_dir = _capture_directory(spec, capture_env)
-        metadata_path = _capture_metadata_path(spec, capture_env)
+        capture_dir = _capture_directory(spec, capture_env, capture_id=capture_id)
+        metadata_path = _capture_metadata_path(spec, capture_env, capture_id=capture_id)
         log_cache_miss = _directory_has_files(capture_dir)
-        spec_path = _write_capture_spec(spec, spec_json, capture_env)
+        spec_path = _write_capture_spec(
+            spec,
+            spec_json,
+            capture_env,
+            capture_id=capture_id,
+        )
         metadata = _capture_metadata(
             spec_json=spec_json,
             command=command,
             env=capture_env,
             output_path=output_path,
             binary=binary,
+            capture_id=capture_id,
         )
         args = [*command, "--spec", str(spec_path)]
+        if spec.name is None and spec._output_path is None:
+            args.extend(["--output-path", str(output_path)])
         if _can_reuse_capture(
             output_path,
             metadata_path,
@@ -464,31 +482,53 @@ def _write_capture_spec(
     spec: DataCaptureSpec,
     spec_json: str,
     env: Mapping[str, str],
+    *,
+    capture_id: str | None = None,
 ) -> Path:
-    spec_path = _capture_spec_path(spec, env)
+    spec_path = _capture_spec_path(spec, env, capture_id=capture_id)
     spec_path.parent.mkdir(parents=True, exist_ok=True)
     spec_path.write_text(f"{spec_json}\n", encoding="utf-8")
     return spec_path
 
 
-def _capture_spec_path(spec: DataCaptureSpec, env: Mapping[str, str]) -> Path:
-    return _capture_directory(spec, env) / CAPTURE_SPEC_FILENAME
+def _capture_spec_path(
+    spec: DataCaptureSpec,
+    env: Mapping[str, str],
+    *,
+    capture_id: str | None = None,
+) -> Path:
+    return _capture_directory(spec, env, capture_id=capture_id) / CAPTURE_SPEC_FILENAME
 
 
-def _capture_metadata_path(spec: DataCaptureSpec, env: Mapping[str, str]) -> Path:
-    return _capture_directory(spec, env) / CAPTURE_METADATA_FILENAME
+def _capture_metadata_path(
+    spec: DataCaptureSpec,
+    env: Mapping[str, str],
+    *,
+    capture_id: str | None = None,
+) -> Path:
+    return _capture_directory(spec, env, capture_id=capture_id) / CAPTURE_METADATA_FILENAME
 
 
-def _capture_directory(spec: DataCaptureSpec, env: Mapping[str, str]) -> Path:
-    output_path = _capture_output_path(spec, env)
+def _capture_directory(
+    spec: DataCaptureSpec,
+    env: Mapping[str, str],
+    *,
+    capture_id: str | None = None,
+) -> Path:
+    output_path = _capture_output_path(spec, env, capture_id=capture_id)
     if output_path is not None:
         return output_path.parent
 
-    raise ValueError("DataCaptureSpec.name or output_path is required")
+    raise ValueError("DataCaptureSpec.output_path or SIGNAL_CAPTURE_ROOT is required")
 
 
-def _capture_output_path(spec: DataCaptureSpec, env: Mapping[str, str]) -> Path | None:
-    output_path = _capture_output_path_value(spec, env)
+def _capture_output_path(
+    spec: DataCaptureSpec,
+    env: Mapping[str, str],
+    *,
+    capture_id: str | None = None,
+) -> Path | None:
+    output_path = _capture_output_path_value(spec, env, capture_id=capture_id)
     if output_path is None:
         return None
     return _repo_relative_path(output_path)
@@ -497,20 +537,23 @@ def _capture_output_path(spec: DataCaptureSpec, env: Mapping[str, str]) -> Path 
 def _capture_output_path_value(
     spec: DataCaptureSpec,
     env: Mapping[str, str],
+    *,
+    capture_id: str | None = None,
 ) -> str | None:
     if spec._output_path is not None:
         return spec._output_path
 
-    if spec.name is None:
+    folder_name = spec.name or capture_id
+    if folder_name is None:
         return None
 
     capture_root = env.get(SIGNAL_CAPTURE_ROOT_ENV)
     if capture_root is None:
         raise ValueError(
             f"{SIGNAL_CAPTURE_ROOT_ENV} is required when "
-            "DataCaptureSpec.name is set and output_path is not specified"
+            "DataCaptureSpec.output_path is not specified"
         )
-    return str(Path(capture_root) / spec.name / CAPTURE_OUTPUT_FILENAME)
+    return str(Path(capture_root) / folder_name / CAPTURE_OUTPUT_FILENAME)
 
 
 def _capture_metadata(
@@ -520,10 +563,12 @@ def _capture_metadata(
     env: Mapping[str, str],
     output_path: Path,
     binary: JsonObject,
+    capture_id: str,
 ) -> JsonObject:
     capture_params = _capture_parameters(command, env, output_path)
     return {
         "version": CAPTURE_METADATA_VERSION,
+        "capture_id": capture_id,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "output_path": str(output_path),
         "hashes": {
@@ -533,6 +578,36 @@ def _capture_metadata(
         },
         "capture_params": capture_params,
         "binary": binary,
+    }
+
+
+def _capture_run_id(
+    *,
+    spec_json: str,
+    command: Sequence[str],
+    env: Mapping[str, str],
+    binary: JsonObject,
+) -> str:
+    run_identity = {
+        "spec": json.loads(spec_json),
+        "capture_params": _capture_identity_parameters(command, env),
+        "binary": binary["hash"],
+    }
+    return _json_hash(run_identity)[:CAPTURE_ID_LENGTH]
+
+
+def _capture_identity_parameters(
+    command: Sequence[str],
+    env: Mapping[str, str],
+) -> JsonObject:
+    selected_env = {
+        key: env[key]
+        for key in sorted(CAPTURE_ID_ENV_KEYS)
+        if key in env
+    }
+    return {
+        "command": list(command),
+        "env": selected_env,
     }
 
 
