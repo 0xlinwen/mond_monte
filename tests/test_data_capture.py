@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from data_capture import (
     BookSampler,
@@ -271,29 +273,43 @@ class DataCaptureSpecTests(unittest.TestCase):
     def test_data_capture_spec_accepts_capture_name(self) -> None:
         signal = PriceForSize("COINBASE.MONUSD", 10000)
 
-        payload = DataCaptureSpec(
-            name="coinbase_mon_features",
-            signals=[signal],
-            capture_signals=[signal],
-            samplers=[BookSampler(instrument="COINBASE.MONUSD", bbo_price_only=True)],
-        ).to_dict()
+        with TemporaryDirectory() as tmpdir:
+            with patch.dict(os.environ, {"SIGNAL_CAPTURE_ROOT": tmpdir}):
+                spec = DataCaptureSpec(
+                    name="coinbase_mon_features",
+                    signals=[signal],
+                    capture_signals=[signal],
+                    samplers=[
+                        BookSampler(
+                            instrument="COINBASE.MONUSD",
+                            bbo_price_only=True,
+                        )
+                    ],
+                )
+                payload = spec.to_dict()
 
-        self.assertEqual(payload["name"], "coinbase_mon_features")
-        self.assertNotIn("output_path", payload)
+                self.assertEqual(payload["name"], "coinbase_mon_features")
+                self.assertNotIn("output_path", payload)
+                self.assertEqual(
+                    spec.output_path,
+                    str(Path(tmpdir) / "coinbase_mon_features" / "capture.csv"),
+                )
 
     def test_data_capture_spec_keeps_explicit_output_path_with_capture_name(self) -> None:
         signal = PriceForSize("COINBASE.MONUSD", 10000)
 
-        payload = DataCaptureSpec(
+        spec = DataCaptureSpec(
             name="coinbase_mon_features",
             signals=[signal],
             capture_signals=[signal],
             samplers=[BookSampler(instrument="COINBASE.MONUSD", bbo_price_only=True)],
             output_path="/tmp/explicit_capture.csv",
-        ).to_dict()
+        )
+        payload = spec.to_dict()
 
         self.assertEqual(payload["name"], "coinbase_mon_features")
         self.assertEqual(payload["output_path"], "/tmp/explicit_capture.csv")
+        self.assertEqual(spec.output_path, "/tmp/explicit_capture.csv")
 
     def test_data_capture_spec_rejects_path_like_capture_name(self) -> None:
         with self.assertRaisesRegex(ValueError, "single directory name"):

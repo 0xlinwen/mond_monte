@@ -13,6 +13,7 @@ from signals import Signal
 
 JsonObject = dict[str, Any]
 SIGNAL_CAPTURE_ROOT_ENV = "SIGNAL_CAPTURE_ROOT"
+CAPTURE_OUTPUT_FILENAME = "capture.csv"
 CAPTURE_SPEC_FILENAME = "spec.json"
 
 
@@ -140,7 +141,7 @@ class ClockSampler(Sampler):
         super().__init__(type="ClockSampler", params={"interval_ms": interval_ms})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class DataCaptureSpec:
     signals: Sequence[Any]
     samplers: Sequence[Any]
@@ -149,13 +150,46 @@ class DataCaptureSpec:
     init_ts: int | str | None = None
     start_ts: int | str | None = None
     end_ts: int | str | None = None
-    output_path: str | None = None
+    _output_path: str | None = field(default=None, repr=False)
     output_format: str | None = None
     name: str | None = None
+
+    def __init__(
+        self,
+        signals: Sequence[Any],
+        samplers: Sequence[Any],
+        capture_signals: Sequence[Any],
+        feeds: Sequence[Mapping[str, Any]] | None = None,
+        init_ts: int | str | None = None,
+        start_ts: int | str | None = None,
+        end_ts: int | str | None = None,
+        output_path: str | Path | None = None,
+        output_format: str | None = None,
+        name: str | None = None,
+    ) -> None:
+        object.__setattr__(self, "signals", signals)
+        object.__setattr__(self, "samplers", samplers)
+        object.__setattr__(self, "capture_signals", capture_signals)
+        object.__setattr__(self, "feeds", feeds)
+        object.__setattr__(self, "init_ts", init_ts)
+        object.__setattr__(self, "start_ts", start_ts)
+        object.__setattr__(self, "end_ts", end_ts)
+        object.__setattr__(
+            self,
+            "_output_path",
+            str(output_path) if output_path is not None else None,
+        )
+        object.__setattr__(self, "output_format", output_format)
+        object.__setattr__(self, "name", name)
+        self.__post_init__()
 
     def __post_init__(self) -> None:
         if self.name is not None:
             _validate_capture_name(self.name, "DataCaptureSpec.name")
+
+    @property
+    def output_path(self) -> str | None:
+        return _capture_output_path_value(self, _capture_env(None))
 
     def to_dict(self) -> JsonObject:
         signal_objects = self._signal_closure(self.signals)
@@ -185,8 +219,8 @@ class DataCaptureSpec:
             spec["end_ts"] = self.end_ts
         if self.name is not None:
             spec["name"] = self.name
-        if self.output_path is not None:
-            spec["output_path"] = self.output_path
+        if self._output_path is not None:
+            spec["output_path"] = self._output_path
         if self.output_format is not None:
             spec["output_format"] = self.output_format
         return spec
@@ -326,19 +360,37 @@ def _capture_spec_path(spec: DataCaptureSpec, env: Mapping[str, str]) -> Path:
 
 
 def _capture_directory(spec: DataCaptureSpec, env: Mapping[str, str]) -> Path:
-    if spec.output_path is not None:
-        return _repo_relative_path(spec.output_path).parent
-
-    if spec.name is not None:
-        capture_root = env.get(SIGNAL_CAPTURE_ROOT_ENV)
-        if capture_root is None:
-            raise ValueError(
-                f"{SIGNAL_CAPTURE_ROOT_ENV} is required when "
-                "DataCaptureSpec.name is set and output_path is not specified"
-            )
-        return _repo_relative_path(capture_root) / spec.name
+    output_path = _capture_output_path(spec, env)
+    if output_path is not None:
+        return output_path.parent
 
     raise ValueError("DataCaptureSpec.name or output_path is required")
+
+
+def _capture_output_path(spec: DataCaptureSpec, env: Mapping[str, str]) -> Path | None:
+    output_path = _capture_output_path_value(spec, env)
+    if output_path is None:
+        return None
+    return _repo_relative_path(output_path)
+
+
+def _capture_output_path_value(
+    spec: DataCaptureSpec,
+    env: Mapping[str, str],
+) -> str | None:
+    if spec._output_path is not None:
+        return spec._output_path
+
+    if spec.name is None:
+        return None
+
+    capture_root = env.get(SIGNAL_CAPTURE_ROOT_ENV)
+    if capture_root is None:
+        raise ValueError(
+            f"{SIGNAL_CAPTURE_ROOT_ENV} is required when "
+            "DataCaptureSpec.name is set and output_path is not specified"
+        )
+    return str(Path(capture_root) / spec.name / CAPTURE_OUTPUT_FILENAME)
 
 
 def _repo_relative_path(path: str | Path) -> Path:
