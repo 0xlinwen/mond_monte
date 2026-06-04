@@ -1,0 +1,149 @@
+{
+  "type": "record",
+  "name": "MarketEvent",
+  "namespace": "io.okx.marketdata.v1",
+  "doc": "OKX public websocket market data event row stored in an Avro Object Container File.",
+  "fields": [
+    {
+      "name": "eventType",
+      "type": {
+        "type": "enum",
+        "name": "EventType",
+        "symbols": ["Reserved0", "Snapshot", "L2Update", "Trade"]
+      },
+      "doc": "Valid binary enum codes are Snapshot=1, L2Update=2, Trade=3. Reserved0 is invalid."
+    },
+    {
+      "name": "sequenceNumber",
+      "type": "long",
+      "doc": "Writer-local monotonic sequence number used to preserve websocket receive order per category/instrument."
+    },
+    {
+      "name": "sourceSequence",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "OKX book sequence id when present."
+    },
+    {
+      "name": "timestampNs",
+      "type": "long",
+      "doc": "OKX event timestamp converted from milliseconds to Unix epoch nanoseconds."
+    },
+    {
+      "name": "receivedTimestampNs",
+      "type": "long",
+      "doc": "Local receive time in Unix epoch nanoseconds."
+    },
+    {
+      "name": "category",
+      "type": "string",
+      "doc": "OKX market category, e.g. spot or swap."
+    },
+    {
+      "name": "instId",
+      "type": "string",
+      "doc": "OKX instrument id, for example MON-USDT or MON-USDT-SWAP."
+    },
+    {
+      "name": "symbol",
+      "type": "string",
+      "doc": "Normalized symbol without OKX separators or the SWAP suffix, for example MONUSDT."
+    },
+    {
+      "name": "payload",
+      "type": [
+        {
+          "type": "record",
+          "name": "SnapshotPayload",
+          "fields": [
+            {
+              "name": "bids",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotBidLevel",
+                  "fields": [
+                    { "name": "price", "type": "double" },
+                    { "name": "size", "type": "double" }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "asks",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotAskLevel",
+                  "fields": [
+                    { "name": "price", "type": "double" },
+                    { "name": "size", "type": "double" }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "L2UpdatePayload",
+          "fields": [
+            {
+              "name": "changes",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "LevelChange",
+                  "fields": [
+                    {
+                      "name": "side",
+                      "type": {
+                        "type": "enum",
+                        "name": "BookSide",
+                        "symbols": ["Reserved0", "Buy", "Sell"]
+                      }
+                    },
+                    { "name": "price", "type": "double" },
+                    {
+                      "name": "size",
+                      "type": "double",
+                      "doc": "Updated aggregate quantity at the price level. Zero removes the level."
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "TradePayload",
+          "fields": [
+            {
+              "name": "side",
+              "type": {
+                "type": "enum",
+                "name": "TradeSide",
+                "symbols": ["Reserved0", "Buy", "Sell"]
+              },
+              "doc": "Aggressor side reported by OKX's public trades channel."
+            },
+            { "name": "price", "type": "double" },
+            { "name": "size", "type": "double" },
+            { "name": "tradeId", "type": "string" },
+            {
+              "name": "count",
+              "type": ["null", "long"],
+              "default": null,
+              "doc": "OKX trade count when present."
+            }
+          ]
+        }
+      ],
+      "doc": "Event-specific payload. The branch must agree with eventType."
+    }
+  ]
+}

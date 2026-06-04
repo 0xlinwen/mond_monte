@@ -9,6 +9,7 @@ mod bybit;
 mod coinbase;
 mod hyperliquid;
 mod kuru;
+mod okx;
 
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_feed::BlockchainAttrs;
@@ -22,6 +23,7 @@ use hyperliquid::HyperliquidHistoricalSource;
 use kuru::KuruHistoricalSource;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
+use okx::OkxHistoricalSource;
 use std::{env, path::PathBuf};
 
 const THREE_HOURS_NS: i64 = 3 * 60 * 60 * 1_000_000_000;
@@ -75,6 +77,10 @@ impl HistoricalMarketDataReader {
             )?
             .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
             "BINANCE_SPOT" | "BINANCE_PERP" | "BINANCE_USDM" => BinanceHistoricalSource::new(
+                self.market_data_config.clone(),
+            )?
+            .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
+            "OKX" | "OKX_SPOT" | "OKX_PERP" | "OKX_SWAP" => OkxHistoricalSource::new(
                 self.market_data_config.clone(),
             )?
             .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
