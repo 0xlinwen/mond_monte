@@ -18,6 +18,7 @@ from signals import (
     BookField,
     Cond,
     Constant,
+    EMA,
     Expression,
     LinearCombination,
     Midpoint,
@@ -77,6 +78,20 @@ class DataCaptureSpecTests(unittest.TestCase):
 
         self.assertEqual(payload["signals"], [coinbase.id, okx.id])
         self.assertEqual(fair_value.dependencies(), [coinbase, okx])
+
+    def test_ema_signal_serializes_dependencies(self) -> None:
+        input_signal = Midpoint("COINBASE.MONUSD")
+        clock = Constant(1.0)
+        length = Constant(3.0)
+        ema = EMA(input_signal, clock, length)
+
+        payload = ema.to_json()
+
+        self.assertEqual(payload["type"], "EMA")
+        self.assertEqual(payload["input"], input_signal.id)
+        self.assertEqual(payload["clock"], clock.id)
+        self.assertEqual(payload["length"], length.id)
+        self.assertEqual(ema.dependencies(), [input_signal, clock, length])
 
     def test_generates_data_capture_json_from_objects(self) -> None:
         sizes = [1000, 5000, 10000]
@@ -633,6 +648,49 @@ class DataCaptureSpecTests(unittest.TestCase):
             for field in fields:
                 self.assertIn(field.id, header)
             self.assertNotIn("trade_signed_quantity", header)
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
+    def test_kuru_monusdc_ema_trade_price_csv_signal_dump_uses_rust_engine(
+        self,
+    ) -> None:
+        instrument = "KURU.MONUSDC"
+        trade_price = TradeAttrImpulse(instrument, "price")
+        trade_size = TradeAttrImpulse(instrument, "signed_quantity")
+        clock = Expression("!(s0 == 0)", [trade_size])
+        ema = EMA(input=trade_price, clock=clock, length=Constant(3.0))
+        fields = [trade_price, clock, ema]
+        fixture_stem = "kuru_monusdc_ema_trade_price_2026-05-26_000000_000005"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=fields,
+                capture_signals=fields,
+                samplers=[
+                    BookSampler(instrument=instrument, bbo_price_only=True),
+                    TradeSampler(instrument=instrument),
+                ],
+                start_ts="2026-05-26T00:00:00 GMT",
+                end_ts="2026-05-26T00:00:05 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                    "MARKET_DATA_CONFIG": Path(
+                        "crates/historical_data/config/kuru-market-data.json.example"
+                    ),
+                },
+            )
+
+            header = output_path.read_text().splitlines()[0]
+            self.assertIn(ema.id, header)
             self.assertEqual(
                 output_path.read_text(),
                 (self.FIXTURES / f"{fixture_stem}.csv").read_text(),

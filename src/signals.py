@@ -152,6 +152,20 @@ class Expression(Signal):
 
 
 @dataclass(frozen=True)
+class EMA(Signal):
+    def __init__(
+        self,
+        input: Signal | Mapping[str, Any],
+        clock: Signal | Mapping[str, Any],
+        length: Signal | Mapping[str, Any],
+    ) -> None:
+        super().__init__(
+            name="EMA",
+            params={"input": input, "clock": clock, "length": length},
+        )
+
+
+@dataclass(frozen=True)
 class LinearCombination(Signal):
     def __init__(self, weights: Sequence[int | float], signals: Sequence[Signal | Mapping[str, Any]]) -> None:
         if len(weights) != len(signals):

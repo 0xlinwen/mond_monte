@@ -20,8 +20,9 @@ mod signals;
 
 use signals::{
     build_blockchain_attr_signal, build_book_field_signal, build_cond_signal,
-    build_constant_signal, build_expression_signal, build_linear_combination_signal,
-    build_midpoint_signal, build_price_for_size_signal, build_trade_attr_impulse_signal,
+    build_constant_signal, build_ema_signal, build_expression_signal,
+    build_linear_combination_signal, build_midpoint_signal, build_price_for_size_signal,
+    build_trade_attr_impulse_signal,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -154,6 +155,7 @@ impl SignalRegistry {
         registry.register("LinearCombination", build_linear_combination_signal);
         registry.register("Constant", build_constant_signal);
         registry.register("Cond", build_cond_signal);
+        registry.register("EMA", build_ema_signal);
         registry.register("Expression", build_expression_signal);
         registry.register("BookField", build_book_field_signal);
         registry.register("BlockchainAttr", build_blockchain_attr_signal);
@@ -939,6 +941,128 @@ mod tests {
             runtime.signal_value(&SignalId::from("LinearCombination:fair")),
             Some(SignalValue::Number(57.5))
         );
+    }
+
+    #[test]
+    fn ema_updates_when_clock_is_nonzero() {
+        let configs = [
+            signal_config(
+                "Midpoint:a",
+                "Midpoint",
+                vec![("instrument", Value::String("EX.A".to_owned()))],
+            ),
+            signal_config(
+                "Constant:clock",
+                "Constant",
+                vec![("value", Value::from(1.0))],
+            ),
+            signal_config(
+                "Constant:length",
+                "Constant",
+                vec![("value", Value::from(3.0))],
+            ),
+            signal_config(
+                "EMA:a",
+                "EMA",
+                vec![
+                    ("input", Value::String("Midpoint:a".to_owned())),
+                    ("clock", Value::String("Constant:clock".to_owned())),
+                    ("length", Value::String("Constant:length".to_owned())),
+                ],
+            ),
+        ];
+        let mut runtime =
+            ValuationRuntime::from_configs(&configs, &SignalRegistry::with_builtins()).unwrap();
+
+        apply_book(&mut runtime, "EX.A", 10.0, 12.0);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("EMA:a")),
+            Some(SignalValue::Number(11.0))
+        );
+        assert!(runtime.is_valid(&SignalId::from("EMA:a")));
+
+        apply_book(&mut runtime, "EX.A", 14.0, 16.0);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("EMA:a")),
+            Some(SignalValue::Number(13.0))
+        );
+    }
+
+    #[test]
+    fn ema_clamps_length_to_two() {
+        let configs = [
+            signal_config(
+                "Midpoint:a",
+                "Midpoint",
+                vec![("instrument", Value::String("EX.A".to_owned()))],
+            ),
+            signal_config(
+                "Constant:clock",
+                "Constant",
+                vec![("value", Value::from(1.0))],
+            ),
+            signal_config(
+                "Constant:length",
+                "Constant",
+                vec![("value", Value::from(1.0))],
+            ),
+            signal_config(
+                "EMA:a",
+                "EMA",
+                vec![
+                    ("input", Value::String("Midpoint:a".to_owned())),
+                    ("clock", Value::String("Constant:clock".to_owned())),
+                    ("length", Value::String("Constant:length".to_owned())),
+                ],
+            ),
+        ];
+        let mut runtime =
+            ValuationRuntime::from_configs(&configs, &SignalRegistry::with_builtins()).unwrap();
+
+        apply_book(&mut runtime, "EX.A", 10.0, 12.0);
+        apply_book(&mut runtime, "EX.A", 14.0, 16.0);
+
+        let Some(SignalValue::Number(value)) = runtime.signal_value(&SignalId::from("EMA:a"))
+        else {
+            panic!("EMA should have a numeric value");
+        };
+        assert!((value - 13.666_666_666_666_666).abs() < 1e-12);
+    }
+
+    #[test]
+    fn ema_does_not_update_when_clock_is_zero() {
+        let configs = [
+            signal_config(
+                "Midpoint:a",
+                "Midpoint",
+                vec![("instrument", Value::String("EX.A".to_owned()))],
+            ),
+            signal_config(
+                "Constant:clock",
+                "Constant",
+                vec![("value", Value::from(0.0))],
+            ),
+            signal_config(
+                "Constant:length",
+                "Constant",
+                vec![("value", Value::from(3.0))],
+            ),
+            signal_config(
+                "EMA:a",
+                "EMA",
+                vec![
+                    ("input", Value::String("Midpoint:a".to_owned())),
+                    ("clock", Value::String("Constant:clock".to_owned())),
+                    ("length", Value::String("Constant:length".to_owned())),
+                ],
+            ),
+        ];
+        let mut runtime =
+            ValuationRuntime::from_configs(&configs, &SignalRegistry::with_builtins()).unwrap();
+
+        apply_book(&mut runtime, "EX.A", 10.0, 12.0);
+
+        assert!(!runtime.is_valid(&SignalId::from("EMA:a")));
     }
 
     #[test]
