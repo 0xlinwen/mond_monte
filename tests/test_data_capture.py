@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import contextlib
 import csv
+import io
 import json
 import os
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -361,8 +364,14 @@ class DataCaptureSpecTests(unittest.TestCase):
                 (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
             )
             spec_path = output_path.parent / "spec.json"
+            metadata_path = output_path.parent / "capture_metadata.json"
             self.assertTrue(spec_path.exists())
+            self.assertTrue(metadata_path.exists())
             self.assertEqual(json.loads(spec_path.read_text())["output_path"], str(output_path))
+            self.assertEqual(
+                json.loads(metadata_path.read_text())["output_path"],
+                str(output_path),
+            )
 
     def test_named_signal_capture_writes_under_signal_capture_root(self) -> None:
         instrument = "KURU.MONUSDC"
@@ -390,10 +399,85 @@ class DataCaptureSpecTests(unittest.TestCase):
 
             output_path = capture_root / "kuru_bid_price" / "capture.csv"
             spec_path = capture_root / "kuru_bid_price" / "spec.json"
+            metadata_path = capture_root / "kuru_bid_price" / "capture_metadata.json"
             self.assertTrue(output_path.exists())
             self.assertTrue(spec_path.exists())
+            self.assertTrue(metadata_path.exists())
             self.assertIn("best_bid_price_0", output_path.read_text().splitlines()[0])
             self.assertEqual(json.loads(spec_path.read_text())["name"], "kuru_bid_price")
+            self.assertEqual(
+                json.loads(metadata_path.read_text())["output_path"],
+                str(output_path),
+            )
+
+    def test_capture_data_reuses_matching_capture_metadata(self) -> None:
+        script = """
+from pathlib import Path
+import json
+import os
+import sys
+
+spec_path = Path(sys.argv[sys.argv.index("--spec") + 1])
+spec = json.loads(spec_path.read_text())
+output_path = Path(
+    spec.get("output_path")
+    or Path(os.environ["SIGNAL_CAPTURE_ROOT"]) / spec["name"] / "capture.csv"
+)
+output_path.parent.mkdir(parents=True, exist_ok=True)
+count_path = Path(os.environ["COUNT_PATH"])
+count = int(count_path.read_text()) if count_path.exists() else 0
+count_path.write_text(str(count + 1))
+output_path.write_text("timestamp,value\\n1,2\\n")
+"""
+        with TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            capture_root = tmp_path / "captures"
+            count_path = tmp_path / "count.txt"
+            binary_path = tmp_path / "fake_signal_dump.py"
+            binary_path.write_text(script)
+            spec = DataCaptureSpec(
+                name="cached_capture",
+                signals=[],
+                capture_signals=[],
+                samplers=[],
+                start_ts=1,
+                end_ts=2,
+            )
+            env = {
+                "COUNT_PATH": count_path,
+                "MARKET_DATA_ROOT": tmp_path / "market_data",
+                "SIGNAL_CAPTURE_ROOT": capture_root,
+            }
+            command = [sys.executable, binary_path]
+
+            Capturer.capture_data(spec, binary_path=command, env=env)
+            reused = Capturer.capture_data(spec, binary_path=command, env=env)
+
+            self.assertEqual(count_path.read_text(), "1")
+            self.assertIn("reused capture", reused.stdout)
+            metadata_path = capture_root / "cached_capture" / "capture_metadata.json"
+            metadata = json.loads(metadata_path.read_text())
+            self.assertEqual(
+                set(metadata["hashes"]),
+                {"spec", "capture_params", "binary"},
+            )
+
+            changed_env = {**env, "MARKET_DATA_ROOT": tmp_path / "other_market_data"}
+            miss_log = io.StringIO()
+            with contextlib.redirect_stderr(miss_log):
+                Capturer.capture_data(spec, binary_path=command, env=changed_env)
+            self.assertEqual(count_path.read_text(), "2")
+            self.assertIn("capture env changed: MARKET_DATA_ROOT", miss_log.getvalue())
+
+            binary_path.write_text(f"{script}\n# changed\n")
+            miss_log = io.StringIO()
+            with contextlib.redirect_stderr(miss_log):
+                Capturer.capture_data(spec, binary_path=command, env=changed_env)
+            self.assertEqual(count_path.read_text(), "3")
+            self.assertIn(
+                f"binary input file changed: {binary_path.resolve()}",
+                miss_log.getvalue(),
+            )
 
     def test_capture_updates_dependent_signals_before_sampling(self) -> None:
         instrument = "KURU.MONUSDC"

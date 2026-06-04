@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +16,13 @@ from signals import Signal
 JsonObject = dict[str, Any]
 SIGNAL_CAPTURE_ROOT_ENV = "SIGNAL_CAPTURE_ROOT"
 CAPTURE_OUTPUT_FILENAME = "capture.csv"
+CAPTURE_METADATA_FILENAME = "capture_metadata.json"
+CAPTURE_METADATA_VERSION = 1
 CAPTURE_SPEC_FILENAME = "spec.json"
+CAPTURE_PARAMETER_ENV_KEYS = {
+    SIGNAL_CAPTURE_ROOT_ENV,
+    "MARKET_DATA_ROOT",
+}
 
 
 def _json_value(value: Any) -> Any:
@@ -254,17 +262,48 @@ class Capturer:
         env: Mapping[str, str | Path] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         capture_env = _capture_env(env)
+        command, binary = _capture_command_and_binary(binary_path, capture_env)
         spec_json = spec.to_json(indent=2)
-        spec_path = _write_capture_spec(spec, spec_json, capture_env)
+        output_path = _capture_output_path(spec, capture_env)
+        if output_path is None:
+            raise ValueError("DataCaptureSpec.name or output_path is required")
 
-        return subprocess.run(
-            [*_capture_command(binary_path), "--spec", str(spec_path)],
+        capture_dir = _capture_directory(spec, capture_env)
+        metadata_path = _capture_metadata_path(spec, capture_env)
+        log_cache_miss = _directory_has_files(capture_dir)
+        spec_path = _write_capture_spec(spec, spec_json, capture_env)
+        metadata = _capture_metadata(
+            spec_json=spec_json,
+            command=command,
+            env=capture_env,
+            output_path=output_path,
+            binary=binary,
+        )
+        args = [*command, "--spec", str(spec_path)]
+        if _can_reuse_capture(
+            output_path,
+            metadata_path,
+            metadata,
+            spec_path=spec_path,
+            log_cache_miss=log_cache_miss,
+        ):
+            return subprocess.CompletedProcess(
+                args=args,
+                returncode=0,
+                stdout=f"reused capture {output_path}\n",
+                stderr="",
+            )
+
+        result = subprocess.run(
+            args,
             text=True,
             capture_output=True,
             check=True,
             cwd=_repo_root(),
             env=capture_env,
         )
+        _write_capture_metadata(metadata_path, metadata)
+        return result
 
     @staticmethod
     def capture_json(
@@ -319,6 +358,83 @@ def _capture_command(
     return [str(binary_path)]
 
 
+def _capture_command_and_binary(
+    binary_path: str | Path | Sequence[str | Path] | None,
+    env: Mapping[str, str],
+) -> tuple[list[str], JsonObject]:
+    if binary_path is None:
+        binary = _build_default_capture_binary(env)
+        command = [str(binary["path"])]
+        fingerprint = {
+            "kind": "compiled_binary",
+            "path": str(binary["path"]),
+            "build_command": binary["build_command"],
+            "sha256": _file_sha256(binary["path"]),
+        }
+        return command, {**fingerprint, "hash": _json_hash(fingerprint)}
+
+    command = _capture_command(binary_path)
+    return command, _binary_fingerprint(command)
+
+
+def _build_default_capture_binary(env: Mapping[str, str]) -> JsonObject:
+    build_command = [
+        "cargo",
+        "build",
+        "--message-format=json",
+        "-p",
+        "algo-mm-historical-data",
+        "--bin",
+        "signal_dump",
+    ]
+    result = subprocess.run(
+        build_command,
+        text=True,
+        capture_output=True,
+        check=True,
+        cwd=_repo_root(),
+        env=dict(env),
+    )
+
+    executable = _compiled_binary_from_cargo_output(result.stdout)
+    if executable is None:
+        executable = _default_capture_binary_path(env)
+    if not executable.is_file():
+        raise FileNotFoundError(f"compiled signal_dump binary not found: {executable}")
+
+    return {
+        "path": executable,
+        "build_command": build_command,
+    }
+
+
+def _compiled_binary_from_cargo_output(output: str) -> Path | None:
+    for line in output.splitlines():
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+
+        executable = message.get("executable")
+        target = message.get("target", {})
+        if (
+            message.get("reason") == "compiler-artifact"
+            and executable
+            and "bin" in target.get("kind", [])
+            and target.get("name") == "signal_dump"
+        ):
+            return Path(executable)
+    return None
+
+
+def _default_capture_binary_path(env: Mapping[str, str]) -> Path:
+    target_dir = Path(env.get("CARGO_TARGET_DIR", _repo_root() / "target"))
+    if not target_dir.is_absolute():
+        target_dir = _repo_root() / target_dir
+    executable = "signal_dump.exe" if os.name == "nt" else "signal_dump"
+    return target_dir / "debug" / executable
+
+
 def _default_capture_command() -> list[str]:
     return [
         "cargo",
@@ -359,6 +475,10 @@ def _capture_spec_path(spec: DataCaptureSpec, env: Mapping[str, str]) -> Path:
     return _capture_directory(spec, env) / CAPTURE_SPEC_FILENAME
 
 
+def _capture_metadata_path(spec: DataCaptureSpec, env: Mapping[str, str]) -> Path:
+    return _capture_directory(spec, env) / CAPTURE_METADATA_FILENAME
+
+
 def _capture_directory(spec: DataCaptureSpec, env: Mapping[str, str]) -> Path:
     output_path = _capture_output_path(spec, env)
     if output_path is not None:
@@ -391,6 +511,284 @@ def _capture_output_path_value(
             "DataCaptureSpec.name is set and output_path is not specified"
         )
     return str(Path(capture_root) / spec.name / CAPTURE_OUTPUT_FILENAME)
+
+
+def _capture_metadata(
+    *,
+    spec_json: str,
+    command: Sequence[str],
+    env: Mapping[str, str],
+    output_path: Path,
+    binary: JsonObject,
+) -> JsonObject:
+    capture_params = _capture_parameters(command, env, output_path)
+    return {
+        "version": CAPTURE_METADATA_VERSION,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "output_path": str(output_path),
+        "hashes": {
+            "spec": _json_hash(json.loads(spec_json)),
+            "capture_params": _json_hash(capture_params),
+            "binary": binary["hash"],
+        },
+        "capture_params": capture_params,
+        "binary": binary,
+    }
+
+
+def _capture_parameters(
+    command: Sequence[str],
+    env: Mapping[str, str],
+    output_path: Path,
+) -> JsonObject:
+    selected_env = {
+        key: env[key]
+        for key in sorted(CAPTURE_PARAMETER_ENV_KEYS)
+        if key in env
+    }
+    return {
+        "command": list(command),
+        "env": selected_env,
+        "output_path": str(output_path),
+    }
+
+
+def _can_reuse_capture(
+    output_path: Path,
+    metadata_path: Path,
+    expected_metadata: JsonObject,
+    *,
+    spec_path: Path,
+    log_cache_miss: bool,
+) -> bool:
+    reusable, reasons = _capture_reuse_check(
+        output_path,
+        metadata_path,
+        expected_metadata,
+        spec_path,
+    )
+    if reusable:
+        return True
+    if log_cache_miss:
+        _log_capture_cache_miss(output_path, reasons)
+    return False
+
+
+def _capture_reuse_check(
+    output_path: Path,
+    metadata_path: Path,
+    expected_metadata: JsonObject,
+    spec_path: Path,
+) -> tuple[bool, list[str]]:
+    if not output_path.exists() or output_path.stat().st_size == 0:
+        return False, [f"capture output missing or empty: {output_path}"]
+    if not metadata_path.exists():
+        return False, [f"capture metadata missing: {metadata_path}"]
+
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except OSError as error:
+        return False, [f"capture metadata unreadable: {metadata_path}: {error}"]
+    except json.JSONDecodeError as error:
+        return False, [f"capture metadata invalid JSON: {metadata_path}: {error}"]
+
+    if metadata.get("version") != CAPTURE_METADATA_VERSION:
+        return False, [
+            "capture metadata version changed: "
+            f"{metadata.get('version')} -> {CAPTURE_METADATA_VERSION}"
+        ]
+
+    stored_hashes = metadata.get("hashes")
+    expected_hashes = expected_metadata["hashes"]
+    if not isinstance(stored_hashes, Mapping):
+        return False, [f"capture metadata missing hashes: {metadata_path}"]
+
+    reasons: list[str] = []
+    for key in sorted(set(stored_hashes) | set(expected_hashes)):
+        if stored_hashes.get(key) == expected_hashes.get(key):
+            continue
+        reasons.extend(
+            _capture_hash_mismatch_reasons(
+                key,
+                metadata,
+                expected_metadata,
+                spec_path,
+            )
+        )
+
+    return not reasons, reasons
+
+
+def _capture_hash_mismatch_reasons(
+    key: str,
+    metadata: Mapping[str, Any],
+    expected_metadata: Mapping[str, Any],
+    spec_path: Path,
+) -> list[str]:
+    if key == "spec":
+        return [f"spec file changed: {spec_path}"]
+    if key == "capture_params":
+        return _capture_param_mismatch_reasons(
+            metadata.get("capture_params"),
+            expected_metadata.get("capture_params"),
+        )
+    if key == "binary":
+        return _binary_mismatch_reasons(
+            metadata.get("binary"),
+            expected_metadata.get("binary"),
+        )
+    return [f"capture metadata hash changed: {key}"]
+
+
+def _capture_param_mismatch_reasons(
+    previous: Any,
+    current: Any,
+) -> list[str]:
+    if not isinstance(previous, Mapping) or not isinstance(current, Mapping):
+        return ["capture parameters changed"]
+
+    reasons: list[str] = []
+    for key in sorted(set(previous) | set(current)):
+        previous_value = previous.get(key)
+        current_value = current.get(key)
+        if previous_value == current_value:
+            continue
+        if (
+            key == "env"
+            and isinstance(previous_value, Mapping)
+            and isinstance(current_value, Mapping)
+        ):
+            reasons.extend(_env_mismatch_reasons(previous_value, current_value))
+        else:
+            reasons.append(
+                f"capture parameter changed: {key}: "
+                f"{previous_value!r} -> {current_value!r}"
+            )
+    return reasons or ["capture parameters changed"]
+
+
+def _env_mismatch_reasons(
+    previous: Mapping[str, Any],
+    current: Mapping[str, Any],
+) -> list[str]:
+    reasons = []
+    for key in sorted(set(previous) | set(current)):
+        if previous.get(key) != current.get(key):
+            reasons.append(
+                f"capture env changed: {key}: "
+                f"{previous.get(key)!r} -> {current.get(key)!r}"
+            )
+    return reasons
+
+
+def _binary_mismatch_reasons(previous: Any, current: Any) -> list[str]:
+    if not isinstance(previous, Mapping) or not isinstance(current, Mapping):
+        return ["binary changed"]
+
+    previous_path = previous.get("path")
+    current_path = current.get("path")
+    if previous.get("kind") == "compiled_binary" or current.get("kind") == "compiled_binary":
+        if previous_path == current_path and current_path is not None:
+            return [f"compiled binary file changed: {current_path}"]
+        return [
+            f"compiled binary file changed: {previous_path!r} -> {current_path!r}"
+        ]
+
+    reasons = _binary_file_mismatch_reasons(previous, current)
+    if reasons:
+        return reasons
+
+    return ["binary fingerprint changed"]
+
+
+def _binary_file_mismatch_reasons(
+    previous: Mapping[str, Any],
+    current: Mapping[str, Any],
+) -> list[str]:
+    previous_files = _binary_files_by_path(previous)
+    current_files = _binary_files_by_path(current)
+    reasons: list[str] = []
+    for path in sorted(set(previous_files) | set(current_files)):
+        if path not in previous_files:
+            reasons.append(f"binary input file added: {path}")
+        elif path not in current_files:
+            reasons.append(f"binary input file removed: {path}")
+        elif previous_files[path] != current_files[path]:
+            reasons.append(f"binary input file changed: {path}")
+    return reasons
+
+
+def _binary_files_by_path(binary: Mapping[str, Any]) -> dict[str, str | None]:
+    files = binary.get("files")
+    if not isinstance(files, Sequence) or isinstance(files, str | bytes | bytearray):
+        return {}
+
+    by_path: dict[str, str | None] = {}
+    for item in files:
+        if isinstance(item, Mapping) and isinstance(item.get("path"), str):
+            by_path[item["path"]] = item.get("sha256")
+    return by_path
+
+
+def _log_capture_cache_miss(output_path: Path, reasons: Sequence[str]) -> None:
+    print(
+        f"Capture directory exists but cannot reuse {output_path}; rerunning capture.",
+        file=sys.stderr,
+    )
+    for reason in reasons:
+        print(f"  - {reason}", file=sys.stderr)
+
+
+def _directory_has_files(path: Path) -> bool:
+    if not path.is_dir():
+        return False
+    return any(path.iterdir())
+
+
+def _write_capture_metadata(metadata_path: Path, metadata: JsonObject) -> None:
+    metadata_path.parent.mkdir(parents=True, exist_ok=True)
+    metadata_path.write_text(
+        f"{json.dumps(metadata, indent=2, sort_keys=True)}\n",
+        encoding="utf-8",
+    )
+
+
+def _binary_fingerprint(command: Sequence[str]) -> JsonObject:
+    command_list = [str(part) for part in command]
+    files = []
+    for part in command_list:
+        path = _command_file_path(part)
+        if path is not None:
+            files.append({"path": str(path), "sha256": _file_sha256(path)})
+
+    command_fingerprint = {
+        "kind": "command",
+        "command": command_list,
+        "files": files,
+    }
+    return {
+        **command_fingerprint,
+        "hash": _json_hash(command_fingerprint),
+    }
+
+
+def _command_file_path(value: str) -> Path | None:
+    path = Path(value)
+    candidates = [path] if path.is_absolute() else [_repo_root() / path]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _json_hash(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
 
 
 def _repo_relative_path(path: str | Path) -> Path:
