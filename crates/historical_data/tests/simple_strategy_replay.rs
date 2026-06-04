@@ -66,7 +66,7 @@ fn simple_strategy_replays_coinbase_valuation_and_kuru_orders() -> Result<()> {
     let coinbase_instrument = InstrumentId::from("COINBASE.MONUSD");
     let kuru_instrument = InstrumentId::from("KURU.MONUSDC");
     let replay = HistoricalReplayRun::new(
-        HistoricalMarketDataReader::new(Some(fixture_root()), Some(market_data_config_path()))?,
+        HistoricalMarketDataReader::new(Some(fixture_root()), None)?,
         [coinbase_instrument, kuru_instrument],
         init_ns,
         end_ns,
@@ -101,8 +101,4 @@ fn fixture_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("tests/fixtures/market_data")
-}
-
-fn market_data_config_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config/kuru-market-data.json.example")
 }

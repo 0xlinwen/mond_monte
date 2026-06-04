@@ -1,6 +1,0 @@
-{
-  "markets": [
-    { "category": "spot", "inst_id": "MON-USDT" },
-    { "category": "swap", "inst_id": "MON-USDT-SWAP" }
-  ]
-}

@@ -28,6 +28,12 @@ use std::{env, path::PathBuf};
 
 const THREE_HOURS_NS: i64 = 3 * 60 * 60 * 1_000_000_000;
 
+pub(crate) fn canonical_market_data_config_path(file_name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("config")
+        .join(file_name)
+}
+
 pub struct HistoricalMarketDataReader {
     market_data_root: PathBuf,
     market_data_config: Option<PathBuf>,

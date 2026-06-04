@@ -11,8 +11,8 @@ use std::{
 };
 
 use super::{
-    THREE_HOURS_NS, array_field, collect_packets, double_field, env_var_any, floor_to_window_start,
-    long_field, record_fields, side_field, union_record_field,
+    THREE_HOURS_NS, array_field, canonical_market_data_config_path, collect_packets, double_field,
+    floor_to_window_start, long_field, record_fields, side_field, union_record_field,
 };
 
 pub(crate) struct BybitHistoricalSource {
@@ -121,23 +121,8 @@ struct BybitMarketDataConfigFile {
 
 impl BybitMarketDataConfigFile {
     fn load(path: Option<PathBuf>) -> Result<Self> {
-        let path = path.or_else(|| {
-            env_var_any(&["BYBIT_MARKET_DATA_CONFIG", "MARKET_DATA_CONFIG"]).map(PathBuf::from)
-        });
-        let Some(path) = path else {
-            return Ok(Self {
-                markets: vec![
-                    BybitMarketDataConfigMarket {
-                        category: Some("spot".to_owned()),
-                        symbol: Some("MONUSDT".to_owned()),
-                    },
-                    BybitMarketDataConfigMarket {
-                        category: Some("linear".to_owned()),
-                        symbol: Some("MONUSDT".to_owned()),
-                    },
-                ],
-            });
-        };
+        let path =
+            path.unwrap_or_else(|| canonical_market_data_config_path("bybit-market-data.json"));
         let raw = fs::read_to_string(&path)
             .with_context(|| format!("failed to read config {}", path.display()))?;
         serde_json::from_str(&raw)

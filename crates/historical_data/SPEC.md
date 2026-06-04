@@ -485,11 +485,10 @@ documented as best-effort and downstream consumers must tolerate corrections.
 
 ## Configuration
 
-Market selection belongs in a dedicated market data config file. A checked-in
-example lives at
-[config/kuru-market-data.json.example](config/kuru-market-data.json.example).
+Market selection belongs in the checked-in canonical market data config file:
+[config/kuru-market-data.json](config/kuru-market-data.json).
 
-Example:
+For Kuru:
 
 ```json
 {
@@ -506,12 +505,7 @@ Example:
 }
 ```
 
-The writer reads this file from `MARKET_DATA_CONFIG` or
-`KURU_MARKET_DATA_CONFIG`.
-
-```text
-MARKET_DATA_CONFIG=crates/historical_data/config/kuru-market-data.json.example
-```
+Historical replay reads the checked-in canonical config file directly.
 
 The environment variable name for the root market data folder remains
 `MARKET_DATA_ROOT`. `DATA_DIR` is accepted as a legacy fallback. Kuru data is

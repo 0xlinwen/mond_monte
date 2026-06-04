@@ -353,9 +353,6 @@ class DataCaptureSpecTests(unittest.TestCase):
                 spec,
                 env={
                     "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                    "MARKET_DATA_CONFIG": Path(
-                        "crates/historical_data/config/kuru-market-data.json.example"
-                    ),
                 },
             )
 
@@ -387,9 +384,6 @@ class DataCaptureSpecTests(unittest.TestCase):
                 spec,
                 env={
                     "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                    "MARKET_DATA_CONFIG": Path(
-                        "crates/historical_data/config/kuru-market-data.json.example"
-                    ),
                     "SIGNAL_CAPTURE_ROOT": capture_root,
                 },
             )
@@ -422,9 +416,6 @@ class DataCaptureSpecTests(unittest.TestCase):
                 spec,
                 env={
                     "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                    "MARKET_DATA_CONFIG": Path(
-                        "crates/historical_data/config/kuru-market-data.json.example"
-                    ),
                 },
             )
 
@@ -465,9 +456,6 @@ class DataCaptureSpecTests(unittest.TestCase):
                 spec,
                 env={
                     "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                    "HYPERLIQUID_MARKET_DATA_CONFIG": Path(
-                        "crates/historical_data/config/hyperliquid-market-data.json.example"
-                    ),
                 },
             )
 
@@ -507,9 +495,6 @@ class DataCaptureSpecTests(unittest.TestCase):
                 spec,
                 env={
                     "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                    "COINBASE_MARKET_DATA_CONFIG": Path(
-                        "crates/historical_data/config/coinbase-market-data.json.example"
-                    ),
                 },
             )
 
@@ -554,9 +539,6 @@ class DataCaptureSpecTests(unittest.TestCase):
                         spec,
                         env={
                             "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                            "BYBIT_MARKET_DATA_CONFIG": Path(
-                                "crates/historical_data/config/bybit-market-data.json.example"
-                            ),
                         },
                     )
 
@@ -611,9 +593,6 @@ class DataCaptureSpecTests(unittest.TestCase):
                         spec,
                         env={
                             "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                            "BINANCE_MARKET_DATA_CONFIG": Path(
-                                "crates/historical_data/config/binance-market-data.json.example"
-                            ),
                         },
                     )
 
@@ -664,9 +643,6 @@ class DataCaptureSpecTests(unittest.TestCase):
                         spec,
                         env={
                             "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                            "OKX_MARKET_DATA_CONFIG": Path(
-                                "crates/historical_data/config/okx-market-data.json.example"
-                            ),
                         },
                     )
 
@@ -706,9 +682,6 @@ class DataCaptureSpecTests(unittest.TestCase):
                 spec,
                 env={
                     "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                    "MARKET_DATA_CONFIG": Path(
-                        "crates/historical_data/config/kuru-market-data.json.example"
-                    ),
                 },
             )
 
@@ -749,9 +722,6 @@ class DataCaptureSpecTests(unittest.TestCase):
                 spec,
                 env={
                     "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                    "MARKET_DATA_CONFIG": Path(
-                        "crates/historical_data/config/kuru-market-data.json.example"
-                    ),
                 },
             )
 
@@ -787,9 +757,6 @@ class DataCaptureSpecTests(unittest.TestCase):
                 spec,
                 env={
                     "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                    "MARKET_DATA_CONFIG": Path(
-                        "crates/historical_data/config/kuru-market-data.json.example"
-                    ),
                 },
             )
 
@@ -832,9 +799,6 @@ class DataCaptureSpecTests(unittest.TestCase):
                 spec,
                 env={
                     "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                    "MARKET_DATA_CONFIG": Path(
-                        "crates/historical_data/config/kuru-market-data.json.example"
-                    ),
                 },
             )
 
@@ -884,9 +848,6 @@ class DataCaptureSpecTests(unittest.TestCase):
                 spec,
                 env={
                     "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                    "MARKET_DATA_CONFIG": Path(
-                        "crates/historical_data/config/kuru-market-data.json.example"
-                    ),
                 },
             )
 
@@ -929,9 +890,6 @@ class DataCaptureSpecTests(unittest.TestCase):
                 spec,
                 env={
                     "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                    "MARKET_DATA_CONFIG": Path(
-                        "crates/historical_data/config/kuru-market-data.json.example"
-                    ),
                 },
             )
 
@@ -971,9 +929,6 @@ class DataCaptureSpecTests(unittest.TestCase):
                 spec,
                 env={
                     "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
-                    "MARKET_DATA_CONFIG": Path(
-                        "crates/historical_data/config/kuru-market-data.json.example"
-                    ),
                 },
             )
 

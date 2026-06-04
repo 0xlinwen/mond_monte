@@ -12,8 +12,9 @@ use std::{
 };
 
 use super::{
-    THREE_HOURS_NS, array_field, blockchain_attrs, collect_packets, decimal_to_f64, env_var_any,
-    floor_to_window_start, long_field, record_fields, side_field, union_record_field,
+    THREE_HOURS_NS, array_field, blockchain_attrs, canonical_market_data_config_path,
+    collect_packets, decimal_to_f64, floor_to_window_start, long_field, record_fields, side_field,
+    union_record_field,
 };
 
 pub(crate) struct KuruHistoricalSource {
@@ -167,13 +168,8 @@ struct KuruMarketDataConfigFile {
 
 impl KuruMarketDataConfigFile {
     fn load(path: Option<PathBuf>) -> Result<Self> {
-        let path = path
-            .or_else(|| {
-                env_var_any(&["MARKET_DATA_CONFIG", "KURU_MARKET_DATA_CONFIG"]).map(PathBuf::from)
-            })
-            .context(
-                "MARKET_DATA_CONFIG is required to map instruments to historical market files",
-            )?;
+        let path =
+            path.unwrap_or_else(|| canonical_market_data_config_path("kuru-market-data.json"));
         let raw = fs::read_to_string(&path)
             .with_context(|| format!("failed to read config {}", path.display()))?;
         serde_json::from_str(&raw)
