@@ -1,0 +1,6 @@
+{
+  "markets": [
+    { "category": "spot", "symbol": "MONUSDT" },
+    { "category": "linear", "symbol": "MONUSDT" }
+  ]
+}

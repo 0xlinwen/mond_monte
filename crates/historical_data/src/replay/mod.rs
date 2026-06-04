@@ -4,6 +4,7 @@
 //! Signal dump and historical strategy simulations should use this shared path
 //! so exchange parsing and book reconstruction stay consistent.
 
+mod bybit;
 mod coinbase;
 mod hyperliquid;
 mod kuru;
@@ -13,6 +14,7 @@ use algo_mm_feed::BlockchainAttrs;
 use algo_mm_strategy::{MarketDataPacket, MarketDataUpdate};
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::types::Value as AvroValue;
+use bybit::BybitHistoricalSource;
 use coinbase::CoinbaseHistoricalSource;
 use hyperliquid::HyperliquidHistoricalSource;
 use kuru::KuruHistoricalSource;
@@ -66,6 +68,10 @@ impl HistoricalMarketDataReader {
                 .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
             "COINBASE" => CoinbaseHistoricalSource::new(self.market_data_config.clone())?
                 .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
+            "BYBIT_SPOT" | "BYBIT_PERP" | "BYBIT_LINEAR" => BybitHistoricalSource::new(
+                self.market_data_config.clone(),
+            )?
+            .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
             other => bail!("unsupported historical market data exchange {other}"),
         }
     }

@@ -1,0 +1,162 @@
+{
+  "type": "record",
+  "name": "MarketEvent",
+  "namespace": "io.bybit.marketdata.v1",
+  "doc": "Bybit V5 public websocket market data event row stored in an Avro Object Container File.",
+  "fields": [
+    {
+      "name": "eventType",
+      "type": {
+        "type": "enum",
+        "name": "EventType",
+        "symbols": ["Reserved0", "Snapshot", "L2Update", "Trade"]
+      },
+      "doc": "Valid binary enum codes are Snapshot=1, L2Update=2, Trade=3. Reserved0 is invalid."
+    },
+    {
+      "name": "sequenceNumber",
+      "type": "long",
+      "doc": "Writer-local monotonic sequence number used to preserve websocket receive order per category/symbol."
+    },
+    {
+      "name": "sourceSequence",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "Bybit cross sequence `seq` when present in the source payload."
+    },
+    {
+      "name": "updateId",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "Bybit orderbook update id `u` when present."
+    },
+    {
+      "name": "timestampNs",
+      "type": "long",
+      "doc": "Bybit event time converted from milliseconds to Unix epoch nanoseconds. Orderbook rows prefer matching-engine `cts` when present and otherwise use message `ts`; trade rows use trade fill time `T`."
+    },
+    {
+      "name": "receivedTimestampNs",
+      "type": "long",
+      "doc": "Local receive time in Unix epoch nanoseconds."
+    },
+    {
+      "name": "category",
+      "type": "string",
+      "doc": "Bybit V5 public websocket category, e.g. spot or linear."
+    },
+    {
+      "name": "symbol",
+      "type": "string",
+      "doc": "Bybit symbol, for example MONUSDT."
+    },
+    {
+      "name": "payload",
+      "type": [
+        {
+          "type": "record",
+          "name": "SnapshotPayload",
+          "fields": [
+            {
+              "name": "bids",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotBidLevel",
+                  "fields": [
+                    { "name": "price", "type": "double" },
+                    { "name": "size", "type": "double" }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "asks",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotAskLevel",
+                  "fields": [
+                    { "name": "price", "type": "double" },
+                    { "name": "size", "type": "double" }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "L2UpdatePayload",
+          "fields": [
+            {
+              "name": "changes",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "LevelChange",
+                  "fields": [
+                    {
+                      "name": "side",
+                      "type": {
+                        "type": "enum",
+                        "name": "BookSide",
+                        "symbols": ["Reserved0", "Buy", "Sell"]
+                      }
+                    },
+                    { "name": "price", "type": "double" },
+                    {
+                      "name": "size",
+                      "type": "double",
+                      "doc": "Updated aggregate quantity at the price level. Zero removes the level."
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "TradePayload",
+          "fields": [
+            {
+              "name": "side",
+              "type": {
+                "type": "enum",
+                "name": "TradeSide",
+                "symbols": ["Reserved0", "Buy", "Sell"]
+              },
+              "doc": "Bybit publicTrade taker side."
+            },
+            { "name": "price", "type": "double" },
+            { "name": "size", "type": "double" },
+            { "name": "tradeId", "type": "string" },
+            {
+              "name": "tickDirection",
+              "type": ["null", "string"],
+              "default": null,
+              "doc": "Bybit `L` price-change direction when present."
+            },
+            {
+              "name": "blockTrade",
+              "type": ["null", "boolean"],
+              "default": null,
+              "doc": "Bybit `BT` flag when present."
+            },
+            {
+              "name": "rpi",
+              "type": ["null", "boolean"],
+              "default": null,
+              "doc": "Bybit `RPI` flag when present."
+            }
+          ]
+        }
+      ],
+      "doc": "Event-specific payload. The branch must agree with eventType."
+    }
+  ]
+}

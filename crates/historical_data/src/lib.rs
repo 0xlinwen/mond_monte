@@ -5,6 +5,7 @@
 //! exchanges can be added without changing Strategy Runner or Signal Dump
 //! consumers.
 
+pub mod bybit;
 pub mod coinbase;
 pub mod hyperliquid;
 pub mod kuru;
