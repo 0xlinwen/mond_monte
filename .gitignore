@@ -10,6 +10,8 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
+.ipynb_checkpoints/
+
 # Rust build output
 target/
 
@@ -17,4 +19,5 @@ target/
 *.db
 *.session
 
+.DS_Store
 *.swp
