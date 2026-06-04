@@ -40,6 +40,23 @@ EMA_SIGNAL_SNIPPET = """impl EmaSignal {
 }"""
 
 
+EMA_PYTHON_SNIPPET = """from signals import Constant, EMA, Expression, TradeAttrImpulse
+
+kuru = "KURU.MONUSDC"
+
+trade_price = TradeAttrImpulse(kuru, "price")
+trade_size = TradeAttrImpulse(kuru, "signed_quantity")
+
+# Only update the EMA on trade events.
+is_trade = Expression("!(s0 == 0)", [trade_size])
+
+trade_price_ema = EMA(
+    input=trade_price,
+    clock=is_trade,
+    length=Constant(60.0),
+)"""
+
+
 FEATURE_CAPTURE_SNIPPET = """from data_capture import DataCaptureSpec, BookSampler, TradeSampler
 from signals import Constant, EMA, Expression, PriceForSize, TradeAttrImpulse
 
@@ -69,7 +86,7 @@ spec = DataCaptureSpec(
 
 
 TARGET_SNIPPET = """# Build a supervised learning target from the same sampled rows.
-# Example target: future Kuru midpoint move, in basis points.
+# Example target: future Coinbase midpoint move, in basis points.
 
 horizon = "30s"
 df["mid_now"] = (df["best_bid_price_0"] + df["best_ask_price_0"]) / 2
@@ -97,7 +114,7 @@ weights = model.coef_
 intercept = model.intercept_"""
 
 
-ACTOR_SNIPPET = """from actors import Aggressor, Quoter
+ACTOR_SNIPPET = """from actors import Quoter
 from signals import LinearCombination, PriceForSize
 from strategy import Strategy
 
@@ -110,7 +127,7 @@ fair_value = LinearCombination(weights=weights.tolist(), signals=features)
 
 strategy = Strategy(
     actors=[
-        Quoter(
+        Quoter(  # other option: Aggressor
             valuation=fair_value,
             instrument=kuru,
             quantity=1_000,
@@ -119,15 +136,6 @@ strategy = Strategy(
             prop_skew_entry=0.5,
             prop_skew_exit=0.25,
             prop_maintain=0.3,
-        ),
-        Aggressor(
-            valuation=fair_value,
-            instrument=kuru,
-            quantity=1_000,
-            max_position=100_000,
-            baseline_edge_bps=1,
-            prop_skew_entry=0.3,
-            prop_skew_exit=0.15,
         ),
     ],
     pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1_500},
@@ -148,6 +156,31 @@ cargo run -q -p algo-mm-bot --bin algo_mm_bot -- \\
 SLIDES = [
     Slide(
         "01",
+        "How To NOT Do Algorithmic Trading",
+        """
+        <div class="split">
+          <div>
+            <p class="lede">Formulaic rules are not a strategy.</p>
+            <ul>
+              <li>No target.</li>
+              <li>No backtest.</li>
+              <li>No feedback loop.</li>
+            </ul>
+          </div>
+          <div class="pipeline" aria-label="bad algorithmic trading path">
+            <div>Idea</div>
+            <span></span>
+            <div>Formula</div>
+            <span></span>
+            <div>No Backtest</div>
+            <span></span>
+            <div>Live Losses</div>
+          </div>
+        </div>
+        """,
+    ),
+    Slide(
+        "02",
         "How To Do Algorithmic Trading",
         """
         <div class="split">
@@ -174,7 +207,34 @@ SLIDES = [
         """,
     ),
     Slide(
-        "02",
+        "03",
+        "Have A Signal Idea",
+        """
+        <div class="split">
+          <div>
+            <p class="lede">Example: Exponential Moving Average over trade prices.</p>
+            <div class="formula">ema_next = a * input_signal + (1 - a) * ema_prev</div>
+            <div class="formula">a = 2 / (length + 1)</div>
+          </div>
+          <div class="param-stack">
+            <div>
+              <h3>input</h3>
+              <p>The value to smooth, for example trade price.</p>
+            </div>
+            <div>
+              <h3>clock</h3>
+              <p>When to update, for example only on trade events.</p>
+            </div>
+            <div>
+              <h3>length</h3>
+              <p>Smoothing horizon. Larger length means slower updates.</p>
+            </div>
+          </div>
+        </div>
+        """,
+    ),
+    Slide(
+        "04",
         "Write A Signal",
         f"""
         <p class="lede">A Signal is a reusable, parameterized feature. <code>EMA</code> depends on an input Signal, a clock Signal, and a smoothing length.</p>
@@ -182,7 +242,14 @@ SLIDES = [
         """,
     ),
     Slide(
-        "03",
+        "05",
+        "Write A Signal",
+        f"""
+        <pre><code>{html.escape(EMA_PYTHON_SNIPPET)}</code></pre>
+        """,
+    ),
+    Slide(
+        "06",
         "Grab Signal Data",
         f"""
         <p class="lede">Use SignalDump to record many Signals over many reasonable moments in time: BBO changes, trades, and clock ticks.</p>
@@ -190,7 +257,7 @@ SLIDES = [
         """,
     ),
     Slide(
-        "04",
+        "07",
         "Grab The Target",
         f"""
         <p class="lede">For each sampled row, compute the thing you want to predict: how price changes from the sampling point to the future.</p>
@@ -208,7 +275,7 @@ SLIDES = [
         """,
     ),
     Slide(
-        "05",
+        "08",
         "Fit A Model",
         f"""
         <p class="lede">Start simple. Linear regression turns Signal columns into model weights that can be used as a fair-value Signal.</p>
@@ -217,7 +284,7 @@ SLIDES = [
         """,
     ),
     Slide(
-        "06",
+        "09",
         "Plug Into Actors",
         f"""
         <p class="lede">The fitted model becomes fair value. Actors decide how to express that fair value as passive quotes or IOC aggression.</p>
@@ -225,7 +292,7 @@ SLIDES = [
         """,
     ),
     Slide(
-        "07",
+        "10",
         "Run The Same Strategy Live",
         """
         <p class="lede">The same Strategy JSON, Signal graph, and Actor path used in replay is the production path. Simulation helps choose Actor parameters before capital is live.</p>
@@ -238,17 +305,29 @@ SLIDES = [
         """,
     ),
     Slide(
-        "08",
-        "Post-Trade Feedback",
+        "11",
+        "How?",
         """
-        <p class="lede">Every trading run creates new data. Use it to diagnose decisions, measure realized edge, and improve the next model.</p>
-        <div class="flow-grid">
-          <div><b>Action Records</b><p>What the strategy wanted to do, with Signal values and book state at decision time.</p></div>
-          <div><b>Fill Records</b><p>What actually happened: fill price, size, side, remaining quantity, and realized edge.</p></div>
-          <div><b>Compare</b><p>Predicted edge versus filled edge; intended risk versus actual position path.</p></div>
-          <div><b>Improve</b><p>Add Signals, change targets, refit weights, retune Actor parameters.</p></div>
+        <p class="lede">One system for research, replay, and live trading.</p>
+        <div class="arch">
+          <div>
+            <h3>Data Writers</h3>
+            <p>Capture exchange market data into replayable files.</p>
+          </div>
+          <div>
+            <h3>MarketDataEngine</h3>
+            <p>Drives the Signal graph, where Signals are visited in topologically-sorted order.</p>
+          </div>
+          <div>
+            <h3>SignalDump</h3>
+            <p>Runs Signals over historical files and writes training matrices.</p>
+          </div>
+          <div>
+            <h3>Strategy Runner</h3>
+            <p>Uses the same Signals live, then sends Actor intents through execution.</p>
+          </div>
         </div>
-        <div class="formula">research -> model -> actors -> live trades -> post-trade data -> better research</div>
+        <div class="formula">normalized data -> Signals -> model -> Actors -> execution</div>
         """,
     ),
 ]
@@ -445,7 +524,17 @@ def render_deck() -> str:
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 16px;
     }}
-    .arch h3 {{
+    .param-stack {{
+      display: grid;
+      gap: 14px;
+    }}
+    .param-stack div {{
+      border: 1px solid var(--line);
+      background: var(--panel);
+      border-radius: 8px;
+      padding: clamp(16px, 2vw, 24px);
+    }}
+    .arch h3, .param-stack h3 {{
       margin: 0 0 14px;
       font-size: clamp(22px, 2.5vw, 34px);
       color: var(--yellow);
@@ -545,6 +634,7 @@ def render_slide(index: int, slide: Slide) -> str:
     active = " active" if index == 0 else ""
     number = f"{index + 1:02d}"
     total = f"{len(SLIDES):02d}"
+    body = "\n".join(line.rstrip() for line in slide.body.strip("\n").splitlines())
     return f"""    <section class="slide{active}">
       <header>
         <div>
@@ -554,7 +644,7 @@ def render_slide(index: int, slide: Slide) -> str:
         <div class="count">{number} / {total}</div>
       </header>
       <div class="content">
-{slide.body}
+{body}
       </div>
       <footer>
         <span>algo-mm demo</span>

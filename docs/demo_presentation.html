@@ -168,7 +168,17 @@
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 16px;
     }
-    .arch h3 {
+    .param-stack {
+      display: grid;
+      gap: 14px;
+    }
+    .param-stack div {
+      border: 1px solid var(--line);
+      background: var(--panel);
+      border-radius: 8px;
+      padding: clamp(16px, 2vw, 24px);
+    }
+    .arch h3, .param-stack h3 {
       margin: 0 0 14px;
       font-size: clamp(22px, 2.5vw, 34px);
       color: var(--yellow);
@@ -246,12 +256,49 @@
       <header>
         <div>
           <div class="kicker">01</div>
-          <h1>How To Do Algorithmic Trading</h1>
+          <h1>How To NOT Do Algorithmic Trading</h1>
         </div>
-        <div class="count">01 / 08</div>
+        <div class="count">01 / 11</div>
       </header>
       <div class="content">
+        <div class="split">
+          <div>
+            <p class="lede">Formulaic rules are not a strategy.</p>
+            <ul>
+              <li>No target.</li>
+              <li>No backtest.</li>
+              <li>No feedback loop.</li>
+            </ul>
+          </div>
+          <div class="pipeline" aria-label="bad algorithmic trading path">
+            <div>Idea</div>
+            <span></span>
+            <div>Formula</div>
+            <span></span>
+            <div>No Backtest</div>
+            <span></span>
+            <div>Live Losses</div>
+          </div>
+        </div>
 
+      </div>
+      <footer>
+        <span>algo-mm demo</span>
+        <div class="controls">
+          <button type="button" data-prev aria-label="Previous slide">&#8249;</button>
+          <button type="button" data-next aria-label="Next slide">&#8250;</button>
+        </div>
+      </footer>
+    </section>
+    <section class="slide">
+      <header>
+        <div>
+          <div class="kicker">02</div>
+          <h1>How To Do Algorithmic Trading</h1>
+        </div>
+        <div class="count">02 / 11</div>
+      </header>
+      <div class="content">
         <div class="split">
           <div>
             <p class="lede">Turn market data into Signals, fit those Signals against future price movement, then route the resulting fair value into trading Actors.</p>
@@ -273,7 +320,7 @@
             <div>Actors</div>
           </div>
         </div>
-        
+
       </div>
       <footer>
         <span>algo-mm demo</span>
@@ -286,13 +333,52 @@
     <section class="slide">
       <header>
         <div>
-          <div class="kicker">02</div>
-          <h1>Write A Signal</h1>
+          <div class="kicker">03</div>
+          <h1>Have A Signal Idea</h1>
         </div>
-        <div class="count">02 / 08</div>
+        <div class="count">03 / 11</div>
       </header>
       <div class="content">
+        <div class="split">
+          <div>
+            <p class="lede">Example: Exponential Moving Average over trade prices.</p>
+            <div class="formula">ema_next = a * input_signal + (1 - a) * ema_prev</div>
+            <div class="formula">a = 2 / (length + 1)</div>
+          </div>
+          <div class="param-stack">
+            <div>
+              <h3>input</h3>
+              <p>The value to smooth, for example trade price.</p>
+            </div>
+            <div>
+              <h3>clock</h3>
+              <p>When to update, for example only on trade events.</p>
+            </div>
+            <div>
+              <h3>length</h3>
+              <p>Smoothing horizon. Larger length means slower updates.</p>
+            </div>
+          </div>
+        </div>
 
+      </div>
+      <footer>
+        <span>algo-mm demo</span>
+        <div class="controls">
+          <button type="button" data-prev aria-label="Previous slide">&#8249;</button>
+          <button type="button" data-next aria-label="Next slide">&#8250;</button>
+        </div>
+      </footer>
+    </section>
+    <section class="slide">
+      <header>
+        <div>
+          <div class="kicker">04</div>
+          <h1>Write A Signal</h1>
+        </div>
+        <div class="count">04 / 11</div>
+      </header>
+      <div class="content">
         <p class="lede">A Signal is a reusable, parameterized feature. <code>EMA</code> depends on an input Signal, a clock Signal, and a smoothing length.</p>
         <pre><code>impl EmaSignal {
     fn update_if_clocked(&amp;mut self, ctx: &amp;SignalContext) -&gt; SignalUpdate {
@@ -312,7 +398,7 @@
         self.set_number_and_validity(Some(next))
     }
 }</code></pre>
-        
+
       </div>
       <footer>
         <span>algo-mm demo</span>
@@ -325,13 +411,46 @@
     <section class="slide">
       <header>
         <div>
-          <div class="kicker">03</div>
-          <h1>Grab Signal Data</h1>
+          <div class="kicker">05</div>
+          <h1>Write A Signal</h1>
         </div>
-        <div class="count">03 / 08</div>
+        <div class="count">05 / 11</div>
       </header>
       <div class="content">
+        <pre><code>from signals import Constant, EMA, Expression, TradeAttrImpulse
 
+kuru = &quot;KURU.MONUSDC&quot;
+
+trade_price = TradeAttrImpulse(kuru, &quot;price&quot;)
+trade_size = TradeAttrImpulse(kuru, &quot;signed_quantity&quot;)
+
+# Only update the EMA on trade events.
+is_trade = Expression(&quot;!(s0 == 0)&quot;, [trade_size])
+
+trade_price_ema = EMA(
+    input=trade_price,
+    clock=is_trade,
+    length=Constant(60.0),
+)</code></pre>
+
+      </div>
+      <footer>
+        <span>algo-mm demo</span>
+        <div class="controls">
+          <button type="button" data-prev aria-label="Previous slide">&#8249;</button>
+          <button type="button" data-next aria-label="Next slide">&#8250;</button>
+        </div>
+      </footer>
+    </section>
+    <section class="slide">
+      <header>
+        <div>
+          <div class="kicker">06</div>
+          <h1>Grab Signal Data</h1>
+        </div>
+        <div class="count">06 / 11</div>
+      </header>
+      <div class="content">
         <p class="lede">Use SignalDump to record many Signals over many reasonable moments in time: BBO changes, trades, and clock ticks.</p>
         <pre><code>from data_capture import DataCaptureSpec, BookSampler, TradeSampler
 from signals import Constant, EMA, Expression, PriceForSize, TradeAttrImpulse
@@ -359,7 +478,7 @@ spec = DataCaptureSpec(
     output_path=&quot;captures/kuru_features.csv&quot;,
     output_format=&quot;csv&quot;,
 )</code></pre>
-        
+
       </div>
       <footer>
         <span>algo-mm demo</span>
@@ -372,13 +491,12 @@ spec = DataCaptureSpec(
     <section class="slide">
       <header>
         <div>
-          <div class="kicker">04</div>
+          <div class="kicker">07</div>
           <h1>Grab The Target</h1>
         </div>
-        <div class="count">04 / 08</div>
+        <div class="count">07 / 11</div>
       </header>
       <div class="content">
-
         <p class="lede">For each sampled row, compute the thing you want to predict: how price changes from the sampling point to the future.</p>
         <div class="arch">
           <div>
@@ -391,7 +509,7 @@ spec = DataCaptureSpec(
           </div>
         </div>
         <pre><code># Build a supervised learning target from the same sampled rows.
-# Example target: future Kuru midpoint move, in basis points.
+# Example target: future Coinbase midpoint move, in basis points.
 
 horizon = &quot;30s&quot;
 df[&quot;mid_now&quot;] = (df[&quot;best_bid_price_0&quot;] + df[&quot;best_ask_price_0&quot;]) / 2
@@ -399,7 +517,7 @@ df[&quot;mid_future&quot;] = df[&quot;mid_now&quot;].shift(-horizon)
 df[&quot;target_bps&quot;] = (df[&quot;mid_future&quot;] / df[&quot;mid_now&quot;] - 1.0) * 10_000
 
 train = df.dropna(subset=[&quot;target_bps&quot;])</code></pre>
-        
+
       </div>
       <footer>
         <span>algo-mm demo</span>
@@ -412,13 +530,12 @@ train = df.dropna(subset=[&quot;target_bps&quot;])</code></pre>
     <section class="slide">
       <header>
         <div>
-          <div class="kicker">05</div>
+          <div class="kicker">08</div>
           <h1>Fit A Model</h1>
         </div>
-        <div class="count">05 / 08</div>
+        <div class="count">08 / 11</div>
       </header>
       <div class="content">
-
         <p class="lede">Start simple. Linear regression turns Signal columns into model weights that can be used as a fair-value Signal.</p>
         <pre><code>from sklearn.linear_model import LinearRegression
 
@@ -437,7 +554,7 @@ model = LinearRegression().fit(X, y)
 weights = model.coef_
 intercept = model.intercept_</code></pre>
         <div class="formula">X = Signal matrix, y = future price move, model(X) = fair value adjustment</div>
-        
+
       </div>
       <footer>
         <span>algo-mm demo</span>
@@ -450,15 +567,14 @@ intercept = model.intercept_</code></pre>
     <section class="slide">
       <header>
         <div>
-          <div class="kicker">06</div>
+          <div class="kicker">09</div>
           <h1>Plug Into Actors</h1>
         </div>
-        <div class="count">06 / 08</div>
+        <div class="count">09 / 11</div>
       </header>
       <div class="content">
-
         <p class="lede">The fitted model becomes fair value. Actors decide how to express that fair value as passive quotes or IOC aggression.</p>
-        <pre><code>from actors import Aggressor, Quoter
+        <pre><code>from actors import Quoter
 from signals import LinearCombination, PriceForSize
 from strategy import Strategy
 
@@ -471,7 +587,7 @@ fair_value = LinearCombination(weights=weights.tolist(), signals=features)
 
 strategy = Strategy(
     actors=[
-        Quoter(
+        Quoter(  # other option: Aggressor
             valuation=fair_value,
             instrument=kuru,
             quantity=1_000,
@@ -481,19 +597,10 @@ strategy = Strategy(
             prop_skew_exit=0.25,
             prop_maintain=0.3,
         ),
-        Aggressor(
-            valuation=fair_value,
-            instrument=kuru,
-            quantity=1_000,
-            max_position=100_000,
-            baseline_edge_bps=1,
-            prop_skew_entry=0.3,
-            prop_skew_exit=0.15,
-        ),
     ],
     pnl_monitor_params={&quot;drawdown_reduce&quot;: 500, &quot;drawdown_shutdown&quot;: 1_500},
 )</code></pre>
-        
+
       </div>
       <footer>
         <span>algo-mm demo</span>
@@ -506,13 +613,12 @@ strategy = Strategy(
     <section class="slide">
       <header>
         <div>
-          <div class="kicker">07</div>
+          <div class="kicker">10</div>
           <h1>Run The Same Strategy Live</h1>
         </div>
-        <div class="count">07 / 08</div>
+        <div class="count">10 / 11</div>
       </header>
       <div class="content">
-
         <p class="lede">The same Strategy JSON, Signal graph, and Actor path used in replay is the production path. Simulation helps choose Actor parameters before capital is live.</p>
         <div class="roadmap">
           <div><span>1</span><b>Simulate</b><p>Use replay and exchange-simulator assumptions to tune size, edge, skew, and risk limits.</p></div>
@@ -520,7 +626,7 @@ strategy = Strategy(
           <div><span>3</span><b>Run Live</b><p>Market data enters the same engine, Signals update the same way, Actors emit the same intents.</p></div>
         </div>
         <pre><code>{html.escape(LIVE_SNIPPET)}</code></pre>
-        
+
       </div>
       <footer>
         <span>algo-mm demo</span>
@@ -533,22 +639,33 @@ strategy = Strategy(
     <section class="slide">
       <header>
         <div>
-          <div class="kicker">08</div>
-          <h1>Post-Trade Feedback</h1>
+          <div class="kicker">11</div>
+          <h1>How?</h1>
         </div>
-        <div class="count">08 / 08</div>
+        <div class="count">11 / 11</div>
       </header>
       <div class="content">
-
-        <p class="lede">Every trading run creates new data. Use it to diagnose decisions, measure realized edge, and improve the next model.</p>
-        <div class="flow-grid">
-          <div><b>Action Records</b><p>What the strategy wanted to do, with Signal values and book state at decision time.</p></div>
-          <div><b>Fill Records</b><p>What actually happened: fill price, size, side, remaining quantity, and realized edge.</p></div>
-          <div><b>Compare</b><p>Predicted edge versus filled edge; intended risk versus actual position path.</p></div>
-          <div><b>Improve</b><p>Add Signals, change targets, refit weights, retune Actor parameters.</p></div>
+        <p class="lede">One system for research, replay, and live trading.</p>
+        <div class="arch">
+          <div>
+            <h3>Data Writers</h3>
+            <p>Capture exchange market data into replayable files.</p>
+          </div>
+          <div>
+            <h3>MarketDataEngine</h3>
+            <p>Drives the Signal graph, where Signals are visited in topologically-sorted order.</p>
+          </div>
+          <div>
+            <h3>SignalDump</h3>
+            <p>Runs Signals over historical files and writes training matrices.</p>
+          </div>
+          <div>
+            <h3>Strategy Runner</h3>
+            <p>Uses the same Signals live, then sends Actor intents through execution.</p>
+          </div>
         </div>
-        <div class="formula">research -> model -> actors -> live trades -> post-trade data -> better research</div>
-        
+        <div class="formula">normalized data -> Signals -> model -> Actors -> execution</div>
+
       </div>
       <footer>
         <span>algo-mm demo</span>
