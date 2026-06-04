@@ -1,0 +1,1575 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>MON market maker — live demo</title>
+<link rel="preconnect" href="https://rsms.me/" />
+<link rel="stylesheet" href="https://rsms.me/inter/inter.css" />
+<style>
+  :root {
+    --bg: #0D0D14;
+    --surface: #131318;
+    --surface-2: #16161A;
+    --border: #26262B;
+    --border-strong: #353542;
+    --text: #E9E9F5;
+    --text-dim: #AAAABF;
+    --text-faint: #727285;
+    --purple: #6E54FF;
+    --purple-hi: #8270FF;
+    --purple-soft: #BFB5FF;
+    --purple-deep: #1C1449;
+    --bull: #22C55E;
+    --bull-bg: rgba(34,197,94,0.16);
+    --bull-bg-strong: rgba(34,197,94,0.35);
+    --bear: #EF4444;
+    --bear-bg: rgba(239,68,68,0.16);
+    --bear-bg-strong: rgba(239,68,68,0.35);
+    --warn: #EAB308;
+    --coinbase-blue: #4D7BFF;
+    --kuru-green: #34D399;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    font-feature-settings: 'cv11', 'ss01', 'ss03';
+    min-height: 100vh;
+    padding: 36px 48px 56px;
+    line-height: 1.4;
+  }
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 16px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .title-block h1 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+  }
+  .status-line {
+    display: flex;
+    gap: 24px;
+    font-family: ui-monospace, monospace;
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+  .conn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-faint);
+    transition: background 200ms ease, box-shadow 200ms ease;
+  }
+  .dot.live { background: var(--bull); box-shadow: 0 0 6px rgba(34,197,94,0.7); }
+  .dot.warn { background: var(--warn); }
+  .dot.err  { background: var(--bear); }
+
+  .panel {
+    position: relative;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+  .panel::before,
+  .panel::after {
+    content: "";
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    border: 1px solid var(--purple);
+    pointer-events: none;
+  }
+  .panel::before { top: -1px;    left: -1px;    border-right: 0; border-bottom: 0; }
+  .panel::after  { bottom: -1px; right: -1px;   border-left: 0;  border-top: 0;    }
+
+  .book-panel-head {
+    display: grid;
+    grid-template-columns: 1fr 240px 1fr;
+    border-bottom: 1px solid var(--border);
+  }
+  .venue-head {
+    padding: 18px 22px 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+  }
+  .venue-head.left {
+    border-right: 1px solid var(--border);
+    border-bottom: 2px solid rgba(77, 123, 255, 0.45);
+    text-align: left;
+    background: rgba(77, 123, 255, 0.12);
+    box-shadow: inset 2px 0 0 rgba(77, 123, 255, 0.55);
+  }
+  .venue-head.right {
+    border-left: 1px solid var(--border);
+    border-bottom: 2px solid rgba(52, 211, 153, 0.45);
+    flex-direction: row-reverse;
+    text-align: right;
+    background: rgba(52, 211, 153, 0.12);
+    box-shadow: inset -2px 0 0 rgba(52, 211, 153, 0.55);
+  }
+  .venue-head.center {
+    padding: 14px 12px;
+    text-align: center;
+    background: rgba(255,255,255,0.015);
+  }
+  .venue-name {
+    font-size: 15px;
+    font-weight: 500;
+    letter-spacing: -0.005em;
+  }
+  .venue-pair {
+    font-family: ui-monospace, monospace;
+    font-size: 11px;
+    color: var(--text-dim);
+    margin-top: 4px;
+    letter-spacing: 0.04em;
+  }
+  .venue-mid {
+    font-family: ui-monospace, monospace;
+    font-size: 16px;
+    color: var(--text);
+  }
+  .venue-mid .lbl {
+    font-size: 10px;
+    color: var(--text-faint);
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    display: block;
+  }
+  .center-head-lbl {
+    font-family: ui-monospace, monospace;
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--text-faint);
+  }
+  .center-head-val {
+    font-family: ui-monospace, monospace;
+    font-size: 13px;
+    color: var(--text);
+    margin-top: 2px;
+  }
+
+  /* book grid */
+  .book-wrap { position: relative; }
+  .book-grid {
+    display: grid;
+    grid-template-columns: 1fr 240px 1fr;
+    position: relative;
+    user-select: none;
+  }
+  .row-cb, .row-px, .row-kr {
+    height: 22px;
+    position: relative;
+    display: flex;
+    align-items: center;
+    font-family: ui-monospace, monospace;
+    font-size: 12px;
+  }
+  .row-cb {
+    justify-content: flex-end;
+    padding-right: 14px;
+    border-right: 1px solid var(--border);
+    background: rgba(77, 123, 255, 0.025);
+    box-shadow: inset 2px 0 0 rgba(77, 123, 255, 0.22);
+  }
+  .row-kr {
+    justify-content: flex-start;
+    padding-left: 14px;
+    border-left: 1px solid var(--border);
+    background: rgba(52, 211, 153, 0.025);
+    box-shadow: inset -2px 0 0 rgba(52, 211, 153, 0.22);
+  }
+  .row-px {
+    justify-content: center;
+    color: var(--text-dim);
+    font-size: 12px;
+  }
+  /* Per-row rails on the price column: tinted when that venue has actual size at this price. */
+  .row-px.rail-cb { box-shadow: inset 2px 0 0 rgba(77, 123, 255, 0.55); }
+  .row-px.rail-kr { box-shadow: inset -2px 0 0 rgba(52, 211, 153, 0.55); }
+  .row-px.rail-cb.rail-kr {
+    box-shadow: inset 2px 0 0 rgba(77, 123, 255, 0.55), inset -2px 0 0 rgba(52, 211, 153, 0.55);
+  }
+  .row-cb .bar, .row-kr .bar {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    background: var(--bull-bg);
+    pointer-events: none;
+    transition: width 220ms ease;
+  }
+  .row-cb .bar { right: 0; }
+  .row-kr .bar { left: 0; }
+  .row-cb.ask .bar, .row-kr.ask .bar { background: var(--bear-bg); }
+  .row-cb.ask .bar.strong, .row-kr.ask .bar.strong { background: var(--bear-bg-strong); }
+  .row-cb.bid .bar.strong, .row-kr.bid .bar.strong { background: var(--bull-bg-strong); }
+  .row-cb .lbl, .row-kr .lbl {
+    position: relative;
+    z-index: 1;
+    color: var(--text-dim);
+    font-size: 11px;
+  }
+  .row-cb.ask .lbl { color: var(--bear); }
+  .row-cb.bid .lbl { color: var(--bull); }
+  .row-kr.ask .lbl { color: var(--bear); }
+  .row-kr.bid .lbl { color: var(--bull); }
+  .row-cb .lbl .sz, .row-kr .lbl .sz { color: var(--text-dim); }
+
+  /* PriceForSize depth indicator: rows on CB that the depth-walk consumes */
+  .row-cb.pfs-walk::before {
+    content: "";
+    position: absolute;
+    left: 0; top: 1px; bottom: 1px;
+    width: 2px;
+    background: rgba(110, 84, 255, 0.45);
+    z-index: 2;
+  }
+  .row-cb.pfs-edge::before {
+    background: var(--purple-hi);
+    box-shadow: 0 0 6px rgba(110, 84, 255, 0.6);
+  }
+  .row-cb.pfs-edge::after {
+    content: attr(data-pfs-tag);
+    position: absolute;
+    left: 6px;
+    font-size: 9px;
+    letter-spacing: 0.1em;
+    color: var(--purple-soft);
+    text-transform: uppercase;
+    z-index: 2;
+  }
+
+  /* paper quote rows */
+  .row-kr.paper .bar {
+    background: rgba(110, 84, 255, 0.22);
+    border-left: 2px solid var(--purple);
+    box-shadow: inset 0 0 0 1px rgba(110,84,255,0.5);
+  }
+  .row-kr.paper .lbl { color: var(--purple-hi); font-weight: 500; }
+  .row-kr.paper .lbl .sz { color: var(--purple-soft); }
+  .row-kr.paper .tag {
+    margin-left: 8px;
+    font-size: 9px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--purple-soft);
+    padding: 1px 6px;
+    border: 1px solid var(--purple);
+    border-radius: 2px;
+    background: rgba(110,84,255,0.1);
+  }
+
+  .row-px.cb-mid {
+    color: var(--text);
+    font-weight: 500;
+    background: rgba(255,255,255,0.04);
+  }
+  .row-px.cb-mid::before {
+    content: "← CB MID";
+    position: absolute;
+    left: 8px;
+    font-size: 9px;
+    letter-spacing: 0.12em;
+    color: var(--text-faint);
+  }
+  .row-px.kr-mid {
+    color: var(--text-dim);
+    font-style: italic;
+  }
+  .row-px.paper { color: var(--purple-soft); }
+  .row-px.fair {
+    color: var(--purple-soft);
+    background: rgba(110, 84, 255, 0.10);
+    font-weight: 500;
+  }
+  .row-px.fair::after {
+    content: "FAIR";
+    position: absolute;
+    left: 8px;
+    font-size: 9px;
+    letter-spacing: 0.12em;
+    color: var(--purple-hi);
+  }
+  /* Combined CB MID + FAIR (when they snap to the same row) — just say FAIR */
+  .row-px.cb-mid.fair::before { content: none; }
+
+  /* fill flash on paper rows */
+  @keyframes paperFlash {
+    0%   { background: rgba(110,84,255,0.45); box-shadow: inset 0 0 0 1px var(--purple-hi); }
+    100% { background: transparent; box-shadow: none; }
+  }
+  .row-kr.paper.fill-flash {
+    animation: paperFlash 700ms ease-out;
+  }
+
+  /* connector overlay */
+  .connector-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 4;
+  }
+
+  /* strategy strip */
+  .strategy-strip {
+    display: grid;
+    grid-template-columns: 1.1fr 1.3fr 1.0fr 1.0fr;
+    align-items: stretch;
+    border-top: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+  .strat-cell {
+    padding: 14px 18px;
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .strat-cell:last-child { border-right: 0; }
+  .strat-cell .lbl {
+    font-family: ui-monospace, monospace;
+    font-size: 9px;
+    color: var(--text-faint);
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+  }
+  .strat-cell .name {
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .strat-cell .formula {
+    font-family: ui-monospace, monospace;
+    font-size: 11px;
+    color: var(--purple-soft);
+    line-height: 1.5;
+  }
+
+  /* Strategy controls (sliders) */
+  .ctrl-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 0 2px;
+    border-top: 1px dashed rgba(255,255,255,0.04);
+  }
+  .ctrl-row:first-of-type { border-top: 0; padding-top: 2px; }
+  .ctrl-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-family: ui-monospace, monospace;
+    font-size: 10px;
+    color: var(--text-faint);
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+  }
+  .ctrl-head .ctrl-val {
+    color: var(--purple-hi);
+    font-size: 11px;
+    text-transform: none;
+    letter-spacing: 0;
+  }
+  .ctrl-row input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 4px;
+    background: var(--border);
+    border-radius: 2px;
+    outline: none;
+    cursor: pointer;
+    margin: 2px 0;
+  }
+  .ctrl-row input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    background: var(--purple);
+    border-radius: 50%;
+    border: 2px solid var(--surface-2);
+    cursor: pointer;
+    box-shadow: 0 0 6px rgba(110,84,255,0.5);
+  }
+  .ctrl-row input[type="range"]::-moz-range-thumb {
+    width: 14px;
+    height: 14px;
+    background: var(--purple);
+    border-radius: 50%;
+    border: 2px solid var(--surface-2);
+    cursor: pointer;
+    box-shadow: 0 0 6px rgba(110,84,255,0.5);
+  }
+  .ctrl-scale {
+    display: flex;
+    justify-content: space-between;
+    font-family: ui-monospace, monospace;
+    font-size: 9px;
+    color: var(--text-faint);
+    letter-spacing: 0.05em;
+  }
+  .sig-row {
+    display: grid;
+    grid-template-columns: 90px 1fr auto;
+    align-items: center;
+    gap: 8px;
+    font-family: ui-monospace, monospace;
+    font-size: 11px;
+    color: var(--text-dim);
+    padding: 4px 0;
+    border-top: 1px dashed rgba(255,255,255,0.04);
+  }
+  .sig-row:first-of-type { border-top: 0; }
+  .sig-row .sig-name { color: var(--text); }
+  .sig-row .sig-w { color: var(--text-faint); font-size: 10px; }
+  .sig-row .sig-val { color: var(--text); }
+  .sig-row.combined { border-top: 1px solid var(--border-strong); padding-top: 6px; margin-top: 2px; }
+  .sig-row.combined .sig-name { color: var(--purple-hi); }
+  .sig-row.combined .sig-val { color: var(--purple-hi); font-weight: 500; }
+  .sig-row.invalid .sig-val { color: var(--warn); }
+
+  .edge-row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    font-family: ui-monospace, monospace;
+    font-size: 12px;
+    padding: 3px 0;
+  }
+  .edge-row .edge-name { color: var(--text-dim); font-size: 11px; }
+  .edge-row.bid .edge-val { color: var(--bull); }
+  .edge-row.ask .edge-val { color: var(--bear); }
+  .edge-row.prices .edge-val { color: var(--text); }
+  .edge-skew-bar {
+    height: 4px;
+    background: var(--border);
+    border-radius: 2px;
+    position: relative;
+    margin-top: 6px;
+  }
+  .edge-skew-bar .edge-fill-bid {
+    position: absolute;
+    right: 50%;
+    top: 0;
+    bottom: 0;
+    background: var(--bull);
+    opacity: 0.6;
+  }
+  .edge-skew-bar .edge-fill-ask {
+    position: absolute;
+    left: 50%;
+    top: 0;
+    bottom: 0;
+    background: var(--bear);
+    opacity: 0.6;
+  }
+  .edge-skew-bar .edge-center {
+    position: absolute;
+    left: calc(50% - 0.5px);
+    top: -2px;
+    bottom: -2px;
+    width: 1px;
+    background: var(--text-faint);
+  }
+
+  .pos-meter { margin-top: 4px; }
+  .pos-track {
+    position: relative;
+    height: 8px;
+    background: var(--border);
+    border-radius: 4px;
+    overflow: visible;
+  }
+  .pos-track .pos-tick.center {
+    position: absolute;
+    left: calc(50% - 0.5px);
+    top: -3px;
+    bottom: -3px;
+    width: 1px;
+    background: var(--text-faint);
+  }
+  .pos-fill {
+    position: absolute;
+    top: 0; bottom: 0;
+    border-radius: 4px;
+    background: var(--purple);
+    opacity: 0.55;
+    transition: left 200ms ease, width 200ms ease, background 200ms ease;
+  }
+  .pos-fill.long { background: var(--bull); }
+  .pos-fill.short { background: var(--bear); }
+  .pos-marker {
+    position: absolute;
+    top: -4px;
+    width: 2px;
+    height: 16px;
+    background: var(--purple-hi);
+    border-radius: 1px;
+    transform: translateX(-1px);
+    transition: left 200ms ease;
+    box-shadow: 0 0 6px rgba(110,84,255,0.6);
+  }
+  .pos-labels {
+    display: flex;
+    justify-content: space-between;
+    font-family: ui-monospace, monospace;
+    font-size: 10px;
+    color: var(--text-faint);
+    margin-top: 6px;
+  }
+  .pos-labels .pos-current {
+    color: var(--purple-hi);
+    font-weight: 500;
+  }
+  .pos-fill.cap { background: var(--warn); opacity: 0.75; box-shadow: 0 0 8px rgba(245,158,11,0.55); }
+
+  .mode-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    border-radius: 3px;
+    font-family: ui-monospace, monospace;
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    background: rgba(110,84,255,0.10);
+    color: var(--purple-soft);
+    border: 1px solid rgba(110,84,255,0.25);
+    width: fit-content;
+  }
+  .mode-pill.reduce {
+    background: rgba(245,158,11,0.12);
+    color: var(--warn);
+    border-color: rgba(245,158,11,0.35);
+    box-shadow: 0 0 6px rgba(245,158,11,0.18);
+  }
+  .mode-pill .mode-dot {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: currentColor;
+  }
+  .mode-pill .mode-side {
+    color: var(--text-faint);
+    text-transform: none;
+    letter-spacing: 0.04em;
+  }
+  .mode-pill.reduce .mode-side { color: var(--warn); opacity: 0.85; }
+
+  .edge-row.suppressed .edge-val { color: var(--text-faint); text-decoration: line-through; opacity: 0.55; }
+  .edge-row.suppressed .edge-name { color: var(--text-faint); opacity: 0.7; }
+  .edge-skew-bar.suppressed-bid .edge-fill-bid { background: var(--text-faint); opacity: 0.25; }
+  .edge-skew-bar.suppressed-ask .edge-fill-ask { background: var(--text-faint); opacity: 0.25; }
+  .fills-row {
+    margin-top: 4px;
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    font-family: ui-monospace, monospace;
+    font-size: 11px;
+    color: var(--text-dim);
+    min-height: 16px;
+  }
+  .fills-row .fill-tag {
+    padding: 1px 6px;
+    border-radius: 2px;
+    font-size: 9px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+  .fills-row .fill-tag.bid {
+    background: var(--bull-bg);
+    color: var(--bull);
+  }
+  .fills-row .fill-tag.ask {
+    background: var(--bear-bg);
+    color: var(--bear);
+  }
+  .fills-row .fill-count {
+    color: var(--text-faint);
+    font-size: 10px;
+  }
+
+  footer {
+    margin-top: 28px;
+    padding-top: 18px;
+    border-top: 1px solid var(--border);
+    font-family: ui-monospace, monospace;
+    font-size: 11px;
+    color: var(--text-faint);
+    line-height: 1.7;
+    max-width: 1100px;
+  }
+  footer b { color: var(--text-dim); font-weight: 500; }
+  footer code { color: var(--text-dim); }
+
+  @media (max-width: 1000px) {
+    body { padding: 24px; }
+    .book-panel-head, .book-grid {
+      grid-template-columns: 1fr 180px 1fr;
+    }
+  }
+</style>
+</head>
+<body>
+  <header>
+    <div class="title-block">
+      <h1>MON market maker — live demo</h1>
+    </div>
+    <div class="status-line">
+      <span class="conn"><span class="dot" id="cb-dot"></span>Coinbase ws</span>
+      <span class="conn"><span class="dot" id="kr-dot"></span>Kuru ws</span>
+      <span class="conn"><span class="dot live"></span>Strategy</span>
+    </div>
+  </header>
+
+  <section class="panel">
+
+    <!-- header row -->
+    <div class="book-panel-head">
+      <div class="venue-head left">
+        <div>
+          <div class="venue-name">Coinbase</div>
+          <div class="venue-pair">MON-USD · level2 · fair-value source</div>
+        </div>
+        <div class="venue-mid"><span class="lbl">Mid</span><span id="cb-mid">—</span></div>
+      </div>
+      <div class="venue-head center">
+        <div class="center-head-lbl">Price (USD ≈ USDC)</div>
+        <div class="center-head-val" id="tick-info">—</div>
+      </div>
+      <div class="venue-head right">
+        <div>
+          <div class="venue-name">Kuru</div>
+          <div class="venue-pair">MON-USDC · onchain orderbook</div>
+        </div>
+        <div class="venue-mid"><span class="lbl">Mid</span><span id="kr-mid">—</span></div>
+      </div>
+    </div>
+
+    <!-- unified book grid -->
+    <div class="book-wrap">
+      <div class="book-grid" id="book-grid"></div>
+      <svg class="connector-svg" id="connector"></svg>
+    </div>
+
+    <!-- strategy strip -->
+    <div class="strategy-strip">
+      <div class="strat-cell">
+        <div class="lbl">Strategy</div>
+        <div class="name">LinearComb quoter</div>
+        <div class="ctrl-row">
+          <div class="ctrl-head">
+            <span>Fair weighting</span>
+            <span class="ctrl-val">mid <span id="ctrl-w-mid">0.20</span> · pfs <span id="ctrl-w-pfs">0.80</span></span>
+          </div>
+          <input type="range" id="weight-slider" min="0" max="1" step="0.05" value="0.8" />
+          <div class="ctrl-scale"><span>all mid</span><span>all pfs(q=<span id="cfg-pfs-q">50k</span>)</span></div>
+        </div>
+        <div class="ctrl-row">
+          <div class="ctrl-head">
+            <span>Required edge</span>
+            <span class="ctrl-val"><span id="ctrl-edge">20.0</span> bps</span>
+          </div>
+          <input type="range" id="edge-slider" min="1" max="25" step="0.5" value="20" />
+          <div class="ctrl-scale"><span>1 bps</span><span>25 bps</span></div>
+        </div>
+      </div>
+      <div class="strat-cell">
+        <div class="lbl">Signal stack · Coinbase</div>
+        <div class="sig-row" id="row-mid">
+          <span class="sig-name">Midpoint</span>
+          <span class="sig-w" id="sig-mid-w">w=0.20</span>
+          <span class="sig-val" id="sig-mid">—</span>
+        </div>
+        <div class="sig-row" id="row-pfs">
+          <span class="sig-name">PriceForSize</span>
+          <span class="sig-w" id="sig-pfs-w">w=0.8 · q=50k</span>
+          <span class="sig-val" id="sig-pfs">—</span>
+        </div>
+        <div class="sig-row combined" id="row-fair">
+          <span class="sig-name">→ Fair</span>
+          <span class="sig-w" id="sig-fair-meta">—</span>
+          <span class="sig-val" id="sig-fair">—</span>
+        </div>
+      </div>
+      <div class="strat-cell">
+        <div class="lbl">Skewed edges</div>
+        <div class="edge-row bid">
+          <span class="edge-name">Buy edge (bid)</span>
+          <span class="edge-val" id="edge-buy">−5.0 bps</span>
+        </div>
+        <div class="edge-row ask">
+          <span class="edge-name">Sell edge (ask)</span>
+          <span class="edge-val" id="edge-sell">+5.0 bps</span>
+        </div>
+        <div class="edge-skew-bar">
+          <div class="edge-center"></div>
+          <div class="edge-fill-bid" id="edge-fill-bid"></div>
+          <div class="edge-fill-ask" id="edge-fill-ask"></div>
+        </div>
+        <div class="edge-row prices">
+          <span class="edge-name">Bid · Ask</span>
+          <span class="edge-val" id="edge-prices">— · —</span>
+        </div>
+      </div>
+      <div class="strat-cell">
+        <div class="lbl">Position (paper)</div>
+        <div class="mode-pill" id="mode-pill">
+          <span class="mode-dot"></span>
+          <span id="mode-name">NORMAL</span>
+          <span class="mode-side" id="mode-side">both sides</span>
+        </div>
+        <div class="pos-meter">
+          <div class="pos-track">
+            <div class="pos-tick center"></div>
+            <div class="pos-fill" id="pos-fill" style="left:50%;width:0%"></div>
+            <div class="pos-marker" id="pos-marker" style="left:50%"></div>
+          </div>
+          <div class="pos-labels">
+            <span id="pos-min">−50k</span>
+            <span class="pos-current" id="pos-current">0</span>
+            <span id="pos-max">+50k</span>
+          </div>
+        </div>
+        <div class="fills-row" id="fills-row">
+          <span class="fill-count" id="fill-count">no fills yet</span>
+        </div>
+      </div>
+    </div>
+
+  </section>
+
+  <footer>
+    <b>Coinbase MON-USD</b> — public level2 stream over <code>wss://ws-feed.exchange.coinbase.com</code>. Two signals are computed from this book each tick: <code>Midpoint</code> = (bestBid+bestAsk)/2 and <code>PriceForSize(q)</code> = midpoint of the bid/ask depth-walks until cumulative size ≥ q. Purple ticks on the CB side mark which levels each depth-walk consumes; the brighter tick is where it lands.<br/>
+    <b>Kuru MON-USDC</b> — live orderbook stream over <code>wss://ws.kuru.io/ws</code>, subscribed to market <code>0x065c9d28e428a0db40191a54d33d5b7c71a9c394</code>. The server emits a fresh full book on every onchain event (OrderCreated / OrderCancelled / Trade).<br/>
+    <b>Strategy.</b> Ports the reference Rust pipeline: <code>fair = w_mid·Midpoint + w_pfs·PriceForSize</code> → <code>skewed_edges(position)</code> → <code>bid = fair·(1−buyEdge); ask = fair·(1+sellEdge)</code>. Weighting and baseline edge are live-tunable in the Strategy cell (defaults 0.2/0.8 and 5 bps). When paper position goes long the buy edge widens and the sell edge tightens (and vice versa) — visible as asymmetry in the elbow connectors and the edge-skew bar in the strategy strip.<br/>
+    <b>Paper fills.</b> Whenever our quote is competitive against Kuru's top of book, the demo probabilistically marks a fill. Fills move the position meter, which re-skews the edges on the next tick. When <code>|position| ≥ max_position</code> the Quoter flips into <b>ReducePosition</b> mode — only the flattening side is quoted, sized to <code>|position|</code> — matching the Rust reference. <b>Nothing is signed or submitted onchain.</b>
+  </footer>
+
+<script>
+"use strict";
+
+// ===== Config =====
+const KURU_MARKET = "0x065c9d28e428a0db40191a54d33d5b7c71a9c394";
+const KURU_PRICE_SCALE = 1e18;
+const KURU_SIZE_SCALE = 1e10;
+
+// Strategy (ports the Rust reference: LinearCombination(Midpoint, PriceForSize) → Quoter)
+let   BASELINE_EDGE_BPS = 20;           // half-spread base; user-controlled via slider (1-25)
+const PROP_SKEW_ENTRY   = 0.5;          // matches Rust prop_skew_entry
+const PROP_SKEW_EXIT    = 0.25;         // matches Rust prop_skew_exit
+const MAX_POSITION      = 50_000;       // notional cap (paper units)
+const PFS_TARGET_QTY    = 50_000;       // PriceForSize target on Coinbase (in MON)
+let   SIG_W_PFS         = 0.8;          // user-controlled via slider (0-1); SIG_W_MID = 1 - SIG_W_PFS
+let   SIG_W_MID         = 1 - SIG_W_PFS;
+
+// Ladder: variable tick — first INNER_ROWS each side at INNER_BPS per row, then OUTER_ROWS at OUTER_BPS per row.
+const INNER_ROWS_PER_SIDE = 5;
+const OUTER_ROWS_PER_SIDE = 9;
+const INNER_BPS = 1;
+const OUTER_BPS = 2;
+const QUOTE_SIZE_BASE = 9000;
+const QUOTE_SIZE_JITTER = 2000;
+const FILL_COOLDOWN_MS = 1500;
+
+// ===== State =====
+const cbBook = { bids: new Map(), asks: new Map(), hasSnapshot: false };
+const kuruBookState = { bids: [], asks: [] };
+let lastQuotes = null;
+let lastSignals = { mid: null, pfs: null, fair: null, edges: null, pfsBidIdx: -1, pfsAskIdx: -1 };
+let paperPosition = 0;
+let lastFillAt = { bid: 0, ask: 0 };
+let fillsLog = []; // { side, price, size, at }
+let pendingFlash = []; // [{ side, until }]
+
+// ===== Helpers =====
+const elt = (id) => document.getElementById(id);
+const setDot = (id, cls) => {
+  const d = elt(id);
+  d.classList.remove('live','warn','err');
+  if (cls) d.classList.add(cls);
+};
+const fmt = (n, p) => n == null || !isFinite(n) ? '—' : n.toFixed(p);
+const fmtInt = (n) => n == null ? '—' : n.toLocaleString('en-US', { maximumFractionDigits: 0 });
+
+function sortedMap(map, asc) {
+  const arr = [];
+  for (const [p, s] of map.entries()) if (s > 0) arr.push({ price: p, size: s });
+  arr.sort((a, b) => asc ? a.price - b.price : b.price - a.price);
+  return arr;
+}
+
+// ===== Coinbase =====
+let cbWs = null;
+let cbBackoff = 1000;
+
+function connectCoinbase() {
+  setDot('cb-dot', 'warn');
+  try {
+    cbWs = new WebSocket('wss://ws-feed.exchange.coinbase.com');
+  } catch (e) {
+    setDot('cb-dot', 'err');
+    setTimeout(connectCoinbase, cbBackoff = Math.min(cbBackoff * 2, 15000));
+    return;
+  }
+  cbWs.onopen = () => {
+    setDot('cb-dot', 'warn');
+    cbWs.send(JSON.stringify({
+      type: 'subscribe',
+      product_ids: ['MON-USD'],
+      channels: ['level2_batch']
+    }));
+    cbBackoff = 1000;
+  };
+  cbWs.onclose = () => {
+    setDot('cb-dot', 'err');
+    setTimeout(connectCoinbase, cbBackoff = Math.min(cbBackoff * 2, 15000));
+  };
+  cbWs.onerror = () => setDot('cb-dot', 'err');
+  cbWs.onmessage = (m) => {
+    let d; try { d = JSON.parse(m.data); } catch { return; }
+    if (d.type === 'snapshot') {
+      cbBook.bids.clear(); cbBook.asks.clear();
+      for (const [p, s] of d.bids) cbBook.bids.set(+p, +s);
+      for (const [p, s] of d.asks) cbBook.asks.set(+p, +s);
+      cbBook.hasSnapshot = true;
+      setDot('cb-dot', 'live');
+    } else if (d.type === 'l2update') {
+      for (const c of d.changes) {
+        const side = c[0], p = +c[1], s = +c[2];
+        const book = side === 'buy' ? cbBook.bids : cbBook.asks;
+        if (s === 0) book.delete(p); else book.set(p, s);
+      }
+    } else if (d.type === 'error') {
+      setDot('cb-dot', 'err');
+    }
+  };
+}
+
+// ===== Kuru =====
+let kuruWs = null;
+let kuruBackoff = 1000;
+let kuruEventCount = 0;
+let kuruLastEventAt = 0;
+
+function decodeKuruLevels(arr) {
+  const out = [];
+  for (const [pRaw, sRaw] of arr) {
+    const size = sRaw / KURU_SIZE_SCALE;
+    if (size <= 0) continue;
+    out.push({ price: pRaw / KURU_PRICE_SCALE, size });
+  }
+  return out;
+}
+function applyKuruSnapshot(data) {
+  if (!data) return;
+  const bids = decodeKuruLevels(data.b || []);
+  const asks = decodeKuruLevels(data.a || []);
+  bids.sort((a, b) => b.price - a.price);
+  asks.sort((a, b) => a.price - b.price);
+  kuruBookState.bids = bids;
+  kuruBookState.asks = asks;
+  kuruEventCount++;
+  kuruLastEventAt = Date.now();
+}
+function connectKuru() {
+  setDot('kr-dot', 'warn');
+  try {
+    kuruWs = new WebSocket('wss://ws.kuru.io/ws');
+  } catch (e) {
+    setDot('kr-dot', 'err');
+    setTimeout(connectKuru, kuruBackoff = Math.min(kuruBackoff * 2, 15000));
+    return;
+  }
+  kuruWs.onopen = () => {
+    setDot('kr-dot', 'warn');
+    kuruWs.send(JSON.stringify({
+      type: 'subscribe',
+      channel: 'orderbook',
+      market: KURU_MARKET
+    }));
+    kuruBackoff = 1000;
+  };
+  kuruWs.onclose = () => {
+    setDot('kr-dot', 'err');
+    setTimeout(connectKuru, kuruBackoff = Math.min(kuruBackoff * 2, 15000));
+  };
+  kuruWs.onerror = () => setDot('kr-dot', 'err');
+  kuruWs.onmessage = (m) => {
+    let d; try { d = JSON.parse(m.data); } catch { return; }
+    if (d.type === 'subscribed' && d.data) {
+      applyKuruSnapshot(d.data);
+      setDot('kr-dot', 'live');
+      return;
+    }
+    if (d.type === 'error') { setDot('kr-dot', 'err'); return; }
+    if (d.b && d.a) applyKuruSnapshot(d);
+  };
+}
+
+// ===== Strategy =====
+// Midpoint signal: (bestBid + bestAsk) / 2. Invalid if either side missing or crossed.
+function midpointSignal(bids, asks) {
+  if (!bids[0] || !asks[0]) return null;
+  if (bids[0].price >= asks[0].price) return null;
+  return (bids[0].price + asks[0].price) / 2;
+}
+
+// PriceForSize: walk levels until cumulative size >= target, return that level's price.
+// Returns { price, idx } where idx is the level index that consumed the target (-1 if invalid).
+function priceForSizeOnSide(levels, targetQty) {
+  let cum = 0;
+  for (let i = 0; i < levels.length; i++) {
+    cum += levels[i].size;
+    if (cum >= targetQty) return { price: levels[i].price, idx: i };
+  }
+  return { price: null, idx: -1 };
+}
+
+function pfsSignal(bids, asks, targetQty) {
+  const b = priceForSizeOnSide(bids, targetQty);
+  const a = priceForSizeOnSide(asks, targetQty);
+  if (b.price == null || a.price == null) {
+    return { price: null, bidIdx: b.idx, askIdx: a.idx };
+  }
+  return { price: (b.price + a.price) / 2, bidIdx: b.idx, askIdx: a.idx };
+}
+
+// skewed_edges (Rust): position-relative buy/sell edges in bps.
+function skewedEdges(position, baseEdgeBps, maxPos, entry, exit) {
+  const propRaw = position / maxPos;
+  const prop = Math.max(-1, Math.min(1, propRaw));
+  const absProp = Math.abs(prop);
+  let buyEdge, sellEdge;
+  if (prop > 0) {
+    // Long → widen bid (avoid more length), tighten ask (get flatter)
+    buyEdge  = baseEdgeBps * (1 + absProp * entry);
+    sellEdge = baseEdgeBps * (1 - absProp * exit);
+  } else if (prop < 0) {
+    // Short → tighten bid, widen ask
+    buyEdge  = baseEdgeBps * (1 - absProp * exit);
+    sellEdge = baseEdgeBps * (1 + absProp * entry);
+  } else {
+    buyEdge  = baseEdgeBps;
+    sellEdge = baseEdgeBps;
+  }
+  return { buyEdge, sellEdge, prop };
+}
+
+// Build paper quotes + signals from CB book + current position.
+function computeStrategy(cbBidsArr, cbAsksArr) {
+  const mid = midpointSignal(cbBidsArr, cbAsksArr);
+  const pfs = pfsSignal(cbBidsArr, cbAsksArr, PFS_TARGET_QTY);
+  let fair = null;
+  if (mid != null && pfs.price != null) {
+    fair = SIG_W_MID * mid + SIG_W_PFS * pfs.price;
+  }
+  const edges = skewedEdges(paperPosition, BASELINE_EDGE_BPS, MAX_POSITION, PROP_SKEW_ENTRY, PROP_SKEW_EXIT);
+
+  // Mode: ReducePosition when |position| has hit the cap. Quote only the flattening side,
+  // size clipped to |position| (matches the Rust Quoter's clipped_quantity path).
+  const mode = Math.abs(paperPosition) >= MAX_POSITION ? 'ReducePosition' : 'Normal';
+  const reduceSide = mode === 'ReducePosition' ? (paperPosition > 0 ? 'ask' : 'bid') : null;
+
+  let quotes = null;
+  if (fair != null) {
+    const sz = QUOTE_SIZE_BASE + Math.floor(Math.random() * QUOTE_SIZE_JITTER);
+    const bidPx = fair * (1 - edges.buyEdge  / 10000);
+    const askPx = fair * (1 + edges.sellEdge / 10000);
+    let bidQ = { side: 'bid', price: bidPx, size: sz };
+    let askQ = { side: 'ask', price: askPx, size: sz };
+    if (mode === 'ReducePosition') {
+      const clip = Math.abs(paperPosition);
+      if (reduceSide === 'ask') { bidQ = null; askQ.size = Math.min(askQ.size, clip); }
+      else                       { askQ = null; bidQ.size = Math.min(bidQ.size, clip); }
+    }
+    quotes = { bid: bidQ, ask: askQ };
+  }
+  return { mid, pfs, fair, edges, quotes, mode, reduceSide };
+}
+
+// Probabilistic paper-fill against live Kuru top of book. Cooldown so fills feel spaced out.
+function maybeFill(quotes, krBids, krAsks) {
+  if (!quotes) return;
+  const krBestBid = krBids[0]?.price;
+  const krBestAsk = krAsks[0]?.price;
+  if (!krBestBid || !krBestAsk) return;
+  const now = Date.now();
+
+  if (quotes.bid && now - lastFillAt.bid > FILL_COOLDOWN_MS && paperPosition < MAX_POSITION) {
+    // Only fill when we're at-or-better than Kuru's best bid AND Kuru's best ask has dropped to
+    // or below our bid (counterparty crossed into our level). Models a passive maker getting hit.
+    if (quotes.bid.price >= krBestBid && krBestAsk <= quotes.bid.price) {
+      const aggBps = (quotes.bid.price - krBestBid) / krBestBid * 10000;
+      const prob = 0.05 + Math.min(0.20, aggBps * 0.04);
+      if (Math.random() < prob) {
+        paperPosition = Math.min(MAX_POSITION, paperPosition + quotes.bid.size);
+        lastFillAt.bid = now;
+        fillsLog.unshift({ side: 'bid', price: quotes.bid.price, size: quotes.bid.size, at: now });
+        pendingFlash.push({ side: 'bid', until: now + 700 });
+      }
+    }
+  }
+  if (quotes.ask && now - lastFillAt.ask > FILL_COOLDOWN_MS && paperPosition > -MAX_POSITION) {
+    if (quotes.ask.price <= krBestAsk && krBestBid >= quotes.ask.price) {
+      const aggBps = (krBestAsk - quotes.ask.price) / krBestAsk * 10000;
+      const prob = 0.05 + Math.min(0.20, aggBps * 0.04);
+      if (Math.random() < prob) {
+        paperPosition = Math.max(-MAX_POSITION, paperPosition - quotes.ask.size);
+        lastFillAt.ask = now;
+        fillsLog.unshift({ side: 'ask', price: quotes.ask.price, size: quotes.ask.size, at: now });
+        pendingFlash.push({ side: 'ask', until: now + 700 });
+      }
+    }
+  }
+  if (fillsLog.length > 30) fillsLog.length = 30;
+}
+
+// ===== Unified ladder render =====
+// Build a price ladder anchored on CB mid. Inner rows (closest to mid) are 1 bp apart, outer
+// rows are 2 bps apart — so the visible band widens without using more rows. Each row tracks
+// its bps offset from CB mid and the width of its bucket (1 or 2 bps).
+function buildLadder(cbMid) {
+  if (!cbMid) return null;
+  const baseTick = cbMid / 10000; // 1 bp in price units
+  // Build bps offsets top → bottom (asks first, then 0, then bids).
+  const offsets = [];
+  // Outer above: e.g. ... 22, 20, 18, 16, 14, 12, 10, 8, 6  (largest first)
+  for (let i = OUTER_ROWS_PER_SIDE; i >= 1; i--) {
+    offsets.push(INNER_ROWS_PER_SIDE * INNER_BPS + i * OUTER_BPS - (OUTER_BPS - 1));
+  }
+  // Inner above: 5, 4, 3, 2, 1
+  for (let i = INNER_ROWS_PER_SIDE; i >= 1; i--) offsets.push(i * INNER_BPS);
+  // Mid
+  offsets.push(0);
+  // Inner below: -1, -2, -3, -4, -5
+  for (let i = 1; i <= INNER_ROWS_PER_SIDE; i++) offsets.push(-i * INNER_BPS);
+  // Outer below: -6, -8, -10, ...
+  for (let i = 1; i <= OUTER_ROWS_PER_SIDE; i++) {
+    offsets.push(-(INNER_ROWS_PER_SIDE * INNER_BPS + i * OUTER_BPS - (OUTER_BPS - 1)));
+  }
+  const innerBound = INNER_ROWS_PER_SIDE * INNER_BPS;
+  const rows = offsets.map((bps, idx) => ({
+    price: cbMid + bps * baseTick,
+    bpsOffset: bps,
+    widthBps: Math.abs(bps) <= innerBound ? INNER_BPS : OUTER_BPS,
+    idxOffset: Math.floor(offsets.length / 2) - idx, // unique row id; descending
+  }));
+  return { baseTick, tick: baseTick, cbMid, rows };
+}
+
+// Find the ladder row whose bps bucket contains `price` (nearest wins on overlap).
+function findRowIndex(ladder, price) {
+  if (price == null || !ladder) return -1;
+  const bps = (price - ladder.cbMid) / ladder.cbMid * 10000;
+  let best = -1, bestDist = Infinity;
+  for (let i = 0; i < ladder.rows.length; i++) {
+    const r = ladder.rows[i];
+    const d = Math.abs(bps - r.bpsOffset);
+    if (d <= r.widthBps / 2 + 1e-9 && d < bestDist) {
+      best = i; bestDist = d;
+    }
+  }
+  return best;
+}
+
+function snapToLadder(price, ladder) {
+  const i = findRowIndex(ladder, price);
+  return i < 0 ? null : ladder.rows[i].price;
+}
+
+function aggregateAtLadder(levels, ladder) {
+  const out = new Map();
+  for (const r of ladder.rows) out.set(r.price.toFixed(8), 0);
+  for (const l of levels) {
+    const i = findRowIndex(ladder, l.price);
+    if (i < 0) continue;
+    const key = ladder.rows[i].price.toFixed(8);
+    out.set(key, out.get(key) + l.size);
+  }
+  return out;
+}
+
+// Format helpers for the PFS quantity tag etc.
+function fmtQty(n) {
+  if (n >= 1000) return `${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 1)}k`;
+  return `${n}`;
+}
+
+// Find ladder row index whose snapped price matches a given target price.
+function ladderRowForPrice(ladder, price) {
+  return findRowIndex(ladder, price);
+}
+
+function updateStrategyStrip(strat) {
+  const { mid, pfs, fair, edges, quotes, mode, reduceSide } = strat;
+  // Signal stack
+  elt('sig-mid').textContent = mid != null ? `$${fmt(mid, 5)}` : '—';
+  elt('sig-pfs').textContent = pfs.price != null ? `$${fmt(pfs.price, 5)}` : '—';
+  elt('sig-mid-w').textContent = `w=${SIG_W_MID.toFixed(2)}`;
+  elt('sig-pfs-w').textContent = `w=${SIG_W_PFS.toFixed(2)} · q=${fmtQty(PFS_TARGET_QTY)}`;
+  elt('cfg-pfs-q').textContent = fmtQty(PFS_TARGET_QTY);
+
+  if (pfs.price == null) {
+    document.getElementById('row-pfs').classList.add('invalid');
+  } else {
+    document.getElementById('row-pfs').classList.remove('invalid');
+  }
+
+  elt('sig-fair').textContent = fair != null ? `$${fmt(fair, 6)}` : '—';
+  if (fair != null && mid != null) {
+    const driftBps = (fair - mid) / mid * 10000;
+    elt('sig-fair-meta').textContent = `Δmid ${driftBps >= 0 ? '+' : ''}${fmt(driftBps, 2)} bps`;
+  } else {
+    elt('sig-fair-meta').textContent = '—';
+  }
+
+  // Skewed edges
+  const bidSuppressed = mode === 'ReducePosition' && reduceSide === 'ask';
+  const askSuppressed = mode === 'ReducePosition' && reduceSide === 'bid';
+  elt('edge-buy').textContent  = bidSuppressed ? '— suppressed' : `−${fmt(edges.buyEdge,  1)} bps`;
+  elt('edge-sell').textContent = askSuppressed ? '— suppressed' : `+${fmt(edges.sellEdge, 1)} bps`;
+  const buyRow  = elt('edge-buy').closest('.edge-row');
+  const sellRow = elt('edge-sell').closest('.edge-row');
+  buyRow.classList.toggle('suppressed',  bidSuppressed);
+  sellRow.classList.toggle('suppressed', askSuppressed);
+
+  // edge-skew-bar: scale fills relative to 2× baseline (max possible widened edge ≈ base·1.5)
+  const scale = Math.max(0.5, BASELINE_EDGE_BPS * (1 + Math.max(PROP_SKEW_ENTRY, PROP_SKEW_EXIT)) * 2);
+  const bidFrac = Math.min(1, edges.buyEdge  / scale) * 50;
+  const askFrac = Math.min(1, edges.sellEdge / scale) * 50;
+  elt('edge-fill-bid').style.width = `${bidFrac}%`;
+  elt('edge-fill-ask').style.width = `${askFrac}%`;
+  const skewBar = document.querySelector('.edge-skew-bar');
+  skewBar.classList.toggle('suppressed-bid', bidSuppressed);
+  skewBar.classList.toggle('suppressed-ask', askSuppressed);
+
+  if (quotes) {
+    const bidStr = quotes.bid ? `$${fmt(quotes.bid.price, 6)}` : '—';
+    const askStr = quotes.ask ? `$${fmt(quotes.ask.price, 6)}` : '—';
+    elt('edge-prices').textContent = `${bidStr} · ${askStr}`;
+  } else {
+    elt('edge-prices').textContent = '— · —';
+  }
+
+  // Mode pill
+  const pill = elt('mode-pill');
+  if (mode === 'ReducePosition') {
+    pill.classList.add('reduce');
+    elt('mode-name').textContent = 'REDUCE POSITION';
+    elt('mode-side').textContent = reduceSide === 'ask' ? '· ask only (flatten long)' : '· bid only (flatten short)';
+  } else {
+    pill.classList.remove('reduce');
+    elt('mode-name').textContent = 'NORMAL';
+    elt('mode-side').textContent = '· both sides';
+  }
+
+  // Position meter
+  const posFrac = Math.max(-1, Math.min(1, paperPosition / MAX_POSITION));
+  const posEl = elt('pos-fill');
+  const markEl = elt('pos-marker');
+  const widthPct = Math.abs(posFrac) * 50;
+  const leftPct = posFrac >= 0 ? 50 : (50 - widthPct);
+  posEl.style.left = `${leftPct}%`;
+  posEl.style.width = `${widthPct}%`;
+  posEl.classList.toggle('long', paperPosition > 0);
+  posEl.classList.toggle('short', paperPosition < 0);
+  posEl.classList.toggle('cap', Math.abs(paperPosition) >= MAX_POSITION);
+  const markerLeft = 50 + posFrac * 50;
+  markEl.style.left = `${markerLeft}%`;
+  elt('pos-current').textContent = `${paperPosition > 0 ? '+' : ''}${fmtInt(paperPosition)}`;
+  elt('pos-min').textContent = `−${fmtQty(MAX_POSITION)}`;
+  elt('pos-max').textContent = `+${fmtQty(MAX_POSITION)}`;
+
+  // Fills row
+  const fillsHost = elt('fills-row');
+  if (fillsLog.length === 0) {
+    fillsHost.innerHTML = `<span class="fill-count">no fills yet</span>`;
+  } else {
+    const last = fillsLog[0];
+    const ago = Math.max(0, Math.round((Date.now() - last.at) / 100) / 10);
+    const tagCls = last.side === 'bid' ? 'bid' : 'ask';
+    const verb = last.side === 'bid' ? 'BUY' : 'SELL';
+    fillsHost.innerHTML = `
+      <span class="fill-tag ${tagCls}">${verb}</span>
+      <span>${fmtInt(last.size)} @ $${fmt(last.price, 6)}</span>
+      <span class="fill-count">${ago.toFixed(1)}s · ${fillsLog.length} fills</span>
+    `;
+  }
+}
+
+function renderBook() {
+  const grid = elt('book-grid');
+  const svg = elt('connector');
+
+  // ===== Build sorted book sides =====
+  const cbBidsArr = sortedMap(cbBook.bids, false);
+  const cbAsksArr = sortedMap(cbBook.asks, true);
+  const krBidsArr = kuruBookState.bids;
+  const krAsksArr = kuruBookState.asks;
+
+  // ===== Strategy (signals + skewed edges + quotes) =====
+  const strat = computeStrategy(cbBidsArr, cbAsksArr);
+  lastSignals = {
+    mid: strat.mid,
+    pfs: strat.pfs.price,
+    fair: strat.fair,
+    edges: strat.edges,
+    pfsBidIdx: strat.pfs.bidIdx,
+    pfsAskIdx: strat.pfs.askIdx
+  };
+  lastQuotes = strat.quotes;
+
+  // Fill simulation against live Kuru book
+  maybeFill(strat.quotes, krBidsArr, krAsksArr);
+
+  // Venue mids (display)
+  const cbMid = strat.mid;
+  let krMid = null;
+  if (krBidsArr[0] && krAsksArr[0]) krMid = (krBidsArr[0].price + krAsksArr[0].price) / 2;
+  elt('cb-mid').textContent = cbMid ? fmt(cbMid, 5) : '—';
+  elt('kr-mid').textContent = krMid ? fmt(krMid, 6) : '—';
+
+  // Strategy strip
+  updateStrategyStrip(strat);
+
+  if (!cbMid) {
+    grid.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:48px;color:var(--text-faint);font-family:ui-monospace,monospace">awaiting Coinbase snapshot…</div>`;
+    svg.innerHTML = '';
+    return;
+  }
+
+  const ladder = buildLadder(cbMid);
+  const ladderPrices = ladder.rows.map(r => r.price);
+  elt('tick-info').textContent = `${INNER_BPS}/${OUTER_BPS} bps / tick`;
+
+  // Aggregate book sizes onto the ladder.
+  const cbBidAgg = aggregateAtLadder(cbBidsArr, ladder);
+  const cbAskAgg = aggregateAtLadder(cbAsksArr, ladder);
+  const krBidAgg = aggregateAtLadder(krBidsArr, ladder);
+  const krAskAgg = aggregateAtLadder(krAsksArr, ladder);
+
+  // Cumulative sizes for the depth-chart bars. For each side we accumulate from the touch outward:
+  //   ask cumulative grows as we go UP from cbMid; bid cumulative grows as we go DOWN from cbMid.
+  // The bar/label use cumulative; the raw per-row size is still used to decide rail tints.
+  const cbBidCum = new Map(), cbAskCum = new Map(), krBidCum = new Map(), krAskCum = new Map();
+  {
+    let aCB = 0, aKR = 0;
+    for (let i = ladder.rows.length - 1; i >= 0; i--) {
+      const r = ladder.rows[i];
+      const k = r.price.toFixed(8);
+      if (r.price > cbMid) {
+        aCB += cbAskAgg.get(k) || 0;
+        aKR += krAskAgg.get(k) || 0;
+        cbAskCum.set(k, aCB);
+        krAskCum.set(k, aKR);
+      } else {
+        cbAskCum.set(k, 0);
+        krAskCum.set(k, 0);
+      }
+    }
+  }
+  {
+    let aCB = 0, aKR = 0;
+    for (let i = 0; i < ladder.rows.length; i++) {
+      const r = ladder.rows[i];
+      const k = r.price.toFixed(8);
+      if (r.price < cbMid) {
+        aCB += cbBidAgg.get(k) || 0;
+        aKR += krBidAgg.get(k) || 0;
+        cbBidCum.set(k, aCB);
+        krBidCum.set(k, aKR);
+      } else {
+        cbBidCum.set(k, 0);
+        krBidCum.set(k, 0);
+      }
+    }
+  }
+
+  // PFS depth walk: which CB ladder rows are consumed up to PFS target?
+  // We mark all rows from best-bid down through pfsBidIdx (inclusive) and best-ask up through pfsAskIdx (inclusive).
+  const pfsBidPrice = strat.pfs.bidIdx >= 0 ? cbBidsArr[strat.pfs.bidIdx]?.price : null;
+  const pfsAskPrice = strat.pfs.askIdx >= 0 ? cbAsksArr[strat.pfs.askIdx]?.price : null;
+
+  // Find which ladder row each paper quote falls into (-1 if outside the visible band).
+  const quoteBidIdx = findRowIndex(ladder, strat.quotes?.bid?.price);
+  const quoteAskIdx = findRowIndex(ladder, strat.quotes?.ask?.price);
+
+  // Maxes for normalization (independent per venue), using cumulative depth.
+  let maxCB = 0, maxKR = 0;
+  for (const p of ladderPrices) {
+    const k = p.toFixed(8);
+    maxCB = Math.max(maxCB, cbBidCum.get(k) || 0, cbAskCum.get(k) || 0);
+    maxKR = Math.max(maxKR, krBidCum.get(k) || 0, krAskCum.get(k) || 0);
+  }
+  maxCB = maxCB || 1;
+  maxKR = maxKR || 1;
+
+  const cbMidIdx = findRowIndex(ladder, cbMid);
+  const krMidIdx = krMid ? findRowIndex(ladder, krMid) : -1;
+  const fairIdx  = strat.fair != null ? findRowIndex(ladder, strat.fair) : -1;
+
+  // For PFS markers we need per-row "is in walk" / "is the landing row" flags.
+  const pfsBidIdx_ladder = pfsBidPrice != null ? findRowIndex(ladder, pfsBidPrice) : -1;
+  const pfsAskIdx_ladder = pfsAskPrice != null ? findRowIndex(ladder, pfsAskPrice) : -1;
+
+  const now = Date.now();
+
+  // Build grid HTML
+  const rowsHtml = [];
+  for (let i = 0; i < ladder.rows.length; i++) {
+    const row = ladder.rows[i];
+    const p = row.price;
+    const key = p.toFixed(8);
+    const isAsk = row.bpsOffset > 0;
+    const isBid = row.bpsOffset < 0;
+    const side = isAsk ? 'ask' : (isBid ? 'bid' : 'mid');
+
+    const cbSzRaw = (isAsk ? cbAskAgg.get(key) : cbBidAgg.get(key)) || 0;
+    const krSzRaw = (isAsk ? krAskAgg.get(key) : krBidAgg.get(key)) || 0;
+    const cbSz = (isAsk ? cbAskCum.get(key) : cbBidCum.get(key)) || 0;
+    const krSz = (isAsk ? krAskCum.get(key) : krBidCum.get(key)) || 0;
+
+    const cbW = cbSz > 0 ? Math.max(2, cbSz / maxCB * 92) : 0;
+    const krW = krSz > 0 ? Math.max(2, krSz / maxKR * 92) : 0;
+
+    const isPaperBid = i === quoteBidIdx;
+    const isPaperAsk = i === quoteAskIdx;
+    const isPaper = isPaperBid || isPaperAsk;
+
+    const isCBMidRow = i === cbMidIdx;
+    const isKRMidRow = krMidIdx >= 0 && i === krMidIdx && !isCBMidRow;
+    const isFairRow  = fairIdx >= 0 && i === fairIdx;
+
+    // PFS depth walk membership: bid walk = rows between cbMidIdx and pfsBidIdx_ladder (inclusive of pfs edge); ask walk = rows between pfsAskIdx_ladder and cbMidIdx.
+    let isPfsWalk = false, isPfsEdge = false, pfsTag = '';
+    if (isBid && pfsBidIdx_ladder >= 0 && i <= pfsBidIdx_ladder) {
+      isPfsWalk = true;
+      if (i === pfsBidIdx_ladder) { isPfsEdge = true; pfsTag = `PFS BID`; }
+    }
+    if (isAsk && pfsAskIdx_ladder >= 0 && i >= pfsAskIdx_ladder) {
+      isPfsWalk = true;
+      if (i === pfsAskIdx_ladder) { isPfsEdge = true; pfsTag = `PFS ASK`; }
+    }
+
+    const cbBar = cbSz > 0
+      ? `<div class="bar ${cbW > 60 ? 'strong' : ''}" style="width:${cbW}%"></div>` : '';
+    const cbLbl = cbSz > 0
+      ? `<span class="lbl"><span class="sz">${fmtInt(cbSz)}</span></span>` : '';
+
+    // Kuru row: paper quote overrides if applicable.
+    let krBar = '', krLbl = '';
+    if (isPaper && strat.quotes) {
+      const q = isPaperBid ? strat.quotes.bid : strat.quotes.ask;
+      const paperFrac = Math.min(0.55, q.size / Math.max(maxKR, q.size));
+      const pW = Math.max(28, paperFrac * 92);
+      krBar = `<div class="bar" style="width:${pW}%"></div>`;
+      krLbl = `<span class="lbl"><span class="sz">${fmtInt(q.size)}</span></span><span class="tag">paper</span>`;
+    } else if (krSz > 0) {
+      krBar = `<div class="bar ${krW > 60 ? 'strong' : ''}" style="width:${krW}%"></div>`;
+      krLbl = `<span class="lbl"><span class="sz">${fmtInt(krSz)}</span></span>`;
+    }
+
+    let cbCls = `row-cb ${side}`;
+    if (isPfsWalk) cbCls += ' pfs-walk';
+    if (isPfsEdge) cbCls += ' pfs-edge';
+    let krCls = `row-kr ${side}`;
+    if (isPaper) krCls += ' paper';
+    // Apply pending flash if this row is the flashing paper row.
+    if (isPaper) {
+      const wantSide = isPaperBid ? 'bid' : 'ask';
+      const stillFlashing = pendingFlash.some(f => f.side === wantSide && f.until > now);
+      if (stillFlashing) krCls += ' fill-flash';
+    }
+    let pxCls = 'row-px';
+    if (isCBMidRow) pxCls += ' cb-mid';
+    else if (isKRMidRow) pxCls += ' kr-mid';
+    if (isFairRow) pxCls += ' fair';
+    if (isPaper) pxCls += ' paper';
+    if (cbSzRaw > 0) pxCls += ' rail-cb';
+    if (krSzRaw > 0 || isPaper) pxCls += ' rail-kr';
+
+    const pxStr = p.toFixed(6);
+
+    const cbId = `cb-row-${row.idxOffset}`;
+    const pxId = `px-row-${row.idxOffset}`;
+    const krId = `kr-row-${row.idxOffset}`;
+
+    rowsHtml.push(`
+      <div class="${cbCls}" id="${cbId}" ${isPfsEdge ? `data-pfs-tag="${pfsTag}"` : ''}>${cbBar}${cbLbl}</div>
+      <div class="${pxCls}" id="${pxId}" data-px="${pxStr}" data-fair="${isFairRow?1:0}">${pxStr}</div>
+      <div class="${krCls}" id="${krId}" data-paper-bid="${isPaperBid?1:0}" data-paper-ask="${isPaperAsk?1:0}">${krBar}${krLbl}</div>
+    `);
+  }
+  grid.innerHTML = rowsHtml.join('');
+
+  // Prune expired flashes.
+  pendingFlash = pendingFlash.filter(f => f.until > now);
+
+  // ===== Connector overlay =====
+  drawConnectors(svg);
+}
+
+function drawConnectors(svg) {
+  if (!lastQuotes || !lastSignals.edges) { svg.innerHTML = ''; return; }
+  // Source anchor: FAIR row if present, else CB mid row.
+  const fairRow = document.querySelector('.row-px.fair');
+  const cbMidRow = document.querySelector('.row-px.cb-mid');
+  const sourceRow = fairRow || cbMidRow;
+  const paperBidRow = document.querySelector('.row-kr[data-paper-bid="1"]');
+  const paperAskRow = document.querySelector('.row-kr[data-paper-ask="1"]');
+  if (!sourceRow || (!paperBidRow && !paperAskRow)) { svg.innerHTML = ''; return; }
+
+  const wrap = svg.parentElement;
+  const wrapRect = wrap.getBoundingClientRect();
+
+  const midRect = sourceRow.getBoundingClientRect();
+  const bidRect = paperBidRow ? paperBidRow.getBoundingClientRect() : null;
+  const askRect = paperAskRow ? paperAskRow.getBoundingClientRect() : null;
+
+  svg.setAttribute('width', wrapRect.width);
+  svg.setAttribute('height', wrapRect.height);
+  svg.setAttribute('viewBox', `0 0 ${wrapRect.width} ${wrapRect.height}`);
+
+  // Start: deep inside the price column, near where the price text sits.
+  const startX = midRect.right - wrapRect.left - Math.max(48, midRect.width * 0.28);
+  const startY = midRect.top + midRect.height / 2 - wrapRect.top;
+
+  const bidEndX = bidRect ? bidRect.left - wrapRect.left : null;
+  const askEndX = askRect ? askRect.left - wrapRect.left : null;
+  const bidEndY = bidRect ? bidRect.top + bidRect.height / 2 - wrapRect.top : null;
+  const askEndY = askRect ? askRect.top + askRect.height / 2 - wrapRect.top : null;
+
+  const candidateEndXs = [bidEndX, askEndX].filter(x => x != null);
+  const elbowX = Math.min(...candidateEndXs) - 14;
+
+  const askPath = askRect ? `M ${startX} ${startY} L ${elbowX} ${startY} L ${elbowX} ${askEndY} L ${askEndX} ${askEndY}` : null;
+  const bidPath = bidRect ? `M ${startX} ${startY} L ${elbowX} ${startY} L ${elbowX} ${bidEndY} L ${bidEndX} ${bidEndY}` : null;
+
+  const { buyEdge, sellEdge, prop } = lastSignals.edges;
+  // Stroke widths reflect the relative edge (wider edge = thicker stroke = more "pushed away")
+  const baseW = 1.6;
+  const safeBase = Math.max(0.5, BASELINE_EDGE_BPS);
+  const skewedBidW = baseW * (0.7 + buyEdge  / safeBase * 0.5);
+  const skewedAskW = baseW * (0.7 + sellEdge / safeBase * 0.5);
+  // Dashing: when edge widens beyond baseline, use solid; when tighter, dashed.
+  const bidDash = buyEdge  < BASELINE_EDGE_BPS ? '5,4' : '';
+  const askDash = sellEdge < BASELINE_EDGE_BPS ? '5,4' : '';
+
+  // Position-skew banner color: amber when skewed, purple at flat.
+  const posPct = (prop * 100).toFixed(0);
+  const posSign = prop > 0 ? '+' : (prop < 0 ? '' : '');
+  const banner = Math.abs(prop) > 0.02
+    ? `<text x="${startX + 12}" y="${startY - 6}" font-family="ui-monospace,monospace" font-size="9"
+             fill="var(--warn)" opacity="0.9">pos ${posSign}${posPct}%</text>`
+    : '';
+
+  // REDUCE-mode marker: when one side is suppressed, badge the source anchor.
+  const oneSided = !bidPath || !askPath;
+  const reduceBadge = oneSided
+    ? `<text x="${startX + 12}" y="${startY + 12}" font-family="ui-monospace,monospace" font-size="9"
+             fill="var(--warn)" opacity="0.95" font-weight="600">REDUCE · ${!bidPath ? 'ask only' : 'bid only'}</text>`
+    : '';
+
+  // Per-side bps labels — placed at the elbow on each side's branch.
+  const askLabelY = askEndY != null ? (startY + askEndY) / 2 : null;
+  const bidLabelY = bidEndY != null ? (startY + bidEndY) / 2 : null;
+
+  const askText = askPath
+    ? `<text x="${elbowX - 4}" y="${askLabelY}" font-family="ui-monospace,monospace" font-size="10" text-anchor="end"
+             fill="var(--purple-soft)" opacity="0.9" dominant-baseline="middle">+${fmt(sellEdge,1)} bps</text>`
+    : '';
+  const bidText = bidPath
+    ? `<text x="${elbowX - 4}" y="${bidLabelY}" font-family="ui-monospace,monospace" font-size="10" text-anchor="end"
+             fill="var(--purple-soft)" opacity="0.9" dominant-baseline="middle">−${fmt(buyEdge,1)} bps</text>`
+    : '';
+  const askPathSvg = askPath
+    ? `<path d="${askPath}" stroke="var(--purple-hi)" stroke-width="${skewedAskW.toFixed(2)}" fill="none"
+              stroke-linejoin="round" stroke-linecap="round" marker-end="url(#ah)"
+              stroke-dasharray="${askDash}" opacity="0.95" />`
+    : '';
+  const bidPathSvg = bidPath
+    ? `<path d="${bidPath}" stroke="var(--purple-hi)" stroke-width="${skewedBidW.toFixed(2)}" fill="none"
+              stroke-linejoin="round" stroke-linecap="round" marker-end="url(#ah)"
+              stroke-dasharray="${bidDash}" opacity="0.95" />`
+    : '';
+
+  svg.innerHTML = `
+    <defs>
+      <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--purple-hi)" />
+      </marker>
+    </defs>
+    <line x1="0" y1="${startY}" x2="${wrapRect.width}" y2="${startY}"
+          stroke="rgba(110,84,255,0.18)" stroke-width="1" stroke-dasharray="3,4" />
+    <circle cx="${startX}" cy="${startY}" r="3.5" fill="var(--purple-hi)" />
+    ${askPathSvg}
+    ${bidPathSvg}
+    ${askText}
+    ${bidText}
+    ${banner}
+    ${reduceBadge}
+  `;
+}
+
+// ===== Controls =====
+function bindControls() {
+  const wSlider = elt('weight-slider');
+  const eSlider = elt('edge-slider');
+  const wMidLbl = elt('ctrl-w-mid');
+  const wPfsLbl = elt('ctrl-w-pfs');
+  const eLbl    = elt('ctrl-edge');
+
+  function refreshWeightLabels() {
+    wMidLbl.textContent = SIG_W_MID.toFixed(2);
+    wPfsLbl.textContent = SIG_W_PFS.toFixed(2);
+  }
+  function refreshEdgeLabel() {
+    eLbl.textContent = BASELINE_EDGE_BPS.toFixed(1);
+  }
+
+  // Initial sync from slider defaults
+  wSlider.value = SIG_W_PFS;
+  eSlider.value = BASELINE_EDGE_BPS;
+  refreshWeightLabels();
+  refreshEdgeLabel();
+
+  wSlider.addEventListener('input', () => {
+    SIG_W_PFS = parseFloat(wSlider.value);
+    SIG_W_MID = 1 - SIG_W_PFS;
+    refreshWeightLabels();
+  });
+  eSlider.addEventListener('input', () => {
+    BASELINE_EDGE_BPS = parseFloat(eSlider.value);
+    refreshEdgeLabel();
+  });
+}
+
+// Boot
+bindControls();
+connectCoinbase();
+connectKuru();
+setInterval(renderBook, 250);
+renderBook();
+window.addEventListener('resize', () => drawConnectors(elt('connector')));
+
+</script>
+</body>
+</html>
