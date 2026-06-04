@@ -387,12 +387,13 @@ pub struct MarketDataPacket {
 impl MarketDataPacket {
     /// Build a packet from a non-empty list of updates that share a timestamp.
     pub fn new(updates: Vec<MarketDataUpdate>) -> Self {
-        assert!(!updates.is_empty(), "MarketDataPacket requires at least one update");
+        assert!(
+            !updates.is_empty(),
+            "MarketDataPacket requires at least one update"
+        );
         let timestamp = updates[0].timestamp();
         assert!(
-            updates
-                .iter()
-                .all(|update| update.timestamp() == timestamp),
+            updates.iter().all(|update| update.timestamp() == timestamp),
             "MarketDataPacket updates must share a timestamp"
         );
         Self { updates }

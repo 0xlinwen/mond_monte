@@ -11,8 +11,8 @@ use std::{
 };
 
 use super::{
-    THREE_HOURS_NS, array_field, collect_packets, double_field, env_var_any,
-    floor_to_window_start, long_field, record_fields, side_field, union_record_field,
+    THREE_HOURS_NS, array_field, collect_packets, double_field, env_var_any, floor_to_window_start,
+    long_field, record_fields, side_field, union_record_field,
 };
 
 pub(crate) struct HyperliquidHistoricalSource {

@@ -476,6 +476,63 @@ class DataCaptureSpecTests(unittest.TestCase):
                         (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
                     )
 
+    def test_binance_bbo_csv_signal_dump_uses_rust_engine(self) -> None:
+        cases = [
+            (
+                "BINANCE_SPOT.BTCUSDT",
+                "binance_spot_btcusdt_bbo_2026-06-04_173822_173823",
+                "2026-06-04T17:38:22 GMT",
+                "2026-06-04T17:38:23 GMT",
+            ),
+            (
+                "BINANCE_PERP.MONUSDT",
+                "binance_perp_monusdt_bbo_2026-06-04_181000_181001",
+                "2026-06-04T18:10:00 GMT",
+                "2026-06-04T18:10:01 GMT",
+            ),
+        ]
+
+        for instrument, fixture_stem, start_ts, end_ts in cases:
+            with self.subTest(instrument=instrument):
+                fields = [
+                    BookField(instrument, "bid", "price", 0),
+                    BookField(instrument, "bid", "quantity", 0),
+                    BookField(instrument, "ask", "price", 0),
+                    BookField(instrument, "ask", "quantity", 0),
+                    Midpoint(instrument),
+                ]
+
+                with TemporaryDirectory() as tmpdir:
+                    output_path = Path(tmpdir) / "capture.csv"
+                    spec = DataCaptureSpec(
+                        signals=fields,
+                        capture_signals=fields,
+                        samplers=[
+                            BookSampler(instrument=instrument, bbo_price_only=True),
+                            BookSampler(instrument=instrument, bbo_quantity_only=True),
+                            TradeSampler(instrument=instrument),
+                        ],
+                        start_ts=start_ts,
+                        end_ts=end_ts,
+                        output_path=str(output_path),
+                        output_format="csv",
+                    )
+
+                    Capturer.capture_data(
+                        spec,
+                        env={
+                            "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                            "BINANCE_MARKET_DATA_CONFIG": Path(
+                                "crates/historical_data/config/binance-market-data.json.example"
+                            ),
+                        },
+                    )
+
+                    self.assertEqual(
+                        output_path.read_text(),
+                        (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+                    )
+
     def test_kuru_monusdc_trade_csv_signal_dump_uses_rust_engine(self) -> None:
         instrument = "KURU.MONUSDC"
         fields = [
