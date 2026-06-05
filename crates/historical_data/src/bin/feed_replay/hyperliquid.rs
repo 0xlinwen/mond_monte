@@ -108,7 +108,7 @@ impl HyperliquidMarketDataConfigFile {
             return Ok(Self {
                 markets: vec![HyperliquidMarketDataConfigMarket {
                     coin: Some("MON".to_owned()),
-                    symbol: Some("MON".to_owned()),
+                    symbol: Some("MONUSDCP".to_owned()),
                 }],
             });
         };
@@ -133,13 +133,9 @@ impl HyperliquidMarketDataConfigFile {
             }
         }
 
-        let (_, symbol) = instrument
-            .split_once('.')
-            .ok_or_else(|| anyhow!("instrument must have exchange prefix: {instrument}"))?;
-        Ok(HyperliquidMarketConfig {
-            coin: normalize_hyperliquid_coin(symbol),
-            symbol: normalize_hyperliquid_symbol(symbol),
-        })
+        Err(anyhow!(
+            "no Hyperliquid market configured for instrument {instrument}"
+        ))
     }
 }
 

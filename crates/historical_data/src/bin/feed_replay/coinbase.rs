@@ -138,13 +138,9 @@ impl CoinbaseMarketDataConfigFile {
             }
         }
 
-        let (_, symbol) = instrument
-            .split_once('.')
-            .ok_or_else(|| anyhow!("instrument must have exchange prefix: {instrument}"))?;
-        Ok(CoinbaseMarketConfig {
-            product_id: coinbase_product_id_from_symbol(symbol),
-            symbol: normalize_coinbase_symbol(symbol),
-        })
+        Err(anyhow!(
+            "no Coinbase market configured for instrument {instrument}"
+        ))
     }
 }
 

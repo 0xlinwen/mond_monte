@@ -94,22 +94,12 @@ impl CoinbaseHistoricalSource {
     }
 
     fn market_for_instrument(&self, instrument: &InstrumentId) -> Result<CoinbaseMarketConfig> {
-        if let Some(market) = self
+        self
             .markets
             .iter()
             .find(|market| market.instrument() == instrument.as_str())
-        {
-            return Ok(market.clone());
-        }
-
-        let (_, symbol) = instrument
-            .as_str()
-            .split_once('.')
-            .ok_or_else(|| anyhow!("instrument must have exchange prefix: {instrument}"))?;
-        Ok(CoinbaseMarketConfig {
-            product_id: coinbase_product_id_from_symbol(symbol),
-            symbol: normalize_coinbase_symbol(symbol),
-        })
+            .cloned()
+            .ok_or_else(|| anyhow!("no Coinbase market configured for instrument {instrument}"))
     }
 }
 

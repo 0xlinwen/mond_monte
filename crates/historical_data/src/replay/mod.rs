@@ -78,18 +78,12 @@ impl HistoricalMarketDataReader {
                 .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
             "COINBASE" => CoinbaseHistoricalSource::new(self.market_data_config.clone())?
                 .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
-            "BYBIT_SPOT" | "BYBIT_PERP" | "BYBIT_LINEAR" => BybitHistoricalSource::new(
-                self.market_data_config.clone(),
-            )?
-            .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
-            "BINANCE_SPOT" | "BINANCE_PERP" | "BINANCE_USDM" => BinanceHistoricalSource::new(
-                self.market_data_config.clone(),
-            )?
-            .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
-            "OKX" | "OKX_SPOT" | "OKX_PERP" | "OKX_SWAP" => OkxHistoricalSource::new(
-                self.market_data_config.clone(),
-            )?
-            .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
+            "BYBIT" => BybitHistoricalSource::new(self.market_data_config.clone())?
+                .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
+            "BINANCE" => BinanceHistoricalSource::new(self.market_data_config.clone())?
+                .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
+            "OKX" => OkxHistoricalSource::new(self.market_data_config.clone())?
+                .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
             other => bail!("unsupported historical market data exchange {other}"),
         }
     }

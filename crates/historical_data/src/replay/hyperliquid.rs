@@ -87,22 +87,12 @@ impl HyperliquidHistoricalSource {
     }
 
     fn market_for_instrument(&self, instrument: &InstrumentId) -> Result<HyperliquidMarketConfig> {
-        if let Some(market) = self
+        self
             .markets
             .iter()
             .find(|market| market.instrument() == instrument.as_str())
-        {
-            return Ok(market.clone());
-        }
-
-        let (_, symbol) = instrument
-            .as_str()
-            .split_once('.')
-            .ok_or_else(|| anyhow!("instrument must have exchange prefix: {instrument}"))?;
-        Ok(HyperliquidMarketConfig {
-            coin: normalize_hyperliquid_coin(symbol),
-            symbol: normalize_hyperliquid_symbol(symbol),
-        })
+            .cloned()
+            .ok_or_else(|| anyhow!("no Hyperliquid market configured for instrument {instrument}"))
     }
 }
 
@@ -391,5 +381,29 @@ fn better_price(side: Side, candidate: f64, current: f64) -> bool {
     match side {
         Side::Buy => candidate > current,
         Side::Sell => candidate < current,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hyperliquid_uses_configured_canonical_symbol() {
+        let source = HyperliquidHistoricalSource {
+            markets: vec![HyperliquidMarketConfig {
+                coin: "MON".to_string(),
+                symbol: "MONUSDCP".to_string(),
+            }],
+        };
+
+        let market = source
+            .market_for_instrument(&InstrumentId::from("HYPERLIQUID.MONUSDCP"))
+            .unwrap();
+        assert_eq!(market.coin, "MON");
+        assert_eq!(market.symbol, "MONUSDCP");
+        assert!(source
+            .market_for_instrument(&InstrumentId::from("HYPERLIQUID.MON"))
+            .is_err());
     }
 }

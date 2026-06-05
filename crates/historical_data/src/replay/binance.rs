@@ -94,22 +94,12 @@ impl BinanceHistoricalSource {
     }
 
     fn market_for_instrument(&self, instrument: &InstrumentId) -> Result<BinanceMarketConfig> {
-        if let Some(market) = self
+        self
             .markets
             .iter()
             .find(|market| market.matches_instrument(instrument.as_str()))
-        {
-            return Ok(market.clone());
-        }
-
-        let (exchange, symbol) = instrument
-            .as_str()
-            .split_once('.')
-            .ok_or_else(|| anyhow!("instrument must have exchange prefix: {instrument}"))?;
-        Ok(BinanceMarketConfig {
-            category: BinanceCategory::from_exchange_prefix(exchange)?,
-            symbol: normalize_binance_symbol(symbol),
-        })
+            .cloned()
+            .ok_or_else(|| anyhow!("no Binance market configured for instrument {instrument}"))
     }
 }
 
@@ -155,14 +145,6 @@ impl BinanceCategory {
         }
     }
 
-    fn from_exchange_prefix(value: &str) -> Result<Self> {
-        match value {
-            "BINANCE_SPOT" => Ok(Self::Spot),
-            "BINANCE_PERP" | "BINANCE_USDM" => Ok(Self::Usdm),
-            other => bail!("unsupported Binance instrument exchange prefix {other}"),
-        }
-    }
-
     fn as_str(self) -> &'static str {
         match self {
             Self::Spot => "spot",
@@ -170,10 +152,10 @@ impl BinanceCategory {
         }
     }
 
-    fn instrument_prefix(self) -> &'static str {
+    fn instrument_symbol(self, symbol: &str) -> String {
         match self {
-            Self::Spot => "BINANCE_SPOT",
-            Self::Usdm => "BINANCE_PERP",
+            Self::Spot => symbol.to_string(),
+            Self::Usdm => format!("{symbol}P"),
         }
     }
 }
@@ -186,15 +168,11 @@ struct BinanceMarketConfig {
 
 impl BinanceMarketConfig {
     fn instrument(&self) -> String {
-        format!("{}.{}", self.category.instrument_prefix(), self.symbol)
+        format!("BINANCE.{}", self.category.instrument_symbol(&self.symbol))
     }
 
     fn matches_instrument(&self, instrument: &str) -> bool {
-        if self.instrument() == instrument {
-            return true;
-        }
-        self.category == BinanceCategory::Usdm
-            && instrument == format!("BINANCE_USDM.{}", self.symbol)
+        self.instrument() == instrument
     }
 }
 
@@ -473,18 +451,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn binance_usdm_prefix_alias_is_supported() {
+    fn binance_uses_canonical_perp_symbol_suffix() {
         let source = BinanceHistoricalSource {
             markets: vec![BinanceMarketConfig {
                 category: BinanceCategory::Usdm,
-                symbol: "BTCUSDT".to_string(),
+                symbol: "MONUSDT".to_string(),
             }],
         };
         let market = source
-            .market_for_instrument(&InstrumentId::from("BINANCE_USDM.BTCUSDT"))
+            .market_for_instrument(&InstrumentId::from("BINANCE.MONUSDTP"))
             .unwrap();
         assert_eq!(market.category, BinanceCategory::Usdm);
-        assert_eq!(market.symbol, "BTCUSDT");
+        assert_eq!(market.symbol, "MONUSDT");
+        for alias in [
+            "BINANCE_SPOT.MONUSDT",
+            "BINANCE_PERP.MONUSDT",
+            "BINANCE_USDM.MONUSDT",
+        ] {
+            assert!(
+                source
+                    .market_for_instrument(&InstrumentId::from(alias))
+                    .is_err(),
+                "{alias} should not be accepted"
+            );
+        }
     }
 
     #[test]
@@ -503,7 +493,7 @@ mod tests {
             },
         };
         let updates = BinanceBookState::default()
-            .apply_to_updates(event, InstrumentId::from("BINANCE_SPOT.BTCUSDT"))
+            .apply_to_updates(event, InstrumentId::from("BINANCE.MONUSDTP"))
             .unwrap();
         assert_eq!(updates.len(), 1);
         match &updates[0] {
@@ -532,7 +522,7 @@ mod tests {
                     }],
                 },
             },
-            InstrumentId::from("BINANCE_SPOT.BTCUSDT"),
+            InstrumentId::from("BINANCE.MONUSDTP"),
         )
         .unwrap();
 
@@ -555,7 +545,7 @@ mod tests {
                         ],
                     },
                 },
-                InstrumentId::from("BINANCE_SPOT.BTCUSDT"),
+                InstrumentId::from("BINANCE.MONUSDTP"),
             )
             .unwrap();
 

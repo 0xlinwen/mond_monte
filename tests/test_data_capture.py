@@ -599,7 +599,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             self.assertEqual(row[mid.id], row[mid1.id])
 
     def test_hyperliquid_mon_bbo_csv_signal_dump_uses_rust_engine(self) -> None:
-        instrument = "HYPERLIQUID.MON"
+        instrument = "HYPERLIQUID.MONUSDCP"
         fields = [
             BookField(instrument, "bid", "price", 0),
             BookField(instrument, "bid", "quantity", 0),
@@ -678,8 +678,8 @@ output_path.write_text("timestamp,value\\n1,2\\n")
 
     def test_bybit_mon_bbo_csv_signal_dump_uses_rust_engine(self) -> None:
         cases = [
-            ("BYBIT_SPOT.MONUSDT", "bybit_spot_monusdt_bbo_2026-06-04_145100_145102"),
-            ("BYBIT_PERP.MONUSDT", "bybit_perp_monusdt_bbo_2026-06-04_145100_145102"),
+            ("BYBIT.MONUSDT", "bybit_spot_monusdt_bbo_2026-06-04_145100_145102"),
+            ("BYBIT.MONUSDTP", "bybit_perp_monusdt_bbo_2026-06-04_145100_145102"),
         ]
 
         for instrument, fixture_stem in cases:
@@ -723,13 +723,13 @@ output_path.write_text("timestamp,value\\n1,2\\n")
     def test_binance_bbo_csv_signal_dump_uses_rust_engine(self) -> None:
         cases = [
             (
-                "BINANCE_SPOT.BTCUSDT",
+                "BINANCE.BTCUSDT",
                 "binance_spot_btcusdt_bbo_2026-06-04_173822_173823",
                 "2026-06-04T17:38:22 GMT",
                 "2026-06-04T17:38:23 GMT",
             ),
             (
-                "BINANCE_PERP.MONUSDT",
+                "BINANCE.MONUSDTP",
                 "binance_perp_monusdt_bbo_2026-06-04_181000_181001",
                 "2026-06-04T18:10:00 GMT",
                 "2026-06-04T18:10:01 GMT",
@@ -777,11 +777,11 @@ output_path.write_text("timestamp,value\\n1,2\\n")
     def test_okx_mon_bbo_csv_signal_dump_uses_rust_engine(self) -> None:
         cases = [
             (
-                "OKX_SPOT.MONUSDT",
+                "OKX.MONUSDT",
                 "okx_spot_monusdt_bbo_2026-06-04_182921_183221",
             ),
             (
-                "OKX_PERP.MONUSDT",
+                "OKX.MONUSDTP",
                 "okx_perp_monusdt_bbo_2026-06-04_182921_183221",
             ),
         ]

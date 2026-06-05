@@ -432,10 +432,10 @@ impl BinanceCategory {
         }
     }
 
-    fn as_instrument_prefix(self) -> &'static str {
+    fn instrument_symbol(self, symbol: &str) -> String {
         match self {
-            Self::Spot => "BINANCE_SPOT",
-            Self::Usdm => "BINANCE_PERP",
+            Self::Spot => symbol.to_string(),
+            Self::Usdm => format!("{symbol}P"),
         }
     }
 }
@@ -662,9 +662,8 @@ impl RotatingAvroWriter {
             .add_user_metadata(
                 "instrument".to_string(),
                 format!(
-                    "{}.{}",
-                    self.market.category.as_instrument_prefix(),
-                    self.market.symbol
+                    "BINANCE.{}",
+                    self.market.category.instrument_symbol(&self.market.symbol)
                 ),
             )
             .context("failed to add Binance Avro metadata instrument")?;

@@ -328,7 +328,7 @@ impl HyperliquidMarketDataConfigFile {
                 websocket_url: None,
                 markets: vec![HyperliquidMarketDataConfigMarket {
                     coin: Some("MON".to_string()),
-                    symbol: Some("MON".to_string()),
+                    symbol: Some("MONUSDCP".to_string()),
                 }],
             });
         };

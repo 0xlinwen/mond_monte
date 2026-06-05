@@ -94,22 +94,12 @@ impl BybitHistoricalSource {
     }
 
     fn market_for_instrument(&self, instrument: &InstrumentId) -> Result<BybitMarketConfig> {
-        if let Some(market) = self
+        self
             .markets
             .iter()
             .find(|market| market.matches_instrument(instrument.as_str()))
-        {
-            return Ok(market.clone());
-        }
-
-        let (exchange, symbol) = instrument
-            .as_str()
-            .split_once('.')
-            .ok_or_else(|| anyhow!("instrument must have exchange prefix: {instrument}"))?;
-        Ok(BybitMarketConfig {
-            category: BybitCategory::from_exchange_prefix(exchange)?,
-            symbol: normalize_bybit_symbol(symbol),
-        })
+            .cloned()
+            .ok_or_else(|| anyhow!("no Bybit market configured for instrument {instrument}"))
     }
 }
 
@@ -153,14 +143,6 @@ impl BybitCategory {
         }
     }
 
-    fn from_exchange_prefix(value: &str) -> Result<Self> {
-        match value {
-            "BYBIT_SPOT" => Ok(Self::Spot),
-            "BYBIT_PERP" | "BYBIT_LINEAR" => Ok(Self::Linear),
-            other => bail!("unsupported Bybit instrument exchange prefix {other}"),
-        }
-    }
-
     fn as_str(self) -> &'static str {
         match self {
             Self::Spot => "spot",
@@ -168,10 +150,10 @@ impl BybitCategory {
         }
     }
 
-    fn instrument_prefix(self) -> &'static str {
+    fn instrument_symbol(self, symbol: &str) -> String {
         match self {
-            Self::Spot => "BYBIT_SPOT",
-            Self::Linear => "BYBIT_PERP",
+            Self::Spot => symbol.to_string(),
+            Self::Linear => format!("{symbol}P"),
         }
     }
 }
@@ -184,15 +166,11 @@ struct BybitMarketConfig {
 
 impl BybitMarketConfig {
     fn instrument(&self) -> String {
-        format!("{}.{}", self.category.instrument_prefix(), self.symbol)
+        format!("BYBIT.{}", self.category.instrument_symbol(&self.symbol))
     }
 
     fn matches_instrument(&self, instrument: &str) -> bool {
-        if self.instrument() == instrument {
-            return true;
-        }
-        self.category == BybitCategory::Linear
-            && instrument == format!("BYBIT_LINEAR.{}", self.symbol)
+        self.instrument() == instrument
     }
 }
 
@@ -487,7 +465,7 @@ mod tests {
     #[test]
     fn l2_update_emits_one_book_update_per_changed_level() {
         let mut book = BybitBookState::default();
-        let instrument = InstrumentId::from("BYBIT_PERP.MONUSDT");
+        let instrument = InstrumentId::from("BYBIT.MONUSDTP");
 
         let seed = BybitRawEvent {
             timestamp_ns: 1,
@@ -549,7 +527,7 @@ mod tests {
     }
 
     #[test]
-    fn bybit_linear_prefix_alias_is_supported() {
+    fn bybit_uses_canonical_perp_symbol_suffix() {
         let source = BybitHistoricalSource {
             markets: vec![BybitMarketConfig {
                 category: BybitCategory::Linear,
@@ -557,9 +535,21 @@ mod tests {
             }],
         };
         let market = source
-            .market_for_instrument(&InstrumentId::from("BYBIT_LINEAR.MONUSDT"))
+            .market_for_instrument(&InstrumentId::from("BYBIT.MONUSDTP"))
             .unwrap();
         assert_eq!(market.category, BybitCategory::Linear);
         assert_eq!(market.symbol, "MONUSDT");
+        for alias in [
+            "BYBIT_SPOT.MONUSDT",
+            "BYBIT_PERP.MONUSDT",
+            "BYBIT_LINEAR.MONUSDT",
+        ] {
+            assert!(
+                source
+                    .market_for_instrument(&InstrumentId::from(alias))
+                    .is_err(),
+                "{alias} should not be accepted"
+            );
+        }
     }
 }

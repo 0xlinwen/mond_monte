@@ -142,7 +142,7 @@ impl Args {
 
 fn print_usage() {
     eprintln!(
-        "usage: feed_replay --instrument KURU.MONUSDC|HYPERLIQUID.MON|COINBASE.MONUSD --date YYYY-MM-DD --start-time HH:MM[:SS[.frac]] --stop-time HH:MM[:SS[.frac]] [--type trade|trades|bbo|bbo_quantity|bbo_price|all]... [--feed-book] [--market-data-root PATH] [--market-data-config PATH]"
+        "usage: feed_replay --instrument KURU.MONUSDC|HYPERLIQUID.MONUSDCP|COINBASE.MONUSD --date YYYY-MM-DD --start-time HH:MM[:SS[.frac]] --stop-time HH:MM[:SS[.frac]] [--type trade|trades|bbo|bbo_quantity|bbo_price|all]... [--feed-book] [--market-data-root PATH] [--market-data-config PATH]"
     );
     eprintln!();
     eprintln!("book output:");

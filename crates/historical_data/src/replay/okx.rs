@@ -98,24 +98,12 @@ impl OkxHistoricalSource {
     }
 
     fn market_for_instrument(&self, instrument: &InstrumentId) -> Result<OkxMarketConfig> {
-        if let Some(market) = self
+        self
             .markets
             .iter()
             .find(|market| market.matches_instrument(instrument.as_str()))
-        {
-            return Ok(market.clone());
-        }
-
-        let (exchange, symbol) = instrument
-            .as_str()
-            .split_once('.')
-            .ok_or_else(|| anyhow!("instrument must have exchange prefix: {instrument}"))?;
-        let category = OkxCategory::from_exchange_prefix(exchange)?;
-        Ok(OkxMarketConfig {
-            category,
-            inst_id: category.inst_id_from_symbol(symbol),
-            symbol: normalize_okx_symbol(symbol),
-        })
+            .cloned()
+            .ok_or_else(|| anyhow!("no OKX market configured for instrument {instrument}"))
     }
 }
 
@@ -161,14 +149,6 @@ impl OkxCategory {
         }
     }
 
-    fn from_exchange_prefix(value: &str) -> Result<Self> {
-        match value {
-            "OKX" | "OKX_SPOT" => Ok(Self::Spot),
-            "OKX_PERP" | "OKX_SWAP" => Ok(Self::Swap),
-            other => bail!("unsupported OKX instrument exchange prefix {other}"),
-        }
-    }
-
     fn as_str(self) -> &'static str {
         match self {
             Self::Spot => "spot",
@@ -176,10 +156,10 @@ impl OkxCategory {
         }
     }
 
-    fn instrument_prefix(self) -> &'static str {
+    fn instrument_symbol(self, symbol: &str) -> String {
         match self {
-            Self::Spot => "OKX_SPOT",
-            Self::Swap => "OKX_PERP",
+            Self::Spot => symbol.to_string(),
+            Self::Swap => format!("{symbol}P"),
         }
     }
 
@@ -208,17 +188,11 @@ struct OkxMarketConfig {
 
 impl OkxMarketConfig {
     fn instrument(&self) -> String {
-        format!("{}.{}", self.category.instrument_prefix(), self.symbol)
+        format!("OKX.{}", self.category.instrument_symbol(&self.symbol))
     }
 
     fn matches_instrument(&self, instrument: &str) -> bool {
-        if self.instrument() == instrument {
-            return true;
-        }
-        match self.category {
-            OkxCategory::Spot => instrument == format!("OKX.{}", self.symbol),
-            OkxCategory::Swap => instrument == format!("OKX_SWAP.{}", self.symbol),
-        }
+        self.instrument() == instrument
     }
 }
 
@@ -505,7 +479,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn okx_swap_prefix_alias_is_supported() {
+    fn okx_uses_canonical_perp_symbol_suffix() {
         let source = OkxHistoricalSource {
             markets: vec![OkxMarketConfig {
                 category: OkxCategory::Swap,
@@ -514,10 +488,22 @@ mod tests {
             }],
         };
         let market = source
-            .market_for_instrument(&InstrumentId::from("OKX_SWAP.MONUSDT"))
+            .market_for_instrument(&InstrumentId::from("OKX.MONUSDTP"))
             .unwrap();
         assert_eq!(market.category, OkxCategory::Swap);
         assert_eq!(market.inst_id, "MON-USDT-SWAP");
+        for alias in [
+            "OKX_SPOT.MONUSDT",
+            "OKX_PERP.MONUSDT",
+            "OKX_SWAP.MONUSDT",
+        ] {
+            assert!(
+                source
+                    .market_for_instrument(&InstrumentId::from(alias))
+                    .is_err(),
+                "{alias} should not be accepted"
+            );
+        }
     }
 
     #[test]
@@ -536,7 +522,7 @@ mod tests {
             },
         };
         let updates = OkxBookState::default()
-            .apply_to_updates(event, InstrumentId::from("OKX_SPOT.MONUSDT"))
+            .apply_to_updates(event, InstrumentId::from("OKX.MONUSDT"))
             .unwrap();
         assert_eq!(updates.len(), 1);
         match &updates[0] {
@@ -565,7 +551,7 @@ mod tests {
                     }],
                 },
             },
-            InstrumentId::from("OKX_SPOT.MONUSDT"),
+            InstrumentId::from("OKX.MONUSDT"),
         )
         .unwrap();
 
@@ -581,7 +567,7 @@ mod tests {
                         }],
                     },
                 },
-                InstrumentId::from("OKX_SPOT.MONUSDT"),
+                InstrumentId::from("OKX.MONUSDT"),
             )
             .unwrap();
 
