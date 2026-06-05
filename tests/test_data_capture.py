@@ -46,6 +46,7 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(payload["type"], "PriceForSize")
         self.assertEqual(payload["instrument"], "COINBASE.MONUSD")
         self.assertEqual(payload["target_qty"], 1000)
+        self.assertEqual(signal.required_instruments, {"COINBASE.MONUSD"})
 
     def test_signal_id_is_deterministic_for_same_params(self) -> None:
         first = Signal(
@@ -73,6 +74,12 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(first.id, second.id)
         self.assertNotEqual(first.id, different.id)
         self.assertTrue(first.id.startswith("BookSampler:"))
+        self.assertEqual(first.required_instruments, {"COINBASE.MONUSD"})
+        self.assertEqual(
+            TradeSampler("COINBASE.MONUSD", min_quantity=1000).required_instruments,
+            {"COINBASE.MONUSD"},
+        )
+        self.assertEqual(ClockSampler(interval_ms=500).required_instruments, set())
 
     def test_signal_dependencies_are_referenced_by_id(self) -> None:
         coinbase = PriceForSize("COINBASE.MONUSD", 10000)
@@ -97,6 +104,40 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(payload["clock"], clock.id)
         self.assertEqual(payload["length"], length.id)
         self.assertEqual(ema.dependencies(), [input_signal, clock, length])
+        self.assertEqual(ema.required_instruments, {"COINBASE.MONUSD"})
+
+    def test_builtin_signals_declare_required_instruments(self) -> None:
+        coinbase = PriceForSize("COINBASE.MONUSD", 10000)
+        okx = Midpoint("OKX.MONUSDT")
+        kuru_trade = TradeAttrImpulse("KURU.MONUSDC", "signed_quantity")
+        clock = Constant(1.0)
+        length = Constant(3.0)
+
+        cases = [
+            (coinbase, {"COINBASE.MONUSD"}),
+            (okx, {"OKX.MONUSDT"}),
+            (BookField("KURU.MONUSDC", "bid", "price"), {"KURU.MONUSDC"}),
+            (BlockchainAttr("KURU.MONUSDC", "BlockNumber"), {"KURU.MONUSDC"}),
+            (kuru_trade, {"KURU.MONUSDC"}),
+            (clock, set()),
+            (
+                Cond(coinbase, okx, kuru_trade),
+                {"COINBASE.MONUSD", "OKX.MONUSDT", "KURU.MONUSDC"},
+            ),
+            (
+                Expression("a + b", [coinbase, okx]),
+                {"COINBASE.MONUSD", "OKX.MONUSDT"},
+            ),
+            (EMA(coinbase, clock, length), {"COINBASE.MONUSD"}),
+            (
+                LinearCombination(weights=[0.8, 0.2], signals=[coinbase, okx]),
+                {"COINBASE.MONUSD", "OKX.MONUSDT"},
+            ),
+        ]
+
+        for signal, instruments in cases:
+            with self.subTest(signal=signal.name):
+                self.assertEqual(signal.required_instruments, instruments)
 
     def test_generates_data_capture_json_from_objects(self) -> None:
         sizes = [1000, 5000, 10000]
@@ -174,7 +215,7 @@ class DataCaptureSpecTests(unittest.TestCase):
             },
         )
 
-    def test_accepts_literal_dicts_like_the_strategy_doc_script(self) -> None:
+    def test_literal_dicts_must_declare_required_instruments(self) -> None:
         signals = [
             {
                 "type": "PriceForSize",
@@ -198,29 +239,8 @@ class DataCaptureSpecTests(unittest.TestCase):
         ]
 
         spec = DataCaptureSpec(signals=signals, samplers=samplers, capture_signals=[])
-        payload = json.loads(spec.to_json())
-
-        self.assertEqual(payload["signals"], signals)
-        self.assertEqual(
-            payload["samplers"],
-            [
-                {
-                    "id": "BookSampler:a56c303abb3949af",
-                    "type": "BookSampler",
-                    "instrument": "COINBASE.MONUSD",
-                    "bbo_price_only": False,
-                    "bbo_quantity_only": True,
-                },
-                {
-                    "id": "TradeSampler:385db72f0be0b1f7",
-                    "type": "TradeSampler",
-                    "instrument": "COINBASE.MONUSD",
-                    "min_quantity": 1000,
-                },
-            ],
-        )
-        self.assertEqual(payload["feeds"], [{"instrument": "COINBASE.MONUSD"}])
-        self.assertEqual(payload["capture_signals"], [])
+        with self.assertRaisesRegex(TypeError, "required_instruments"):
+            spec.to_dict()
 
     def test_generic_signal_and_nested_signal_serialize(self) -> None:
         okx = Midpoint("OKX.MONUSDT")
@@ -236,9 +256,10 @@ class DataCaptureSpecTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            custom.instruments(),
+            custom.required_instruments,
             {"OKX.MONUSDT", "COINBASE.MONUSD", "KURU.MONUSDC"},
         )
+        self.assertEqual(custom.instruments(), custom.required_instruments)
         self.assertEqual(custom.to_json()["signals"], [okx.id, linear.id])
 
     def test_data_capture_expands_nested_signal_dependencies_once(self) -> None:
@@ -256,6 +277,10 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(signal_ids, [coinbase.id, okx.id, fair_value.id])
         self.assertEqual(payload["signals"][2]["signals"], [coinbase.id, okx.id])
         self.assertEqual(payload["capture_signals"], [fair_value.id])
+        self.assertEqual(
+            payload["feeds"],
+            [{"instrument": "COINBASE.MONUSD"}, {"instrument": "OKX.MONUSDT"}],
+        )
 
     def test_data_capture_can_select_outputs_separately_from_dependencies(self) -> None:
         trade = TradeAttrImpulse("KURU.MONUSDC", "signed_quantity")

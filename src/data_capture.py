@@ -41,6 +41,9 @@ def _json_value(value: Any) -> Any:
 
 def _find_instruments(value: Any) -> set[str]:
     instruments: set[str] = set()
+    required_instruments = getattr(value, "required_instruments", None)
+    if required_instruments is not None:
+        return set(required_instruments)
     if isinstance(value, Mapping):
         instrument = value.get("instrument")
         if isinstance(instrument, str):
@@ -51,6 +54,15 @@ def _find_instruments(value: Any) -> set[str]:
         for item in value:
             instruments.update(_find_instruments(item))
     return instruments
+
+
+def _required_instruments(value: Any, value_type: str) -> set[str]:
+    try:
+        return set(value.required_instruments)
+    except AttributeError as error:
+        raise TypeError(
+            f"DataCaptureSpec {value_type}s must expose required_instruments"
+        ) from error
 
 
 def _sampler_id(sampler_type: str, params: Mapping[str, Any]) -> str:
@@ -112,8 +124,12 @@ class Sampler:
     def to_json(self) -> JsonObject:
         return {"id": self.id, "type": self.type, **_json_value(self.params)}
 
+    @property
+    def required_instruments(self) -> set[str]:
+        return _find_instruments(self.params)
+
     def instruments(self) -> set[str]:
-        return _find_instruments(self.to_json())
+        return self.required_instruments
 
 
 @dataclass(frozen=True)
@@ -133,6 +149,10 @@ class BookSampler(Sampler):
             },
         )
 
+    @property
+    def required_instruments(self) -> set[str]:
+        return {str(self.params["instrument"])}
+
 
 @dataclass(frozen=True)
 class TradeSampler(Sampler):
@@ -142,6 +162,10 @@ class TradeSampler(Sampler):
             params={"instrument": instrument, "min_quantity": min_quantity},
         )
 
+    @property
+    def required_instruments(self) -> set[str]:
+        return {str(self.params["instrument"])}
+
 
 @dataclass(frozen=True)
 class ClockSampler(Sampler):
@@ -150,13 +174,16 @@ class ClockSampler(Sampler):
             raise ValueError("interval_ms must be positive")
         super().__init__(type="ClockSampler", params={"interval_ms": interval_ms})
 
+    @property
+    def required_instruments(self) -> set[str]:
+        return set()
+
 
 @dataclass(frozen=True, init=False)
 class DataCaptureSpec:
     signals: Sequence[Any]
     samplers: Sequence[Any]
     capture_signals: Sequence[Any]
-    feeds: Sequence[Mapping[str, Any]] | None = None
     init_ts: int | str | None = None
     start_ts: int | str | None = None
     end_ts: int | str | None = None
@@ -169,7 +196,6 @@ class DataCaptureSpec:
         signals: Sequence[Any],
         samplers: Sequence[Any],
         capture_signals: Sequence[Any],
-        feeds: Sequence[Mapping[str, Any]] | None = None,
         init_ts: int | str | None = None,
         start_ts: int | str | None = None,
         end_ts: int | str | None = None,
@@ -180,7 +206,6 @@ class DataCaptureSpec:
         object.__setattr__(self, "signals", signals)
         object.__setattr__(self, "samplers", samplers)
         object.__setattr__(self, "capture_signals", capture_signals)
-        object.__setattr__(self, "feeds", feeds)
         object.__setattr__(self, "init_ts", init_ts)
         object.__setattr__(self, "start_ts", start_ts)
         object.__setattr__(self, "end_ts", end_ts)
@@ -215,10 +240,9 @@ class DataCaptureSpec:
             "samplers": samplers,
             "signals": signals,
             "capture_signals": [_signal_ref(signal) for signal in self.capture_signals],
-            "feeds": (
-                list(self.feeds)
-                if self.feeds is not None
-                else self._infer_feeds(signals, samplers)
+            "feeds": self._infer_feeds(
+                [*self.signals, *self.capture_signals],
+                self.samplers,
             ),
         }
         if self.init_ts is not None:
@@ -239,9 +263,16 @@ class DataCaptureSpec:
         return json.dumps(self.to_dict(), indent=indent)
 
     @staticmethod
-    def _infer_feeds(signals: Sequence[Any], samplers: Sequence[Any]) -> list[JsonObject]:
-        instruments = sorted(_find_instruments({"signals": signals, "samplers": samplers}))
-        return [{"instrument": instrument} for instrument in instruments]
+    def _infer_feeds(
+        signals: Sequence[Any],
+        samplers: Sequence[Any],
+    ) -> list[JsonObject]:
+        instruments: set[str] = set()
+        for signal in signals:
+            instruments.update(_required_instruments(signal, "signal"))
+        for sampler in samplers:
+            instruments.update(_required_instruments(sampler, "sampler"))
+        return [{"instrument": instrument} for instrument in sorted(instruments)]
 
     @staticmethod
     def _signal_closure(values: Sequence[Any]) -> list[Signal]:

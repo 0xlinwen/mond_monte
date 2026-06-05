@@ -12,7 +12,10 @@ def _json_value(value: Any, *, signal_refs: bool = True) -> Any:
     if isinstance(value, Signal):
         return value.id if signal_refs else value.to_json()
     if isinstance(value, Mapping):
-        return {str(key): _json_value(item, signal_refs=signal_refs) for key, item in value.items()}
+        return {
+            str(key): _json_value(item, signal_refs=signal_refs)
+            for key, item in value.items()
+        }
     if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
         return [_json_value(item, signal_refs=signal_refs) for item in value]
     return value
@@ -37,7 +40,11 @@ class Signal:
         return f"{self.name}:{digest}"
 
     def to_json(self) -> JsonObject:
-        return {"id": self.id, "type": self.name, **_json_value(self.params, signal_refs=True)}
+        return {
+            "id": self.id,
+            "type": self.name,
+            **_json_value(self.params, signal_refs=True),
+        }
 
     def dependencies(self) -> list["Signal"]:
         deps: dict[str, Signal] = {}
@@ -49,8 +56,12 @@ class Signal:
         _collect_signal_closure(self, signals)
         return list(signals.values())
 
-    def instruments(self) -> set[str]:
+    @property
+    def required_instruments(self) -> set[str]:
         return _find_instruments(self.params)
+
+    def instruments(self) -> set[str]:
+        return self.required_instruments
 
 
 @dataclass(frozen=True)
@@ -61,16 +72,39 @@ class PriceForSize(Signal):
             params={"instrument": instrument, "target_qty": target_qty},
         )
 
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return {self.instrument}
+
 
 @dataclass(frozen=True)
 class Midpoint(Signal):
     def __init__(self, instrument: str) -> None:
         super().__init__(name="Midpoint", params={"instrument": instrument})
 
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return {self.instrument}
+
+
 
 @dataclass(frozen=True)
 class BookField(Signal):
-    def __init__(self, instrument: str, side: str, field: str, level: int = 0) -> None:
+    def __init__(
+        self,
+        instrument: str,
+        side: str,
+        field: str,
+        level: int = 0,
+    ) -> None:
         if side not in {"bid", "ask"}:
             raise ValueError("side must be 'bid' or 'ask'")
         if field not in {"price", "quantity"}:
@@ -87,6 +121,14 @@ class BookField(Signal):
             },
         )
 
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return {self.instrument}
+
 
 @dataclass(frozen=True)
 class BlockchainAttr(Signal):
@@ -99,6 +141,18 @@ class BlockchainAttr(Signal):
             name="BlockchainAttr",
             params={"instrument": instrument, "attr": attr},
         )
+
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def attr(self) -> str:
+        return str(self.params["attr"])
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return {self.instrument}
 
 
 @dataclass(frozen=True)
@@ -113,11 +167,31 @@ class TradeAttrImpulse(Signal):
             params={"instrument": instrument, "attr": attr},
         )
 
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def attr(self) -> str:
+        return str(self.params["attr"])
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return {self.instrument}
+
 
 @dataclass(frozen=True)
 class Constant(Signal):
     def __init__(self, value: int | float) -> None:
         super().__init__(name="Constant", params={"value": value})
+
+    @property
+    def value(self) -> int | float:
+        return self.params["value"]
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return set()
 
 
 @dataclass(frozen=True)
@@ -137,6 +211,26 @@ class Cond(Signal):
             },
         )
 
+    @property
+    def condition(self) -> Signal:
+        return self.params["condition"]
+
+    @property
+    def signal_if_true(self) -> Signal:
+        return self.params["signal_if_true"]
+
+    @property
+    def signal_if_false(self) -> Signal:
+        return self.params["signal_if_false"]
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return (
+            self.condition.required_instruments
+            | self.signal_if_true.required_instruments
+            | self.signal_if_false.required_instruments
+        )
+
 
 @dataclass(frozen=True)
 class Expression(Signal):
@@ -149,6 +243,18 @@ class Expression(Signal):
             name="Expression",
             params={"expression": expression, "signals": list(signals)},
         )
+
+    @property
+    def expression(self) -> str:
+        return str(self.params["expression"])
+
+    @property
+    def signals(self) -> list[Signal]:
+        return self.params["signals"]
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return set.union(*[signal.required_instruments for signal in self.signals])
 
 
 @dataclass(frozen=True)
@@ -164,10 +270,30 @@ class EMA(Signal):
             params={"input": input, "clock": clock, "length": length},
         )
 
+    @property
+    def input(self) -> Signal:
+        return self.params["input"]
+
+    @property
+    def clock(self) -> Signal:
+        return self.params["clock"]
+
+    @property
+    def length(self) -> Signal:
+        return self.params["length"]
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return set.union(*[signal.required_instruments for signal in [self.input, self.clock, self.length]])
+
 
 @dataclass(frozen=True)
 class LinearCombination(Signal):
-    def __init__(self, weights: Sequence[int | float], signals: Sequence[Signal | Mapping[str, Any]]) -> None:
+    def __init__(
+        self,
+        weights: Sequence[int | float],
+        signals: Sequence[Signal | Mapping[str, Any]],
+    ) -> None:
         if len(weights) != len(signals):
             raise ValueError("weights and signals must have the same length")
         super().__init__(
@@ -175,11 +301,23 @@ class LinearCombination(Signal):
             params={"weights": list(weights), "signals": list(signals)},
         )
 
+    @property
+    def weights(self) -> list[int | float]:
+        return self.params["weights"]
+
+    @property
+    def signals(self) -> list[Signal]:
+        return self.params["signals"]
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return set.union(*[signal.required_instruments for signal in self.signals])
+
 
 def _find_instruments(value: Any) -> set[str]:
     instruments: set[str] = set()
     if isinstance(value, Signal):
-        return value.instruments()
+        return value.required_instruments
     if isinstance(value, Mapping):
         instrument = value.get("instrument")
         if isinstance(instrument, str):

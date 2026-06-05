@@ -45,7 +45,7 @@ class Strategy:
     def _infer_feeds(self, signals: Sequence[Signal]) -> list[JsonObject]:
         instruments = {actor.instrument for actor in self.actors}
         for signal in signals:
-            instruments.update(signal.instruments())
+            instruments.update(signal.required_instruments)
         return [{"instrument": instrument} for instrument in sorted(instruments)]
 
 
