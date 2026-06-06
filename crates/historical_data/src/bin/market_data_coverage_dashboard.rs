@@ -709,6 +709,25 @@ fn parse_market_data_path(rel_path: &Path, labels: &InstrumentLabels) -> Option<
                 file_stop_ns: file_window.stop_ns,
             })
         }
+        "perpl"
+            if parts.len() >= 7 && matches!(parts[1], "order_events" | "orderbook_snapshots") =>
+        {
+            let dataset = parts[1].to_ascii_lowercase();
+            let raw = parts[2].to_string();
+            let instrument_id = labels
+                .perpl
+                .get(&raw)
+                .cloned()
+                .unwrap_or_else(|| format!("PERPL.{raw}"));
+            Some(FileInfo {
+                exchange,
+                instrument_id,
+                raw_instrument_id: raw,
+                stream: dataset.replace('_', " "),
+                file_start_ns: file_window.start_ns,
+                file_stop_ns: file_window.stop_ns,
+            })
+        }
         _ => parse_unknown_market_data_path(&parts, file_window),
     }
 }
@@ -756,7 +775,7 @@ fn parse_unknown_market_data_path(parts: &[&str], file_window: FileWindow) -> Op
 }
 
 fn fallback_file_stop_ns(file_info: &FileInfo) -> i64 {
-    if file_info.exchange == "kuru" {
+    if matches!(file_info.exchange.as_str(), "kuru" | "perpl") {
         return file_info.file_start_ns.saturating_add(THREE_HOURS_NS);
     }
     next_utc_day_start(file_info.file_start_ns)
@@ -788,6 +807,7 @@ struct InstrumentLabels {
     simple: HashMap<(String, String), String>,
     category: HashMap<(String, String, String), String>,
     kuru: HashMap<String, String>,
+    perpl: HashMap<String, String>,
 }
 
 impl InstrumentLabels {
@@ -808,6 +828,7 @@ impl InstrumentLabels {
         labels.load_coinbase(&config_dir.join("coinbase-market-data.json"));
         labels.load_hyperliquid(&config_dir.join("hyperliquid-market-data.json"));
         labels.load_kuru(&config_dir.join("kuru-market-data.json"));
+        labels.load_perpl(&config_dir.join("perpl-market-data.json"));
         labels
     }
 
@@ -840,10 +861,11 @@ impl InstrumentLabels {
             return;
         };
         for market in config.markets {
-            let category = market
+            let raw_category = market
                 .category
-                .unwrap_or_else(|| "linear".to_string())
+                .unwrap_or_else(|| default_category(exchange).to_string())
                 .to_ascii_lowercase();
+            let category = normalize_category(exchange, &raw_category);
             let symbol = market
                 .symbol
                 .unwrap_or_else(|| "MONUSDT".to_string())
@@ -853,8 +875,12 @@ impl InstrumentLabels {
                 exchange.to_ascii_uppercase(),
                 symbol_for_category(&category, &symbol)
             );
-            self.category
-                .insert((exchange.to_string(), category, symbol), canonical);
+            for category in category_aliases(exchange, &category, &raw_category) {
+                self.category.insert(
+                    (exchange.to_string(), category, symbol.clone()),
+                    canonical.clone(),
+                );
+            }
         }
     }
 
@@ -866,10 +892,11 @@ impl InstrumentLabels {
             return;
         };
         for market in config.markets {
-            let category = market
+            let raw_category = market
                 .category
                 .unwrap_or_else(|| "swap".to_string())
                 .to_ascii_lowercase();
+            let category = normalize_category("okx", &raw_category);
             let inst_id = market
                 .inst_id
                 .or_else(|| {
@@ -892,8 +919,12 @@ impl InstrumentLabels {
                     symbol
                 }
             );
-            self.category
-                .insert(("okx".to_string(), category, inst_id), canonical);
+            for category in category_aliases("okx", &category, &raw_category) {
+                self.category.insert(
+                    ("okx".to_string(), category, inst_id.clone()),
+                    canonical.clone(),
+                );
+            }
         }
     }
 
@@ -970,6 +1001,27 @@ impl InstrumentLabels {
             );
         }
     }
+
+    fn load_perpl(&mut self, path: &Path) {
+        let Ok(raw) = fs::read_to_string(path) else {
+            return;
+        };
+        let Ok(config) = serde_json::from_str::<PerplConfig>(&raw) else {
+            return;
+        };
+        for market in config.markets {
+            let Some(id) = market.id else {
+                continue;
+            };
+            let Some(symbol) = market.symbol else {
+                continue;
+            };
+            self.perpl.insert(
+                id.to_string(),
+                format!("PERPL.{}", normalize_perpl_symbol(&symbol)),
+            );
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -1042,11 +1094,73 @@ struct KuruMarket {
     address: String,
 }
 
+#[derive(serde::Deserialize)]
+struct PerplConfig {
+    #[serde(default)]
+    markets: Vec<PerplMarket>,
+}
+
+#[derive(serde::Deserialize)]
+struct PerplMarket {
+    #[serde(default, alias = "market_id", alias = "marketId")]
+    id: Option<u64>,
+    #[serde(default)]
+    symbol: Option<String>,
+}
+
 fn binance_or_bybit_symbol(category: &str, symbol: &str) -> String {
     match category {
         "spot" => symbol.to_string(),
         _ => format!("{symbol}P"),
     }
+}
+
+fn default_category(exchange: &str) -> &'static str {
+    match exchange {
+        "binance" => "usdm",
+        "bybit" => "linear",
+        _ => "linear",
+    }
+}
+
+fn normalize_category(exchange: &str, category: &str) -> String {
+    match (exchange, category.trim().to_ascii_lowercase().as_str()) {
+        (_, "spot") => "spot".to_string(),
+        (
+            "binance",
+            "usdm" | "usd-m" | "linear" | "perp" | "perps" | "perpetual" | "perpetuals",
+        ) => "usdm".to_string(),
+        ("bybit", "linear" | "perp" | "perps" | "perpetual" | "perpetuals") => "linear".to_string(),
+        ("okx", "swap" | "perp" | "perps" | "perpetual" | "perpetuals") => "swap".to_string(),
+        (_, other) => other.to_string(),
+    }
+}
+
+fn category_aliases(exchange: &str, category: &str, raw_category: &str) -> Vec<String> {
+    let mut aliases = match (exchange, category) {
+        ("binance", "usdm") => vec![
+            "usdm",
+            "usd-m",
+            "linear",
+            "perp",
+            "perps",
+            "perpetual",
+            "perpetuals",
+        ],
+        ("bybit", "linear") => vec!["linear", "perp", "perps", "perpetual", "perpetuals"],
+        ("okx", "swap") => vec!["swap", "perp", "perps", "perpetual", "perpetuals"],
+        (_, "spot") => vec!["spot"],
+        _ => vec![category],
+    }
+    .into_iter()
+    .map(str::to_string)
+    .collect::<Vec<_>>();
+
+    let raw_category = raw_category.to_ascii_lowercase();
+    if !aliases.iter().any(|alias| alias == &raw_category) {
+        aliases.push(raw_category);
+    }
+    aliases
 }
 
 fn okx_inst_id_from_symbol(category: &str, symbol: &str) -> String {
@@ -1071,6 +1185,10 @@ fn okx_symbol_from_inst_id(inst_id: &str) -> String {
         .replace("-USDT", "USDT")
         .replace("-USD", "USD")
         .replace('-', "")
+}
+
+fn normalize_perpl_symbol(value: &str) -> String {
+    value.replace(['/', '-', '_'], "").to_ascii_uppercase()
 }
 
 #[derive(Debug)]
@@ -1857,6 +1975,59 @@ mod tests {
     }
 
     #[test]
+    fn parses_bybit_spot_and_linear_paths_with_canonical_symbols() {
+        let labels = InstrumentLabels::load();
+        let spot = Path::new("bybit/spot/events/MONUSDT/2026/06/04/1780574400000000000.avro");
+        let spot_info = parse_market_data_path(spot, &labels).expect("spot path parses");
+        assert_eq!(spot_info.instrument_id, "BYBIT.MONUSDT");
+        assert_eq!(spot_info.raw_instrument_id, "spot/MONUSDT");
+        assert_eq!(spot_info.stream, "spot events");
+
+        let linear = Path::new("bybit/linear/events/MONUSDT/2026/06/04/1780574400000000000.avro");
+        let linear_info = parse_market_data_path(linear, &labels).expect("linear path parses");
+        assert_eq!(linear_info.instrument_id, "BYBIT.MONUSDTP");
+        assert_eq!(linear_info.raw_instrument_id, "linear/MONUSDT");
+        assert_eq!(linear_info.stream, "linear events");
+    }
+
+    #[test]
+    fn parses_okx_spot_and_swap_paths_with_canonical_symbols() {
+        let labels = InstrumentLabels::load();
+        let spot = Path::new("okx/spot/events/MON-USDT/2026/06/04/1780596000000000000.avro");
+        let spot_info = parse_market_data_path(spot, &labels).expect("spot path parses");
+        assert_eq!(spot_info.instrument_id, "OKX.MONUSDT");
+        assert_eq!(spot_info.raw_instrument_id, "spot/MON-USDT");
+        assert_eq!(spot_info.stream, "spot events");
+
+        let swap = Path::new("okx/swap/events/MON-USDT-SWAP/2026/06/04/1780596000000000000.avro");
+        let swap_info = parse_market_data_path(swap, &labels).expect("swap path parses");
+        assert_eq!(swap_info.instrument_id, "OKX.MONUSDTP");
+        assert_eq!(swap_info.raw_instrument_id, "swap/MON-USDT-SWAP");
+        assert_eq!(swap_info.stream, "swap events");
+    }
+
+    #[test]
+    fn maps_cex_config_category_aliases() {
+        let labels = InstrumentLabels::load();
+        assert_eq!(
+            labels.lookup_category("binance", "perp", "MONUSDT"),
+            Some("BINANCE.MONUSDTP".to_string())
+        );
+        assert_eq!(
+            labels.lookup_category("binance", "usdm", "MONUSDT"),
+            Some("BINANCE.MONUSDTP".to_string())
+        );
+        assert_eq!(
+            labels.lookup_category("bybit", "perp", "MONUSDT"),
+            Some("BYBIT.MONUSDTP".to_string())
+        );
+        assert_eq!(
+            labels.lookup_category("okx", "perp", "MON-USDT-SWAP"),
+            Some("OKX.MONUSDTP".to_string())
+        );
+    }
+
+    #[test]
     fn parses_legacy_active_start_only_file_name() {
         let labels = InstrumentLabels::load();
         let path = Path::new("coinbase/events/MON-USD/2026/06/04/1780574400000000000.avro");
@@ -1865,6 +2036,33 @@ mod tests {
         assert_eq!(info.file_start_ns, 1780574400000000000);
         assert_eq!(info.file_stop_ns, None);
         assert_eq!(fallback_file_stop_ns(&info), 1780617600000000000);
+    }
+
+    #[test]
+    fn parses_perpl_market_id_with_configured_symbol() {
+        let labels = InstrumentLabels::load();
+        let path = Path::new("perpl/order_events/10/2026/06/06/1780704000000000000.avro");
+        let info = parse_market_data_path(path, &labels).expect("path parses");
+        assert_eq!(info.exchange, "perpl");
+        assert_eq!(info.instrument_id, "PERPL.MONAUSDP");
+        assert_eq!(info.raw_instrument_id, "10");
+        assert_eq!(info.stream, "order events");
+        assert_eq!(info.file_start_ns, 1780704000000000000);
+        assert_eq!(info.file_stop_ns, None);
+        assert_eq!(fallback_file_stop_ns(&info), 1780714800000000000);
+    }
+
+    #[test]
+    fn parses_perpl_snapshot_stream_with_configured_symbol() {
+        let labels = InstrumentLabels::load();
+        let path = Path::new(
+            "perpl/orderbook_snapshots/1/2026/06/06/1780704000000000000_1780714740000000000.avro",
+        );
+        let info = parse_market_data_path(path, &labels).expect("path parses");
+        assert_eq!(info.instrument_id, "PERPL.BTCAUSDP");
+        assert_eq!(info.raw_instrument_id, "1");
+        assert_eq!(info.stream, "orderbook snapshots");
+        assert_eq!(info.file_stop_ns, Some(1780714740000000000));
     }
 
     #[test]
