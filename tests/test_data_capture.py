@@ -504,13 +504,8 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             )
             spec_path = output_path.parent / "spec.json"
             metadata_path = output_path.parent / "capture_metadata.json"
-            self.assertTrue(spec_path.exists())
-            self.assertTrue(metadata_path.exists())
-            self.assertEqual(json.loads(spec_path.read_text())["output_path"], str(output_path))
-            self.assertEqual(
-                json.loads(metadata_path.read_text())["output_path"],
-                str(output_path),
-            )
+            self.assertFalse(spec_path.exists())
+            self.assertFalse(metadata_path.exists())
 
     def test_named_signal_capture_writes_under_signal_capture_root(self) -> None:
         instrument = "KURU.MONUSDC"

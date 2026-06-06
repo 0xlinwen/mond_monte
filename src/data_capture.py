@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from signals import Constant, Signal
@@ -373,6 +374,19 @@ class Capturer:
             raise ValueError(
                 "DataCaptureSpec.output_path or SIGNAL_CAPTURE_ROOT is required"
             )
+
+        if spec._output_path is not None:
+            with TemporaryDirectory(prefix="algo-mm-capture-spec-") as tmpdir:
+                spec_path = Path(tmpdir) / CAPTURE_SPEC_FILENAME
+                spec_path.write_text(f"{spec_json}\n", encoding="utf-8")
+                return subprocess.run(
+                    [*command, "--spec", str(spec_path)],
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                    cwd=_repo_root(),
+                    env=capture_env,
+                )
 
         capture_dir = _capture_directory(spec, capture_env, capture_id=capture_id)
         metadata_path = _capture_metadata_path(spec, capture_env, capture_id=capture_id)
