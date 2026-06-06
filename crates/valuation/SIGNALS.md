@@ -1,0 +1,84 @@
+# Valuation Signals
+
+This crate builds and runs signal graphs from `SignalConfig` entries. Every
+signal config has an `id` and a `type`; the parameters below are the additional
+fields used by each signal type.
+
+Python signal wrappers live in `src/signals.py`. They compute deterministic
+signal ids as:
+
+```text
+{SignalType}:{first_16_hex_chars_of_sha256(sorted_json_params)}
+```
+
+Nested signal parameters are represented by the nested signal id when computing
+the hash and when serializing the Rust config.
+
+## Price-Centered Signals
+
+| Type | Parameters | Valid values | Behavior |
+| --- | --- | --- | --- |
+| `Midpoint` | `instrument` | | Subscribes to book updates for `instrument` and emits `(best_bid_price + best_ask_price) / 2`. Invalid if either side is missing or the book is crossed. |
+| `PriceForSize` | `instrument`, `target_qty` | `target_qty` must be positive | Subscribes to book updates for `instrument`, walks aggregate bid and ask books to `target_qty`, and emits the average of the two depth prices. Invalid if either side lacks enough displayed quantity. |
+
+## Attribute Signals
+
+| Type | Parameters | Valid values | Behavior |
+| --- | --- | --- | --- |
+| `BookField` | `instrument`, `side`, `field`, `level` | `side`: `bid`, `ask`; `field`: `price`, `quantity`; `level`: zero-based aggregate book level | Subscribes to book updates for `instrument` and emits the selected aggregate book field. Invalid if the requested level is missing. |
+| `BlockchainAttr` | `instrument`, `attr` | `attr`: `BlockNumber`, `TransactionIndex`, `LogIndex` | Subscribes to book updates for `instrument` and emits the selected blockchain attribute carried by the feed. Invalid if the feed does not currently have that attribute. `LogIndex` is the index of the log within the block. |
+| `TradeAttrImpulse` | `instrument`, `attr` | `attr`: `side`, `price`, `quantity`, `signed_quantity` | Subscribes to trade updates for `instrument`. `side` emits `+1` for buys and `-1` for sells; `signed_quantity` emits side sign times trade size. Starts valid at `0.0`, then resets to `0.0` at end of packet after downstream consumers can observe the trade value. |
+
+## Building Blocks
+
+| Type | Parameters | Valid values | Behavior |
+| --- | --- | --- | --- |
+| `Constant` | `value` | numeric | Always emits `value`, starts valid, and has no dependencies or feed subscriptions. |
+| `Cond` | `condition`, `signal_if_true`, `signal_if_false` | parameters are signal ids | Emits `signal_if_true` when `condition != 0.0`, otherwise emits `signal_if_false`. Valid only when `condition` and the selected branch are valid. |
+| `Expression` | `expression`, `signals` | `signals` is an ordered list of signal ids | Evaluates `expression` using `s0`, `s1`, ... as variables for the listed signals. Valid only when every referenced signal needed for evaluation is valid. |
+| `EMA` | `input`, `clock`, `length` | parameters are signal ids | Updates only when `clock` is valid and nonzero. Uses `length = max(length, 2.0)` and `alpha = 2.0 / (length + 1.0)`. The first valid clocked input initializes the EMA. Later updates emit `alpha * input + (1.0 - alpha) * previous`. |
+| `LinearCombination` | `weights`, `signals` | `weights` and `signals` must have the same length | Emits `sum(weights[i] * signals[i])`. Invalid if any dependency is invalid. |
+
+## Expression Syntax
+
+`Expression` supports:
+
+- variables: `s0`, `s1`, `s2`, ...
+- numeric literals
+- parentheses
+- arithmetic: `+`, `-`, `*`, `/`
+- unary negation: `-x`
+- unary logical negation: `!x`
+- comparisons: `>`, `>=`, `<`, `<=`, `==`, `!=`
+- functions: `min(...)`, `max(...)`, `exp(...)`
+
+Comparisons emit `1.0` for true and `0.0` for false. Unary `!` emits `1.0`
+when its input is `0.0`, otherwise `0.0`.
+
+## Feed Subscriptions And Dependencies
+
+Signals that read directly from market data explicitly subscribe to a feed:
+
+- book-update subscribers: `PriceForSize`, `Midpoint`, `BookField`,
+  `BlockchainAttr`
+- trade-update subscribers: `TradeAttrImpulse`
+
+Signals that depend on other signals declare signal dependencies:
+
+- `Cond`
+- `Expression`
+- `EMA`
+- `LinearCombination`
+
+The runtime invokes feed callbacks and dependency callbacks in topological
+order. End-of-packet callbacks also run in topological order, then downstream
+signals are recomputed for any signal changed during end-of-packet cleanup.
+
+## Impulse Signals
+
+An impulse signal has a value that is meaningful only within the market data
+packet that produced it. It typically sets a nonzero value from a feed callback,
+lets downstream signals, actors, or capture logic observe it, then resets itself
+in `on_end_of_packet` before the next packet.
+
+`TradeAttrImpulse` is the current impulse signal.
