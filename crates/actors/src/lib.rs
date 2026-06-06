@@ -37,7 +37,7 @@ impl ActorContext {
         if !self.fair_value.is_valid {
             return None;
         }
-        Some(self.fair_value.value.as_f64())
+        self.fair_value.value.as_f64()
     }
 }
 

@@ -94,9 +94,12 @@ impl EmaSignal {
         }
 
         let next = if self.is_valid {
+            let Some(previous) = self.value.as_f64() else {
+                return self.set_number_and_validity(None);
+            };
             let length = length.max(2.0);
             let alpha = 2.0 / (length + 1.0);
-            alpha * input + (1.0 - alpha) * self.value.as_f64()
+            alpha * input + (1.0 - alpha) * previous
         } else {
             input
         };

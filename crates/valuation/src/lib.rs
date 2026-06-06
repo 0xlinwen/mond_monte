@@ -28,12 +28,14 @@ use signals::{
 #[derive(Clone, Debug, PartialEq)]
 pub enum SignalValue {
     Number(f64),
+    Text(String),
 }
 
 impl SignalValue {
-    pub fn as_f64(&self) -> f64 {
+    pub fn as_f64(&self) -> Option<f64> {
         match self {
-            Self::Number(value) => *value,
+            Self::Number(value) => Some(*value),
+            Self::Text(_) => None,
         }
     }
 }
@@ -82,7 +84,8 @@ impl SignalContext {
     }
 
     pub fn number(&self, id: &SignalId) -> Option<f64> {
-        self.snapshot(id).map(|snapshot| snapshot.value.as_f64())
+        self.snapshot(id)
+            .and_then(|snapshot| snapshot.value.as_f64())
     }
 
     pub fn is_valid(&self, id: &SignalId) -> bool {
@@ -589,10 +592,14 @@ pub(crate) trait MutableSignalState {
     fn valid_mut(&mut self) -> &mut bool;
 
     fn set_number_and_validity(&mut self, next: Option<f64>) -> SignalUpdate {
+        self.set_value_and_validity(next.map(SignalValue::Number))
+    }
+
+    fn set_value_and_validity(&mut self, next: Option<SignalValue>) -> SignalUpdate {
         let old_value = self.value_mut().clone();
         let old_validity = *self.valid_mut();
         let (new_value, new_validity) = match next {
-            Some(value) => (SignalValue::Number(value), true),
+            Some(value) => (value, true),
             None => (old_value.clone(), false),
         };
 
@@ -1554,6 +1561,14 @@ mod tests {
                         ("attr", Value::String("LogIndex".to_owned())),
                     ],
                 ),
+                signal_config(
+                    "BlockchainAttr:hash",
+                    "BlockchainAttr",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("TransactionHash".to_owned())),
+                    ],
+                ),
             ],
             &SignalRegistry::with_builtins(),
         )
@@ -1565,7 +1580,10 @@ mod tests {
             vec![FeedBookLevel::aggregate(10.0, 7.0)],
         );
         let update = BookUpdate::new(1, Side::Buy, 9.0, 5.0, 6.0)
-            .with_blockchain_attrs(BlockchainAttrs::new(77_013_785, 12, 34));
+            .with_blockchain_attrs(
+                BlockchainAttrs::new(77_013_785, 12, 34)
+                    .with_transaction_hash("0xabcdef"),
+            );
         feed.apply_book_update(&update);
         runtime.apply_feed_subscriptions(&mut feed);
         let updates = runtime.on_book_update(&FeedBookUpdate::new(feed, update));
@@ -1573,6 +1591,7 @@ mod tests {
         assert_notification(&updates, "BlockchainAttr:block", true, true);
         assert_notification(&updates, "BlockchainAttr:tx", true, true);
         assert_notification(&updates, "BlockchainAttr:log", true, true);
+        assert_notification(&updates, "BlockchainAttr:hash", true, true);
         assert_eq!(
             runtime.signal_value(&SignalId::from("BlockchainAttr:block")),
             Some(SignalValue::Number(77_013_785.0))
@@ -1584,6 +1603,10 @@ mod tests {
         assert_eq!(
             runtime.signal_value(&SignalId::from("BlockchainAttr:log")),
             Some(SignalValue::Number(34.0))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("BlockchainAttr:hash")),
+            Some(SignalValue::Text("0xabcdef".to_owned()))
         );
     }
 
@@ -1927,7 +1950,7 @@ mod tests {
         }
 
         fn on_signal_valid_update(&mut self, _ctx: &SignalContext) -> SignalUpdate {
-            self.set_value(self.value.as_f64() + 10.0)
+            self.set_value(self.value.as_f64().unwrap_or(0.0) + 10.0)
         }
 
         fn value(&self) -> SignalValue {

@@ -249,11 +249,13 @@ fn blockchain_attrs(fields: &[(String, AvroValue)]) -> Result<BlockchainAttrs> {
         .transpose()?;
     let log_index =
         u64::try_from(long_field(fields, "logIndex")?).context("logIndex must be non-negative")?;
+    let transaction_hash = fixed_hex_field(fields, "transactionHash")?;
     Ok(BlockchainAttrs::new_optional(
         block_number,
         transaction_index,
         log_index,
     ))
+    .map(|attrs| attrs.with_transaction_hash(transaction_hash))
 }
 
 fn record_fields(value: &AvroValue) -> Result<&[(String, AvroValue)]> {
@@ -274,6 +276,13 @@ fn long_field(fields: &[(String, AvroValue)], name: &str) -> Result<i64> {
     match field(fields, name)? {
         AvroValue::Long(value) => Ok(*value),
         other => bail!("field {name} expected long, got {other:?}"),
+    }
+}
+
+fn fixed_hex_field(fields: &[(String, AvroValue)], name: &str) -> Result<String> {
+    match field(fields, name)? {
+        AvroValue::Fixed(_, bytes) => Ok(format!("0x{}", hex::encode(bytes))),
+        other => bail!("field {name} expected fixed bytes, got {other:?}"),
     }
 }
 

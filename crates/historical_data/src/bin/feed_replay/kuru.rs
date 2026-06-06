@@ -538,6 +538,7 @@ fn blockchain_attrs_from_event(event: &KuruIncrementalEvent) -> Result<Blockchai
         u64::try_from(event.transaction_index).context("transactionIndex must be non-negative")?,
         u64::try_from(event.log_index).context("logIndex must be non-negative")?,
     ))
+    .map(|attrs| attrs.with_transaction_hash(event.transaction_hash.clone()))
 }
 
 fn print_kuru_event(

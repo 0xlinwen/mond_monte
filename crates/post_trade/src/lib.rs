@@ -66,7 +66,7 @@ impl SignalRecord {
     pub fn from_snapshot(signal_id: impl Into<SignalId>, snapshot: &SignalSnapshot) -> Self {
         Self {
             signal_id: signal_id.into(),
-            value: snapshot.value.as_f64(),
+            value: snapshot.value.as_f64().unwrap_or(0.0),
             is_valid: snapshot.is_valid,
         }
     }
@@ -101,7 +101,7 @@ impl DecisionContextRecord {
             strategy_mode: strategy_mode.into(),
             strategy_position,
             fair_value_signal_id: fair_value_signal_id.into(),
-            fair_value: fair_value.value.as_f64(),
+            fair_value: fair_value.value.as_f64().unwrap_or(0.0),
             fair_value_is_valid: fair_value.is_valid,
             bbo: BboRecord::from_book(book),
             top_level_signals: Vec::new(),

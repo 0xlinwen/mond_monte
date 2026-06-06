@@ -355,6 +355,7 @@ fn signal_column(signal: &algo_mm_config::SignalConfig) -> String {
                 "BlockNumber" => "block_number".to_owned(),
                 "TransactionIndex" => "transaction_index".to_owned(),
                 "LogIndex" => "log_index".to_owned(),
+                "TransactionHash" => "transaction_hash".to_owned(),
                 _ => signal
                     .id
                     .as_ref()
@@ -389,6 +390,7 @@ fn signal_column(signal: &algo_mm_config::SignalConfig) -> String {
 fn format_signal_value(value: &SignalValue) -> String {
     match value {
         SignalValue::Number(value) => format!("{value:.6}"),
+        SignalValue::Text(value) => value.clone(),
     }
 }
 

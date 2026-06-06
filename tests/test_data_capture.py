@@ -118,6 +118,7 @@ class DataCaptureSpecTests(unittest.TestCase):
             (okx, {"OKX.MONUSDT"}),
             (BookField("KURU.MONUSDC", "bid", "price"), {"KURU.MONUSDC"}),
             (BlockchainAttr("KURU.MONUSDC", "BlockNumber"), {"KURU.MONUSDC"}),
+            (BlockchainAttr("KURU.MONUSDC", "TransactionHash"), {"KURU.MONUSDC"}),
             (kuru_trade, {"KURU.MONUSDC"}),
             (clock, set()),
             (
@@ -422,6 +423,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             BlockchainAttr(instrument, "BlockNumber"),
             BlockchainAttr(instrument, "TransactionIndex"),
             BlockchainAttr(instrument, "LogIndex"),
+            BlockchainAttr(instrument, "TransactionHash"),
         ]
         fixture_stem = "kuru_monusdc_bbo_2026-05-26_000000_000300"
 
@@ -834,6 +836,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             BlockchainAttr(instrument, "BlockNumber"),
             BlockchainAttr(instrument, "TransactionIndex"),
             BlockchainAttr(instrument, "LogIndex"),
+            BlockchainAttr(instrument, "TransactionHash"),
         ]
         fixture_stem = "kuru_monusdc_trade_2026-05-26_000000_000500"
 
@@ -1081,6 +1084,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             BlockchainAttr(instrument, "BlockNumber"),
             BlockchainAttr(instrument, "TransactionIndex"),
             BlockchainAttr(instrument, "LogIndex"),
+            BlockchainAttr(instrument, "TransactionHash"),
         ]
         fixture_stem = "kuru_monusdc_flip_order_2026-05-29_170932_170933"
 

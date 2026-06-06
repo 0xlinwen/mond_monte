@@ -129,7 +129,10 @@ impl StrategyState {
             return None;
         }
 
-        let fair_value = fair_value.value.as_f64();
+        let Some(fair_value) = fair_value.value.as_f64() else {
+            self.mode = StrategyMode::Stopped;
+            return None;
+        };
         if !self.launch_fair_value_initialized {
             self.starting_position_fair_value = fair_value;
             self.launch_fair_value_initialized = true;

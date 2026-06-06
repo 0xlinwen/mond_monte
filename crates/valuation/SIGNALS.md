@@ -26,7 +26,7 @@ the hash and when serializing the Rust config.
 | Type | Parameters | Valid values | Behavior |
 | --- | --- | --- | --- |
 | `BookField` | `instrument`, `side`, `field`, `level` | `side`: `bid`, `ask`; `field`: `price`, `quantity`; `level`: zero-based aggregate book level | Subscribes to book updates for `instrument` and emits the selected aggregate book field. Invalid if the requested level is missing. |
-| `BlockchainAttr` | `instrument`, `attr` | `attr`: `BlockNumber`, `TransactionIndex`, `LogIndex` | Subscribes to book updates for `instrument` and emits the selected blockchain attribute carried by the feed. Invalid if the feed does not currently have that attribute. `LogIndex` is the index of the log within the block. |
+| `BlockchainAttr` | `instrument`, `attr` | `attr`: `BlockNumber`, `TransactionIndex`, `LogIndex`, `TransactionHash` | Subscribes to book updates for `instrument` and emits the selected blockchain attribute carried by the feed. `TransactionHash` emits text; the other attributes emit numbers. Invalid if the feed does not currently have that attribute. `LogIndex` is the index of the log within the block. |
 | `TradeAttrImpulse` | `instrument`, `attr` | `attr`: `side`, `price`, `quantity`, `signed_quantity` | Subscribes to trade updates for `instrument`. `side` emits `+1` for buys and `-1` for sells; `signed_quantity` emits side sign times trade size. Starts valid at `0.0`, then resets to `0.0` at end of packet after downstream consumers can observe the trade value. |
 
 ## Building Blocks

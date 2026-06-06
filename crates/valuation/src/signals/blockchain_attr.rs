@@ -2,13 +2,15 @@
 //!
 //! Parameters:
 //! - `instrument`: feed instrument to observe.
-//! - `attr`: one of `BlockNumber`, `TransactionIndex`, or `LogIndex`.
+//! - `attr`: one of `BlockNumber`, `TransactionIndex`, `LogIndex`, or
+//!   `TransactionHash`.
 //!
 //! Behavior:
 //! - Subscribes to book updates for `instrument`.
 //! - On each subscribed book update, reads the latest blockchain
 //!   attributes carried by the feed.
-//! - Emits the selected attribute as a numeric value.
+//! - Emits the selected numeric attribute as a number.
+//! - Emits `TransactionHash` as a text value.
 //! - Becomes invalid when the feed does not currently have that attribute.
 
 use algo_mm_config::SignalConfig;
@@ -25,6 +27,7 @@ enum BlockchainAttrKind {
     BlockNumber,
     TransactionIndex,
     LogIndex,
+    TransactionHash,
 }
 
 #[derive(Clone, Debug)]
@@ -52,12 +55,24 @@ impl Signal for BlockchainAttrSignal {
 
     fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
         let next = match self.attr {
-            BlockchainAttrKind::BlockNumber => event.feed.block_number(),
-            BlockchainAttrKind::TransactionIndex => event.feed.transaction_index(),
-            BlockchainAttrKind::LogIndex => event.feed.log_index(),
-        }
-        .map(|value| value as f64);
-        self.set_number_and_validity(next)
+            BlockchainAttrKind::BlockNumber => event
+                .feed
+                .block_number()
+                .map(|value| SignalValue::Number(value as f64)),
+            BlockchainAttrKind::TransactionIndex => event
+                .feed
+                .transaction_index()
+                .map(|value| SignalValue::Number(value as f64)),
+            BlockchainAttrKind::LogIndex => event
+                .feed
+                .log_index()
+                .map(|value| SignalValue::Number(value as f64)),
+            BlockchainAttrKind::TransactionHash => event
+                .feed
+                .transaction_hash()
+                .map(|value| SignalValue::Text(value.to_owned())),
+        };
+        self.set_value_and_validity(next)
     }
 
     fn value(&self) -> SignalValue {
@@ -86,11 +101,14 @@ pub(crate) fn build_blockchain_attr_signal(
         "BlockNumber" => BlockchainAttrKind::BlockNumber,
         "TransactionIndex" => BlockchainAttrKind::TransactionIndex,
         "LogIndex" => BlockchainAttrKind::LogIndex,
+        "TransactionHash" => BlockchainAttrKind::TransactionHash,
         other => {
             return Err(BuildError::InvalidField {
                 signal: config.id.clone(),
                 field: "attr".to_owned(),
-                message: format!("must be BlockNumber, TransactionIndex, or LogIndex, got {other}"),
+                message: format!(
+                    "must be BlockNumber, TransactionIndex, LogIndex, or TransactionHash, got {other}"
+                ),
             });
         }
     };

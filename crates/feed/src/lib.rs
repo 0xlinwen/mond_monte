@@ -275,8 +275,8 @@ impl Feed {
         &self.sell_book
     }
 
-    pub fn blockchain_attrs(&self) -> Option<BlockchainAttrs> {
-        self.blockchain_attrs
+    pub fn blockchain_attrs(&self) -> Option<&BlockchainAttrs> {
+        self.blockchain_attrs.as_ref()
     }
 
     pub fn subscriptions(&self) -> &FeedSubscriptions {
@@ -288,16 +288,25 @@ impl Feed {
     }
 
     pub fn block_number(&self) -> Option<u64> {
-        self.blockchain_attrs.map(|attrs| attrs.block_number)
+        self.blockchain_attrs
+            .as_ref()
+            .map(|attrs| attrs.block_number)
     }
 
     pub fn transaction_index(&self) -> Option<u64> {
         self.blockchain_attrs
+            .as_ref()
             .and_then(|attrs| attrs.transaction_index)
     }
 
     pub fn log_index(&self) -> Option<u64> {
-        self.blockchain_attrs.map(|attrs| attrs.log_index)
+        self.blockchain_attrs.as_ref().map(|attrs| attrs.log_index)
+    }
+
+    pub fn transaction_hash(&self) -> Option<&str> {
+        self.blockchain_attrs
+            .as_ref()
+            .and_then(|attrs| attrs.transaction_hash.as_deref())
     }
 
     pub fn best_bid(&self) -> Option<AggregateBookLevel> {
@@ -401,7 +410,7 @@ impl Feed {
                 }
             }
         }
-        if let Some(attrs) = update.blockchain_attrs {
+        if let Some(attrs) = update.blockchain_attrs.clone() {
             self.blockchain_attrs = Some(attrs);
         }
     }
@@ -507,7 +516,7 @@ impl BookUpdate {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockchainAttrs {
     /// EVM block number containing the source market-data log.
     pub block_number: u64,
@@ -516,6 +525,8 @@ pub struct BlockchainAttrs {
     /// Log position within the block, across all transactions. This does not
     /// reset for each transaction.
     pub log_index: u64,
+    /// Transaction hash containing the source market-data log, when available.
+    pub transaction_hash: Option<String>,
 }
 
 impl BlockchainAttrs {
@@ -528,7 +539,13 @@ impl BlockchainAttrs {
             block_number,
             transaction_index,
             log_index,
+            transaction_hash: None,
         }
+    }
+
+    pub fn with_transaction_hash(mut self, transaction_hash: impl Into<String>) -> Self {
+        self.transaction_hash = Some(transaction_hash.into());
+        self
     }
 }
 
