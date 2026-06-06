@@ -407,6 +407,7 @@ fn signal_column(signal: &algo_mm_config::SignalConfig) -> String {
 fn format_signal_value(value: &SignalValue) -> String {
     match value {
         SignalValue::Number(value) => format!("{value:.6}"),
+        SignalValue::Integer(value) => value.to_string(),
         SignalValue::Text(value) => value.clone(),
     }
 }

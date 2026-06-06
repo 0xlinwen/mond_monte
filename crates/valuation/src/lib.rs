@@ -28,6 +28,7 @@ use signals::{
 #[derive(Clone, Debug, PartialEq)]
 pub enum SignalValue {
     Number(f64),
+    Integer(i128),
     Text(String),
 }
 
@@ -35,6 +36,7 @@ impl SignalValue {
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             Self::Number(value) => Some(*value),
+            Self::Integer(value) => Some(*value as f64),
             Self::Text(_) => None,
         }
     }
@@ -1594,15 +1596,15 @@ mod tests {
         assert_notification(&updates, "BlockchainAttr:hash", true, true);
         assert_eq!(
             runtime.signal_value(&SignalId::from("BlockchainAttr:block")),
-            Some(SignalValue::Number(77_013_785.0))
+            Some(SignalValue::Integer(77_013_785))
         );
         assert_eq!(
             runtime.signal_value(&SignalId::from("BlockchainAttr:tx")),
-            Some(SignalValue::Number(12.0))
+            Some(SignalValue::Integer(12))
         );
         assert_eq!(
             runtime.signal_value(&SignalId::from("BlockchainAttr:log")),
-            Some(SignalValue::Number(34.0))
+            Some(SignalValue::Integer(34))
         );
         assert_eq!(
             runtime.signal_value(&SignalId::from("BlockchainAttr:hash")),

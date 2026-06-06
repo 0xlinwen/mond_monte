@@ -9,7 +9,7 @@
 //! - Subscribes to book updates for `instrument`.
 //! - On each subscribed book update, reads the latest blockchain
 //!   attributes carried by the feed.
-//! - Emits the selected numeric attribute as a number.
+//! - Emits the selected numeric attribute as an integer.
 //! - Emits `TransactionHash` as a text value.
 //! - Becomes invalid when the feed does not currently have that attribute.
 
@@ -58,15 +58,15 @@ impl Signal for BlockchainAttrSignal {
             BlockchainAttrKind::BlockNumber => event
                 .feed
                 .block_number()
-                .map(|value| SignalValue::Number(value as f64)),
+                .map(|value| SignalValue::Integer(i128::from(value))),
             BlockchainAttrKind::TransactionIndex => event
                 .feed
                 .transaction_index()
-                .map(|value| SignalValue::Number(value as f64)),
+                .map(|value| SignalValue::Integer(i128::from(value))),
             BlockchainAttrKind::LogIndex => event
                 .feed
                 .log_index()
-                .map(|value| SignalValue::Number(value as f64)),
+                .map(|value| SignalValue::Integer(i128::from(value))),
             BlockchainAttrKind::TransactionHash => event
                 .feed
                 .transaction_hash()
