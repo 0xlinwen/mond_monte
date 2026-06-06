@@ -1399,6 +1399,11 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
       flex-wrap: wrap;
     }
 
+    .shift-buttons {
+      display: flex;
+      gap: 6px;
+    }
+
     label {
       display: grid;
       gap: 5px;
@@ -1427,6 +1432,12 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
       padding: 0 12px;
       cursor: pointer;
       font-weight: 680;
+    }
+
+    .shift-buttons button {
+      min-width: 52px;
+      width: auto;
+      padding: 0 10px;
     }
 
     button:disabled {
@@ -1721,6 +1732,15 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
       button {
         width: 100%;
       }
+
+      .shift-buttons {
+        width: 100%;
+      }
+
+      .shift-buttons button {
+        flex: 1;
+        width: auto;
+      }
     }
   </style>
 </head>
@@ -1734,11 +1754,11 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
       <form class="controls" id="controls">
         <label>
           Start
-          <input id="start" type="datetime-local" step="1" />
+          <input id="start" type="datetime-local" step="3600" required />
         </label>
         <label>
           End
-          <input id="end" type="datetime-local" step="1" />
+          <input id="end" type="datetime-local" step="3600" required />
         </label>
         <label>
           Mode
@@ -1747,6 +1767,10 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
             <option value="records">Record spans</option>
           </select>
         </label>
+        <div class="shift-buttons" aria-label="Shift range">
+          <button id="shiftBack" type="button" title="Shift range back 1 day">-1d</button>
+          <button id="shiftForward" type="button" title="Shift range forward 1 day">+1d</button>
+        </div>
         <button id="refresh" type="submit">Refresh</button>
       </form>
     </header>
@@ -1771,11 +1795,15 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
     const modeInput = document.getElementById('mode');
     const controls = document.getElementById('controls');
     const refreshButton = document.getElementById('refresh');
+    const shiftBackButton = document.getElementById('shiftBack');
+    const shiftForwardButton = document.getElementById('shiftForward');
     const rootEl = document.getElementById('root');
     const summaryEl = document.getElementById('summary');
     const contentEl = document.getElementById('content');
     const warningsEl = document.getElementById('warnings');
 
+    const HOUR_MS = 60 * 60 * 1000;
+    const DAY_MS = 24 * HOUR_MS;
     const nsToMs = ns => Math.floor(ns / 1_000_000);
     const fmt = new Intl.DateTimeFormat(undefined, {
       month: 'short',
@@ -1786,20 +1814,73 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
       timeZoneName: 'short'
     });
 
-    function toLocalInput(date) {
-      const pad = value => String(value).padStart(2, '0');
-      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+    function showStatus(message) {
+      contentEl.className = 'status';
+      contentEl.textContent = message;
     }
 
-    function fromLocalInput(value) {
-      return new Date(value).toISOString();
+    function isValidDate(date) {
+      return !Number.isNaN(date.getTime());
+    }
+
+    function snapToNearestHour(date) {
+      return new Date(Math.round(date.getTime() / HOUR_MS) * HOUR_MS);
+    }
+
+    function toLocalInput(date) {
+      const snapped = snapToNearestHour(date);
+      const pad = value => String(value).padStart(2, '0');
+      return `${snapped.getFullYear()}-${pad(snapped.getMonth() + 1)}-${pad(snapped.getDate())}T${pad(snapped.getHours())}:00`;
+    }
+
+    function snapInput(input) {
+      const date = new Date(input.value);
+      if (isValidDate(date)) {
+        input.value = toLocalInput(date);
+      }
+    }
+
+    function setRange(start, end) {
+      startInput.value = toLocalInput(start);
+      endInput.value = toLocalInput(end);
+    }
+
+    function selectedRange() {
+      const start = snapToNearestHour(new Date(startInput.value));
+      const end = snapToNearestHour(new Date(endInput.value));
+      if (!isValidDate(start) || !isValidDate(end)) {
+        throw new Error('Select a valid start and end time.');
+      }
+      if (end <= start) {
+        throw new Error('End must be after start.');
+      }
+      setRange(start, end);
+      return { start, end };
     }
 
     function defaultRange() {
-      const end = new Date();
-      const start = new Date(end.getTime() - 10 * 24 * 60 * 60 * 1000);
-      startInput.value = toLocalInput(start);
-      endInput.value = toLocalInput(end);
+      const end = snapToNearestHour(new Date());
+      const start = new Date(end.getTime() - 10 * DAY_MS);
+      setRange(start, end);
+    }
+
+    function setLoading(isLoading) {
+      refreshButton.disabled = isLoading;
+      shiftBackButton.disabled = isLoading;
+      shiftForwardButton.disabled = isLoading;
+    }
+
+    function shiftRange(days) {
+      try {
+        const { start, end } = selectedRange();
+        setRange(
+          new Date(start.getTime() + days * DAY_MS),
+          new Date(end.getTime() + days * DAY_MS)
+        );
+        loadCoverage();
+      } catch (error) {
+        showStatus(error.message);
+      }
     }
 
     function humanDuration(ns) {
@@ -1864,7 +1945,7 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
       } else {
         contentEl.className = '';
         contentEl.innerHTML = data.exchanges.map(exchange => `
-          <details class="exchange" open>
+          <details class="exchange">
             <summary class="exchange-title">
               <div class="name"><span class="chev">›</span><span>${escapeHtml(exchange.name)}</span></div>
               <div class="count">${exchange.file_count.toLocaleString()} files</div>
@@ -1905,12 +1986,18 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
     }
 
     async function loadCoverage() {
-      refreshButton.disabled = true;
-      contentEl.className = 'status';
-      contentEl.textContent = 'Scanning coverage...';
+      let range;
+      try {
+        range = selectedRange();
+      } catch (error) {
+        showStatus(error.message);
+        return;
+      }
+      setLoading(true);
+      showStatus('Scanning coverage...');
       const params = new URLSearchParams({
-        start: fromLocalInput(startInput.value),
-        end: fromLocalInput(endInput.value),
+        start: range.start.toISOString(),
+        end: range.end.toISOString(),
         mode: modeInput.value
       });
       try {
@@ -1921,9 +2008,14 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
         contentEl.className = 'status';
         contentEl.textContent = error.message;
       } finally {
-        refreshButton.disabled = false;
+        setLoading(false);
       }
     }
+
+    startInput.addEventListener('change', () => snapInput(startInput));
+    endInput.addEventListener('change', () => snapInput(endInput));
+    shiftBackButton.addEventListener('click', () => shiftRange(-1));
+    shiftForwardButton.addEventListener('click', () => shiftRange(1));
 
     controls.addEventListener('submit', event => {
       event.preventDefault();
