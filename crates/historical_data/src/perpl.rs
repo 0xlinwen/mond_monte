@@ -1,0 +1,2872 @@
+use anyhow::{Context, Result, anyhow, bail};
+use apache_avro::{Codec, Decimal, Schema, Writer, types::Value};
+use chrono::{Datelike, TimeZone, Utc};
+use dotenvy::dotenv;
+use num_bigint::{BigInt, BigUint, Sign};
+use num_traits::{One, ToPrimitive, Zero};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as JsonValue, json};
+use std::{
+    collections::{HashMap, VecDeque},
+    env,
+    fs::{self, File, OpenOptions},
+    io::BufWriter,
+    path::{Path, PathBuf},
+};
+use tokio::time::Duration;
+
+const PERPL_DATA_DIR_NAME: &str = "perpl";
+const DEFAULT_INSTANCE_ADDRESS: &str = "0x34b6552d57a35a1d042ccae1951bd1c370112a6f";
+const MINUTE_NS: i64 = 60 * 1_000_000_000;
+const THREE_HOURS_NS: i64 = 3 * 60 * 60 * 1_000_000_000;
+
+const ORDER_REQUEST_TOPIC0: &str =
+    "0x02d2bf39d2355aaa5486487e934403fd3ba3f88c73ab71938cee11931fddeb7b";
+const ORDER_PLACED_TOPIC0: &str =
+    "0x5d5d31f82cb7d7cf1b09787031cd282c6accc62145d50de980d298bb340a9aba";
+const ORDER_CHANGED_TOPIC0: &str =
+    "0xbf5d27a683d1ce858f6095fde2cc9837ba595c533e97576c5ff3de4376ccbf3c";
+const ORDER_CANCELLED_TOPIC0: &str =
+    "0xe9805f82cb3729e97b234bb6bb4f90ea971e2c274201ff71818ebde153e1b0a6";
+const MAKER_ORDER_FILLED_TOPIC0: &str =
+    "0xf5f5aef063f495816b6982c44c70c97c8fbec2fa24b73487e6542ce021431214";
+const TAKER_ORDER_FILLED_TOPIC0: &str =
+    "0x5be6b2e974d9a72428e5cb9cf915a5f991d1c862db8cafc9a121bb99b091cb74";
+const ORDER_CANCELLED_BY_ADMIN_TOPIC0: &str =
+    "0x3669d8cc87cc659246c535cf34b73f019e2da2a48e04d14093701e877fb6eac6";
+const ORDER_CANCELLED_BY_LIQUIDATOR_TOPIC0: &str =
+    "0xb52688454dfd5028443d05c10bc78a9ca263b7c7645d2e8bfef428d0e8b3b047";
+const CLEARING_EXPIRED_ORDER_TOPIC0: &str =
+    "0xb95e250f9f017dcb1bb1806916771df0c04a269e5f46d5db7519382a0f7bb477";
+const CLEARING_INVALID_CLOSE_ORDER_TOPIC0: &str =
+    "0xae6369c6e529c86dd87431d10e0db70657c834daa75356e1efd7c0ac79f934b7";
+const CLEARING_SELF_MATCHING_ORDER_TOPIC0: &str =
+    "0x52d5291dc7b477ebda965d0693c67e6ccec5b3667b530305685465384756d3fd";
+const CLEARING_FROZEN_ACCOUNT_ORDER_TOPIC0: &str =
+    "0x86ad99b48b2565c9720e33335db58e8c7468d6af03a5e6238b20d4a562f5b8b4";
+const CLEARING_REMAINING_LOCK_TOPIC0: &str =
+    "0x6d6191eb9e6651b10a6b278ab4d021e3c8b8810a0290234d29d74556915d5dcf";
+const MAKER_ORDER_SETTLEMENT_FAILED_TOPIC0: &str =
+    "0x1c304023b27262393dcde9fe67af613bc45ee4f8c452b031dc393d074031157b";
+const ORDER_POST_FAILED_TOPIC0: &str =
+    "0x18a118a5bb122057e420b1bcf7903a57ebc749be0d1981d112c6e257e7bd5e88";
+const UNABLE_TO_CANCEL_ORDER_TOPIC0: &str =
+    "0xa2f88eaf96334c482f1071c105643f009253e044dc7767b94cd01f787c7d92ad";
+
+type Address20 = [u8; 20];
+type Hash32 = [u8; 32];
+
+pub async fn run_from_env() -> Result<()> {
+    dotenv().ok();
+
+    let event_schema = Box::leak(Box::new(
+        Schema::parse_str(include_str!("../schemas/perpl_order_event.avsc"))
+            .context("failed to parse Perpl order event schema")?,
+    ));
+    let snapshot_schema = Box::leak(Box::new(
+        Schema::parse_str(include_str!("../schemas/perpl_snapshot.avsc"))
+            .context("failed to parse Perpl snapshot schema")?,
+    ));
+    let config = Config::from_env()?;
+    let mut app = App::new(config, event_schema, snapshot_schema).await?;
+    app.run().await
+}
+
+struct App {
+    config: Config,
+    rpc: RpcClient,
+    markets: HashMap<u64, MarketRuntime>,
+    checkpoint: CheckpointFile,
+    next_block: u64,
+    latest_head: u64,
+    block_cache: HashMap<u64, BlockInfo>,
+    current_transaction: Option<Hash32>,
+    pending_requests: VecDeque<OrderRequest>,
+}
+
+impl App {
+    async fn new(
+        config: Config,
+        event_schema: &'static Schema,
+        snapshot_schema: &'static Schema,
+    ) -> Result<Self> {
+        fs::create_dir_all(&config.data_dir)
+            .with_context(|| format!("failed to create {}", config.data_dir.display()))?;
+
+        let rpc = RpcClient::new(config.http_rpc_url.clone(), config.rpc_timeout_secs)?;
+        let latest_head = rpc.block_number().await?;
+        let confirmed_head = latest_head.saturating_sub(config.confirmations);
+        let checkpoint = CheckpointFile::load(&config.checkpoint_path)?;
+        let next_block = checkpoint.next_block.unwrap_or_else(|| {
+            config
+                .start_block
+                .unwrap_or(confirmed_head.saturating_add(1))
+        });
+
+        let mut markets = HashMap::new();
+        for market_cfg in &config.markets {
+            let cp_market = checkpoint.market(market_cfg.id);
+            let orders = cp_market
+                .map(|market| {
+                    market
+                        .orders
+                        .iter()
+                        .map(|order| Ok((order.order_id, order.to_active_order()?)))
+                        .collect::<Result<HashMap<_, _>>>()
+                })
+                .transpose()?
+                .unwrap_or_default();
+            let codec = config.avro_codec.codec();
+            let event_writer = RotatingAvroWriter::new(
+                DatasetKind::OrderEvent,
+                event_schema,
+                codec,
+                config.data_dir.clone(),
+                market_cfg,
+                config.instance_address,
+                cp_market.and_then(|market| market.event_file.clone()),
+            );
+            let snapshot_writer = RotatingAvroWriter::new(
+                DatasetKind::OrderBookSnapshot,
+                snapshot_schema,
+                codec,
+                config.data_dir.clone(),
+                market_cfg,
+                config.instance_address,
+                cp_market.and_then(|market| market.snapshot_file.clone()),
+            );
+            markets.insert(
+                market_cfg.id,
+                MarketRuntime {
+                    config: market_cfg.clone(),
+                    orders,
+                    next_queue_sequence: cp_market
+                        .and_then(|market| market.next_queue_sequence)
+                        .unwrap_or(1),
+                    last_snapshot_minute_ns: cp_market.and_then(|m| m.last_snapshot_minute_ns),
+                    last_position: cp_market
+                        .and_then(|market| market.last_position.clone())
+                        .map(|position| position.to_position())
+                        .transpose()?,
+                    event_writer,
+                    snapshot_writer,
+                },
+            );
+        }
+
+        let mut app = Self {
+            config,
+            rpc,
+            markets,
+            checkpoint,
+            next_block,
+            latest_head,
+            block_cache: HashMap::new(),
+            current_transaction: None,
+            pending_requests: VecDeque::new(),
+        };
+        app.seed_snapshot_cursors(confirmed_head).await?;
+        Ok(app)
+    }
+
+    async fn run(&mut self) -> Result<()> {
+        self.catch_up_to_confirmed().await?;
+        self.flush_and_checkpoint().await
+    }
+
+    async fn catch_up_to_confirmed(&mut self) -> Result<()> {
+        let latest_head = self.rpc.block_number().await?;
+        if latest_head > self.latest_head {
+            self.latest_head = latest_head;
+        }
+
+        let confirmed_head = self.latest_head.saturating_sub(self.config.confirmations);
+        let upper_bound = self
+            .config
+            .end_block
+            .map(|end_block| confirmed_head.min(end_block))
+            .unwrap_or(confirmed_head);
+        if self.next_block > upper_bound {
+            return Ok(());
+        }
+
+        while self.next_block <= upper_bound {
+            let from_block = self.next_block;
+            let to_block = upper_bound
+                .min(from_block.saturating_add(self.config.rpc_log_block_span.saturating_sub(1)));
+            self.process_range(from_block, to_block).await?;
+            self.next_block = to_block.saturating_add(1);
+            self.flush_and_checkpoint().await?;
+        }
+        Ok(())
+    }
+
+    async fn process_range(&mut self, from_block: u64, to_block: u64) -> Result<()> {
+        let raw_logs = self
+            .rpc
+            .logs(self.config.instance_address, from_block, to_block)
+            .await
+            .with_context(|| {
+                format!("failed to fetch Perpl logs in blocks {from_block}..{to_block}")
+            })?;
+        let mut events = Vec::new();
+        for raw_log in raw_logs {
+            if raw_log.removed.unwrap_or(false) {
+                continue;
+            }
+            events.push(self.decode_log(raw_log).await?);
+        }
+        events.sort_by_key(|event| (event.block_number, event.transaction_index, event.log_index));
+
+        let range_end_timestamp_ns = self.block_info(to_block).await?.timestamp_ns;
+        for event in events {
+            let snapshot_target_ns = floor_to_minute(event.timestamp_ns.saturating_sub(1));
+            self.emit_snapshots_through(snapshot_target_ns)?;
+            self.apply_event(event)?;
+        }
+        self.emit_snapshots_through(floor_to_minute(range_end_timestamp_ns))?;
+        Ok(())
+    }
+
+    async fn decode_log(&mut self, raw: RpcLog) -> Result<DecodedEvent> {
+        let block_number = parse_hex_u64(&raw.block_number)?;
+        let transaction_index = parse_hex_u64(&raw.transaction_index)?;
+        let log_index = parse_hex_u64(&raw.log_index)?;
+        let transaction_hash = parse_hash32(&raw.transaction_hash)?;
+        let block_hash = raw.block_hash.as_deref().map(parse_hash32).transpose()?;
+        let timestamp_ns = if let Some(block_timestamp) = raw.block_timestamp.as_deref() {
+            hex_seconds_to_ns(block_timestamp)?
+        } else {
+            self.block_info(block_number).await?.timestamp_ns
+        };
+        let topic0 = raw
+            .topics
+            .first()
+            .map(|topic| topic.to_ascii_lowercase())
+            .ok_or_else(|| anyhow!("Perpl log missing topic0"))?;
+        let words = abi_words(&raw.data)?;
+        let payload = decode_payload(&topic0, &words)?;
+        Ok(DecodedEvent {
+            block_number,
+            transaction_index,
+            log_index,
+            timestamp_ns,
+            transaction_hash,
+            block_hash,
+            payload,
+        })
+    }
+
+    fn apply_event(&mut self, event: DecodedEvent) -> Result<()> {
+        if self.current_transaction != Some(event.transaction_hash) {
+            self.current_transaction = Some(event.transaction_hash);
+            self.pending_requests.clear();
+        }
+
+        let normalized = self.normalize_event(&event)?;
+        if let RawPayload::OrderRequest(request) = &event.payload {
+            self.pending_requests.push_back(request.clone());
+        }
+        if should_consume_request(&event.payload) {
+            self.pending_requests.pop_front();
+        }
+
+        let Some(normalized) = normalized else {
+            return Ok(());
+        };
+        let should_write = self.should_write_timestamp(event.timestamp_ns);
+        let market = self
+            .markets
+            .get_mut(&normalized.market_id)
+            .ok_or_else(|| anyhow!("missing Perpl market {}", normalized.market_id))?;
+        market.last_position = Some(PersistedPosition::from_event(&event));
+
+        match &normalized.payload {
+            NormalizedPayload::OrderPlaced(order) => {
+                market.insert_order(order, &event);
+            }
+            NormalizedPayload::OrderChanged(order) => {
+                market.change_order(order, &event);
+            }
+            NormalizedPayload::OrderCancelled { order_id, .. }
+            | NormalizedPayload::AuthorityCancelled { order_id, .. }
+            | NormalizedPayload::ClearingOrder { order_id, .. } => {
+                market.orders.remove(order_id);
+            }
+            NormalizedPayload::MakerOrderFilled(fill) => {
+                market.fill_maker_order(fill, &event);
+            }
+            NormalizedPayload::OrderRequest(_)
+            | NormalizedPayload::TakerOrderFilled(_)
+            | NormalizedPayload::OrderPostFailed { .. }
+            | NormalizedPayload::UnableToCancelOrder { .. }
+            | NormalizedPayload::MakerOrderSettlementFailed { .. } => {}
+        }
+
+        if should_write {
+            let avro_value = build_order_event_avro(&event, market, &normalized.payload)?;
+            market
+                .event_writer
+                .append(event.timestamp_ns, avro_value)
+                .with_context(|| {
+                    format!(
+                        "failed to append Perpl order event for {}",
+                        market.config.symbol
+                    )
+                })?;
+        }
+        Ok(())
+    }
+
+    fn normalize_event(&self, event: &DecodedEvent) -> Result<Option<NormalizedEvent>> {
+        let pending = self.pending_requests.front().cloned();
+        let payload = match &event.payload {
+            RawPayload::OrderRequest(request) => NormalizedPayload::OrderRequest(request.clone()),
+            RawPayload::OrderPlaced(placed) => {
+                let Some(request) = pending.clone() else {
+                    eprintln!(
+                        "Perpl OrderPlaced at {}:{} missing preceding OrderRequest",
+                        event.block_number, event.log_index
+                    );
+                    return Ok(None);
+                };
+                let Some(side) = request.order_type.side() else {
+                    return Ok(None);
+                };
+                NormalizedPayload::OrderPlaced(NormalizedOrder {
+                    order_id: placed.order_id,
+                    account_id: request.account_id,
+                    order_type: request.order_type,
+                    side,
+                    price_raw: request.price_pns.clone(),
+                    lot_raw: placed.lot_lns.clone(),
+                    expiry_block: request.expiry_block,
+                    locked_balance_cns: Some(placed.locked_balance_cns.clone()),
+                    amount_cns: Some(placed.amount_cns.clone()),
+                    balance_cns: Some(placed.balance_cns.clone()),
+                })
+            }
+            RawPayload::OrderChanged(changed) => {
+                let context = pending
+                    .clone()
+                    .or_else(|| self.context_for_order(changed.order_id));
+                let Some(context) = context else {
+                    eprintln!(
+                        "Perpl OrderChanged for unknown order {} at {}:{}",
+                        changed.order_id, event.block_number, event.log_index
+                    );
+                    return Ok(None);
+                };
+                let Some(side) = context.order_type.side() else {
+                    return Ok(None);
+                };
+                NormalizedPayload::OrderChanged(NormalizedOrder {
+                    order_id: changed.order_id,
+                    account_id: context.account_id,
+                    order_type: context.order_type,
+                    side,
+                    price_raw: changed.price_pns.clone(),
+                    lot_raw: changed.lot_lns.clone(),
+                    expiry_block: changed.expiry_block,
+                    locked_balance_cns: Some(changed.locked_balance_cns.clone()),
+                    amount_cns: None,
+                    balance_cns: Some(changed.balance_cns.clone()),
+                })
+            }
+            RawPayload::OrderCancelled(cancelled) => {
+                let Some(request) = pending.clone() else {
+                    eprintln!(
+                        "Perpl OrderCancelled at {}:{} missing preceding OrderRequest",
+                        event.block_number, event.log_index
+                    );
+                    return Ok(None);
+                };
+                NormalizedPayload::OrderCancelled {
+                    order_id: request.order_id,
+                    account_id: request.account_id,
+                    locked_balance_cns: cancelled.locked_balance_cns.clone(),
+                    amount_cns: cancelled.amount_cns.clone(),
+                    balance_cns: cancelled.balance_cns.clone(),
+                }
+            }
+            RawPayload::AuthorityCancelled(cancelled) => NormalizedPayload::AuthorityCancelled {
+                authority: cancelled.authority,
+                account_id: cancelled.account_id,
+                order_id: cancelled.order_id,
+                locked_balance_cns: cancelled.locked_balance_cns.clone(),
+            },
+            RawPayload::MakerOrderFilled(fill) => {
+                let remaining = self
+                    .markets
+                    .get(&fill.perp_id)
+                    .and_then(|market| market.orders.get(&fill.order_id))
+                    .map(|order| {
+                        if order.lot_raw > fill.lot_lns {
+                            &order.lot_raw - &fill.lot_lns
+                        } else {
+                            BigUint::zero()
+                        }
+                    });
+                NormalizedPayload::MakerOrderFilled(NormalizedMakerFill {
+                    account_id: fill.account_id,
+                    order_id: fill.order_id,
+                    price_raw: fill.price_pns.clone(),
+                    filled_lot_raw: fill.lot_lns.clone(),
+                    fee_cns: fill.fee_cns.clone(),
+                    locked_balance_cns: fill.locked_balance_cns.clone(),
+                    amount_cns: fill.amount_cns.clone(),
+                    balance_cns: fill.balance_cns.clone(),
+                    remaining_lot_raw: remaining,
+                })
+            }
+            RawPayload::TakerOrderFilled(fill) => NormalizedPayload::TakerOrderFilled(fill.clone()),
+            RawPayload::ClearingOrder(clearing) => NormalizedPayload::ClearingOrder {
+                reason: clearing.reason,
+                account_id: clearing.account_id,
+                order_id: clearing.order_id,
+                remaining_lot_raw: clearing.remaining_lot_lns.clone(),
+                locked_balance_cns: clearing.locked_balance_cns.clone(),
+            },
+            RawPayload::OrderPostFailed(failed) => {
+                let Some(request) = pending.clone() else {
+                    return Ok(None);
+                };
+                NormalizedPayload::OrderPostFailed {
+                    reason: failed.reason,
+                    account_id: request.account_id,
+                    order_id: request.order_id,
+                }
+            }
+            RawPayload::UnableToCancelOrder(unable) => {
+                let account_id = pending
+                    .as_ref()
+                    .map(|request| request.account_id)
+                    .unwrap_or(0);
+                NormalizedPayload::UnableToCancelOrder {
+                    account_id,
+                    order_id: unable.order_id,
+                }
+            }
+            RawPayload::MakerOrderSettlementFailed(failed) => {
+                NormalizedPayload::MakerOrderSettlementFailed {
+                    account_id: failed.account_id,
+                    order_id: failed.order_id,
+                    order_type: failed.order_type,
+                    price_raw: failed.price_pns.clone(),
+                    lot_raw: failed.lot_lns.clone(),
+                    reason: failed.reason,
+                }
+            }
+        };
+
+        let market_id = match &event.payload {
+            RawPayload::OrderRequest(request) => request.perp_id,
+            RawPayload::AuthorityCancelled(cancelled) => cancelled.perp_id,
+            RawPayload::MakerOrderFilled(fill) => fill.perp_id,
+            RawPayload::ClearingOrder(clearing) => clearing.perp_id,
+            RawPayload::UnableToCancelOrder(unable) => unable.perp_id,
+            RawPayload::MakerOrderSettlementFailed(failed) => failed.perp_id,
+            RawPayload::OrderPlaced(_)
+            | RawPayload::OrderChanged(_)
+            | RawPayload::OrderCancelled(_)
+            | RawPayload::OrderPostFailed(_)
+            | RawPayload::TakerOrderFilled(_) => normalized_payload_market(&payload)
+                .or_else(|| pending.clone().map(|request| request.perp_id))
+                .unwrap_or(0),
+        };
+        if !self.markets.contains_key(&market_id) {
+            eprintln!(
+                "Perpl event at {}:{} resolved to unconfigured market {}",
+                event.block_number, event.log_index, market_id
+            );
+            return Ok(None);
+        }
+        Ok(Some(NormalizedEvent { market_id, payload }))
+    }
+
+    fn context_for_order(&self, order_id: u64) -> Option<OrderRequest> {
+        let mut found = None;
+        for market in self.markets.values() {
+            if let Some(order) = market.orders.get(&order_id) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(OrderRequest {
+                    perp_id: market.config.id,
+                    account_id: order.account_id,
+                    order_desc_id: 0,
+                    order_id,
+                    order_type: order.order_type,
+                    price_pns: order.price_raw.clone(),
+                    lot_lns: order.lot_raw.clone(),
+                    expiry_block: order.expiry_block,
+                    post_only: false,
+                    fill_or_kill: false,
+                    immediate_or_cancel: false,
+                    max_matches: 0,
+                    leverage_hdths: 0,
+                    last_execution_block: None,
+                    amount_cns: BigInt::zero(),
+                    max_neg_pnl_collat_bps: 0,
+                    gas_left: 0,
+                });
+            }
+        }
+        found
+    }
+
+    fn emit_snapshots_through(&mut self, target_minute_ns: i64) -> Result<()> {
+        let write_start_ns = self.config.write_start_ns;
+        let write_end_ns = self.config.write_end_ns;
+        for market in self.markets.values_mut() {
+            while market.next_snapshot_boundary(target_minute_ns) {
+                let snapshot_time = market
+                    .last_snapshot_minute_ns
+                    .expect("snapshot boundary set");
+                if should_write_timestamp(snapshot_time, write_start_ns, write_end_ns) {
+                    let snapshot_value = build_snapshot_avro(snapshot_time, market)?;
+                    market
+                        .snapshot_writer
+                        .append(snapshot_time, snapshot_value)
+                        .with_context(|| {
+                            format!(
+                                "failed to append Perpl orderbook snapshot for {}",
+                                market.config.symbol
+                            )
+                        })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn flush_and_checkpoint(&mut self) -> Result<()> {
+        self.checkpoint.next_block = Some(self.next_block);
+        self.checkpoint.markets = self
+            .markets
+            .values_mut()
+            .map(|market| {
+                market.event_writer.flush()?;
+                market.snapshot_writer.flush()?;
+                Ok(PersistedMarketState {
+                    market_id: market.config.id,
+                    symbol: market.config.symbol.clone(),
+                    last_snapshot_minute_ns: market.last_snapshot_minute_ns,
+                    next_queue_sequence: Some(market.next_queue_sequence),
+                    last_position: market.last_position.clone(),
+                    orders: market
+                        .orders
+                        .values()
+                        .cloned()
+                        .map(PersistedOrder::from_active_order)
+                        .collect(),
+                    event_file: market.event_writer.current_file_state(),
+                    snapshot_file: market.snapshot_writer.current_file_state(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.checkpoint.save(&self.config.checkpoint_path)
+    }
+
+    async fn block_info(&mut self, block_number: u64) -> Result<BlockInfo> {
+        if let Some(info) = self.block_cache.get(&block_number) {
+            return Ok(info.clone());
+        }
+        let info = self.rpc.block_info(block_number).await?;
+        self.block_cache.insert(block_number, info.clone());
+        Ok(info)
+    }
+
+    async fn seed_snapshot_cursors(&mut self, confirmed_head: u64) -> Result<()> {
+        for market in self.markets.values_mut() {
+            if market.last_snapshot_minute_ns.is_some() {
+                continue;
+            }
+            let seed_ts = if self.next_block <= confirmed_head {
+                self.rpc.block_info(self.next_block).await?.timestamp_ns
+            } else {
+                Utc::now()
+                    .timestamp_nanos_opt()
+                    .context("system clock returned no nanos")?
+            };
+            market.last_snapshot_minute_ns = Some(floor_to_minute(seed_ts) - MINUTE_NS);
+        }
+        Ok(())
+    }
+
+    fn should_write_timestamp(&self, timestamp_ns: i64) -> bool {
+        should_write_timestamp(
+            timestamp_ns,
+            self.config.write_start_ns,
+            self.config.write_end_ns,
+        )
+    }
+}
+
+struct MarketRuntime {
+    config: MarketConfig,
+    orders: HashMap<u64, ActiveOrder>,
+    next_queue_sequence: u64,
+    last_snapshot_minute_ns: Option<i64>,
+    last_position: Option<PersistedPosition>,
+    event_writer: RotatingAvroWriter,
+    snapshot_writer: RotatingAvroWriter,
+}
+
+impl MarketRuntime {
+    fn next_snapshot_boundary(&mut self, target_minute_ns: i64) -> bool {
+        let next = self
+            .last_snapshot_minute_ns
+            .unwrap_or(target_minute_ns - MINUTE_NS)
+            + MINUTE_NS;
+        if next <= target_minute_ns {
+            self.last_snapshot_minute_ns = Some(next);
+            return true;
+        }
+        false
+    }
+
+    fn insert_order(&mut self, order: &NormalizedOrder, event: &DecodedEvent) {
+        let queue_sequence = self.allocate_queue_sequence();
+        self.orders.insert(
+            order.order_id,
+            ActiveOrder {
+                order_id: order.order_id,
+                account_id: order.account_id,
+                order_type: order.order_type,
+                side: order.side,
+                price_raw: order.price_raw.clone(),
+                lot_raw: order.lot_raw.clone(),
+                expiry_block: order.expiry_block,
+                queue_sequence,
+                last_block_number: event.block_number,
+                last_transaction_hash: event.transaction_hash,
+                last_log_index: event.log_index,
+                last_timestamp_ns: event.timestamp_ns,
+            },
+        );
+    }
+
+    fn change_order(&mut self, order: &NormalizedOrder, event: &DecodedEvent) {
+        let queue_sequence = match self.orders.get(&order.order_id) {
+            Some(active) if active.price_raw == order.price_raw => active.queue_sequence,
+            _ => self.allocate_queue_sequence(),
+        };
+        let active = self
+            .orders
+            .entry(order.order_id)
+            .or_insert_with(|| ActiveOrder {
+                order_id: order.order_id,
+                account_id: order.account_id,
+                order_type: order.order_type,
+                side: order.side,
+                price_raw: order.price_raw.clone(),
+                lot_raw: BigUint::zero(),
+                expiry_block: order.expiry_block,
+                queue_sequence,
+                last_block_number: event.block_number,
+                last_transaction_hash: event.transaction_hash,
+                last_log_index: event.log_index,
+                last_timestamp_ns: event.timestamp_ns,
+            });
+        active.queue_sequence = queue_sequence;
+        active.account_id = order.account_id;
+        active.order_type = order.order_type;
+        active.side = order.side;
+        active.price_raw = order.price_raw.clone();
+        active.lot_raw = order.lot_raw.clone();
+        active.expiry_block = order.expiry_block;
+        active.last_block_number = event.block_number;
+        active.last_transaction_hash = event.transaction_hash;
+        active.last_log_index = event.log_index;
+        active.last_timestamp_ns = event.timestamp_ns;
+        if active.lot_raw.is_zero() {
+            self.orders.remove(&order.order_id);
+        }
+    }
+
+    fn fill_maker_order(&mut self, fill: &NormalizedMakerFill, event: &DecodedEvent) {
+        let mut remove_order = false;
+        if let Some(order) = self.orders.get_mut(&fill.order_id) {
+            if fill.filled_lot_raw >= order.lot_raw {
+                remove_order = true;
+            } else {
+                order.lot_raw -= &fill.filled_lot_raw;
+                order.last_block_number = event.block_number;
+                order.last_transaction_hash = event.transaction_hash;
+                order.last_log_index = event.log_index;
+                order.last_timestamp_ns = event.timestamp_ns;
+            }
+        }
+        if remove_order {
+            self.orders.remove(&fill.order_id);
+        }
+    }
+
+    fn allocate_queue_sequence(&mut self) -> u64 {
+        let sequence = self.next_queue_sequence;
+        self.next_queue_sequence = self.next_queue_sequence.saturating_add(1);
+        sequence
+    }
+}
+
+#[derive(Clone)]
+struct ActiveOrder {
+    order_id: u64,
+    account_id: u64,
+    order_type: OrderType,
+    side: BookSide,
+    price_raw: BigUint,
+    lot_raw: BigUint,
+    expiry_block: Option<u64>,
+    queue_sequence: u64,
+    last_block_number: u64,
+    last_transaction_hash: Hash32,
+    last_log_index: u64,
+    last_timestamp_ns: i64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BookSide {
+    Buy,
+    Sell,
+}
+
+impl BookSide {
+    fn avro_enum(self) -> Value {
+        match self {
+            BookSide::Buy => Value::Enum(1, "Buy".to_string()),
+            BookSide::Sell => Value::Enum(2, "Sell".to_string()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OrderType {
+    OpenLong,
+    OpenShort,
+    CloseLong,
+    CloseShort,
+    Cancel,
+    Unknown(u64),
+}
+
+impl OrderType {
+    fn parse(value: u64) -> Self {
+        match value {
+            0 => Self::OpenLong,
+            1 => Self::OpenShort,
+            2 => Self::CloseLong,
+            3 => Self::CloseShort,
+            4 => Self::Cancel,
+            other => Self::Unknown(other),
+        }
+    }
+
+    fn side(self) -> Option<BookSide> {
+        match self {
+            Self::OpenLong | Self::CloseShort => Some(BookSide::Buy),
+            Self::OpenShort | Self::CloseLong => Some(BookSide::Sell),
+            Self::Cancel | Self::Unknown(_) => None,
+        }
+    }
+
+    fn avro_enum(self) -> Value {
+        match self {
+            Self::OpenLong => Value::Enum(0, "OpenLong".to_string()),
+            Self::OpenShort => Value::Enum(1, "OpenShort".to_string()),
+            Self::CloseLong => Value::Enum(2, "CloseLong".to_string()),
+            Self::CloseShort => Value::Enum(3, "CloseShort".to_string()),
+            Self::Cancel => Value::Enum(4, "Cancel".to_string()),
+            Self::Unknown(_) => Value::Enum(5, "Unknown".to_string()),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::OpenLong => "OpenLong",
+            Self::OpenShort => "OpenShort",
+            Self::CloseLong => "CloseLong",
+            Self::CloseShort => "CloseShort",
+            Self::Cancel => "Cancel",
+            Self::Unknown(_) => "Unknown",
+        }
+    }
+}
+
+#[derive(Clone)]
+struct DecodedEvent {
+    block_number: u64,
+    transaction_index: u64,
+    log_index: u64,
+    timestamp_ns: i64,
+    transaction_hash: Hash32,
+    block_hash: Option<Hash32>,
+    payload: RawPayload,
+}
+
+#[derive(Clone)]
+enum RawPayload {
+    OrderRequest(OrderRequest),
+    OrderPlaced(OrderPlaced),
+    OrderChanged(OrderChanged),
+    OrderCancelled(OrderCancelled),
+    AuthorityCancelled(AuthorityCancelled),
+    MakerOrderFilled(MakerOrderFilled),
+    TakerOrderFilled(TakerOrderFilled),
+    ClearingOrder(ClearingOrder),
+    OrderPostFailed(OrderPostFailed),
+    UnableToCancelOrder(UnableToCancelOrder),
+    MakerOrderSettlementFailed(MakerOrderSettlementFailed),
+}
+
+#[derive(Clone)]
+struct OrderRequest {
+    perp_id: u64,
+    account_id: u64,
+    order_desc_id: u64,
+    order_id: u64,
+    order_type: OrderType,
+    price_pns: BigUint,
+    lot_lns: BigUint,
+    expiry_block: Option<u64>,
+    post_only: bool,
+    fill_or_kill: bool,
+    immediate_or_cancel: bool,
+    max_matches: u64,
+    leverage_hdths: u64,
+    last_execution_block: Option<u64>,
+    amount_cns: BigInt,
+    max_neg_pnl_collat_bps: u64,
+    gas_left: u64,
+}
+
+#[derive(Clone)]
+struct OrderPlaced {
+    order_id: u64,
+    lot_lns: BigUint,
+    locked_balance_cns: BigUint,
+    amount_cns: BigInt,
+    balance_cns: BigUint,
+}
+
+#[derive(Clone)]
+struct OrderChanged {
+    order_id: u64,
+    price_pns: BigUint,
+    lot_lns: BigUint,
+    expiry_block: Option<u64>,
+    locked_balance_cns: BigUint,
+    balance_cns: BigUint,
+}
+
+#[derive(Clone)]
+struct OrderCancelled {
+    locked_balance_cns: BigUint,
+    amount_cns: BigInt,
+    balance_cns: BigUint,
+}
+
+#[derive(Clone, Copy)]
+enum CancelAuthority {
+    Admin,
+    Liquidator,
+}
+
+#[derive(Clone)]
+struct AuthorityCancelled {
+    authority: CancelAuthority,
+    perp_id: u64,
+    account_id: u64,
+    order_id: u64,
+    locked_balance_cns: BigUint,
+}
+
+#[derive(Clone)]
+struct MakerOrderFilled {
+    perp_id: u64,
+    account_id: u64,
+    order_id: u64,
+    price_pns: BigUint,
+    lot_lns: BigUint,
+    fee_cns: BigUint,
+    locked_balance_cns: BigUint,
+    amount_cns: BigInt,
+    balance_cns: BigUint,
+}
+
+#[derive(Clone)]
+struct TakerOrderFilled {
+    entry_price_pns: BigUint,
+    collateral_price_pns: BigUint,
+    pnl_price_pns: BigUint,
+    lot_lns: BigUint,
+    fee_cns: BigUint,
+    amount_cns: BigInt,
+    balance_cns: BigUint,
+}
+
+#[derive(Clone, Copy)]
+enum ClearingReason {
+    Expired,
+    FrozenAccount,
+    InvalidClose,
+    RemainingLockBeyondBalance,
+    SelfMatching,
+}
+
+#[derive(Clone)]
+struct ClearingOrder {
+    reason: ClearingReason,
+    perp_id: u64,
+    account_id: u64,
+    order_id: u64,
+    remaining_lot_lns: Option<BigUint>,
+    locked_balance_cns: BigUint,
+}
+
+#[derive(Clone)]
+struct OrderPostFailed {
+    reason: u64,
+}
+
+#[derive(Clone)]
+struct UnableToCancelOrder {
+    perp_id: u64,
+    order_id: u64,
+}
+
+#[derive(Clone)]
+struct MakerOrderSettlementFailed {
+    perp_id: u64,
+    account_id: u64,
+    order_id: u64,
+    order_type: u64,
+    price_pns: BigUint,
+    lot_lns: BigUint,
+    reason: u64,
+}
+
+#[derive(Clone)]
+struct NormalizedEvent {
+    market_id: u64,
+    payload: NormalizedPayload,
+}
+
+#[derive(Clone)]
+enum NormalizedPayload {
+    OrderRequest(OrderRequest),
+    OrderPlaced(NormalizedOrder),
+    OrderChanged(NormalizedOrder),
+    OrderCancelled {
+        order_id: u64,
+        account_id: u64,
+        locked_balance_cns: BigUint,
+        amount_cns: BigInt,
+        balance_cns: BigUint,
+    },
+    AuthorityCancelled {
+        authority: CancelAuthority,
+        account_id: u64,
+        order_id: u64,
+        locked_balance_cns: BigUint,
+    },
+    MakerOrderFilled(NormalizedMakerFill),
+    TakerOrderFilled(TakerOrderFilled),
+    ClearingOrder {
+        reason: ClearingReason,
+        account_id: u64,
+        order_id: u64,
+        remaining_lot_raw: Option<BigUint>,
+        locked_balance_cns: BigUint,
+    },
+    OrderPostFailed {
+        reason: u64,
+        order_id: u64,
+        account_id: u64,
+    },
+    UnableToCancelOrder {
+        order_id: u64,
+        account_id: u64,
+    },
+    MakerOrderSettlementFailed {
+        account_id: u64,
+        order_id: u64,
+        order_type: u64,
+        price_raw: BigUint,
+        lot_raw: BigUint,
+        reason: u64,
+    },
+}
+
+#[derive(Clone)]
+struct NormalizedOrder {
+    order_id: u64,
+    account_id: u64,
+    order_type: OrderType,
+    side: BookSide,
+    price_raw: BigUint,
+    lot_raw: BigUint,
+    expiry_block: Option<u64>,
+    locked_balance_cns: Option<BigUint>,
+    amount_cns: Option<BigInt>,
+    balance_cns: Option<BigUint>,
+}
+
+#[derive(Clone)]
+struct NormalizedMakerFill {
+    account_id: u64,
+    order_id: u64,
+    price_raw: BigUint,
+    filled_lot_raw: BigUint,
+    fee_cns: BigUint,
+    locked_balance_cns: BigUint,
+    amount_cns: BigInt,
+    balance_cns: BigUint,
+    remaining_lot_raw: Option<BigUint>,
+}
+
+#[derive(Clone)]
+struct BlockInfo {
+    timestamp_ns: i64,
+}
+
+#[derive(Clone)]
+struct Config {
+    http_rpc_url: String,
+    data_dir: PathBuf,
+    checkpoint_path: PathBuf,
+    instance_address: Address20,
+    confirmations: u64,
+    start_block: Option<u64>,
+    end_block: Option<u64>,
+    write_start_ns: Option<i64>,
+    write_end_ns: Option<i64>,
+    rpc_timeout_secs: u64,
+    rpc_log_block_span: u64,
+    avro_codec: AvroCodecChoice,
+    markets: Vec<MarketConfig>,
+}
+
+impl Config {
+    fn from_env() -> Result<Self> {
+        let config_file = PerplMarketDataConfigFile::load_from_env()?;
+        let http_rpc_url = env_var_any(&["RPC_URL", "HTTP_RPC_URL"])
+            .unwrap_or_else(|| "https://rpc.monad.xyz".to_string());
+        let market_data_root = env_var_any(&["MARKET_DATA_ROOT", "DATA_DIR"])
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("data"));
+        let data_dir = market_data_root.join(PERPL_DATA_DIR_NAME);
+        let instance_address = env_var_any(&["PERPL_INSTANCE_ADDRESS", "INSTANCE_ADDRESS"])
+            .or(config_file.instance_address.clone())
+            .unwrap_or_else(|| DEFAULT_INSTANCE_ADDRESS.to_string());
+        let confirmations = env::var("CONFIRMATIONS")
+            .ok()
+            .map(|v| v.parse())
+            .transpose()
+            .context("invalid CONFIRMATIONS")?
+            .unwrap_or(3);
+        let start_block = env::var("START_BLOCK")
+            .ok()
+            .map(|v| v.parse())
+            .transpose()
+            .context("invalid START_BLOCK")?;
+        let end_block = env::var("END_BLOCK")
+            .ok()
+            .map(|v| v.parse())
+            .transpose()
+            .context("invalid END_BLOCK")?;
+        let write_start_ns = env::var("WRITE_START_NS")
+            .ok()
+            .map(|v| v.parse())
+            .transpose()
+            .context("invalid WRITE_START_NS")?;
+        let write_end_ns = env::var("WRITE_END_NS")
+            .ok()
+            .map(|v| v.parse())
+            .transpose()
+            .context("invalid WRITE_END_NS")?;
+        let rpc_timeout_secs = env::var("RPC_TIMEOUT_SECS")
+            .ok()
+            .map(|v| v.parse())
+            .transpose()
+            .context("invalid RPC_TIMEOUT_SECS")?
+            .unwrap_or(30);
+        let rpc_log_block_span = env::var("RPC_LOG_BLOCK_SPAN")
+            .ok()
+            .map(|v| v.parse())
+            .transpose()
+            .context("invalid RPC_LOG_BLOCK_SPAN")?
+            .unwrap_or(100);
+        let avro_codec = env::var("AVRO_CODEC")
+            .ok()
+            .map(|v| AvroCodecChoice::parse(&v))
+            .transpose()?
+            .unwrap_or(AvroCodecChoice::Zstandard);
+        let markets = parse_markets(config_file)?;
+        let checkpoint_path = env::var("CHECKPOINT_PATH")
+            .ok()
+            .map(PathBuf::from)
+            .map(|path| resolve_data_path(&data_dir, path))
+            .unwrap_or_else(|| default_checkpoint_path(&data_dir));
+
+        let config = Self {
+            http_rpc_url,
+            data_dir,
+            checkpoint_path,
+            instance_address: parse_address(&instance_address)?,
+            confirmations,
+            start_block,
+            end_block,
+            write_start_ns,
+            write_end_ns,
+            rpc_timeout_secs,
+            rpc_log_block_span,
+            avro_codec,
+            markets,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.markets.is_empty() {
+            bail!("Perpl config must contain at least one market");
+        }
+        if self.rpc_log_block_span == 0 {
+            bail!("RPC_LOG_BLOCK_SPAN must be greater than zero");
+        }
+        if let (Some(start), Some(end)) = (self.start_block, self.end_block) {
+            if start > end {
+                bail!("START_BLOCK must be <= END_BLOCK");
+            }
+        }
+        if let (Some(start), Some(end)) = (self.write_start_ns, self.write_end_ns) {
+            if start >= end {
+                bail!("WRITE_START_NS must be < WRITE_END_NS");
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct MarketConfig {
+    id: u64,
+    symbol: String,
+    price_decimals: u32,
+    size_decimals: u32,
+}
+
+#[derive(Clone, Deserialize)]
+struct PerplMarketDataConfigFile {
+    #[serde(default, alias = "instanceAddress")]
+    instance_address: Option<String>,
+    #[serde(default)]
+    markets: Vec<PerplMarketDataConfigMarket>,
+}
+
+impl PerplMarketDataConfigFile {
+    fn load_from_env() -> Result<Self> {
+        let Some(path) =
+            env_var_any(&["PERPL_MARKET_DATA_CONFIG", "MARKET_DATA_CONFIG"]).map(PathBuf::from)
+        else {
+            return Ok(Self {
+                instance_address: Some(DEFAULT_INSTANCE_ADDRESS.to_string()),
+                markets: default_markets(),
+            });
+        };
+        let raw = fs::read_to_string(&path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        serde_json::from_str(&raw).with_context(|| format!("failed to parse {}", path.display()))
+    }
+}
+
+#[derive(Clone, Deserialize)]
+struct PerplMarketDataConfigMarket {
+    #[serde(default, alias = "market_id", alias = "marketId")]
+    id: Option<u64>,
+    #[serde(default)]
+    symbol: Option<String>,
+    #[serde(default, alias = "priceDecimals")]
+    price_decimals: Option<u32>,
+    #[serde(default, alias = "sizeDecimals")]
+    size_decimals: Option<u32>,
+}
+
+fn parse_markets(config: PerplMarketDataConfigFile) -> Result<Vec<MarketConfig>> {
+    config
+        .markets
+        .into_iter()
+        .map(|market| {
+            let id = market.id.context("Perpl market missing id")?;
+            let symbol = market
+                .symbol
+                .with_context(|| format!("Perpl market {id} missing symbol"))?;
+            Ok(MarketConfig {
+                id,
+                symbol: normalize_symbol(&symbol),
+                price_decimals: market
+                    .price_decimals
+                    .with_context(|| format!("Perpl market {id} missing price_decimals"))?,
+                size_decimals: market
+                    .size_decimals
+                    .with_context(|| format!("Perpl market {id} missing size_decimals"))?,
+            })
+        })
+        .collect()
+}
+
+fn default_markets() -> Vec<PerplMarketDataConfigMarket> {
+    vec![
+        PerplMarketDataConfigMarket {
+            id: Some(1),
+            symbol: Some("BTCAUSDP".to_string()),
+            price_decimals: Some(1),
+            size_decimals: Some(5),
+        },
+        PerplMarketDataConfigMarket {
+            id: Some(10),
+            symbol: Some("MONAUSDP".to_string()),
+            price_decimals: Some(6),
+            size_decimals: Some(0),
+        },
+        PerplMarketDataConfigMarket {
+            id: Some(20),
+            symbol: Some("ETHAUSDP".to_string()),
+            price_decimals: Some(2),
+            size_decimals: Some(3),
+        },
+        PerplMarketDataConfigMarket {
+            id: Some(30),
+            symbol: Some("SOLAUSDP".to_string()),
+            price_decimals: Some(2),
+            size_decimals: Some(3),
+        },
+    ]
+}
+
+#[derive(Clone, Copy)]
+enum AvroCodecChoice {
+    Null,
+    Deflate,
+    Zstandard,
+}
+
+impl AvroCodecChoice {
+    fn parse(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "null" => Ok(Self::Null),
+            "deflate" => Ok(Self::Deflate),
+            "zstandard" | "zstd" => Ok(Self::Zstandard),
+            other => bail!("unsupported AVRO_CODEC {other}"),
+        }
+    }
+
+    fn codec(self) -> Codec {
+        match self {
+            Self::Null => Codec::Null,
+            Self::Deflate => Codec::Deflate,
+            Self::Zstandard => Codec::Zstandard(Default::default()),
+        }
+    }
+}
+
+struct RpcClient {
+    http: Client,
+    http_url: String,
+}
+
+impl RpcClient {
+    fn new(http_url: String, timeout_secs: u64) -> Result<Self> {
+        let http = Client::builder()
+            .timeout(Duration::from_secs(timeout_secs))
+            .build()
+            .context("failed to build reqwest client")?;
+        Ok(Self { http, http_url })
+    }
+
+    async fn rpc<T: for<'de> Deserialize<'de>>(
+        &self,
+        method: &str,
+        params: JsonValue,
+    ) -> Result<T> {
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params,
+        });
+        let response = self
+            .http
+            .post(&self.http_url)
+            .json(&payload)
+            .send()
+            .await
+            .with_context(|| format!("rpc send failed for {method}"))?;
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .with_context(|| format!("rpc body read failed for {method}"))?;
+        if !status.is_success() {
+            bail!("rpc {method} failed with HTTP {status}: {body}");
+        }
+        let envelope: RpcEnvelope<T> = serde_json::from_str(&body)
+            .with_context(|| format!("rpc response decode failed for {method}: {body}"))?;
+        if let Some(error) = envelope.error {
+            bail!(
+                "rpc {method} returned error {}: {}",
+                error.code,
+                error.message
+            );
+        }
+        envelope
+            .result
+            .ok_or_else(|| anyhow!("rpc {method} returned no result"))
+    }
+
+    async fn block_number(&self) -> Result<u64> {
+        let result: String = self.rpc("eth_blockNumber", json!([])).await?;
+        parse_hex_u64(&result)
+    }
+
+    async fn logs(
+        &self,
+        address: Address20,
+        from_block: u64,
+        to_block: u64,
+    ) -> Result<Vec<RpcLog>> {
+        self.rpc(
+            "eth_getLogs",
+            json!([{
+                "address": address_hex(&address),
+                "fromBlock": to_hex_quantity(from_block),
+                "toBlock": to_hex_quantity(to_block),
+                "topics": [[
+                    ORDER_REQUEST_TOPIC0,
+                    ORDER_PLACED_TOPIC0,
+                    ORDER_CHANGED_TOPIC0,
+                    ORDER_CANCELLED_TOPIC0,
+                    MAKER_ORDER_FILLED_TOPIC0,
+                    TAKER_ORDER_FILLED_TOPIC0,
+                    ORDER_CANCELLED_BY_ADMIN_TOPIC0,
+                    ORDER_CANCELLED_BY_LIQUIDATOR_TOPIC0,
+                    CLEARING_EXPIRED_ORDER_TOPIC0,
+                    CLEARING_INVALID_CLOSE_ORDER_TOPIC0,
+                    CLEARING_SELF_MATCHING_ORDER_TOPIC0,
+                    CLEARING_FROZEN_ACCOUNT_ORDER_TOPIC0,
+                    CLEARING_REMAINING_LOCK_TOPIC0,
+                    MAKER_ORDER_SETTLEMENT_FAILED_TOPIC0,
+                    ORDER_POST_FAILED_TOPIC0,
+                    UNABLE_TO_CANCEL_ORDER_TOPIC0
+                ]],
+            }]),
+        )
+        .await
+    }
+
+    async fn block_info(&self, block_number: u64) -> Result<BlockInfo> {
+        let block: RpcBlock = self
+            .rpc(
+                "eth_getBlockByNumber",
+                json!([to_hex_quantity(block_number), false]),
+            )
+            .await?;
+        Ok(BlockInfo {
+            timestamp_ns: hex_seconds_to_ns(&block.timestamp)?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct RpcEnvelope<T> {
+    result: Option<T>,
+    error: Option<RpcError>,
+}
+
+#[derive(Deserialize)]
+struct RpcError {
+    code: i64,
+    message: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RpcLog {
+    topics: Vec<String>,
+    data: String,
+    #[serde(rename = "blockNumber")]
+    block_number: String,
+    #[serde(rename = "transactionIndex")]
+    transaction_index: String,
+    #[serde(rename = "logIndex")]
+    log_index: String,
+    #[serde(rename = "transactionHash")]
+    transaction_hash: String,
+    #[serde(rename = "blockHash")]
+    block_hash: Option<String>,
+    #[serde(rename = "blockTimestamp")]
+    block_timestamp: Option<String>,
+    removed: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct RpcBlock {
+    timestamp: String,
+}
+
+#[derive(Clone, Copy)]
+enum DatasetKind {
+    OrderEvent,
+    OrderBookSnapshot,
+}
+
+impl DatasetKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::OrderEvent => "order_events",
+            Self::OrderBookSnapshot => "orderbook_snapshots",
+        }
+    }
+}
+
+struct RotatingAvroWriter {
+    dataset_kind: DatasetKind,
+    schema: &'static Schema,
+    codec: Codec,
+    data_dir: PathBuf,
+    market: MarketConfig,
+    instance_address: Address20,
+    current: Option<OpenAvroFile>,
+    known_markers: HashMap<i64, [u8; 16]>,
+}
+
+struct OpenAvroFile {
+    window_start_ns: i64,
+    marker: [u8; 16],
+    writer: Writer<'static, BufWriter<File>>,
+}
+
+impl RotatingAvroWriter {
+    fn new(
+        dataset_kind: DatasetKind,
+        schema: &'static Schema,
+        codec: Codec,
+        data_dir: PathBuf,
+        market: &MarketConfig,
+        instance_address: Address20,
+        resume_state: Option<PersistedOpenFile>,
+    ) -> Self {
+        let mut known_markers = HashMap::new();
+        if let Some(resume) = &resume_state {
+            if let Ok(marker) = parse_hex_bytes::<16>(&resume.marker_hex) {
+                known_markers.insert(resume.window_start_ns, marker);
+            }
+        }
+        Self {
+            dataset_kind,
+            schema,
+            codec,
+            data_dir,
+            market: market.clone(),
+            instance_address,
+            current: None,
+            known_markers,
+        }
+    }
+
+    fn append(&mut self, timestamp_ns: i64, value: Value) -> Result<()> {
+        let window_start_ns = floor_to_window_start(timestamp_ns);
+        self.ensure_open(window_start_ns)?;
+        self.current
+            .as_mut()
+            .expect("writer opened")
+            .writer
+            .append(value)
+            .context("failed to append Perpl Avro value")?;
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        if let Some(current) = self.current.as_mut() {
+            current
+                .writer
+                .flush()
+                .context("failed to flush Perpl Avro writer")?;
+        }
+        Ok(())
+    }
+
+    fn current_file_state(&self) -> Option<PersistedOpenFile> {
+        self.current.as_ref().map(|current| PersistedOpenFile {
+            window_start_ns: current.window_start_ns,
+            marker_hex: hex::encode(current.marker),
+        })
+    }
+
+    fn ensure_open(&mut self, window_start_ns: i64) -> Result<()> {
+        if self
+            .current
+            .as_ref()
+            .map(|current| current.window_start_ns == window_start_ns)
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        self.flush()?;
+        self.current = Some(self.open_file(window_start_ns)?);
+        Ok(())
+    }
+
+    fn open_file(&mut self, window_start_ns: i64) -> Result<OpenAvroFile> {
+        let path = self.file_path(window_start_ns);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+        if path.exists() {
+            let marker = self
+                .known_markers
+                .get(&window_start_ns)
+                .copied()
+                .ok_or_else(|| {
+                    anyhow!(
+                        "refusing to append to {} without a known Avro marker",
+                        path.display()
+                    )
+                })?;
+            let file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .with_context(|| format!("failed to open {}", path.display()))?;
+            let writer =
+                Writer::append_to_with_codec(self.schema, BufWriter::new(file), self.codec, marker);
+            return Ok(OpenAvroFile {
+                window_start_ns,
+                marker,
+                writer,
+            });
+        }
+        let marker: [u8; 16] = rand::random();
+        self.known_markers.insert(window_start_ns, marker);
+        let file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("failed to create {}", path.display()))?;
+        let mut writer = Writer::builder()
+            .schema(self.schema)
+            .writer(BufWriter::new(file))
+            .codec(self.codec)
+            .marker(marker)
+            .build();
+        writer
+            .add_user_metadata("dataset_kind".to_string(), self.dataset_kind.as_str())
+            .context("failed to add Perpl Avro metadata dataset_kind")?;
+        writer
+            .add_user_metadata("exchange".to_string(), "perpl")
+            .context("failed to add Perpl Avro metadata exchange")?;
+        writer
+            .add_user_metadata("market_id".to_string(), self.market.id.to_string())
+            .context("failed to add Perpl Avro metadata market_id")?;
+        writer
+            .add_user_metadata("symbol".to_string(), self.market.symbol.clone())
+            .context("failed to add Perpl Avro metadata symbol")?;
+        writer
+            .add_user_metadata(
+                "instrument".to_string(),
+                format!("PERPL.{}", self.market.symbol),
+            )
+            .context("failed to add Perpl Avro metadata instrument")?;
+        writer
+            .add_user_metadata(
+                "instance_address".to_string(),
+                address_hex(&self.instance_address),
+            )
+            .context("failed to add Perpl Avro metadata instance_address")?;
+        writer
+            .add_user_metadata("schema_version".to_string(), "v1")
+            .context("failed to add Perpl Avro metadata schema_version")?;
+        writer
+            .add_user_metadata("window_start_ns".to_string(), window_start_ns.to_string())
+            .context("failed to add Perpl Avro metadata window_start_ns")?;
+        writer
+            .add_user_metadata(
+                "window_end_ns".to_string(),
+                (window_start_ns + THREE_HOURS_NS).to_string(),
+            )
+            .context("failed to add Perpl Avro metadata window_end_ns")?;
+        Ok(OpenAvroFile {
+            window_start_ns,
+            marker,
+            writer,
+        })
+    }
+
+    fn file_path(&self, window_start_ns: i64) -> PathBuf {
+        market_window_dir(
+            &self.data_dir.join(self.dataset_kind.as_str()),
+            self.market.id,
+            window_start_ns,
+        )
+        .join(format!("{window_start_ns}.avro"))
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct CheckpointFile {
+    next_block: Option<u64>,
+    markets: Vec<PersistedMarketState>,
+}
+
+impl CheckpointFile {
+    fn load(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        serde_json::from_str(&raw).with_context(|| format!("failed to decode {}", path.display()))
+    }
+
+    fn save(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        let payload = serde_json::to_vec_pretty(self).context("failed to encode checkpoint")?;
+        fs::write(&tmp, payload).with_context(|| format!("failed to write {}", tmp.display()))?;
+        fs::rename(&tmp, path)
+            .with_context(|| format!("failed to rename {} -> {}", tmp.display(), path.display()))
+    }
+
+    fn market(&self, market_id: u64) -> Option<&PersistedMarketState> {
+        self.markets
+            .iter()
+            .find(|market| market.market_id == market_id)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct PersistedMarketState {
+    market_id: u64,
+    symbol: String,
+    last_snapshot_minute_ns: Option<i64>,
+    next_queue_sequence: Option<u64>,
+    last_position: Option<PersistedPosition>,
+    orders: Vec<PersistedOrder>,
+    event_file: Option<PersistedOpenFile>,
+    snapshot_file: Option<PersistedOpenFile>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct PersistedOpenFile {
+    window_start_ns: i64,
+    marker_hex: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct PersistedPosition {
+    block_number: u64,
+    transaction_index: u64,
+    log_index: u64,
+    transaction_hash_hex: String,
+    block_hash_hex: Option<String>,
+}
+
+impl PersistedPosition {
+    fn from_event(event: &DecodedEvent) -> Self {
+        Self {
+            block_number: event.block_number,
+            transaction_index: event.transaction_index,
+            log_index: event.log_index,
+            transaction_hash_hex: hash_hex(&event.transaction_hash),
+            block_hash_hex: event.block_hash.map(|hash| hash_hex(&hash)),
+        }
+    }
+
+    fn to_position(&self) -> Result<Self> {
+        parse_hash32(&self.transaction_hash_hex)?;
+        if let Some(hash) = &self.block_hash_hex {
+            parse_hash32(hash)?;
+        }
+        Ok(self.clone())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct PersistedOrder {
+    order_id: u64,
+    account_id: u64,
+    order_type: String,
+    side: String,
+    price_raw_decimal: String,
+    lot_raw_decimal: String,
+    expiry_block: Option<u64>,
+    queue_sequence: u64,
+    last_block_number: u64,
+    last_transaction_hash_hex: String,
+    last_log_index: u64,
+    last_timestamp_ns: i64,
+}
+
+impl PersistedOrder {
+    fn from_active_order(order: ActiveOrder) -> Self {
+        Self {
+            order_id: order.order_id,
+            account_id: order.account_id,
+            order_type: order.order_type.label().to_string(),
+            side: match order.side {
+                BookSide::Buy => "Buy".to_string(),
+                BookSide::Sell => "Sell".to_string(),
+            },
+            price_raw_decimal: order.price_raw.to_str_radix(10),
+            lot_raw_decimal: order.lot_raw.to_str_radix(10),
+            expiry_block: order.expiry_block,
+            queue_sequence: order.queue_sequence,
+            last_block_number: order.last_block_number,
+            last_transaction_hash_hex: hash_hex(&order.last_transaction_hash),
+            last_log_index: order.last_log_index,
+            last_timestamp_ns: order.last_timestamp_ns,
+        }
+    }
+
+    fn to_active_order(&self) -> Result<ActiveOrder> {
+        Ok(ActiveOrder {
+            order_id: self.order_id,
+            account_id: self.account_id,
+            order_type: match self.order_type.as_str() {
+                "OpenLong" => OrderType::OpenLong,
+                "OpenShort" => OrderType::OpenShort,
+                "CloseLong" => OrderType::CloseLong,
+                "CloseShort" => OrderType::CloseShort,
+                "Cancel" => OrderType::Cancel,
+                "Unknown" => OrderType::Unknown(u64::MAX),
+                other => bail!("invalid persisted Perpl order type {other}"),
+            },
+            side: match self.side.as_str() {
+                "Buy" => BookSide::Buy,
+                "Sell" => BookSide::Sell,
+                other => bail!("invalid persisted Perpl side {other}"),
+            },
+            price_raw: parse_decimal_biguint(&self.price_raw_decimal)?,
+            lot_raw: parse_decimal_biguint(&self.lot_raw_decimal)?,
+            expiry_block: self.expiry_block,
+            queue_sequence: self.queue_sequence,
+            last_block_number: self.last_block_number,
+            last_transaction_hash: parse_hash32(&self.last_transaction_hash_hex)?,
+            last_log_index: self.last_log_index,
+            last_timestamp_ns: self.last_timestamp_ns,
+        })
+    }
+}
+
+fn decode_payload(topic0: &str, words: &[Vec<u8>]) -> Result<RawPayload> {
+    match topic0 {
+        ORDER_REQUEST_TOPIC0 => {
+            ensure_words(words, 17, "OrderRequest")?;
+            Ok(RawPayload::OrderRequest(OrderRequest {
+                perp_id: word_to_u64(&words[0])?,
+                account_id: word_to_u64(&words[1])?,
+                order_desc_id: word_to_u64(&words[2])?,
+                order_id: word_to_u64(&words[3])?,
+                order_type: OrderType::parse(word_to_u64(&words[4])?),
+                price_pns: word_to_biguint(&words[5])?,
+                lot_lns: word_to_biguint(&words[6])?,
+                expiry_block: nonzero_word_to_u64(&words[7])?,
+                post_only: word_to_bool(&words[8])?,
+                fill_or_kill: word_to_bool(&words[9])?,
+                immediate_or_cancel: word_to_bool(&words[10])?,
+                max_matches: word_to_u64(&words[11])?,
+                leverage_hdths: word_to_u64(&words[12])?,
+                last_execution_block: nonzero_word_to_u64(&words[13])?,
+                amount_cns: word_to_bigint(&words[14])?,
+                max_neg_pnl_collat_bps: word_to_u64(&words[15])?,
+                gas_left: word_to_u64(&words[16])?,
+            }))
+        }
+        ORDER_PLACED_TOPIC0 => {
+            ensure_words(words, 5, "OrderPlaced")?;
+            Ok(RawPayload::OrderPlaced(OrderPlaced {
+                order_id: word_to_u64(&words[0])?,
+                lot_lns: word_to_biguint(&words[1])?,
+                locked_balance_cns: word_to_biguint(&words[2])?,
+                amount_cns: word_to_bigint(&words[3])?,
+                balance_cns: word_to_biguint(&words[4])?,
+            }))
+        }
+        ORDER_CHANGED_TOPIC0 => {
+            ensure_words(words, 6, "OrderChanged")?;
+            Ok(RawPayload::OrderChanged(OrderChanged {
+                order_id: word_to_u64(&words[0])?,
+                price_pns: word_to_biguint(&words[1])?,
+                lot_lns: word_to_biguint(&words[2])?,
+                expiry_block: nonzero_word_to_u64(&words[3])?,
+                locked_balance_cns: word_to_biguint(&words[4])?,
+                balance_cns: word_to_biguint(&words[5])?,
+            }))
+        }
+        ORDER_CANCELLED_TOPIC0 => {
+            ensure_words(words, 3, "OrderCancelled")?;
+            Ok(RawPayload::OrderCancelled(OrderCancelled {
+                locked_balance_cns: word_to_biguint(&words[0])?,
+                amount_cns: word_to_bigint(&words[1])?,
+                balance_cns: word_to_biguint(&words[2])?,
+            }))
+        }
+        ORDER_CANCELLED_BY_ADMIN_TOPIC0 | ORDER_CANCELLED_BY_LIQUIDATOR_TOPIC0 => {
+            ensure_words(words, 4, "OrderCancelledByAuthority")?;
+            Ok(RawPayload::AuthorityCancelled(AuthorityCancelled {
+                authority: if topic0 == ORDER_CANCELLED_BY_ADMIN_TOPIC0 {
+                    CancelAuthority::Admin
+                } else {
+                    CancelAuthority::Liquidator
+                },
+                perp_id: word_to_u64(&words[0])?,
+                account_id: word_to_u64(&words[1])?,
+                order_id: word_to_u64(&words[2])?,
+                locked_balance_cns: word_to_biguint(&words[3])?,
+            }))
+        }
+        MAKER_ORDER_FILLED_TOPIC0 => {
+            ensure_words(words, 9, "MakerOrderFilled")?;
+            Ok(RawPayload::MakerOrderFilled(MakerOrderFilled {
+                perp_id: word_to_u64(&words[0])?,
+                account_id: word_to_u64(&words[1])?,
+                order_id: word_to_u64(&words[2])?,
+                price_pns: word_to_biguint(&words[3])?,
+                lot_lns: word_to_biguint(&words[4])?,
+                fee_cns: word_to_biguint(&words[5])?,
+                locked_balance_cns: word_to_biguint(&words[6])?,
+                amount_cns: word_to_bigint(&words[7])?,
+                balance_cns: word_to_biguint(&words[8])?,
+            }))
+        }
+        TAKER_ORDER_FILLED_TOPIC0 => {
+            ensure_words(words, 7, "TakerOrderFilled")?;
+            Ok(RawPayload::TakerOrderFilled(TakerOrderFilled {
+                entry_price_pns: word_to_biguint(&words[0])?,
+                collateral_price_pns: word_to_biguint(&words[1])?,
+                pnl_price_pns: word_to_biguint(&words[2])?,
+                lot_lns: word_to_biguint(&words[3])?,
+                fee_cns: word_to_biguint(&words[4])?,
+                amount_cns: word_to_bigint(&words[5])?,
+                balance_cns: word_to_biguint(&words[6])?,
+            }))
+        }
+        CLEARING_EXPIRED_ORDER_TOPIC0
+        | CLEARING_FROZEN_ACCOUNT_ORDER_TOPIC0
+        | CLEARING_INVALID_CLOSE_ORDER_TOPIC0
+        | CLEARING_SELF_MATCHING_ORDER_TOPIC0 => {
+            ensure_words(words, 7, "ClearingOrder")?;
+            Ok(RawPayload::ClearingOrder(ClearingOrder {
+                reason: clearing_reason(topic0)?,
+                perp_id: word_to_u64(&words[0])?,
+                account_id: word_to_u64(&words[1])?,
+                order_id: word_to_u64(&words[2])?,
+                remaining_lot_lns: None,
+                locked_balance_cns: word_to_biguint(&words[3])?,
+            }))
+        }
+        CLEARING_REMAINING_LOCK_TOPIC0 => {
+            ensure_words(words, 10, "ClearingRemainingOrderLockBeyondBalance")?;
+            Ok(RawPayload::ClearingOrder(ClearingOrder {
+                reason: ClearingReason::RemainingLockBeyondBalance,
+                perp_id: word_to_u64(&words[0])?,
+                account_id: word_to_u64(&words[1])?,
+                order_id: word_to_u64(&words[2])?,
+                remaining_lot_lns: Some(word_to_biguint(&words[4])?),
+                locked_balance_cns: word_to_biguint(&words[5])?,
+            }))
+        }
+        ORDER_POST_FAILED_TOPIC0 => {
+            ensure_words(words, 1, "OrderPostFailed")?;
+            Ok(RawPayload::OrderPostFailed(OrderPostFailed {
+                reason: word_to_u64(&words[0])?,
+            }))
+        }
+        UNABLE_TO_CANCEL_ORDER_TOPIC0 => {
+            ensure_words(words, 2, "UnableToCancelOrder")?;
+            Ok(RawPayload::UnableToCancelOrder(UnableToCancelOrder {
+                perp_id: word_to_u64(&words[0])?,
+                order_id: word_to_u64(&words[1])?,
+            }))
+        }
+        MAKER_ORDER_SETTLEMENT_FAILED_TOPIC0 => {
+            ensure_words(words, 12, "MakerOrderSettlementFailed")?;
+            Ok(RawPayload::MakerOrderSettlementFailed(
+                MakerOrderSettlementFailed {
+                    perp_id: word_to_u64(&words[0])?,
+                    account_id: word_to_u64(&words[1])?,
+                    order_id: word_to_u64(&words[2])?,
+                    order_type: word_to_u64(&words[3])?,
+                    price_pns: word_to_biguint(&words[4])?,
+                    lot_lns: word_to_biguint(&words[5])?,
+                    reason: word_to_u64(&words[7])?,
+                },
+            ))
+        }
+        other => bail!("unsupported Perpl topic0 {other}"),
+    }
+}
+
+fn build_order_event_avro(
+    event: &DecodedEvent,
+    market: &MarketRuntime,
+    payload: &NormalizedPayload,
+) -> Result<Value> {
+    Ok(Value::Record(vec![
+        ("eventType".to_string(), event_type_avro(payload)),
+        (
+            "blockNumber".to_string(),
+            Value::Long(event.block_number as i64),
+        ),
+        (
+            "transactionIndex".to_string(),
+            Value::Long(event.transaction_index as i64),
+        ),
+        ("logIndex".to_string(), Value::Long(event.log_index as i64)),
+        ("timestampNs".to_string(), Value::Long(event.timestamp_ns)),
+        (
+            "transactionHash".to_string(),
+            Value::Fixed(32, event.transaction_hash.to_vec()),
+        ),
+        ("marketId".to_string(), Value::Long(market.config.id as i64)),
+        (
+            "symbol".to_string(),
+            Value::String(market.config.symbol.clone()),
+        ),
+        (
+            "payload".to_string(),
+            payload_avro(payload, &market.config)?,
+        ),
+    ]))
+}
+
+fn event_type_avro(payload: &NormalizedPayload) -> Value {
+    match payload {
+        NormalizedPayload::OrderRequest(_) => Value::Enum(1, "OrderRequest".to_string()),
+        NormalizedPayload::OrderPlaced(_) => Value::Enum(2, "OrderPlaced".to_string()),
+        NormalizedPayload::OrderChanged(_) => Value::Enum(3, "OrderChanged".to_string()),
+        NormalizedPayload::OrderCancelled { .. } => Value::Enum(4, "OrderCancelled".to_string()),
+        NormalizedPayload::AuthorityCancelled { .. } => {
+            Value::Enum(5, "OrderCancelledByAuthority".to_string())
+        }
+        NormalizedPayload::MakerOrderFilled(_) => Value::Enum(6, "MakerOrderFilled".to_string()),
+        NormalizedPayload::TakerOrderFilled(_) => Value::Enum(7, "TakerOrderFilled".to_string()),
+        NormalizedPayload::ClearingOrder { .. } => Value::Enum(8, "ClearingOrder".to_string()),
+        NormalizedPayload::OrderPostFailed { .. } => Value::Enum(9, "OrderPostFailed".to_string()),
+        NormalizedPayload::UnableToCancelOrder { .. } => {
+            Value::Enum(10, "UnableToCancelOrder".to_string())
+        }
+        NormalizedPayload::MakerOrderSettlementFailed { .. } => {
+            Value::Enum(11, "MakerOrderSettlementFailed".to_string())
+        }
+    }
+}
+
+fn payload_avro(payload: &NormalizedPayload, market: &MarketConfig) -> Result<Value> {
+    match payload {
+        NormalizedPayload::OrderRequest(request) => {
+            let mut fields = vec![
+                (
+                    "accountId".to_string(),
+                    Value::Long(request.account_id as i64),
+                ),
+                (
+                    "orderDescId".to_string(),
+                    Value::Long(request.order_desc_id as i64),
+                ),
+                ("orderId".to_string(), Value::Long(request.order_id as i64)),
+                ("orderType".to_string(), request.order_type.avro_enum()),
+                (
+                    "side".to_string(),
+                    request
+                        .order_type
+                        .side()
+                        .map(|side| Value::Union(1, Box::new(side.avro_enum())))
+                        .unwrap_or_else(|| Value::Union(0, Box::new(Value::Null))),
+                ),
+            ];
+            push_raw_scaled(
+                &mut fields,
+                "priceRaw",
+                "price",
+                &request.price_pns,
+                market.price_decimals,
+            );
+            push_raw_scaled(
+                &mut fields,
+                "lotRaw",
+                "lot",
+                &request.lot_lns,
+                market.size_decimals,
+            );
+            fields.extend(vec![
+                optional_u64_field("expiryBlock", request.expiry_block),
+                ("postOnly".to_string(), Value::Boolean(request.post_only)),
+                (
+                    "fillOrKill".to_string(),
+                    Value::Boolean(request.fill_or_kill),
+                ),
+                (
+                    "immediateOrCancel".to_string(),
+                    Value::Boolean(request.immediate_or_cancel),
+                ),
+                (
+                    "maxMatches".to_string(),
+                    Value::Long(request.max_matches as i64),
+                ),
+                (
+                    "leverageHdths".to_string(),
+                    Value::Long(request.leverage_hdths as i64),
+                ),
+                optional_u64_field("lastExecutionBlock", request.last_execution_block),
+                (
+                    "amountCNSRaw".to_string(),
+                    decimal_value_from_bigint(&request.amount_cns),
+                ),
+                (
+                    "maxNegPnlCollatBPS".to_string(),
+                    Value::Long(request.max_neg_pnl_collat_bps as i64),
+                ),
+                ("gasLeft".to_string(), Value::Long(request.gas_left as i64)),
+            ]);
+            Ok(Value::Union(0, Box::new(Value::Record(fields))))
+        }
+        NormalizedPayload::OrderPlaced(order) => Ok(Value::Union(
+            1,
+            Box::new(Value::Record(order_payload_fields(order, market, true))),
+        )),
+        NormalizedPayload::OrderChanged(order) => Ok(Value::Union(
+            2,
+            Box::new(Value::Record(order_payload_fields(order, market, false))),
+        )),
+        NormalizedPayload::OrderCancelled {
+            order_id,
+            account_id,
+            locked_balance_cns,
+            amount_cns,
+            balance_cns,
+        } => Ok(Value::Union(
+            3,
+            Box::new(Value::Record(vec![
+                ("orderId".to_string(), Value::Long(*order_id as i64)),
+                ("accountId".to_string(), Value::Long(*account_id as i64)),
+                (
+                    "lockedBalanceCNSRaw".to_string(),
+                    decimal_value_from_biguint(locked_balance_cns),
+                ),
+                (
+                    "amountCNSRaw".to_string(),
+                    decimal_value_from_bigint(amount_cns),
+                ),
+                (
+                    "balanceCNSRaw".to_string(),
+                    decimal_value_from_biguint(balance_cns),
+                ),
+            ])),
+        )),
+        NormalizedPayload::AuthorityCancelled {
+            authority,
+            account_id,
+            order_id,
+            locked_balance_cns,
+        } => Ok(Value::Union(
+            4,
+            Box::new(Value::Record(vec![
+                (
+                    "authority".to_string(),
+                    match authority {
+                        CancelAuthority::Admin => Value::Enum(0, "Admin".to_string()),
+                        CancelAuthority::Liquidator => Value::Enum(1, "Liquidator".to_string()),
+                    },
+                ),
+                ("accountId".to_string(), Value::Long(*account_id as i64)),
+                ("orderId".to_string(), Value::Long(*order_id as i64)),
+                (
+                    "lockedBalanceCNSRaw".to_string(),
+                    decimal_value_from_biguint(locked_balance_cns),
+                ),
+            ])),
+        )),
+        NormalizedPayload::MakerOrderFilled(fill) => {
+            let mut fields = vec![
+                ("accountId".to_string(), Value::Long(fill.account_id as i64)),
+                ("orderId".to_string(), Value::Long(fill.order_id as i64)),
+            ];
+            push_raw_scaled(
+                &mut fields,
+                "priceRaw",
+                "price",
+                &fill.price_raw,
+                market.price_decimals,
+            );
+            push_raw_scaled(
+                &mut fields,
+                "filledLotRaw",
+                "filledLot",
+                &fill.filled_lot_raw,
+                market.size_decimals,
+            );
+            fields.extend(vec![
+                (
+                    "feeCNSRaw".to_string(),
+                    decimal_value_from_biguint(&fill.fee_cns),
+                ),
+                (
+                    "lockedBalanceCNSRaw".to_string(),
+                    decimal_value_from_biguint(&fill.locked_balance_cns),
+                ),
+                (
+                    "amountCNSRaw".to_string(),
+                    decimal_value_from_bigint(&fill.amount_cns),
+                ),
+                (
+                    "balanceCNSRaw".to_string(),
+                    decimal_value_from_biguint(&fill.balance_cns),
+                ),
+                (
+                    "remainingLotRaw".to_string(),
+                    optional_biguint_decimal(&fill.remaining_lot_raw),
+                ),
+            ]);
+            Ok(Value::Union(5, Box::new(Value::Record(fields))))
+        }
+        NormalizedPayload::TakerOrderFilled(fill) => Ok(Value::Union(
+            6,
+            Box::new(Value::Record(vec![
+                (
+                    "entryPriceRaw".to_string(),
+                    decimal_value_from_biguint(&fill.entry_price_pns),
+                ),
+                (
+                    "collateralPriceRaw".to_string(),
+                    decimal_value_from_biguint(&fill.collateral_price_pns),
+                ),
+                (
+                    "pnlPriceRaw".to_string(),
+                    decimal_value_from_biguint(&fill.pnl_price_pns),
+                ),
+                (
+                    "filledLotRaw".to_string(),
+                    decimal_value_from_biguint(&fill.lot_lns),
+                ),
+                (
+                    "filledLot".to_string(),
+                    scaled_decimal_value(&fill.lot_lns, market.size_decimals),
+                ),
+                (
+                    "feeCNSRaw".to_string(),
+                    decimal_value_from_biguint(&fill.fee_cns),
+                ),
+                (
+                    "amountCNSRaw".to_string(),
+                    decimal_value_from_bigint(&fill.amount_cns),
+                ),
+                (
+                    "balanceCNSRaw".to_string(),
+                    decimal_value_from_biguint(&fill.balance_cns),
+                ),
+            ])),
+        )),
+        NormalizedPayload::ClearingOrder {
+            reason,
+            account_id,
+            order_id,
+            remaining_lot_raw,
+            locked_balance_cns,
+        } => Ok(Value::Union(
+            7,
+            Box::new(Value::Record(vec![
+                (
+                    "reason".to_string(),
+                    Value::String(reason.label().to_string()),
+                ),
+                ("accountId".to_string(), Value::Long(*account_id as i64)),
+                ("orderId".to_string(), Value::Long(*order_id as i64)),
+                (
+                    "remainingLotRaw".to_string(),
+                    optional_biguint_decimal(remaining_lot_raw),
+                ),
+                (
+                    "lockedBalanceCNSRaw".to_string(),
+                    decimal_value_from_biguint(locked_balance_cns),
+                ),
+            ])),
+        )),
+        NormalizedPayload::OrderPostFailed {
+            reason,
+            order_id,
+            account_id,
+        } => Ok(Value::Union(
+            8,
+            Box::new(Value::Record(vec![
+                ("reason".to_string(), Value::Long(*reason as i64)),
+                ("orderId".to_string(), Value::Long(*order_id as i64)),
+                ("accountId".to_string(), Value::Long(*account_id as i64)),
+            ])),
+        )),
+        NormalizedPayload::UnableToCancelOrder {
+            order_id,
+            account_id,
+        } => Ok(Value::Union(
+            9,
+            Box::new(Value::Record(vec![
+                ("orderId".to_string(), Value::Long(*order_id as i64)),
+                ("accountId".to_string(), Value::Long(*account_id as i64)),
+            ])),
+        )),
+        NormalizedPayload::MakerOrderSettlementFailed {
+            account_id,
+            order_id,
+            order_type,
+            price_raw,
+            lot_raw,
+            reason,
+        } => Ok(Value::Union(
+            10,
+            Box::new(Value::Record(vec![
+                ("accountId".to_string(), Value::Long(*account_id as i64)),
+                ("orderId".to_string(), Value::Long(*order_id as i64)),
+                ("orderType".to_string(), Value::Long(*order_type as i64)),
+                (
+                    "priceRaw".to_string(),
+                    decimal_value_from_biguint(price_raw),
+                ),
+                ("lotRaw".to_string(), decimal_value_from_biguint(lot_raw)),
+                ("reason".to_string(), Value::Long(*reason as i64)),
+            ])),
+        )),
+    }
+}
+
+fn order_payload_fields(
+    order: &NormalizedOrder,
+    market: &MarketConfig,
+    include_amount: bool,
+) -> Vec<(String, Value)> {
+    let mut fields = vec![
+        ("orderId".to_string(), Value::Long(order.order_id as i64)),
+        (
+            "accountId".to_string(),
+            Value::Long(order.account_id as i64),
+        ),
+        ("side".to_string(), order.side.avro_enum()),
+    ];
+    push_raw_scaled(
+        &mut fields,
+        "priceRaw",
+        "price",
+        &order.price_raw,
+        market.price_decimals,
+    );
+    push_raw_scaled(
+        &mut fields,
+        "lotRaw",
+        "lot",
+        &order.lot_raw,
+        market.size_decimals,
+    );
+    if include_amount {
+        fields.push((
+            "lockedBalanceCNSRaw".to_string(),
+            decimal_value_from_biguint(
+                order
+                    .locked_balance_cns
+                    .as_ref()
+                    .unwrap_or(&BigUint::zero()),
+            ),
+        ));
+        fields.push((
+            "amountCNSRaw".to_string(),
+            decimal_value_from_bigint(order.amount_cns.as_ref().unwrap_or(&BigInt::zero())),
+        ));
+        fields.push((
+            "balanceCNSRaw".to_string(),
+            decimal_value_from_biguint(order.balance_cns.as_ref().unwrap_or(&BigUint::zero())),
+        ));
+    } else {
+        fields.push(optional_u64_field("expiryBlock", order.expiry_block));
+        fields.push((
+            "lockedBalanceCNSRaw".to_string(),
+            decimal_value_from_biguint(
+                order
+                    .locked_balance_cns
+                    .as_ref()
+                    .unwrap_or(&BigUint::zero()),
+            ),
+        ));
+        fields.push((
+            "balanceCNSRaw".to_string(),
+            decimal_value_from_biguint(order.balance_cns.as_ref().unwrap_or(&BigUint::zero())),
+        ));
+    }
+    fields
+}
+
+fn build_snapshot_avro(snapshot_timestamp_ns: i64, market: &MarketRuntime) -> Result<Value> {
+    let mut bids: Vec<&ActiveOrder> = market
+        .orders
+        .values()
+        .filter(|order| order.side == BookSide::Buy)
+        .collect();
+    bids.sort_by(|left, right| {
+        right
+            .price_raw
+            .cmp(&left.price_raw)
+            .then_with(|| left.queue_sequence.cmp(&right.queue_sequence))
+    });
+    let mut asks: Vec<&ActiveOrder> = market
+        .orders
+        .values()
+        .filter(|order| order.side == BookSide::Sell)
+        .collect();
+    asks.sort_by(|left, right| {
+        left.price_raw
+            .cmp(&right.price_raw)
+            .then_with(|| left.queue_sequence.cmp(&right.queue_sequence))
+    });
+    Ok(Value::Record(vec![
+        (
+            "snapshotTimestampNs".to_string(),
+            Value::Long(snapshot_timestamp_ns),
+        ),
+        ("marketId".to_string(), Value::Long(market.config.id as i64)),
+        (
+            "symbol".to_string(),
+            Value::String(market.config.symbol.clone()),
+        ),
+        (
+            "lastBlockNumber".to_string(),
+            market
+                .last_position
+                .as_ref()
+                .map(|position| {
+                    Value::Union(1, Box::new(Value::Long(position.block_number as i64)))
+                })
+                .unwrap_or_else(|| Value::Union(0, Box::new(Value::Null))),
+        ),
+        (
+            "lastTransactionHash".to_string(),
+            match &market.last_position {
+                Some(position) => Value::Union(
+                    1,
+                    Box::new(Value::Fixed(
+                        32,
+                        parse_hash32(&position.transaction_hash_hex)?.to_vec(),
+                    )),
+                ),
+                None => Value::Union(0, Box::new(Value::Null)),
+            },
+        ),
+        (
+            "lastLogIndex".to_string(),
+            market
+                .last_position
+                .as_ref()
+                .map(|position| Value::Union(1, Box::new(Value::Long(position.log_index as i64))))
+                .unwrap_or_else(|| Value::Union(0, Box::new(Value::Null))),
+        ),
+        (
+            "bids".to_string(),
+            Value::Array(
+                bids.into_iter()
+                    .map(|order| snapshot_order_value(order, &market.config))
+                    .collect::<Result<Vec<_>>>()?,
+            ),
+        ),
+        (
+            "asks".to_string(),
+            Value::Array(
+                asks.into_iter()
+                    .map(|order| snapshot_order_value(order, &market.config))
+                    .collect::<Result<Vec<_>>>()?,
+            ),
+        ),
+    ]))
+}
+
+fn snapshot_order_value(order: &ActiveOrder, market: &MarketConfig) -> Result<Value> {
+    let mut fields = vec![
+        ("orderId".to_string(), Value::Long(order.order_id as i64)),
+        (
+            "accountId".to_string(),
+            Value::Long(order.account_id as i64),
+        ),
+        ("orderType".to_string(), order.order_type.avro_enum()),
+    ];
+    push_raw_scaled(
+        &mut fields,
+        "priceRaw",
+        "price",
+        &order.price_raw,
+        market.price_decimals,
+    );
+    push_raw_scaled(
+        &mut fields,
+        "lotRaw",
+        "lot",
+        &order.lot_raw,
+        market.size_decimals,
+    );
+    fields.extend(vec![
+        optional_u64_field("expiryBlock", order.expiry_block),
+        (
+            "queueSequence".to_string(),
+            Value::Long(order.queue_sequence as i64),
+        ),
+        (
+            "lastBlockNumber".to_string(),
+            Value::Long(order.last_block_number as i64),
+        ),
+        (
+            "lastLogIndex".to_string(),
+            Value::Long(order.last_log_index as i64),
+        ),
+    ]);
+    Ok(Value::Record(fields))
+}
+
+fn push_raw_scaled(
+    fields: &mut Vec<(String, Value)>,
+    raw_name: &str,
+    scaled_name: &str,
+    raw: &BigUint,
+    decimals: u32,
+) {
+    fields.push((raw_name.to_string(), decimal_value_from_biguint(raw)));
+    fields.push((scaled_name.to_string(), scaled_decimal_value(raw, decimals)));
+}
+
+fn scaled_decimal_value(raw: &BigUint, decimals: u32) -> Value {
+    let scale = pow10_biguint(decimals);
+    decimal_value_from_biguint(&round_to_scale_6(raw, &scale))
+}
+
+fn decimal_value_from_biguint(value: &BigUint) -> Value {
+    decimal_value_from_bigint(&BigInt::from_biguint(Sign::Plus, value.clone()))
+}
+
+fn decimal_value_from_bigint(value: &BigInt) -> Value {
+    Value::Decimal(Decimal::from(value.to_signed_bytes_be()))
+}
+
+fn optional_biguint_decimal(value: &Option<BigUint>) -> Value {
+    value
+        .as_ref()
+        .map(|value| Value::Union(1, Box::new(decimal_value_from_biguint(value))))
+        .unwrap_or_else(|| Value::Union(0, Box::new(Value::Null)))
+}
+
+fn optional_u64_field(name: &str, value: Option<u64>) -> (String, Value) {
+    (
+        name.to_string(),
+        value
+            .map(|value| Value::Union(1, Box::new(Value::Long(value as i64))))
+            .unwrap_or_else(|| Value::Union(0, Box::new(Value::Null))),
+    )
+}
+
+fn round_to_scale_6(raw: &BigUint, scale: &BigUint) -> BigUint {
+    let precision = BigUint::from(1_000_000u64);
+    if scale.is_zero() {
+        return raw * precision;
+    }
+    let half = scale >> 1usize;
+    ((raw * &precision) + half) / scale
+}
+
+fn normalized_payload_market(payload: &NormalizedPayload) -> Option<u64> {
+    match payload {
+        NormalizedPayload::OrderRequest(request) => Some(request.perp_id),
+        _ => None,
+    }
+}
+
+fn should_consume_request(payload: &RawPayload) -> bool {
+    matches!(
+        payload,
+        RawPayload::OrderPlaced(_)
+            | RawPayload::OrderChanged(_)
+            | RawPayload::OrderCancelled(_)
+            | RawPayload::OrderPostFailed(_)
+            | RawPayload::UnableToCancelOrder(_)
+    )
+}
+
+fn clearing_reason(topic0: &str) -> Result<ClearingReason> {
+    match topic0 {
+        CLEARING_EXPIRED_ORDER_TOPIC0 => Ok(ClearingReason::Expired),
+        CLEARING_FROZEN_ACCOUNT_ORDER_TOPIC0 => Ok(ClearingReason::FrozenAccount),
+        CLEARING_INVALID_CLOSE_ORDER_TOPIC0 => Ok(ClearingReason::InvalidClose),
+        CLEARING_SELF_MATCHING_ORDER_TOPIC0 => Ok(ClearingReason::SelfMatching),
+        other => bail!("unsupported clearing topic {other}"),
+    }
+}
+
+impl ClearingReason {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Expired => "Expired",
+            Self::FrozenAccount => "FrozenAccount",
+            Self::InvalidClose => "InvalidClose",
+            Self::RemainingLockBeyondBalance => "RemainingLockBeyondBalance",
+            Self::SelfMatching => "SelfMatching",
+        }
+    }
+}
+
+fn env_var_any(keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| env::var(key).ok())
+}
+
+fn resolve_data_path(data_dir: &Path, path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        path
+    } else {
+        data_dir.join(path)
+    }
+}
+
+fn default_checkpoint_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("checkpoints").join("perpl.checkpoint.json")
+}
+
+fn should_write_timestamp(
+    timestamp_ns: i64,
+    write_start_ns: Option<i64>,
+    write_end_ns: Option<i64>,
+) -> bool {
+    if let Some(write_start_ns) = write_start_ns {
+        if timestamp_ns < write_start_ns {
+            return false;
+        }
+    }
+    if let Some(write_end_ns) = write_end_ns {
+        if timestamp_ns >= write_end_ns {
+            return false;
+        }
+    }
+    true
+}
+
+fn floor_to_minute(timestamp_ns: i64) -> i64 {
+    timestamp_ns.div_euclid(MINUTE_NS) * MINUTE_NS
+}
+
+fn floor_to_window_start(timestamp_ns: i64) -> i64 {
+    timestamp_ns.div_euclid(THREE_HOURS_NS) * THREE_HOURS_NS
+}
+
+fn market_window_dir(base_dir: &Path, market_id: u64, timestamp_ns: i64) -> PathBuf {
+    let dt = Utc.timestamp_nanos(timestamp_ns);
+    base_dir
+        .join(market_id.to_string())
+        .join(format!("{:04}", dt.year()))
+        .join(format!("{:02}", dt.month()))
+        .join(format!("{:02}", dt.day()))
+}
+
+fn to_hex_quantity(value: u64) -> String {
+    format!("0x{value:x}")
+}
+
+fn parse_hex_u64(value: &str) -> Result<u64> {
+    let trimmed = value.trim_start_matches("0x");
+    u64::from_str_radix(trimmed, 16).with_context(|| format!("invalid hex quantity {value}"))
+}
+
+fn parse_address(value: &str) -> Result<Address20> {
+    parse_hex_bytes::<20>(value)
+}
+
+fn parse_hash32(value: &str) -> Result<Hash32> {
+    parse_hex_bytes::<32>(value)
+}
+
+fn parse_hex_bytes<const N: usize>(value: &str) -> Result<[u8; N]> {
+    let bytes = hex::decode(value.trim_start_matches("0x"))
+        .with_context(|| format!("invalid hex {value}"))?;
+    if bytes.len() != N {
+        bail!("expected {N} bytes, got {} for {value}", bytes.len());
+    }
+    let mut out = [0u8; N];
+    out.copy_from_slice(&bytes);
+    Ok(out)
+}
+
+fn address_hex(address: &Address20) -> String {
+    format!("0x{}", hex::encode(address))
+}
+
+fn hash_hex(hash: &Hash32) -> String {
+    format!("0x{}", hex::encode(hash))
+}
+
+fn hex_seconds_to_ns(value: &str) -> Result<i64> {
+    let seconds = parse_hex_u64(value)?;
+    let seconds = i64::try_from(seconds).context("block timestamp exceeds i64")?;
+    seconds
+        .checked_mul(1_000_000_000)
+        .ok_or_else(|| anyhow!("timestamp overflow for {value}"))
+}
+
+fn abi_words(data: &str) -> Result<Vec<Vec<u8>>> {
+    let bytes = hex::decode(data.trim_start_matches("0x"))
+        .with_context(|| format!("invalid ABI hex {data}"))?;
+    if bytes.len() % 32 != 0 {
+        bail!("ABI payload length {} is not a multiple of 32", bytes.len());
+    }
+    Ok(bytes.chunks(32).map(|chunk| chunk.to_vec()).collect())
+}
+
+fn ensure_words(words: &[Vec<u8>], expected: usize, label: &str) -> Result<()> {
+    if words.len() < expected {
+        bail!(
+            "{label} expected at least {expected} ABI words, got {}",
+            words.len()
+        );
+    }
+    Ok(())
+}
+
+fn word_to_biguint(word: &[u8]) -> Result<BigUint> {
+    if word.len() != 32 {
+        bail!("expected 32-byte word, got {}", word.len());
+    }
+    Ok(BigUint::from_bytes_be(word))
+}
+
+fn word_to_bigint(word: &[u8]) -> Result<BigInt> {
+    if word.len() != 32 {
+        bail!("expected 32-byte word, got {}", word.len());
+    }
+    let unsigned = BigUint::from_bytes_be(word);
+    if word.first().map(|byte| byte & 0x80 != 0).unwrap_or(false) {
+        Ok(BigInt::from_biguint(Sign::Plus, unsigned) - (BigInt::one() << 256usize))
+    } else {
+        Ok(BigInt::from_biguint(Sign::Plus, unsigned))
+    }
+}
+
+fn word_to_u64(word: &[u8]) -> Result<u64> {
+    word_to_biguint(word)?
+        .to_u64()
+        .ok_or_else(|| anyhow!("value does not fit in u64"))
+}
+
+fn nonzero_word_to_u64(word: &[u8]) -> Result<Option<u64>> {
+    let value = word_to_u64(word)?;
+    Ok((value != 0).then_some(value))
+}
+
+fn word_to_bool(word: &[u8]) -> Result<bool> {
+    match word_to_u64(word)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        other => bail!("invalid bool word value {other}"),
+    }
+}
+
+fn pow10_biguint(exponent: u32) -> BigUint {
+    BigUint::from(10u32).pow(exponent)
+}
+
+fn parse_decimal_biguint(value: &str) -> Result<BigUint> {
+    BigUint::parse_bytes(value.as_bytes(), 10)
+        .ok_or_else(|| anyhow!("invalid decimal integer {value}"))
+}
+
+fn normalize_symbol(symbol: &str) -> String {
+    symbol.replace(['-', '/', '_'], "").to_ascii_uppercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(value: u64) -> Vec<u8> {
+        let mut out = vec![0u8; 32];
+        out[24..32].copy_from_slice(&value.to_be_bytes());
+        out
+    }
+
+    fn event(payload: RawPayload, log_index: u64) -> DecodedEvent {
+        DecodedEvent {
+            block_number: 1,
+            transaction_index: 0,
+            log_index,
+            timestamp_ns: 1_000_000_000,
+            transaction_hash: [7; 32],
+            block_hash: Some([8; 32]),
+            payload,
+        }
+    }
+
+    fn test_market() -> MarketConfig {
+        MarketConfig {
+            id: 30,
+            symbol: "SOLAUSDP".to_string(),
+            price_decimals: 2,
+            size_decimals: 3,
+        }
+    }
+
+    #[test]
+    fn order_type_maps_to_book_side() {
+        assert_eq!(OrderType::OpenLong.side(), Some(BookSide::Buy));
+        assert_eq!(OrderType::CloseShort.side(), Some(BookSide::Buy));
+        assert_eq!(OrderType::OpenShort.side(), Some(BookSide::Sell));
+        assert_eq!(OrderType::CloseLong.side(), Some(BookSide::Sell));
+        assert_eq!(OrderType::Cancel.side(), None);
+    }
+
+    #[test]
+    fn decodes_order_request_words() {
+        let words = vec![
+            word(30),
+            word(25),
+            word(5_729),
+            word(0),
+            word(1),
+            word(6_280),
+            word(21_711),
+            word(0),
+            word(1),
+            word(0),
+            word(0),
+            word(0),
+            word(300),
+            word(0),
+            word(0),
+            word(1_000),
+            word(241_437),
+        ];
+        let payload = decode_payload(ORDER_REQUEST_TOPIC0, &words).unwrap();
+        match payload {
+            RawPayload::OrderRequest(request) => {
+                assert_eq!(request.perp_id, 30);
+                assert_eq!(request.account_id, 25);
+                assert_eq!(request.order_type, OrderType::OpenShort);
+                assert_eq!(request.order_type.side(), Some(BookSide::Sell));
+                assert_eq!(request.price_pns, BigUint::from(6_280u64));
+                assert_eq!(request.lot_lns, BigUint::from(21_711u64));
+                assert!(request.post_only);
+            }
+            _ => panic!("expected OrderRequest"),
+        }
+    }
+
+    #[test]
+    fn reducer_places_fills_and_cancels_order() {
+        let market = test_market();
+        let mut runtime = MarketRuntime {
+            config: market.clone(),
+            orders: HashMap::new(),
+            next_queue_sequence: 1,
+            last_snapshot_minute_ns: None,
+            last_position: None,
+            event_writer: RotatingAvroWriter::new(
+                DatasetKind::OrderEvent,
+                Box::leak(Box::new(
+                    Schema::parse_str(include_str!("../schemas/perpl_order_event.avsc")).unwrap(),
+                )),
+                Codec::Null,
+                PathBuf::from("/tmp"),
+                &market,
+                [0; 20],
+                None,
+            ),
+            snapshot_writer: RotatingAvroWriter::new(
+                DatasetKind::OrderBookSnapshot,
+                Box::leak(Box::new(
+                    Schema::parse_str(include_str!("../schemas/perpl_snapshot.avsc")).unwrap(),
+                )),
+                Codec::Null,
+                PathBuf::from("/tmp"),
+                &market,
+                [0; 20],
+                None,
+            ),
+        };
+
+        let request = OrderRequest {
+            perp_id: 30,
+            account_id: 25,
+            order_desc_id: 1,
+            order_id: 0,
+            order_type: OrderType::OpenShort,
+            price_pns: BigUint::from(6_280u64),
+            lot_lns: BigUint::from(21_711u64),
+            expiry_block: None,
+            post_only: true,
+            fill_or_kill: false,
+            immediate_or_cancel: false,
+            max_matches: 0,
+            leverage_hdths: 300,
+            last_execution_block: None,
+            amount_cns: BigInt::zero(),
+            max_neg_pnl_collat_bps: 1_000,
+            gas_left: 10,
+        };
+        let placed = NormalizedOrder {
+            order_id: 14,
+            account_id: request.account_id,
+            order_type: request.order_type,
+            side: request.order_type.side().unwrap(),
+            price_raw: request.price_pns.clone(),
+            lot_raw: BigUint::from(21_711u64),
+            expiry_block: None,
+            locked_balance_cns: None,
+            amount_cns: None,
+            balance_cns: None,
+        };
+        runtime.insert_order(&placed, &event(RawPayload::OrderRequest(request), 1));
+        assert_eq!(runtime.orders[&14].lot_raw, BigUint::from(21_711u64));
+
+        let fill = NormalizedMakerFill {
+            account_id: 25,
+            order_id: 14,
+            price_raw: BigUint::from(6_280u64),
+            filled_lot_raw: BigUint::from(1_000u64),
+            fee_cns: BigUint::zero(),
+            locked_balance_cns: BigUint::zero(),
+            amount_cns: BigInt::zero(),
+            balance_cns: BigUint::zero(),
+            remaining_lot_raw: None,
+        };
+        runtime.fill_maker_order(
+            &fill,
+            &event(
+                RawPayload::MakerOrderFilled(MakerOrderFilled {
+                    perp_id: 30,
+                    account_id: 25,
+                    order_id: 14,
+                    price_pns: BigUint::from(6_280u64),
+                    lot_lns: BigUint::from(1_000u64),
+                    fee_cns: BigUint::zero(),
+                    locked_balance_cns: BigUint::zero(),
+                    amount_cns: BigInt::zero(),
+                    balance_cns: BigUint::zero(),
+                }),
+                2,
+            ),
+        );
+        assert_eq!(runtime.orders[&14].lot_raw, BigUint::from(20_711u64));
+
+        runtime.orders.remove(&14);
+        assert!(!runtime.orders.contains_key(&14));
+    }
+
+    #[test]
+    fn scaled_decimal_uses_market_decimals() {
+        let price = round_to_scale_6(&BigUint::from(6_280u64), &pow10_biguint(2));
+        let size = round_to_scale_6(&BigUint::from(21_711u64), &pow10_biguint(3));
+        assert_eq!(price.to_str_radix(10), "62800000");
+        assert_eq!(size.to_str_radix(10), "21711000");
+    }
+}

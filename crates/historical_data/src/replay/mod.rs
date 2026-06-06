@@ -10,6 +10,7 @@ mod coinbase;
 mod hyperliquid;
 mod kuru;
 mod okx;
+mod perpl;
 
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_feed::BlockchainAttrs;
@@ -24,6 +25,7 @@ use kuru::KuruHistoricalSource;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 use okx::OkxHistoricalSource;
+use perpl::PerplHistoricalSource;
 use std::{env, path::PathBuf};
 
 const THREE_HOURS_NS: i64 = 3 * 60 * 60 * 1_000_000_000;
@@ -87,6 +89,12 @@ impl HistoricalMarketDataReader {
             "BINANCE" => BinanceHistoricalSource::new(self.market_data_config.clone())?
                 .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
             "OKX" => OkxHistoricalSource::new(self.market_data_config.clone())?.load_packets(
+                &self.market_data_root,
+                instrument,
+                start_ns,
+                end_ns,
+            ),
+            "PERPL" => PerplHistoricalSource::new(self.market_data_config.clone())?.load_packets(
                 &self.market_data_root,
                 instrument,
                 start_ns,

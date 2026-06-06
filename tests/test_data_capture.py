@@ -869,6 +869,48 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                         (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
                     )
 
+    def test_perpl_btc_bbo_csv_signal_dump_uses_rust_engine(self) -> None:
+        instrument = "PERPL.BTCAUSDP"
+        fields = [
+            BookField(instrument, "bid", "price", 0),
+            BookField(instrument, "bid", "quantity", 0),
+            BookField(instrument, "ask", "price", 0),
+            BookField(instrument, "ask", "quantity", 0),
+            BlockchainAttr(instrument, "BlockNumber"),
+            BlockchainAttr(instrument, "TransactionIndex"),
+            BlockchainAttr(instrument, "TransactionHash"),
+            Midpoint(instrument),
+        ]
+        fixture_stem = "perpl_btcausdp_bbo_2026-06-06_140846_140855"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=fields,
+                capture_signals=fields,
+                samplers=[
+                    BookSampler(instrument=instrument, bbo_price_only=True),
+                    BookSampler(instrument=instrument, bbo_quantity_only=True),
+                    TradeSampler(instrument=instrument),
+                ],
+                start_ts="2026-06-06T14:08:46 GMT",
+                end_ts="2026-06-06T14:08:55 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                },
+            )
+
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
     def test_kuru_monusdc_trade_csv_signal_dump_uses_rust_engine(self) -> None:
         instrument = "KURU.MONUSDC"
         fields = [

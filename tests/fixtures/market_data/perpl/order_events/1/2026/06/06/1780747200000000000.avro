@@ -1,0 +1,353 @@
+Objdataset_kindorder_eventssymbolBTCAUSDP instance_addressT0x34b6552d57a35a1d042ccae1951bd1c370112a6fexchange
+perplwindow_start_ns&1780747200000000000market_id1window_end_ns&1780758000000000000avro.codecnullschema_versionv1avro.schemaä{"type":"record","namespace":"io.perpl.marketdata.order.v1","name":"OrderEvent","doc":"Perpl on-chain order event row decoded from Monad RPC logs.","fields":[{"name":"eventType","type":{"type":"enum","namespace":"io.perpl.marketdata.order.v1","name":"OrderEventType","symbols":["Reserved0","OrderRequest","OrderPlaced","OrderChanged","OrderCancelled","OrderCancelledByAuthority","MakerOrderFilled","TakerOrderFilled","ClearingOrder","OrderPostFailed","UnableToCancelOrder","MakerOrderSettlementFailed"]}},{"name":"blockNumber","type":"long"},{"name":"transactionIndex","type":"long"},{"name":"logIndex","type":"long"},{"name":"timestampNs","type":"long"},{"name":"transactionHash","type":{"type":"fixed","namespace":"io.perpl.marketdata.order.v1","name":"Hash32","size":32}},{"name":"marketId","type":"long"},{"name":"symbol","type":"string"},{"name":"payload","type":[{"type":"record","namespace":"io.perpl.marketdata.order.v1","name":"OrderRequestPayload","fields":[{"name":"accountId","type":"long"},{"name":"orderDescId","type":"long"},{"name":"orderId","type":"long"},{"name":"orderType","type":{"type":"enum","namespace":"io.perpl.marketdata.order.v1","name":"OrderRequestType","symbols":["OpenLong","OpenShort","CloseLong","CloseShort","Cancel","Unknown"]}},{"name":"side","type":["null",{"type":"enum","namespace":"io.perpl.marketdata.order.v1","name":"OrderRequestSide","symbols":["Reserved0","Buy","Sell"]}],"default":null},{"name":"priceRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"price","type":{"type":"bytes","logicalType":"decimal","scale":6,"precision":84}},{"name":"lotRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"lot","type":{"type":"bytes","logicalType":"decimal","scale":6,"precision":84}},{"name":"expiryBlock","type":["null","long"],"default":null},{"name":"postOnly","type":"boolean"},{"name":"fillOrKill","type":"boolean"},{"name":"immediateOrCancel","type":"boolean"},{"name":"maxMatches","type":"long"},{"name":"leverageHdths","type":"long"},{"name":"lastExecutionBlock","type":["null","long"],"default":null},{"name":"amountCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"maxNegPnlCollatBPS","type":"long"},{"name":"gasLeft","type":"long"}]},{"type":"record","namespace":"io.perpl.marketdata.order.v1","name":"OrderPlacedPayload","fields":[{"name":"orderId","type":"long"},{"name":"accountId","type":"long"},{"name":"side","type":{"type":"enum","namespace":"io.perpl.marketdata.order.v1","name":"OrderPlacedSide","symbols":["Reserved0","Buy","Sell"]}},{"name":"priceRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"price","type":{"type":"bytes","logicalType":"decimal","scale":6,"precision":84}},{"name":"lotRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"lot","type":{"type":"bytes","logicalType":"decimal","scale":6,"precision":84}},{"name":"lockedBalanceCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"amountCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"balanceCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}}]},{"type":"record","namespace":"io.perpl.marketdata.order.v1","name":"OrderChangedPayload","fields":[{"name":"orderId","type":"long"},{"name":"accountId","type":"long"},{"name":"side","type":{"type":"enum","namespace":"io.perpl.marketdata.order.v1","name":"OrderChangedSide","symbols":["Reserved0","Buy","Sell"]}},{"name":"priceRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"price","type":{"type":"bytes","logicalType":"decimal","scale":6,"precision":84}},{"name":"lotRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"lot","type":{"type":"bytes","logicalType":"decimal","scale":6,"precision":84}},{"name":"expiryBlock","type":["null","long"],"default":null},{"name":"lockedBalanceCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"balanceCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}}]},{"type":"record","namespace":"io.perpl.marketdata.order.v1","name":"OrderCancelledPayload","fields":[{"name":"orderId","type":"long"},{"name":"accountId","type":"long"},{"name":"lockedBalanceCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"amountCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"balanceCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}}]},{"type":"record","namespace":"io.perpl.marketdata.order.v1","name":"OrderCancelledByAuthorityPayload","fields":[{"name":"authority","type":{"type":"enum","namespace":"io.perpl.marketdata.order.v1","name":"CancelAuthority","symbols":["Admin","Liquidator"]}},{"name":"accountId","type":"long"},{"name":"orderId","type":"long"},{"name":"lockedBalanceCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}}]},{"type":"record","namespace":"io.perpl.marketdata.order.v1","name":"MakerOrderFilledPayload","fields":[{"name":"accountId","type":"long"},{"name":"orderId","type":"long"},{"name":"priceRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"price","type":{"type":"bytes","logicalType":"decimal","scale":6,"precision":84}},{"name":"filledLotRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"filledLot","type":{"type":"bytes","logicalType":"decimal","scale":6,"precision":84}},{"name":"feeCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"lockedBalanceCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"amountCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"balanceCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"remainingLotRaw","type":["null",{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}],"default":null}]},{"type":"record","namespace":"io.perpl.marketdata.order.v1","name":"TakerOrderFilledPayload","fields":[{"name":"entryPriceRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"collateralPriceRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"pnlPriceRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"filledLotRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"filledLot","type":{"type":"bytes","logicalType":"decimal","scale":6,"precision":84}},{"name":"feeCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"amountCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"balanceCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}}]},{"type":"record","namespace":"io.perpl.marketdata.order.v1","name":"ClearingOrderPayload","fields":[{"name":"reason","type":"string"},{"name":"accountId","type":"long"},{"name":"orderId","type":"long"},{"name":"remainingLotRaw","type":["null",{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}],"default":null},{"name":"lockedBalanceCNSRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}}]},{"type":"record","namespace":"io.perpl.marketdata.order.v1","name":"OrderPostFailedPayload","fields":[{"name":"reason","type":"long"},{"name":"orderId","type":"long"},{"name":"accountId","type":"long"}]},{"type":"record","namespace":"io.perpl.marketdata.order.v1","name":"UnableToCancelOrderPayload","fields":[{"name":"orderId","type":"long"},{"name":"accountId","type":"long"}]},{"type":"record","namespace":"io.perpl.marketdata.order.v1","name":"MakerOrderSettlementFailedPayload","fields":[{"name":"accountId","type":"long"},{"name":"orderId","type":"long"},{"name":"orderType","type":"long"},{"name":"priceRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"lotRaw","type":{"type":"bytes","logicalType":"decimal","scale":0,"precision":78}},{"name":"reason","type":"long"}]}]}]}instrumentPERPL.BTCAUSDP <¹¡Eò/Ff6@,ÒÌûÚÂêK:€¸‹—İÊÁ¶1ä”Ÿ®Z*ŸåŸ¨'RKøVDCb$Æa¿×hìqBTCAUSDP ğ²ñ^          ÚÂêK òš6ÚÂêK<€¸‹—İÊÁ¶1ä”Ÿ®Z*ŸåŸ¨'RKøVDCb$Æa¿×hìqBTCAUSDP^ğh(F  "NÚÂêK>€¸‹—İÊÁ¶1ä”Ÿ®Z*ŸåŸ¨'RKøVDCb$Æa¿×hìqBTCAUSDP ğ´ñ
+          ÚÂêK ‚â%ÚÂêK@€¸‹—İÊÁ¶1ä”Ÿ®Z*ŸåŸ¨'RKøVDCb$Æa¿×hìqBTCAUSDP
+ğYF.  "NÚÂêKB€¸‹—İÊÁ¶1ä”Ÿ®Z*ŸåŸ¨'RKøVDCb$Æa¿×hìqBTCAUSDP ğ¶ñ           ÚÂêK ²ÁÚÂêKD€¸‹—İÊÁ¶1ä”Ÿ®Z*ŸåŸ¨'RKøVDCb$Æa¿×hìqBTCAUSDP ğJdÚ  "NÚÂêKF€¸‹—İÊÁ¶1ä”Ÿ®Z*ŸåŸ¨'RKøVDCb$Æa¿×hìqBTCAUSDP ğ¸ñ6          ÚÂêK üìÚÂêKH€¸‹—İÊÁ¶1ä”Ÿ®Z*ŸåŸ¨'RKøVDCb$Æa¿×hìqBTCAUSDP6ğ;ƒ.  "NÚÂêKJ€¸‹—İÊÁ¶1ä”Ÿ®Z*ŸåŸ¨'RKøVDCb$Æa¿×hìqBTCAUSDP ğºñD          ÚÂêK ˜ÏÚÂêKL€¸‹—İÊÁ¶1ä”Ÿ®Z*ŸåŸ¨'RKøVDCb$Æa¿×hìqBTCAUSDPDğ,¢G  "NÚÂêKt€¸‹—İÊÁ¶1œùîëôß<cì‚+7]O­¡^™ (şÿT®*‡¦İ.RBTCAUSDP ğ²ñ^          ÚÂêK òš6ÚÂêKx€¸‹—İÊÁ¶1œùîëôß<cì‚+7]O­¡^™ (şÿT®*‡¦İ.RBTCAUSDP ğ´ñ
+          ÚÂêK êª4ÚÂêK|€¸‹—İÊÁ¶1œùîëôß<cì‚+7]O­¡^™ (şÿT®*‡¦İ.RBTCAUSDP ğ¶ñ           ÚÂêK ô·3ÚÂêK€€¸‹—İÊÁ¶1œùîëôß<cì‚+7]O­¡^™ (şÿT®*‡¦İ.RBTCAUSDP ğ¸ñ6          ÚÂêK şÄ2ÚÂêK„€¸‹—İÊÁ¶1œùîëôß<cì‚+7]O­¡^™ (şÿT®*‡¦İ.RBTCAUSDP ğºñD          ÚÂêK ˆÒ1äÂêK$¾€ˆ¸ŠìÊÁ¶1’@éåo$pOe¸Uç¤•ô€˜í„vhE¯9ËŸËBTCAUSDP 2ˆX
+ 	NG
+3`  6BÖÃêK   Ø  Ğ€²3äÂêK$Æ€ˆ¸ŠìÊÁ¶1’@éåo$pOe¸Uç¤•ô€˜í„vhE¯9ËŸËBTCAUSDP 2øJH
+ 	K«
+/Ìà  6BÖÃêK   Ø  ĞÎòèÂêKt€°ÄóÊÁ¶1¦2§a~pzF¹õàp´“•ñ­vÌ‰ÖXÆmñ|?O BTCAUSDP ğ¼ñ 	L
+0s:      ĞìÂêKØÖÌèÂêKv€°ÄóÊÁ¶1¦2§a~pzF¹õàp´“•ñ­vÌ‰ÖXÆmñ|?O BTCAUSDP
+ğ	L
+0s:   ;ƒ.  "NèÂêK€°ÄóÊÁ¶1÷¼ß»’nöd×L‹×š´½ÛÛä¹5ï>>Ãø“ÚBTCAUSDP ğ¼ñ 	L
+0s:      ĞìÂêKØÖÌèÂêK*¦€°ÄóÊÁ¶1æâÎá¶½qüê»y©ØÏ·šmgğ>0òz¹Û¹]BTCAUSDP 2øJH
+ 	K¹
+/+)   5BÚÃêK   Ø  Ğ˜§7èÂêK*ª€°ÄóÊÁ¶1æâÎá¶½qüê»y©ØÏ·šmgğ>0òz¹Û¹]BTCAUSDP 2ˆX
+ 	NU
+3&s   5BÚÃêK   Ø  Ğò'îÂêK–€ØäıúÊÁ¶1€ëò‘¶HJIîQıg)ƒ“»ìÜSF`CŒë…Ï'9BTCAUSDP ğ¾ñ  	L
+/¹À     ĞòÂêKØĞ´!îÂêK˜€ØäıúÊÁ¶1€ëò‘¶HJIîQıg)ƒ“»ìÜSF`CŒë…Ï'9BTCAUSDP ğ	L
+/¹À  JcR  "NîÂêKœ€ØäıúÊÁ¶1ğF6}æÑOp­¶y0·j?Mö\´Y­mêã¤¦9BTCAUSDP ğ¾ñ  	L
+/¹À     ĞòÂêKØĞ´!ğÂêK®€€»·‚ËÁ¶1o.‰qK¹‘³ A³H?¿WÏOˆĞ‰¯ä½,É°aü7BTCAUSDP 2šP&
+ 	K«
+/Ìà S
+>àÃêK   Ø  Ğ¦£òÂêK0€€»·‚ËÁ¶1Æ×Eb‹Û’?F<?KAÓ¹}§ÇŠ´yÁµæ Å&~BTCAUSDP ğÀñV          òÂêK œ¾%òÂêK2€€»·‚ËÁ¶1Æ×Eb‹Û’?F<?KAÓ¹}§ÇŠ´yÁµæ Å&~BTCAUSDPVğ;ı  "NòÂêK4€€»·‚ËÁ¶1Æ×Eb‹Û’?F<?KAÓ¹}§ÇŠ´yÁµæ Å&~BTCAUSDP ğÂñ\          òÂêK Ğ„òÂêK6€€»·‚ËÁ¶1Æ×Eb‹Û’?F<?KAÓ¹}§ÇŠ´yÁµæ Å&~BTCAUSDP\ğ,¡m  "NòÂêK8€€»·‚ËÁ¶1Æ×Eb‹Û’?F<?KAÓ¹}§ÇŠ´yÁµæ Å&~BTCAUSDP ğÄñ`          òÂêK ˆÔòÂêK:€€»·‚ËÁ¶1Æ×Eb‹Û’?F<?KAÓ¹}§ÇŠ´yÁµæ Å&~BTCAUSDP`ğÁ  "NòÂêK>€€»·‚ËÁ¶1T>üÖü—y—º«Ò¿¾%~t¾¥ıAg²[ËÚ8BTCAUSDP ğÀñV          òÂêK œ¾%òÂêKB€€»·‚ËÁ¶1T>üÖü—y—º«Ò¿¾%~t¾¥ıAg²[ËÚ8BTCAUSDP ğÂñ\          òÂêK ”Î#òÂêKF€€»·‚ËÁ¶1T>üÖü—y—º«Ò¿¾%~t¾¥ıAg²[ËÚ8BTCAUSDP ğÄñ`          òÂêK Û"òÂêKL€€»·‚ËÁ¶1s°†7Wı\“Xë²¦–gÎzLÀ•xéDo› ÚY±BTCAUSDP ğÆñ 	Lt
+0H€€     ĞøÂêKØŞÎòÂêKN€€»·‚ËÁ¶1s°†7Wı\“Xë²¦–gÎzLÀ•xéDo› ÚY±BTCAUSDP6ğ	Lt
+0H€€  ,¡Å  "NòÂêK$R€€»·‚ËÁ¶1‚áYKŞû1Á¦úM`Ô~ÅÒ[‚²DL_±
+lğN|°BTCAUSDP 2šP&
+ 	K¬
+/S€ S
+>äÃêK   Ø  Ğ¨ŸôÂêKp€¨‘ñ‰ËÁ¶1]ƒCqß©‚A!jJ’öÍÁŒeŞÆ¿…êdƒ.¯nşBTCAUSDP ğÆñ 	Lt
+0H€€     ĞøÂêKØŞÎøÂêKT€¨‘ñ‰ËÁ¶16({ÜïÌÙ@8¬m®ÒjdÜ<~Š*…Şä0w BTCAUSDP ğÈñ  	Kù
+/ŒÑ      ĞüÂêKØæ´!øÂêKV€¨‘ñ‰ËÁ¶16({ÜïÌÙ@8¬m®ÒjdÜ<~Š*…Şä0w BTCAUSDPDğ	Kù
+/ŒÑ   ;º  "NøÂêKZ€¨‘ñ‰ËÁ¶1/Å5Gh(¤‹­`X/‘ZÈÊ~I6€\MjìvÔ§BTCAUSDP ğÈñ  	Kù
+/ŒÑ      ĞüÂêKØæ´!üÂêK|€Ğçª‘ËÁ¶1#nz“cĞ>É9ZzøÍ*H,cGÂ‡€Á¹Şè»ŞBTCAUSDP ğĞñ
+          üÂêK ¦ÙüÂêK~€Ğçª‘ËÁ¶1#nz“cĞ>É9ZzøÍ*H,cGÂ‡€Á¹Şè»ŞBTCAUSDP
+ğ, Ó  "NşÂêKh€ø½ä˜ËÁ¶1T[ $×´ñvUµ£ºš‘‹–A×s
+)¯UV7#$BTCAUSDP ğĞñ
+          üÂêK ¦Ù€ÃêK(€ø½ä˜ËÁ¶1 ùuÇ˜ËÓpP!!¤}}ôkğçÛhZV,W¢zÍP]BTCAUSDP ğÒñ 	L°
+0¤      Ğ†ÃêKØ¨Ä€ÃêK*€ø½ä˜ËÁ¶1 ùuÇ˜ËÓpP!!¤}}ôkğçÛhZV,W¢zÍP]BTCAUSDP
+ğ	L°
+0¤   ;í  "N€ÃêK:€ø½ä˜ËÁ¶1¸õ]ònk¬ÛÀnà[Î¶‡°9¼Ã·—ëÔg˜éÕˆBTCAUSDP ğÒñ 	L°
+0¤      Ğ†ÃêKØ¨Ä†ÃêK
+‚€ ” ËÁ¶1D®©š«‹:O3WÿÔ»kš»âkq+b¢;–%<DBTCAUSDP ğÔñ  	L6
+/éåÀ     ĞŠÃêKØ¦À!†ÃêK
+„€ ” ËÁ¶1D®©š«‹:O3WÿÔ»kš»âkq+b¢;–%<DBTCAUSDPVğ	L6
+/éåÀ  JbD  "N†ÃêKˆ€ ” ËÁ¶1ˆN$"Y7‚ÆÖ.§î¹GÕ¾­dqS§ªå¦=më
+VBTCAUSDP ğÔñ  	L6
+/éåÀ     ĞŠÃêKØ¦À!ŠÃêK6€Èê×§ËÁ¶1
+ÂGC®g¬sÑ×ĞhêgÓÚdĞFfúöïöD67é„-BTCAUSDP ğØñ           ŠÃêK Æğ&ŠÃêK8€Èê×§ËÁ¶1
+ÂGC®g¬sÑ×ĞhêgÓÚdĞFfúöïöD67é„-BTCAUSDP ğ;‚   "NŠÃêK:€Èê×§ËÁ¶1
+ÂGC®g¬sÑ×ĞhêgÓÚdĞFfúöïöD67é„-BTCAUSDP ğÚñ6          ŠÃêK ºŠÃêK<€Èê×§ËÁ¶1
+ÂGC®g¬sÑ×ĞhêgÓÚdĞFfúöïöD67é„-BTCAUSDP6ğ,¡f  "NŠÃêK>€Èê×§ËÁ¶1
+ÂGC®g¬sÑ×ĞhêgÓÚdĞFfúöïöD67é„-BTCAUSDP ğÜñD          ŠÃêK Ø†ŠÃêK@€Èê×§ËÁ¶1
+ÂGC®g¬sÑ×ĞhêgÓÚdĞFfúöïöD67é„-BTCAUSDPDğÁq  "NŠÃêKD€Èê×§ËÁ¶1b²º+¦ò”:í†ÆmÜÆ…¨œ$‹³y÷g5BTCAUSDP ğØñ           ŠÃêK Æğ&ŠÃêKH€Èê×§ËÁ¶1b²º+¦ò”:í†ÆmÜÆ…¨œ$‹³y÷g5BTCAUSDP ğÚñ6          ŠÃêK ¾€%ŠÃêKL€Èê×§ËÁ¶1b²º+¦ò”:í†ÆmÜÆ…¨œ$‹³y÷g5BTCAUSDP ğÜñD          ŠÃêK È$ŠÃêKR€Èê×§ËÁ¶1†Yeªì9"¦üµ@÷$ûtŒorKŠIÎ¹Ñò&÷í—1BTCAUSDP ğŞñ 	M
+1KæÀ     ĞÃêKØº¿"ŠÃêKT€Èê×§ËÁ¶1†Yeªì9"¦üµ@÷$ûtŒorKŠIÎ¹Ñò&÷í—1BTCAUSDP ğ	M
+1KæÀ  ,£;  "NŒÃêKÒ€Èê×§ËÁ¶1"WÀu¼EÜÃ°A»hÊõJÆª¹Ùü`‰™æGöÂo‚BTCAUSDP ğŞñ 	M
+1KæÀ     ĞÃêKØº¿"ÃêKd€ğÀ‘¯ËÁ¶1O½NeÅ¥ïÄBÒÏ+ÒƒPİWñ1ù“)É¦!)BTCAUSDP ğàñ  	L¤
+0‘¾€     Ğ”ÃêKØĞ¾!ÃêKf€ğÀ‘¯ËÁ¶1O½NeÅ¥ïÄBÒÏ+ÒƒPİWñ1ù“)É¦!)BTCAUSDP6ğ	L¤
+0‘¾€  ;„B  "NÃêKj€ğÀ‘¯ËÁ¶1ò^$ºù%f|ğ-Ğ“GPúpîU{¡2¶${~BTCAUSDP ğàñ  	L¤
+0‘¾€     Ğ”ÃêKØĞ¾!–ÃêK8€˜—Ë¶ËÁ¶1‰µw1	ÂgÉOû„¢„Å¾)¿áğÀÆ:kBTCAUSDP ğèñ
+          ”ÃêK ’é0–ÃêK>€˜—Ë¶ËÁ¶1‰µw1	ÂgÉOû„¢„Å¾)¿áğÀÆ:kBTCAUSDP
+ğd$S 	%‡–ÃêKF€˜—Ë¶ËÁ¶16 rts„.¡ıãŞõ$H'eåÃæä‚û™WbtBTCAUSDP ğèñ
+          ”ÃêK ´ö-–ÃêK\€˜—Ë¶ËÁ¶1Â›áT%6ğáõ2JO*]Ç¾Ê«tİuõÏö<.–¤BTCAUSDP ğêñ 	M5
+1nÿ      ĞœÃêKØĞÄ–ÃêK^€˜—Ë¶ËÁ¶1Â›áT%6ğáõ2JO*]Ç¾Ê«tİuõÏö<.–¤BTCAUSDPDğ	M5
+1nÿ   Jf1  "N–ÃêKb€˜—Ë¶ËÁ¶1¬çãF.£™Y¼Ûª’D\nÖ)À–‹á.TÉúBTCAUSDP ğêñ 	M5
+1nÿ      ĞœÃêKØĞÄ–ÃêK$h€˜—Ë¶ËÁ¶1_§ÀÍ]åTùDA›XAqì3b8à†4¦a®!ìUhBTCAUSDP 2ˆX
+ 	N±
+3²Ô   /AÖ†ÄêK   Ø  ĞìŠ!–ÃêK$l€˜—Ë¶ËÁ¶1_§ÀÍ]åTùDA›XAqì3b8à†4¦a®!ìUhBTCAUSDP 2øJH
+ 	L
+/·‹   /AÖ†ÄêK   Ø  ĞºµšÃêK„€Àí„¾ËÁ¶1C¦Û½ã6p¾¢<µl8ˆiñš¼«¯’°ù)(ÜU²BTCAUSDP 2ˆX
+ 	Nç
+4:`  +A®ŒÄêK   Ø  Ğ”ç2šÃêK€Àí„¾ËÁ¶1C¦Û½ã6p¾¢<µl8ˆiñš¼«¯’°ù)(ÜU²BTCAUSDP 2øJH
+ 	LK
+0	ğà  +A®ŒÄêK   Ø  Ğ°ÉšÃêK–€Àí„¾ËÁ¶1­%1
+éßìİ®M Ù›m
+
+ ğ_%ı•ËĞ×Øs8BTCAUSDP 2ˆX
+ 	N±
+3²Ô Àz„ÄÄêK   Ø  ĞˆÙ&šÃêKš€Àí„¾ËÁ¶1­%1
+éßìİ®M Ù›m
+
+ ğ_%ı•ËĞ×Øs8BTCAUSDP 2’XP
+ 	N–
+3‰¡À F
+¼ÄêK   Ø  Ğ°„šÃêK€Àí„¾ËÁ¶1­%1
+éßìİ®M Ù›m
+
+ ğ_%ı•ËĞ×Øs8BTCAUSDP 2ÒU
+ 	Nç
+4:`  +A®ÄêK   Ø  ĞàšœÃêK$€èÃ¾ÅËÁ¶1•Ø¸—×­ù‘¢‘åù»ƒ'c8Uq®÷‘ÒÌ’X‘PBTCAUSDP ğìñ  	Lº
+0³P@     Ğ¢ÃêKØ‚ØœÃêK*€èÃ¾ÅËÁ¶1nW8vfŸıÈ—µtŒ§M®Ã
+Œ¦cßKúá¢¢–ãZBTCAUSDP ğìñ  	Lº
+0³P@     Ğ¢ÃêKØ‚ØÃêKf€èÃ¾ÅËÁ¶18ÜsÎWK[Å¥»Ú!¤`&eÁµ¬Ñ*ybê·äİ3’BTCAUSDP 2’XP
+ 	N–
+3‰¡À H
+ĞÄêK   Ø  Ğ¢¯"ÃêKn€èÃ¾ÅËÁ¶18ÜsÎWK[Å¥»Ú!¤`&eÁµ¬Ñ*ybê·äİ3’BTCAUSDP 2ÒU
+ 	NÑ
+3ã¨   -AÂÄêK   Ø  Ğşæ ÃêK`€èÃ¾ÅËÁ¶1gúpÓh}×Õ¥“UZr==Ã¬ úÑÇy”ÈÊoBTCAUSDP ğîñ
+           ÃêK  0 ÃêKb€èÃ¾ÅËÁ¶1gúpÓh}×Õ¥“UZr==Ã¬ úÑÇy”ÈÊoBTCAUSDP
+ğ;…  "N ÃêKd€èÃ¾ÅËÁ¶1gúpÓh}×Õ¥“UZr==Ã¬ úÑÇy”ÈÊoBTCAUSDP ğğñV           ÃêK ª¾ ÃêKf€èÃ¾ÅËÁ¶1gúpÓh}×Õ¥“UZr==Ã¬ úÑÇy”ÈÊoBTCAUSDPVğ,¤À  "N ÃêKh€èÃ¾ÅËÁ¶1gúpÓh}×Õ¥“UZr==Ã¬ úÑÇy”ÈÊoBTCAUSDP ğòñ            ÃêK ÊŸ ÃêKj€èÃ¾ÅËÁ¶1gúpÓh}×Õ¥“UZr==Ã¬ úÑÇy”ÈÊoBTCAUSDP ğÂö  "N ÃêKl€èÃ¾ÅËÁ¶1gúpÓh}×Õ¥“UZr==Ã¬ úÑÇy”ÈÊoBTCAUSDP ğôñ6           ÃêK ’Á ÃêKn€èÃ¾ÅËÁ¶1gúpÓh}×Õ¥“UZr==Ã¬ úÑÇy”ÈÊoBTCAUSDP6ğáï  "N ÃêKt€èÃ¾ÅËÁ¶1l8¦‚no§µA^Ì%Gpğ­¼îOm[EşÔT4,BTCAUSDP 2ˆX
+ 	N±
+3²Ô  F
+¼’ÄêK   Ø  Ğœ·  ÃêKx€èÃ¾ÅËÁ¶1l8¦‚no§µA^Ì%Gpğ­¼îOm[EşÔT4,BTCAUSDP 2’XP
+ 	N–
+3‰¡À  +A®’ÄêK   Ø  ĞĞ¥ ÃêK|€èÃ¾ÅËÁ¶1l8¦‚no§µA^Ì%Gpğ­¼îOm[EşÔT4,BTCAUSDP 2ÒU
+ 	Nç
+4:`Àz„Ä’ÄêK   Ø  Ğò³¢ÃêK
+€šøÌËÁ¶1G8x¬å30o ‰w§Ímí¿·ß–+ŒÜMC„a_Et@BTCAUSDP ğîñ
+           ÃêK  0¢ÃêK
+€šøÌËÁ¶1G8x¬å30o ‰w§Ímí¿·ß–+ŒÜMC„a_Et@BTCAUSDP ğğñV           ÃêK šŸ.¢ÃêK
+€šøÌËÁ¶1G8x¬å30o ‰w§Ímí¿·ß–+ŒÜMC„a_Et@BTCAUSDP ğòñ            ÃêK ¤¬-¢ÃêK
+€šøÌËÁ¶1G8x¬å30o ‰w§Ímí¿·ß–+ŒÜMC„a_Et@BTCAUSDP ğôñ6           ÃêK ®¹,¤ÃêK"²€šøÌËÁ¶1Ñiëç›®zìØş–ÍÓ|Pß-†Sú­¦jÄè7ı‚ùìBTCAUSDP 2’XP
+ 	Nò
+4@  +A®–ÄêK   Ø  Ğğí*¤ÃêK"¶€šøÌËÁ¶1Ñiëç›®zìØş–ÍÓ|Pß-†Sú­¦jÄè7ı‚ùìBTCAUSDP 2”P
+ 	Kì
+/xû€Àx„°–ÄêK   Ø  Ğ–—¤ÃêK"º€šøÌËÁ¶1Ñiëç›®zìØş–ÍÓ|Pß-†Sú­¦jÄè7ı‚ùìBTCAUSDP 2ÒU
+ 	NÑ
+3ã¨ Àx„°–ÄêK   Ø  Ğ¬Œ¤ÃêK&Ê€šøÌËÁ¶1Q4©¿hå¡ÇÁÁ8@Ùı§´¸)ÀĞSü{ZBTCAUSDP 2’XP
+ 	Nò
+4@  +A®˜ÄêK   Ø  Ğ¢Ñ¤ÃêK(Ğ€šøÌËÁ¶1³±–#ŠÙ®1áVİ »—Jg;İ#‡6Æ¯-àtBTCAUSDP 2”P
+ 	Kì
+/xû€Àx„°–ÄêK   Ø  Ğ˜Ÿ¨ÃêKZ€¸ğ±ÔËÁ¶1jcÛ½uœ&~>Oø†åC‡3€Ó$¾GCy„BTCAUSDP 2’XP
+ 	Nò
+4@  +A®šÄêK   Ø  Ğ¸İ¨ÃêK^€¸ğ±ÔËÁ¶1jcÛ½uœ&~>Oø†åC‡3€Ó$¾GCy„BTCAUSDP 2”P
+ 	Kë
+/wtàÀx„°šÄêK   Ø  ĞˆÙªÃêKZ€¸ğ±ÔËÁ¶1;Ú(ŞËy+`¡l®§—	)¾Ü<è¸é¶,&¡5BTCAUSDP 2ˆX
+ 	N±
+3²Ô   +A®œÄêK   Ø  Ğê‡/ªÃêK^€¸ğ±ÔËÁ¶1;Ú(ŞËy+`¡l®§—	)¾Ü<è¸é¶,&¡5BTCAUSDP 2šP&
+ 	K¬
+/S€Àz„ÄœÄêK   Ø  Ğö$ªÃêKb€¸ğ±ÔËÁ¶1;Ú(ŞËy+`¡l®§—	)¾Ü<è¸é¶,&¡5BTCAUSDP 2’XP
+ 	Nò
+4@Àz„ÄœÄêK   Ø  ĞšÈªÃêKf€¸ğ±ÔËÁ¶1;Ú(ŞËy+`¡l®§—	)¾Ü<è¸é¶,&¡5BTCAUSDP 2”P
+ 	Kì
+/xû€ E
+²œÄêK   Ø  Ğê³ªÃêKj€¸ğ±ÔËÁ¶1;Ú(ŞËy+`¡l®§—	)¾Ü<è¸é¶,&¡5BTCAUSDP 2ÒU
+ 	NÑ
+3ã¨  E
+²œÄêK   Ø  Ğ˜ú	®ÃêK¨€àÆëÛËÁ¶1A‘–üÅx¦SmjÁÎÔy~FlÆkoqËÂ)fœï~y¯BTCAUSDP ğöñ 	Ma
+1²"      Ğ²ÃêKØ Æ®ÃêKª€àÆëÛËÁ¶1A‘–üÅx¦SmjÁÎÔy~FlÆkoqËÂ)fœï~y¯BTCAUSDP
+ğ	Ma
+1²"   Ä$  "N®ÃêK®€àÆëÛËÁ¶1ê’è·úSD`)TÀaÊ]ğ†£™¡ãÑÌ×ZuBTCAUSDP ğöñ 	Ma
+1²"      Ğ²ÃêKØ Æ®ÃêK"Ô€àÆëÛËÁ¶1×İ““¹ù³[çÅöÎçåŸ›‚DàÖÏƒÜŞÃˆBTCAUSDP 2ˆX
+ 	N±
+3²Ô   *A¤ ÄêK   Ø  Ğêí7®ÃêK"Ü€àÆëÛËÁ¶1×İ““¹ù³[çÅöÎçåŸ›‚DàÖÏƒÜŞÃˆBTCAUSDP 2šP&
+ 	K¬
+/S€Àx„° ÄêK   Ø  ĞüÉ'®ÃêK"à€àÆëÛËÁ¶1×İ““¹ù³[çÅöÎçåŸ›‚DàÖÏƒÜŞÃˆBTCAUSDP 2’XP
+ 	Nò
+4@Àx„° ÄêK   Ø  Ğ±"®ÃêK"ä€àÆëÛËÁ¶1×İ““¹ù³[çÅöÎçåŸ›‚DàÖÏƒÜŞÃˆBTCAUSDP 2”P
+ 	Kë
+/wtà D
+¨ ÄêK   Ø  Ğ²¿®ÃêK"è€àÆëÛËÁ¶1×İ““¹ù³[çÅöÎçåŸ›‚DàÖÏƒÜŞÃˆBTCAUSDP 2ÒU
+ 	NÑ
+3ã¨  D
+¨ ÄêK   Ø  Ğà²ÃêK°€ˆ¥ãËÁ¶1zPY _““˜ÁùÑë?KS^ [™	|ğğÿ5ãBTCAUSDP ğøñ  	Læ
+0ösÀ     Ğ¸ÃêKØÔ¾!²ÃêK²€ˆ¥ãËÁ¶1zPY _““˜ÁùÑë?KS^ [™	|ğğÿ5ãBTCAUSDP ğ	Læ
+0ösÀ  ,¥”  "N²ÃêK¶€ˆ¥ãËÁ¶1a©G%×<í?¢e9qtê¾¨ş¼[ê.Š®¸J±BTCAUSDP ğøñ  	Læ
+0ösÀ     Ğ¸ÃêKØÔ¾!¸ÃêKŠ€°óŞêËÁ¶1¶,=®epki?8Òå
+3í´¬—õ(1Mœ©~ÍJBTCAUSDP ğúñD          ¶ÃêK ¦Ù¸ÃêK€°óŞêËÁ¶1ÀvGã0‰UÑ¤1ôD“ÄI\¾TÀàÔ¹nE+ü]+cBTCAUSDP ğúñD          ¶ÃêK ¦Ù¸ÃêK €°óŞêËÁ¶1oUOE¸AmÍxakoş““jQmşp¨†…¹3/k~+BTCAUSDP à®  	‡Ì
+ŠÕ§€F¢ÇêK    è  d‡)¸ÃêK¤€°óŞêËÁ¶1oUOE¸AmÍxakoş““jQmşp¨†…¹3/k~+BTCAUSDP
+ğD	M5
+1nÿ FV&"¼ùtÑz—	¸ÃêK¨€°óŞêËÁ¶1oUOE¸AmÍxakoş““jQmşp¨†…¹3/k~+BTCAUSDP	M5	M5	M5F¬òæ¢«å¼ÃêK^€ØÉ˜òËÁ¶1Ïÿ~%œ–--=(üs®B#7üÌFíHŒ”°UBTCAUSDP ğüñ 	M¶
+23ÕÀ     ĞÂÃêKØ¦É¼ÃêK`€ØÉ˜òËÁ¶1Ïÿ~%œ–--=(üs®B#7üÌFíHŒ”°UBTCAUSDP6ğ	M¶
+23ÕÀ  5y z—¼ÃêKd€ØÉ˜òËÁ¶1(ßÆ·„RşøÏ—¹Ó+´Í$>À}ŒÃ‘1
+D’qÁBTCAUSDP ğüñ 	M¶
+23ÕÀ     ĞÂÃêKØ¦ÉÂÃêKX€€ ÒùËÁ¶1¨bÄöû §û'5Ìw{#9P<D‘†ASK&“…BµÏıBTCAUSDP ğşñ  	M;
+1x&à     ĞÆÃêKØ‚ØÂÃêK^€€ ÒùËÁ¶1LÑÄ|ò$J…½ï¶šDÃ`5«Á…qs;åàŸ¤4‘BTCAUSDP ğşñ  	M;
+1x&à     ĞÆÃêKØ‚ØÂÃêK,v€€ ÒùËÁ¶1÷ĞC°tÇÎÏ®MéÀÆÎ&·Ûƒ2ßôæE« «BTCAUSDP 2øJH
+ 	Kí
+/z‚   2Aô´ÄêK   Ø  ĞÄñÂÃêK4€€ ÒùËÁ¶1Oş®dôJ¯$ì¡/”GzÜìO°ùÜàEÜÃ1ÃjìBTCAUSDP 2ˆX
+ 	NT
+3$ì€  5B´ÄêK   Ø  ĞöÎÆÃêKB€¨ö‹ÌÁ¶1wB“³­{såjêŸ“:ìŠÖhIºc-u¦6¨BTCAUSDP 2øJH
+ 	Kæ
+/oÓÀ  2Aô¸ÄêK   Ø  Ğ˜¢ÈÃêK
+D€¨ö‹ÌÁ¶1cF6O ’Áéª6ÃÙ	İz. ïŒj€ç+iÅØ÷BTCAUSDP ğ€òD          ÆÃêK ¦š*ÈÃêK
+H€¨ö‹ÌÁ¶1cF6O ’Áéª6ÃÙ	İz. ïŒj€ç+iÅØ÷BTCAUSDP ğ‚ò
+          ÆÃêK ¨ï&ÈÃêK
+L€¨ö‹ÌÁ¶1cF6O ’Áéª6ÃÙ	İz. ïŒj€ç+iÅØ÷BTCAUSDP ğ„ò           ÆÃêK šê%ÈÃêKR€¨ö‹ÌÁ¶1+Ì¦íptFïËvm¬œ¿%_®‘SíkÚŒT®BTCAUSDP ğ€òD          ÆÃêK ¦š*ÈÃêKV€¨ö‹ÌÁ¶1+Ì¦íptFïËvm¬œ¿%_®‘SíkÚŒT®BTCAUSDP ğ‚ò
+          ÆÃêK ª(ÈÃêKZ€¨ö‹ÌÁ¶1+Ì¦íptFïËvm¬œ¿%_®‘SíkÚŒT®BTCAUSDP ğ„ò           ÆÃêK ¨·'ÊÃêK€ĞÌÅˆÌÁ¶1rtŠç¨œ¡Å&¨ÄßUñeCÖE5ºñ(RBTCAUSDP ğ†ò 	M×
+2f0`     ĞÎÃêKØÇÊÃêK€ĞÌÅˆÌÁ¶1rtŠç¨œ¡Å&¨ÄßUñeCÖE5ºñ(RBTCAUSDPVğ	M×
+2f0`  Cèk z—ÊÃêK€ĞÌÅˆÌÁ¶1mBmî´ 1•¡ÂØ5v=2üKŞE\
+&ñşğBTCAUSDP ğ†ò 	M×
+2f0`     ĞÎÃêKØÇÌÃêKZ€ĞÌÅˆÌÁ¶1GkB‚«àaÌoe%n˜†K­Ÿ§µQJ&<=m«\BTCAUSDP 2”P
+ 	Kë
+/wtà  2Aô¾ÄêK   Ø  ĞÔÿÌÃêK^€ĞÌÅˆÌÁ¶1GkB‚«àaÌoe%n˜†K­Ÿ§µQJ&<=m«\BTCAUSDP 2øJH
+ 	Kæ
+/oÓÀ P
+ ¾ÄêK   Ø  ĞüÃÌÃêKd€ĞÌÅˆÌÁ¶1µ•`Èqôo°á¾r’H¿+óPÜ±Ùsv˜ä…øàÚBTCAUSDP 2”P
+ 	Kë
+/wtà  2Aô¾ÄêK   Ø  Ğ¼ÊÎÃêKÌ€ø¢ÿÌÁ¶1†„jôp½ÊYË ‡ºJLÅ8^ÛÇ8Oª½y©1únBTCAUSDP ğˆò  	M\
+1ª€     ĞÔÃêKØ‚ØĞÃêK°€ø¢ÿÌÁ¶1¾îLR³[7—…Êâ*Ô{ğª•EœŒæ–ßÿ„îÑBTCAUSDP ğˆò  	M\
+1ª€     ĞÔÃêKØ‚ØĞÃêK,ˆ€ø¢ÿÌÁ¶1E;ÄµHÓCU­Ã¼uz´¾Ixyuæì35ğJÓ#BTCAUSDP 2ˆX
+ 	Mä
+2z€  =BbÂÄêK   Ø  Ğ¬Æ@ĞÃêK,˜€ø¢ÿÌÁ¶1E;ÄµHÓCU­Ã¼uz´¾Ixyuæì35ğJÓ#BTCAUSDP 2ÒU
+ 	N
+2·€ a
+ÊÂÄêK   Ø  ĞúĞĞÃêK.€ø¢ÿÌÁ¶1·‡jŠ$aø•¡²F®õEPO˜Ü…Nı=øš•ôÙDBTCAUSDP 2ˆX
+ 	Mã
+2xà  =BbÂÄêK   Ø  Ğ¢ô>ĞÃêK.ª€ø¢ÿÌÁ¶1·‡jŠ$aø•¡²F®õEPO˜Ü…Nı=øš•ôÙDBTCAUSDP 2ÒU
+ 	N
+
+2´@ b
+ÔÂÄêK   Ø  Ğ‚‘ÒÃêK ¦€ø¢ÿÌÁ¶1vj·g"üˆ†cIbñ„bI@é…_$v•„L21ñÅÃBTCAUSDP 2”P
+ 	KL
+.„×€  <BXÄÄêK   Ø  ĞÂñÒÃêK ª€ø¢ÿÌÁ¶1vj·g"üˆ†cIbñ„bI@é…_$v•„L21ñÅÃBTCAUSDP 2øJH
+ 	K%
+.IU  a
+ÊÄÄêK   Ø  ĞÈôÔÃêK€ ù¸—ÌÁ¶1,ÿßßNhÔL ÿãªÏ6…¬9.mû[Ú nîuÉMBTCAUSDP ğŠòD          ÒÃêK ”û1ÔÃêK"€ ù¸—ÌÁ¶1,ÿßßNhÔL ÿãªÏ6…¬9.mû[Ú nîuÉMBTCAUSDP ğŒò
+          ÒÃêK ˜Ğ.ÔÃêK&€ ù¸—ÌÁ¶1,ÿßßNhÔL ÿãªÏ6…¬9.mû[Ú nîuÉMBTCAUSDP ğò           ÒÃêK ŠË-ÔÃêK*€ ù¸—ÌÁ¶1,ÿßßNhÔL ÿãªÏ6…¬9.mû[Ú nîuÉMBTCAUSDP ğò6          ÒÃêK üÅ,ÔÃêK0€ ù¸—ÌÁ¶1.¾eÁómø¥_:(uË´mçÚìaçØ¯ãBHŞbNBTCAUSDP ğŠòD          ÒÃêK ¶ù1ÔÃêK4€ ù¸—ÌÁ¶1.¾eÁómø¥_:(uË´mçÚìaçØ¯ãBHŞbNBTCAUSDP ğŒò
+          ÒÃêK °‰0ÔÃêK8€ ù¸—ÌÁ¶1.¾eÁómø¥_:(uË´mçÚìaçØ¯ãBHŞbNBTCAUSDP ğò           ÒÃêK º–/ÔÃêK<€ ù¸—ÌÁ¶1.¾eÁómø¥_:(uË´mçÚìaçØ¯ãBHŞbNBTCAUSDP ğò6          ÒÃêK Ä£.ØÃêKX€ ù¸—ÌÁ¶1nO)­£×‰w¶Â'šEÇ]c©%­œµàÊÈ×ÓµBTCAUSDP 2šP&
+ 	K¬
+/S€  9B:ÊÄêK   Ø  ĞöÏØÃêK\€ ù¸—ÌÁ¶1nO)­£×‰w¶Â'šEÇ]c©%­œµàÊÈ×ÓµBTCAUSDP 2”P
+ 	KL
+.„×€ [
+ÊÄêK   Ø  Ğœ”ØÃêK`€ ù¸—ÌÁ¶1nO)­£×‰w¶Â'šEÇ]c©%­œµàÊÈ×ÓµBTCAUSDP 2øJH
+ 	K%
+.IU À †@ÊÄêK   Ø  Ğ¨ãÚÃêK€ÈÏòÌÁ¶1íÑ§3¶Gï¼±eÕ•:^éÉ8À­`ÿÊ8-¾Ş^U}BTCAUSDP 2øJH
+ 	K%
+.IU À †@ÌÄêK   Ø  ĞÎ°ÚÃêK”€ÈÏòÌÁ¶1íÑ§3¶Gï¼±eÕ•:^éÉ8À­`ÿÊ8-¾Ş^U}BTCAUSDP 2šP&
+ 	K¬
+/S€  9B:ÌÄêK   Ø  Ğ’­ÚÃêK˜€ÈÏòÌÁ¶1íÑ§3¶Gï¼±eÕ•:^éÉ8À­`ÿÊ8-¾Ş^U}BTCAUSDP 2”P
+ 	KL
+.„×€ [
+ÌÄêK   Ø  Ğä£ŞÃêK8Ì€ğ¥¬¦ÌÁ¶1ÿ9Ä #ÄzYw@0£MQÈ¹>÷“²¼ÿ' xç[£BTCAUSDP 2šP&
+ 	KA
+.t   =BbĞÄêK   Ø  Ğà¯Q<¹¡Eò/Ff6@,Æ“àÃêK$˜€ğ¥¬¦ÌÁ¶1à”O²İeÄCbÌ¥ô_T°2µ†gÁx¤¦îä7@BTCAUSDP 2ˆX
+ 	M}
+1ÜÜ   DB¨ÒÄêK   Ø  ĞÚ¶wàÃêK&º€ğ¥¬¦ÌÁ¶1ö,„Øeà*¢Zªl‘o¥®9uUÑçöùª¼#¼¦`BTCAUSDP 2ˆX
+ 	M„
+1çŠ€  CBÒÄêK   Ø  ĞÀĞ^àÃêK&Æ€ğ¥¬¦ÌÁ¶1ö,„Øeà*¢Zªl‘o¥®9uUÑçöùª¼#¼¦`BTCAUSDP 2šP&
+ 	Jİ
+-Ûx   DB¨ÒÄêK   Ø  ĞÂ¾<àÃêK*Ú€ğ¥¬¦ÌÁ¶1¢áÄïŸ€Ô7‹G"{vZ¶*fÿ§	LÄqŒ÷I`IBTCAUSDP 2’XP
+ 	MÙ
+2i= ÀÁ‡ŠÒÄêK   Ø  Ğæ†äÃêKR€˜üå­ÌÁ¶1°¦-J³¥“<oA”ZÅÂ+Nü¨†-Ûéô•˜i9ÿBTCAUSDP 2šP&
+ 	KA
+.t  h
+ÖÄêK   Ø  Ğüª$äÃêKZ€˜üå­ÌÁ¶1°¦-J³¥“<oA”ZÅÂ+Nü¨†-Ûéô•˜i9ÿBTCAUSDP 2”P
+ 	KL
+.„×€  ABŠÖÄêK   Ø  ĞÊâ
+äÃêKt€˜üå­ÌÁ¶1Ü_â,?ê‘*³w´O@GÁó;¾Õµ?ğWPZ»éŠV*BTCAUSDP 2”P
+ 	KL
+.„×€  ABŠØÄêK   Ø  ĞÀÒæÃêKN€˜üå­ÌÁ¶1àˆå¸ÂyI"{Ë9	ıg’ªê”ÈLyşŠ@€ã*BTCAUSDP ğ’ò 	M´
+20È€     ĞìÃêKØÄÇæÃêKP€˜üå­ÌÁ¶1àˆå¸ÂyI"{Ë9	ıg’ªê”ÈLyşŠ@€ã*BTCAUSDP\ğ	M´
+20È€  RË% z—æÃêKT€˜üå­ÌÁ¶16}ÓëÚÅµÏuövNúù*‰Ó½ê:8\â tnBTCAUSDP ğ’ò 	M´
+20È€     ĞìÃêKØÄÇæÃêKx€˜üå­ÌÁ¶1È¥¢Vä:RsÅwNfúÕ)Të¼?$Õ˜	<ÈRW½±BTCAUSDP 2øJH
+ 	K%
+.IU  h
+ØÄêK   Ø  ĞöœMæÃêK€€˜üå­ÌÁ¶1È¥¢Vä:RsÅwNfúÕ)Të¼?$Õ˜	<ÈRW½±BTCAUSDP 2šP&
+ 	Jİ
+-Ûx À¶‡ØÄêK   Ø  Ğ ’4æÃêKˆ€˜üå­ÌÁ¶1È¥¢Vä:RsÅwNfúÕ)Të¼?$Õ˜	<ÈRW½±BTCAUSDP 2’XP
+ 	MÙ
+2i=  h
+ØÄêK   Ø  Ğ–æÃêKŒ€˜üå­ÌÁ¶1È¥¢Vä:RsÅwNfúÕ)Të¼?$Õ˜	<ÈRW½±BTCAUSDP 2ÒU
+ 	N
+
+2´@À¶‡ØÄêK   Ø  ĞÀ§êÃêK(€ÀÒŸµÌÁ¶1Æø"e¯/²f^Eò¤ÇŸ›½ } Ñw_Dù”¼BTCAUSDP 2ÒU
+ 	N
+
+2´@À¶‡ÜÄêK   Ø  ĞÒòìÃêK|€è¨Ù¼ÌÁ¶1µÅ^y´;”g€Ì'¶¾‘ö«ø¦§tY3>´îgYCBTCAUSDP ğ”ò  	M9
+1u      ĞğÃêKØ‚ØìÃêK‚€è¨Ù¼ÌÁ¶1n1–›yS3§ãv Øú©XÕº¨¡å[±l"è7BTCAUSDP ğ”ò  	M9
+1u      ĞğÃêKØ‚ØğÃêK&€è¨Ù¼ÌÁ¶1Ydtb'º5‚§²DßØÍHç"Ü÷wÙß ¸}¶Ò&· -­BTCAUSDP ğ–òD          ğÃêK Ş¯9ğÃêK(€è¨Ù¼ÌÁ¶1Ydtb'º5‚§²DßØÍHç"Ü÷wÙß ¸}¶Ò&· -­BTCAUSDPDğJl z—ğÃêK*€è¨Ù¼ÌÁ¶1Ydtb'º5‚§²DßØÍHç"Ü÷wÙß ¸}¶Ò&· -­BTCAUSDP ğ˜ò
+          ğÃêK öä(ğÃêK,€è¨Ù¼ÌÁ¶1Ydtb'º5‚§²DßØÍHç"Ü÷wÙß ¸}¶Ò&· -­BTCAUSDP
+ğ;‰Ù z—ğÃêK.€è¨Ù¼ÌÁ¶1Ydtb'º5‚§²DßØÍHç"Ü÷wÙß ¸}¶Ò&· -­BTCAUSDP ğšò           ğÃêK À´"ğÃêK0€è¨Ù¼ÌÁ¶1Ydtb'º5‚§²DßØÍHç"Ü÷wÙß ¸}¶Ò&· -­BTCAUSDP ğ,¨i z—ğÃêK2€è¨Ù¼ÌÁ¶1Ydtb'º5‚§²DßØÍHç"Ü÷wÙß ¸}¶Ò&· -­BTCAUSDP ğœò6          ğÃêK è¡ğÃêK4€è¨Ù¼ÌÁ¶1Ydtb'º5‚§²DßØÍHç"Ü÷wÙß ¸}¶Ò&· -­BTCAUSDP6ğÅ¬ z—ğÃêK6€è¨Ù¼ÌÁ¶1Ydtb'º5‚§²DßØÍHç"Ü÷wÙß ¸}¶Ò&· -­BTCAUSDP ğòV          ğÃêK äğÃêK8€è¨Ù¼ÌÁ¶1Ydtb'º5‚§²DßØÍHç"Ü÷wÙß ¸}¶Ò&· -­BTCAUSDPVğâº z—ğÃêK<€è¨Ù¼ÌÁ¶1ñ>}°=‘4ƒ|…ÒV ä?´vÇÁİ¬âÔôÑZíœWşBTCAUSDP ğ–òD          ğÃêK Ş¯9ğÃêK@€è¨Ù¼ÌÁ¶1ñ>}°=‘4ƒ|…ÒV ä?´vÇÁİ¬âÔôÑZíœWşBTCAUSDP ğ˜ò
+          ğÃêK Ö¿7ğÃêKD€è¨Ù¼ÌÁ¶1ñ>}°=‘4ƒ|…ÒV ä?´vÇÁİ¬âÔôÑZíœWşBTCAUSDP ğšò           ğÃêK àÌ6ğÃêKH€è¨Ù¼ÌÁ¶1ñ>}°=‘4ƒ|…ÒV ä?´vÇÁİ¬âÔôÑZíœWşBTCAUSDP ğœò6          ğÃêK êÙ5ğÃêKL€è¨Ù¼ÌÁ¶1ñ>}°=‘4ƒ|…ÒV ä?´vÇÁİ¬âÔôÑZíœWşBTCAUSDP ğòV          ğÃêK ôæ4ğÃêKR€è¨Ù¼ÌÁ¶1M¡Ñg¯°ØP«v|éã0Û+õŒoAÎÖÀ:Zñ&­D'•BTCAUSDP ğ–òD          ğÃêK Ş¯9ğÃêKV€è¨Ù¼ÌÁ¶1M¡Ñg¯°ØP«v|éã0Û+õŒoAÎÖÀ:Zñ&­D'•BTCAUSDP ğ˜ò
+          ğÃêK Ö¿7ğÃêKZ€è¨Ù¼ÌÁ¶1M¡Ñg¯°ØP«v|éã0Û+õŒoAÎÖÀ:Zñ&­D'•BTCAUSDP ğšò           ğÃêK àÌ6ğÃêK^€è¨Ù¼ÌÁ¶1M¡Ñg¯°ØP«v|éã0Û+õŒoAÎÖÀ:Zñ&­D'•BTCAUSDP ğœò6          ğÃêK êÙ5ğÃêKb€è¨Ù¼ÌÁ¶1M¡Ñg¯°ØP«v|éã0Û+õŒoAÎÖÀ:Zñ&­D'•BTCAUSDP ğòV          ğÃêK ôæ4ğÃêKh€è¨Ù¼ÌÁ¶1·Äoúk¶ér|²[1eÃø'Ôƒ×fq[Š^·MBTCAUSDP ğ ò 	M
+1J`      ĞöÃêKØ¸ĞğÃêKj€è¨Ù¼ÌÁ¶1·Äoúk¶ér|²[1eÃø'Ôƒ×fq[Š^·MBTCAUSDP
+ğ	M
+1J`   Ä‚ z—ğÃêKn€è¨Ù¼ÌÁ¶1&"ï>ŒtªÊ4#ŒcyÏ&üvOêƒëÏóPB?WBTCAUSDP ğ ò 	M
+1J`      ĞöÃêKØ¸ĞğÃêK$t€è¨Ù¼ÌÁ¶1híÏu5¿n3 €!&rÑ=3g-¬Ê»$lµl ÉBTCAUSDP 2 H
+ 	K%
+.IU  h
+âÄêK   Ø  Ğ–Æ)ğÃêK$x€è¨Ù¼ÌÁ¶1híÏu5¿n3 €!&rÑ=3g-¬Ê»$lµl ÉBTCAUSDP 2 &
+ 	Jİ
+-Ûx À¶‡âÄêK   Ø  ĞÜÂ$ğÃêK$|€è¨Ù¼ÌÁ¶1híÏu5¿n3 €!&rÑ=3g-¬Ê»$lµl ÉBTCAUSDP 2 
+ 	M„
+1çŠ€  CBâÄêK   Ø  Ğ®¹!ğÃêK$€€è¨Ù¼ÌÁ¶1híÏu5¿n3 €!&rÑ=3g-¬Ê»$lµl ÉBTCAUSDP 2 X
+ 	O$
+4bN€@¿‡vâÄêK   Ø  ĞŠ¯ğÃêK$„€è¨Ù¼ÌÁ¶1híÏu5¿n3 €!&rÑ=3g-¬Ê»$lµl ÉBTCAUSDP 2 J
+ 	JÁ
+-°¾ @è‰âÄêK   Ø  Ğ¬ÖğÃêK$ˆ€è¨Ù¼ÌÁ¶1híÏu5¿n3 €!&rÑ=3g-¬Ê»$lµl ÉBTCAUSDP 2 
+ 	KL
+.„×€  ABŠâÄêK   Ø  Ğâ­ğÃêK$Œ€è¨Ù¼ÌÁ¶1híÏu5¿n3 €!&rÑ=3g-¬Ê»$lµl ÉBTCAUSDP 2 
+ 	N
+
+2´@À¶‡âÄêK   Ø  Ğ´¤ğÃêK$€è¨Ù¼ÌÁ¶1híÏu5¿n3 €!&rÑ=3g-¬Ê»$lµl ÉBTCAUSDP 2 P
+ 	MÙ
+2i=  h
+âÄêK   Ø  Ğš	öÃêK>€¸ÕÌËÌÁ¶1}à)dOéµ€”Æ´ÒT©WÏdš•\ÏßT€Ú‚Õ‰BTCAUSDP ğ¢ò  	L¢
+0±@     ĞúÃêKØ„¯$öÃêK@€¸ÕÌËÌÁ¶1}à)dOéµ€”Æ´ÒT©WÏdš•\ÏßT€Ú‚Õ‰BTCAUSDP ğ	L¢
+0±@  ,¥† z—öÃêKD€¸ÕÌËÌÁ¶1ªÑ£ª0ƒ!A¡ }BvBPÑ7…òaVí­hQ²XÿìæBTCAUSDP ğ¢ò  	L¢
+0±@     ĞúÃêKØ„¯$øÃêK€¸ÕÌËÌÁ¶1‚bÛØquÑr0ê¿>óÂúà=±Œä—â4Ñ”ğÈ°BTCAUSDP °’Ô  	Lh
+061 
+d   ĞşÃêKØĞ·%øÃêK€¸ÕÌËÌÁ¶1‚bÛØquÑr0ê¿>óÂúà=±Œä—â4Ñ”ğÈ°BTCAUSDP6°	Lh
+061 
+dv÷ß 	%‡øÃêK€¸ÕÌËÌÁ¶1¼öÈMöX:(Şò«o#ùµõn†o	+›ğ7Ä”BTCAUSDP °’Ô  	Lh
+061 
+d   ĞşÃêKØĞ·%úÃêK,€¸ÕÌËÌÁ¶13£¬Ã´‚df+h[ÌWÈ×›Çÿ{áOĞ€ƒH@sNBTCAUSDP ğ®ò\          úÃêK ¦ÙúÃêK.€¸ÕÌËÌÁ¶13£¬Ã´‚df+h[ÌWÈ×›Çÿ{áOĞ€ƒH@sNBTCAUSDP\ğÂÌ z—úÃêK2€¸ÕÌËÌÁ¶1¢L;.¯õ»nSmÄîğZH±uÑ çÕL.%·x'BTCAUSDP ğ®ò\          úÃêK ¦ÙşÃêK†€à«†ÓÌÁ¶1$]3ÏBÖËğùÃbÆ>ô³ZÑ]uÿ„»tùBTCAUSDP °˜Ô 	M
+1*U 
+d   Ğ„ÄêKØÖÍşÃêKˆ€à«†ÓÌÁ¶1$]3ÏBÖËğùÃbÆ>ô³ZÑ]uÿ„»tùBTCAUSDPD°	M
+1*U 
+d €Dç 	%‡şÃêK”€à«†ÓÌÁ¶1‘n¦.V5mwÎ«E‹Ö¶–õmÓáÓÈ¯¨v±’hñ²ˆBTCAUSDP °˜Ô 	M
+1*U 
+d   Ğ„ÄêKØÖÍşÃêK*¢€à«†ÓÌÁ¶1ÈÉWòC(¯şİU3uß2bá(€Ğ„âØ,ØeBTCAUSDP 2”P
+ 	Jì
+-ò[€  CBğÄêK   Ø  Ğ’Ø€ÄêK"€ˆ‚ÀÚÌÁ¶1 :9yñÚLÄ±ÅtzÄ9ïk.€lVŸ{wäölWJUBTCAUSDP ğ°ò 	LÇ
+0Ç&`     Ğ„ÄêKØ‚Ì€ÄêK$€ˆ‚ÀÚÌÁ¶1 :9yñÚLÄ±ÅtzÄ9ïk.€lVŸ{wäölWJUBTCAUSDPVğ	LÇ
+0Ç&`  ,¤ z—€ÄêK6€ˆ‚ÀÚÌÁ¶1£Œ¢ôcîG·¤q2+Q£c™€ÕòX­ÿšÎÓ•
+BTCAUSDP ğ°ò 	LÇ
+0Ç&`     Ğ„ÄêKØâÍ‚ÄêKp€ˆ‚ÀÚÌÁ¶1sãÀ8Eè?¤ÔàÄ6„:	'ù”,=Âà-¥”\&BTCAUSDP 2”P
+ 	JÒ
+-Ê¯@  EB²ôÄêK   Ø  Ğ†ƒ‚ÄêKv€ˆ‚ÀÚÌÁ¶1ßã)j`K¸ªÀ·»‚-2›Ó…Ô&ÀKÅİ_Šœü0BTCAUSDP 2”P
+ 	Jì
+-ò[€ n
+LöÄêK   Ø  Ğ’ƒ‚ÄêKz€ˆ‚ÀÚÌÁ¶1ßã)j`K¸ªÀ·»‚-2›Ó…Ô&ÀKÅİ_Šœü0BTCAUSDP 2øJH
+ 	K%
+.IU   EB²öÄêK   Ø  Ğô€„ÄêKh€ˆ‚ÀÚÌÁ¶1°}3’ô=ø~¦	ĞÄh”¶@JË$Ehôç#-_¸¾BTCAUSDP ğ²ò  	LL
+0w€     ĞŠÄêKØ°»!„ÄêKj€ˆ‚ÀÚÌÁ¶1°}3’ô=ø~¦	ĞÄh”¶@JË$Ehôç#-_¸¾BTCAUSDP\ğ	LL
+0w€  ;„… z—†ÄêK
+P€°ØùáÌÁ¶1õt‚˜S"öÚqŸ!ğ—-yiË0hœ¨ÌœM0ì£ËBTCAUSDP ğ²ò  	LL
+0w€     ĞŠÄêKØ°»!ŠÄêK€Ø®³éÌÁ¶1İR@“V©30>xÑ•¸fõâ˜ë¬lSG!œ3¸TBTCAUSDP ğ¶ò
+          ŠÄêK ğ¥ŠÄêK€Ø®³éÌÁ¶1İR@“V©30>xÑ•¸fõâ˜ë¬lSG!œ3¸TBTCAUSDP
+ğ,¢½ z—ŠÄêK€Ø®³éÌÁ¶1İR@“V©30>xÑ•¸fõâ˜ë¬lSG!œ3¸TBTCAUSDP ğ¸ò           ŠÄêK öêŠÄêK€Ø®³éÌÁ¶1İR@“V©30>xÑ•¸fõâ˜ë¬lSG!œ3¸TBTCAUSDP ğÁ¹ z—ŠÄêK(€Ø®³éÌÁ¶1Ì©ò_ÿ­Ü)÷‡%‚´•¢¿Fè°¤ÌÎÃ!Ğ³Y”äÆìBTCAUSDP ğ¶ò
+          ŠÄêK ğ¥ŠÄêK,€Ø®³éÌÁ¶1Ì©ò_ÿ­Ü)÷‡%‚´•¢¿Fè°¤ÌÎÃ!Ğ³Y”äÆìBTCAUSDP ğ¸ò           ŠÄêK êµ”ÄêKÆ€¨Û¦øÌÁ¶1©úDcdWoíƒsËñ;½ .dßÿ%£Ãuç¶BTCAUSDP 2øJH
+ 	J½
+-ª¤   FB¼„ÅêK   Ø  ĞèØ–ÄêK€¨Û¦øÌÁ¶1E‹¥Ÿ£)ª^_ÎƒÕ§ R‚ƒò-'Ríñ~ü­aBTCAUSDP ğºò 	L²
+0§@     ĞšÄêKØØË–ÄêK€¨Û¦øÌÁ¶1E‹¥Ÿ£)ª^_ÎƒÕ§ R‚ƒò-'Ríñ~ü­aBTCAUSDP
+ğ	L²
+0§@  ,¢Ö z—–ÄêK2€¨Û¦øÌÁ¶1;àoŞÒß~·§Ó1å··ƒy©5¤G­~¶WwdBTCAUSDP ğºò 	L²
+0§@     ĞšÄêKØØËšÄêK€Ğ±àÿÌÁ¶1Ê:¼6s3ÜëKÙ®êàL¼… ‚8Q¦ü¨«BTCAUSDP ğ¼ò  	L7
+/ël`     Ğ ÄêKØ¤¸!šÄêK€Ğ±àÿÌÁ¶1Ê:¼6s3ÜëKÙ®êàL¼… ‚8Q¦ü¨«BTCAUSDP ğ	L7
+/ël`  ;ƒ. z—šÄêK€Ğ±àÿÌÁ¶1½U<\)ĞÅ3oQ9¹zÒ—YÜë¯şç&äx¹ö¾•aWBTCAUSDP 2šP&
+ 	Jİ
+-Ûx  p
+`ŒÅêK   Ø  Ğ¾æ"šÄêK€Ğ±àÿÌÁ¶1½U<\)ĞÅ3oQ9¹zÒ—YÜë¯şç&äx¹ö¾•aWBTCAUSDP 2ŠPJ
+ 	JÁ
+-°¾ ÀÅ‡²ŒÅêK   Ø  ĞæªšÄêK€Ğ±àÿÌÁ¶1½U<\)ĞÅ3oQ9¹zÒ—YÜë¯şç&äx¹ö¾•aWBTCAUSDP 2”P
+ 	Jì
+-ò[€  FB¼ŒÅêK   Ø  Ğú‘šÄêK €Ğ±àÿÌÁ¶1½U<\)ĞÅ3oQ9¹zÒ—YÜë¯şç&äx¹ö¾•aWBTCAUSDP 2øJH
+ 	J½
+-ª¤ @ş‰ìŒÅêK   Ø  ĞùœÄêK€Ğ±àÿÌÁ¶1! mÎ½×´Õ(—ÀÊsÈ9>¼GÉ%ä	6ÍïBTCAUSDP ğ¼ò  	L7
+/ël`     Ğ ÄêKØ¤¸!œÄêK–€Ğ±àÿÌÁ¶1—Æ‹»h×R«ÿÃ§=‚t~õi­rãØ@66aøÏ(BTCAUSDP 2šP&
+ 	Jİ
+-Ûx  n
+LÅêK   Ø  Ğğ†œÄêKš€Ğ±àÿÌÁ¶1—Æ‹»h×R«ÿÃ§=‚t~õi­rãØ@66aøÏ(BTCAUSDP 2ŠPJ
+ 	JÁ
+-°¾ ÀÁ‡ŠÅêK   Ø  Ğ–ËœÄêK€Ğ±àÿÌÁ¶1—Æ‹»h×R«ÿÃ§=‚t~õi­rãØ@66aøÏ(BTCAUSDP 2”P
+ 	Jì
+-ò[€  EB²ÅêK   Ø  Ğª²	 ÄêK
+(€ø‡š‡ÍÁ¶1wCg£$,<†# 7[F™ÊBb.ÁÔäÄÕâ„£ö±ŸBTCAUSDP ğ¾òV           ÄêK ÆÉ ÄêK
+*€ø‡š‡ÍÁ¶1wCg£$,<†# 7[F™ÊBb.ÁÔäÄÕâ„£ö±ŸBTCAUSDPVğ,¡ï z— ÄêK
+,€ø‡š‡ÍÁ¶1wCg£$,<†# 7[F™ÊBb.ÁÔäÄÕâ„£ö±ŸBTCAUSDP ğÀò\           ÄêK ü ÄêK
+.€ø‡š‡ÍÁ¶1wCg£$,<†# 7[F™ÊBb.ÁÔäÄÕâ„£ö±ŸBTCAUSDP\ğÁu z— ÄêK2€ø‡š‡ÍÁ¶1'’a½`€ØeFí³%Ï=	æ$FÚ…mÓ.Â8ï²!BTCAUSDP ğÂò 	Lo
+0@ß`     Ğ¦ÄêKØ¼Ğ ÄêK4€ø‡š‡ÍÁ¶1'’a½`€ØeFí³%Ï=	æ$FÚ…mÓ.Â8ï²!BTCAUSDPVğ	Lo
+0@ß`  ,¢' z— ÄêK8€ø‡š‡ÍÁ¶1ìP¸ÕføÉëòD;ç6ôÁnŞH¯Ú˜¦ÂBTCAUSDP ğ¾òV           ÄêK ÆÉ ÄêK<€ø‡š‡ÍÁ¶1ìP¸ÕføÉëòD;ç6ôÁnŞH¯Ú˜¦ÂBTCAUSDP ğÀò\           ÄêK ÀÙ ÄêKB€ø‡š‡ÍÁ¶1SVÛÌ¾0ˆy9sÄ_óÆyÂ[†ô’A«VÏ,\1Åo5BTCAUSDP ğÂò 	Lo
+0@ß`     Ğ¦ÄêKØ¼Ğ<¹¡Eò/Ff6@,

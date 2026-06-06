@@ -12,4 +12,5 @@ pub mod coinbase;
 pub mod hyperliquid;
 pub mod kuru;
 pub mod okx;
+pub mod perpl;
 pub mod replay;
