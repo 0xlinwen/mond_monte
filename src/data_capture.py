@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from signals import Signal
+from signals import Constant, Signal
 
 JsonObject = dict[str, Any]
 SIGNAL_CAPTURE_ROOT_ENV = "SIGNAL_CAPTURE_ROOT"
@@ -27,15 +27,18 @@ CAPTURE_PARAMETER_ENV_KEYS = {
 CAPTURE_ID_ENV_KEYS = CAPTURE_PARAMETER_ENV_KEYS - {SIGNAL_CAPTURE_ROOT_ENV}
 
 
-def _json_value(value: Any) -> Any:
+def _json_value(value: Any, *, signal_refs: bool = False) -> Any:
     if isinstance(value, Signal):
-        return value.to_json()
+        return value.id if signal_refs else value.to_json()
     if hasattr(value, "to_json"):
         return value.to_json()
     if isinstance(value, Mapping):
-        return {str(key): _json_value(item) for key, item in value.items()}
+        return {
+            str(key): _json_value(item, signal_refs=signal_refs)
+            for key, item in value.items()
+        }
     if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
-        return [_json_value(item) for item in value]
+        return [_json_value(item, signal_refs=signal_refs) for item in value]
     return value
 
 
@@ -66,7 +69,7 @@ def _required_instruments(value: Any, value_type: str) -> set[str]:
 
 
 def _sampler_id(sampler_type: str, params: Mapping[str, Any]) -> str:
-    identity = {"type": sampler_type, **_json_value(params)}
+    identity = {"type": sampler_type, **_json_value(params, signal_refs=True)}
     digest = hashlib.sha256(
         json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()[:16]
@@ -77,7 +80,7 @@ def _sampler_json(sampler: Any) -> Any:
     if isinstance(sampler, Sampler):
         return sampler.to_json()
 
-    value = _json_value(sampler)
+    value = _json_value(sampler, signal_refs=True)
     if not isinstance(value, Mapping):
         return value
 
@@ -122,7 +125,11 @@ class Sampler:
         return _sampler_id(self.type, self.params)
 
     def to_json(self) -> JsonObject:
-        return {"id": self.id, "type": self.type, **_json_value(self.params)}
+        return {
+            "id": self.id,
+            "type": self.type,
+            **_json_value(self.params, signal_refs=True),
+        }
 
     @property
     def required_instruments(self) -> set[str]:
@@ -179,6 +186,47 @@ class ClockSampler(Sampler):
         return set()
 
 
+@dataclass(frozen=True)
+class EOPSignalSampler(Sampler):
+    def __init__(
+        self,
+        input_signal: Signal | Mapping[str, Any],
+        threshold: Signal | Mapping[str, Any] | int | float,
+        mode: str,
+    ) -> None:
+        if mode not in {"absolute", "relative"}:
+            raise ValueError("mode must be 'absolute' or 'relative'")
+        threshold_signal = (
+            Constant(threshold)
+            if isinstance(threshold, int | float) and not isinstance(threshold, bool)
+            else threshold
+        )
+        super().__init__(
+            type="EOPSignalSampler",
+            params={
+                "input_signal": input_signal,
+                "threshold": threshold_signal,
+                "mode": mode,
+            },
+        )
+
+    @property
+    def input_signal(self) -> Signal | Mapping[str, Any]:
+        return self.params["input_signal"]
+
+    @property
+    def threshold(self) -> Signal | Mapping[str, Any]:
+        return self.params["threshold"]
+
+    @property
+    def mode(self) -> str:
+        return str(self.params["mode"])
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return _find_instruments([self.input_signal, self.threshold])
+
+
 @dataclass(frozen=True, init=False)
 class DataCaptureSpec:
     signals: Sequence[Any]
@@ -227,7 +275,9 @@ class DataCaptureSpec:
         return _capture_output_path_value(self, _capture_env(None))
 
     def to_dict(self) -> JsonObject:
-        signal_objects = self._signal_closure(self.signals)
+        signal_objects = self._signal_closure(
+            [*self.signals, *self.capture_signals, *self.samplers]
+        )
         literal_signals = [
             _json_value(signal)
             for signal in self.signals
@@ -278,10 +328,25 @@ class DataCaptureSpec:
     def _signal_closure(values: Sequence[Any]) -> list[Signal]:
         signals: dict[str, Signal] = {}
         for value in values:
-            if isinstance(value, Signal):
-                for signal in value.closure():
-                    signals.setdefault(signal.id, signal)
+            _collect_signal_closure_from_value(value, signals)
         return list(signals.values())
+
+
+def _collect_signal_closure_from_value(value: Any, signals: dict[str, Signal]) -> None:
+    if isinstance(value, Signal):
+        for signal in value.closure():
+            signals.setdefault(signal.id, signal)
+        return
+    if isinstance(value, Sampler):
+        _collect_signal_closure_from_value(value.params, signals)
+        return
+    if isinstance(value, Mapping):
+        for item in value.values():
+            _collect_signal_closure_from_value(item, signals)
+        return
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        for item in value:
+            _collect_signal_closure_from_value(item, signals)
 
 
 class Capturer:

@@ -212,7 +212,12 @@ impl DataCaptureConfig {
         let mut errors = Vec::new();
         let signal_graph = validate_signals(&self.signals, registry, &mut errors);
         validate_capture_signals(&self.capture_signals, &signal_graph.signal_ids, &mut errors);
-        validate_samplers(&self.samplers, registry, &mut errors);
+        validate_samplers(
+            &self.samplers,
+            registry,
+            &signal_graph.signal_ids,
+            &mut errors,
+        );
         validate_feeds(&self.feeds, &mut errors);
         validate_output_format(self.output_format.as_deref(), &mut errors);
         finish_validation(errors)
@@ -336,7 +341,12 @@ impl Default for ValidationRegistry {
                 "TradeAttrImpulse",
             ],
             ["Quoter", "Aggressor"],
-            ["BookSampler", "TradeSampler", "ClockSampler"],
+            [
+                "BookSampler",
+                "TradeSampler",
+                "ClockSampler",
+                "EOPSignalSampler",
+            ],
         )
     }
 }
@@ -646,6 +656,7 @@ fn validate_optional_number(
 fn validate_samplers(
     samplers: &[SamplerConfig],
     registry: &ValidationRegistry,
+    signal_ids: &BTreeSet<SignalId>,
     errors: &mut Vec<ValidationError>,
 ) {
     let mut sampler_ids = BTreeSet::new();
@@ -700,8 +711,61 @@ fn validate_samplers(
             "ClockSampler" => {
                 validate_positive_param(&sampler.params, &path, "interval_ms", errors);
             }
+            "EOPSignalSampler" => {
+                validate_sampler_signal_ref(
+                    &sampler.params,
+                    &path,
+                    "input_signal",
+                    signal_ids,
+                    errors,
+                );
+                validate_sampler_signal_ref(
+                    &sampler.params,
+                    &path,
+                    "threshold",
+                    signal_ids,
+                    errors,
+                );
+                match sampler.params.get("mode").and_then(Value::as_str) {
+                    Some("absolute" | "relative") => {}
+                    Some(other) => errors.push(ValidationError::new(
+                        format!("{path}.mode"),
+                        format!("must be absolute or relative, got {other}"),
+                    )),
+                    None if sampler.params.contains_key("mode") => errors.push(
+                        ValidationError::new(format!("{path}.mode"), "must be a string"),
+                    ),
+                    None => errors.push(ValidationError::new(
+                        format!("{path}.mode"),
+                        "missing string field",
+                    )),
+                }
+            }
             _ => {}
         }
+    }
+}
+
+fn validate_sampler_signal_ref(
+    params: &Map<String, Value>,
+    owner: &str,
+    field: &str,
+    signal_ids: &BTreeSet<SignalId>,
+    errors: &mut Vec<ValidationError>,
+) {
+    let path = format!("{owner}.{field}");
+    match params.get(field) {
+        Some(Value::String(value)) => {
+            let id = SignalId::from(value.as_str());
+            if !signal_ids.contains(&id) {
+                errors.push(ValidationError::new(
+                    path,
+                    format!("unknown signal {value}"),
+                ));
+            }
+        }
+        Some(_) => errors.push(ValidationError::new(path, "must be a string")),
+        None => errors.push(ValidationError::new(path, "missing string field")),
     }
 }
 
@@ -1384,6 +1448,13 @@ mod tests {
               "id": "ClockSampler:500ms",
               "type": "ClockSampler",
               "interval_ms": 500
+            },
+            {
+              "id": "EOPSignalSampler:coinbase_move",
+              "type": "EOPSignalSampler",
+              "input_signal": "PriceForSize:coinbase",
+              "threshold": "Constant:threshold",
+              "mode": "relative"
             }
           ],
           "signals": [
@@ -1400,6 +1471,11 @@ mod tests {
               "side": "bid",
               "field": "price",
               "level": 0
+            },
+            {
+              "id": "Constant:threshold",
+              "type": "Constant",
+              "value": 0.01
             }
           ],
           "feeds": [
@@ -1419,7 +1495,7 @@ mod tests {
 
         let config = DataCaptureConfig::from_json(json).unwrap();
 
-        assert_eq!(config.samplers.len(), 3);
+        assert_eq!(config.samplers.len(), 4);
         assert_eq!(
             config.samplers[0].id.as_deref(),
             Some("BookSampler:coinbase_bbo")
@@ -1428,7 +1504,7 @@ mod tests {
             config.signals[0].id,
             Some(SignalId::from("PriceForSize:coinbase"))
         );
-        assert_eq!(config.signals.len(), 2);
+        assert_eq!(config.signals.len(), 3);
         assert_eq!(
             config.capture_signals,
             vec![SignalId::from("BookField:kuru_best_bid_price")]
@@ -1440,6 +1516,71 @@ mod tests {
         assert_eq!(config.name.as_deref(), Some("coinbase_mon"));
         assert_eq!(config.output_path.as_deref(), Some("capture.csv"));
         assert_eq!(config.output_format.as_deref(), Some("csv"));
+    }
+
+    #[test]
+    fn rejects_invalid_eop_signal_sampler_mode() {
+        let json = r#"
+        {
+          "samplers": [
+            {
+              "type": "EOPSignalSampler",
+              "input_signal": "Midpoint:coinbase",
+              "threshold": "Constant:threshold",
+              "mode": "delta"
+            }
+          ],
+          "signals": [
+            {
+              "id": "Midpoint:coinbase",
+              "type": "Midpoint",
+              "instrument": "COINBASE.MONUSD"
+            },
+            {
+              "id": "Constant:threshold",
+              "type": "Constant",
+              "value": 0.01
+            }
+          ],
+          "capture_signals": [],
+          "feeds": []
+        }
+        "#;
+
+        assert_validation_message_contains(
+            DataCaptureConfig::from_json(json),
+            "samplers[0].mode: must be absolute or relative, got delta",
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_eop_signal_sampler_signal_refs() {
+        let json = r#"
+        {
+          "samplers": [
+            {
+              "type": "EOPSignalSampler",
+              "input_signal": "Midpoint:missing",
+              "threshold": "Constant:threshold",
+              "mode": "absolute"
+            }
+          ],
+          "signals": [
+            {
+              "id": "Constant:threshold",
+              "type": "Constant",
+              "value": 0.01
+            }
+          ],
+          "capture_signals": [],
+          "feeds": []
+        }
+        "#;
+
+        assert_validation_message_contains(
+            DataCaptureConfig::from_json(json),
+            "samplers[0].input_signal: unknown signal Midpoint:missing",
+        );
     }
 
     #[test]

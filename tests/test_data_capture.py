@@ -16,6 +16,7 @@ from data_capture import (
     ClockSampler,
     Capturer,
     DataCaptureSpec,
+    EOPSignalSampler,
     TradeSampler,
 )
 from signals import (
@@ -80,6 +81,14 @@ class DataCaptureSpecTests(unittest.TestCase):
             {"COINBASE.MONUSD"},
         )
         self.assertEqual(ClockSampler(interval_ms=500).required_instruments, set())
+        self.assertEqual(
+            EOPSignalSampler(
+                input_signal=Midpoint("COINBASE.MONUSD"),
+                threshold=0.01,
+                mode="absolute",
+            ).required_instruments,
+            {"COINBASE.MONUSD"},
+        )
 
     def test_signal_dependencies_are_referenced_by_id(self) -> None:
         coinbase = PriceForSize("COINBASE.MONUSD", 10000)
@@ -105,6 +114,45 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(payload["length"], length.id)
         self.assertEqual(ema.dependencies(), [input_signal, clock, length])
         self.assertEqual(ema.required_instruments, {"COINBASE.MONUSD"})
+
+    def test_eop_signal_sampler_serializes_signal_refs_and_dependencies(self) -> None:
+        input_signal = Midpoint("COINBASE.MONUSD")
+        threshold = Constant(0.01)
+        sampler = EOPSignalSampler(
+            input_signal=input_signal,
+            threshold=0.01,
+            mode="relative",
+        )
+
+        self.assertEqual(sampler.threshold, threshold)
+
+        spec = DataCaptureSpec(
+            signals=[],
+            samplers=[sampler],
+            capture_signals=[input_signal],
+            start_ts=1,
+            end_ts=2,
+        )
+        payload = spec.to_dict()
+
+        self.assertEqual(
+            payload["samplers"],
+            [
+                {
+                    "id": sampler.id,
+                    "type": "EOPSignalSampler",
+                    "input_signal": input_signal.id,
+                    "threshold": threshold.id,
+                    "mode": "relative",
+                }
+            ],
+        )
+        self.assertEqual(
+            payload["signals"],
+            [input_signal.to_json(), threshold.to_json()],
+        )
+        self.assertEqual(payload["capture_signals"], [input_signal.id])
+        self.assertEqual(payload["feeds"], [{"instrument": "COINBASE.MONUSD"}])
 
     def test_builtin_signals_declare_required_instruments(self) -> None:
         coinbase = PriceForSize("COINBASE.MONUSD", 10000)
@@ -890,6 +938,47 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
                 end_ts="2026-05-26T00:00:05 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                },
+            )
+
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
+    def test_kuru_monusdc_eop_signal_sampler_csv_signal_dump_uses_rust_engine(self) -> None:
+        instrument = "KURU.MONUSDC"
+        signed_quantity = TradeAttrImpulse(instrument, "signed_quantity")
+        price = TradeAttrImpulse(instrument, "price")
+        block_number = BlockchainAttr(instrument, "BlockNumber")
+        transaction_index = BlockchainAttr(instrument, "TransactionIndex")
+        transaction_hash = BlockchainAttr(instrument, "TransactionHash")
+        signals = [
+            signed_quantity,
+            price,
+            block_number,
+            transaction_index,
+            transaction_hash,
+        ]
+        sampler = EOPSignalSampler(signed_quantity, 5, "absolute")
+        fixture_stem = "kuru_monusdc_eop_signal_sampler_2026-05-26_000000_000100"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=signals,
+                capture_signals=signals,
+                samplers=[sampler],
+                start_ts="2026-05-26T00:00:00 GMT",
+                end_ts="2026-05-26T00:01:00 GMT",
                 output_path=str(output_path),
                 output_format="csv",
             )

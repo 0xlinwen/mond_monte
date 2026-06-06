@@ -1,6 +1,6 @@
 use algo_mm_config::SamplerConfig;
-use algo_mm_core::InstrumentId;
-use algo_mm_strategy::MarketDataEngineCycle;
+use algo_mm_core::{InstrumentId, SignalId};
+use algo_mm_strategy::{MarketDataEngine, MarketDataEngineCycle};
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value as JsonValue;
 
@@ -12,6 +12,7 @@ pub(crate) struct SamplerNode {
 enum SamplerState {
     Book(BookSamplerState),
     Trade(TradeSamplerState),
+    EopSignal(EopSignalSamplerState),
 }
 
 impl SamplerNode {
@@ -27,8 +28,13 @@ impl SamplerNode {
         let state = match sampler_type {
             "BookSampler" => SamplerState::Book(BookSamplerState::from_config(config)?),
             "TradeSampler" => SamplerState::Trade(TradeSamplerState::from_config(config)?),
+            "EOPSignalSampler" => {
+                SamplerState::EopSignal(EopSignalSamplerState::from_config(config)?)
+            }
             other => {
-                bail!("SignalDump currently supports BookSampler and TradeSampler, got {other}")
+                bail!(
+                    "SignalDump currently supports BookSampler, TradeSampler, and EOPSignalSampler, got {other}"
+                )
             }
         };
         Ok(Self { id, state })
@@ -38,6 +44,14 @@ impl SamplerNode {
         match &mut self.state {
             SamplerState::Book(sampler) => sampler.on_market_data_cycle(cycle),
             SamplerState::Trade(sampler) => sampler.on_market_data_cycle(cycle),
+            SamplerState::EopSignal(_) => false,
+        }
+    }
+
+    pub(crate) fn on_end_of_packet(&mut self, engine: &MarketDataEngine) -> bool {
+        match &mut self.state {
+            SamplerState::Book(_) | SamplerState::Trade(_) => false,
+            SamplerState::EopSignal(sampler) => sampler.on_end_of_packet(engine),
         }
     }
 }
@@ -181,6 +195,69 @@ impl TradeSamplerState {
         };
         update.feed.instrument() == &self.instrument && update.update.size >= self.min_quantity
     }
+}
+
+#[derive(Clone)]
+struct EopSignalSamplerState {
+    input_signal: SignalId,
+    threshold: SignalId,
+    mode: EopSignalSamplerMode,
+    last_value: Option<f64>,
+}
+
+impl EopSignalSamplerState {
+    fn from_config(config: &SamplerConfig) -> Result<Self> {
+        let input_signal = string_param(config, "input_signal")?.into();
+        let threshold = string_param(config, "threshold")?.into();
+        let mode = match string_param(config, "mode")?.as_str() {
+            "absolute" => EopSignalSamplerMode::Absolute,
+            "relative" => EopSignalSamplerMode::Relative,
+            other => bail!("EOPSignalSampler.mode must be absolute or relative, got {other}"),
+        };
+
+        Ok(Self {
+            input_signal,
+            threshold,
+            mode,
+            last_value: None,
+        })
+    }
+
+    fn on_end_of_packet(&mut self, engine: &MarketDataEngine) -> bool {
+        let Some(input_value) = signal_number(engine, &self.input_signal) else {
+            return false;
+        };
+        let Some(threshold) = signal_number(engine, &self.threshold) else {
+            return false;
+        };
+
+        match self.mode {
+            EopSignalSamplerMode::Absolute => input_value.abs() >= threshold,
+            EopSignalSamplerMode::Relative => {
+                let should_sample = self
+                    .last_value
+                    .map(|last_value| (input_value - last_value).abs() >= threshold)
+                    .unwrap_or(true);
+                if should_sample {
+                    self.last_value = Some(input_value);
+                }
+                should_sample
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EopSignalSamplerMode {
+    Absolute,
+    Relative,
+}
+
+fn signal_number(engine: &MarketDataEngine, signal_id: &SignalId) -> Option<f64> {
+    engine
+        .signal_snapshot(signal_id)
+        .filter(|snapshot| snapshot.is_valid)
+        .and_then(|snapshot| snapshot.value.as_f64())
 }
 
 fn string_param(config: &SamplerConfig, field: &str) -> Result<String> {

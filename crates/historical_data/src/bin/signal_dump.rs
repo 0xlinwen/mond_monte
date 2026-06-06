@@ -208,10 +208,13 @@ impl HistoricalSignalDumpRun {
 
     fn run_csv(&mut self) -> Result<String> {
         for packet in self.replay.load_packets()? {
+            let packet_timestamp = packet.timestamp();
             for cycle in self.market_data.on_packet(packet) {
                 self.data_capture
                     .on_market_data_cycle(&cycle, &self.market_data);
             }
+            self.data_capture
+                .on_end_of_packet(packet_timestamp, &self.market_data);
             self.market_data.on_end_of_packet();
         }
 
@@ -301,6 +304,20 @@ impl DataCaptureProcess {
         let mut sampler_fired = Vec::with_capacity(self.samplers.len());
         for sampler in &mut self.samplers {
             sampler_fired.push(sampler.on_market_data_cycle(cycle));
+        }
+        if sampler_fired.iter().any(|fired| *fired) {
+            self.rows
+                .push(self.csv_row(timestamp_ns, &sampler_fired, engine));
+        }
+    }
+
+    fn on_end_of_packet(&mut self, timestamp_ns: Timestamp, engine: &MarketDataEngine) {
+        let mut sampler_fired = Vec::with_capacity(self.samplers.len());
+        for sampler in &mut self.samplers {
+            sampler_fired.push(sampler.on_end_of_packet(engine));
+        }
+        if timestamp_ns < self.start_ns || timestamp_ns >= self.end_ns {
+            return;
         }
         if sampler_fired.iter().any(|fired| *fired) {
             self.rows
@@ -424,4 +441,105 @@ fn parse_timestamp_ns(value: &str) -> Result<Timestamp> {
         .ok_or_else(|| anyhow!("timestamp out of range: {value}"))?;
     Timestamp::try_from(timestamp_ns)
         .with_context(|| format!("timestamp must be non-negative: {value}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use algo_mm_core::Side;
+    use algo_mm_feed::TradeUpdate;
+    use algo_mm_strategy::MarketDataPacket;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn eop_signal_sampler_samples_before_impulse_reset() {
+        let (mut market_data, mut data_capture) =
+            eop_capture("absolute", "EOPSignalSampler:absolute");
+
+        apply_trade_packet(&mut market_data, &mut data_capture, 100, Side::Buy, 7.0);
+        market_data.on_end_of_packet();
+
+        assert_eq!(
+            data_capture.to_csv(),
+            "timestamp,EOPSignalSampler:absolute,trade_signed_quantity\n100,1,7.000000\n"
+        );
+    }
+
+    #[test]
+    fn eop_signal_sampler_relative_mode_uses_last_fired_value() {
+        let (mut market_data, mut data_capture) =
+            eop_capture("relative", "EOPSignalSampler:relative");
+
+        apply_trade_packet(&mut market_data, &mut data_capture, 100, Side::Buy, 7.0);
+        market_data.on_end_of_packet();
+        apply_trade_packet(&mut market_data, &mut data_capture, 101, Side::Buy, 9.0);
+        market_data.on_end_of_packet();
+        apply_trade_packet(&mut market_data, &mut data_capture, 102, Side::Sell, 10.0);
+        market_data.on_end_of_packet();
+
+        assert_eq!(
+            data_capture.to_csv(),
+            "timestamp,EOPSignalSampler:relative,trade_signed_quantity\n100,1,7.000000\n102,1,-10.000000\n"
+        );
+    }
+
+    fn eop_capture(mode: &str, sampler_id: &str) -> (MarketDataEngine, DataCaptureProcess) {
+        let json = format!(
+            r#"{{
+              "samplers": [
+                {{
+                  "id": "{sampler_id}",
+                  "type": "EOPSignalSampler",
+                  "input_signal": "TradeAttrImpulse:signed",
+                  "threshold": "Constant:threshold",
+                  "mode": "{mode}"
+                }}
+              ],
+              "signals": [
+                {{
+                  "id": "TradeAttrImpulse:signed",
+                  "type": "TradeAttrImpulse",
+                  "instrument": "KURU.MONUSDC",
+                  "attr": "signed_quantity"
+                }},
+                {{
+                  "id": "Constant:threshold",
+                  "type": "Constant",
+                  "value": 5.0
+                }}
+              ],
+              "capture_signals": ["TradeAttrImpulse:signed"],
+              "feeds": [{{ "instrument": "KURU.MONUSDC" }}],
+              "start_ts": 0,
+              "end_ts": 1000,
+              "output_format": "csv"
+            }}"#
+        );
+        let config = DataCaptureConfig::from_json(&json).unwrap();
+        let market_data = MarketDataEngine::from_signal_configs(
+            &config.signals,
+            BTreeSet::from([InstrumentId::from("KURU.MONUSDC")]),
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+        let data_capture = DataCaptureProcess::new(&config, 0, 1000).unwrap();
+        (market_data, data_capture)
+    }
+
+    fn apply_trade_packet(
+        market_data: &mut MarketDataEngine,
+        data_capture: &mut DataCaptureProcess,
+        timestamp_ns: Timestamp,
+        side: Side,
+        size: f64,
+    ) {
+        let packet = MarketDataPacket::trade_update(
+            "KURU.MONUSDC",
+            TradeUpdate::new(timestamp_ns, side, 1.0, size),
+        );
+        for cycle in market_data.on_packet(packet) {
+            data_capture.on_market_data_cycle(&cycle, market_data);
+        }
+        data_capture.on_end_of_packet(timestamp_ns, market_data);
+    }
 }
