@@ -1,11 +1,9 @@
 use anyhow::{anyhow, bail, Context, Result};
-use apache_avro::{types::Value as AvroValue, Reader};
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashMap},
-    env,
-    fs::{self, File},
+    env, fs,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
@@ -132,13 +130,7 @@ fn handle_connection(
         ),
         "/api/coverage" => {
             match QueryParams::parse(query).and_then(|params| {
-                scan_market_data_root(
-                    market_data_root,
-                    params.start_ns,
-                    params.end_ns,
-                    params.mode,
-                    labels,
-                )
+                scan_market_data_root(market_data_root, params.start_ns, params.end_ns, labels)
             }) {
                 Ok(coverage) => {
                     let body = serde_json::to_string(&coverage)
@@ -193,7 +185,6 @@ fn write_response(
 struct QueryParams {
     start_ns: i64,
     end_ns: i64,
-    mode: CoverageMode,
 }
 
 impl QueryParams {
@@ -201,7 +192,6 @@ impl QueryParams {
         let now_ns = now_ns()?;
         let mut start_ns = now_ns.saturating_sub(DEFAULT_RANGE_DAYS * DAY_NS);
         let mut end_ns = now_ns;
-        let mut mode = CoverageMode::Window;
 
         for pair in query.split('&').filter(|pair| !pair.is_empty()) {
             let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -212,7 +202,6 @@ impl QueryParams {
                 "end_ns" => end_ns = value.parse().context("end_ns must be an integer")?,
                 "start" => start_ns = parse_time_to_ns(&value).context("invalid start")?,
                 "end" => end_ns = parse_time_to_ns(&value).context("invalid end")?,
-                "mode" => mode = CoverageMode::parse(&value)?,
                 _ => {}
             }
         }
@@ -220,28 +209,7 @@ impl QueryParams {
         if start_ns >= end_ns {
             bail!("start must be before end");
         }
-        Ok(Self {
-            start_ns,
-            end_ns,
-            mode,
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum CoverageMode {
-    Window,
-    Records,
-}
-
-impl CoverageMode {
-    fn parse(value: &str) -> Result<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "" | "window" | "windows" | "file" | "files" => Ok(Self::Window),
-            "record" | "records" | "precise" => Ok(Self::Records),
-            other => bail!("unsupported coverage mode {other}"),
-        }
+        Ok(Self { start_ns, end_ns })
     }
 }
 
@@ -297,12 +265,11 @@ struct CoverageResponse {
     end_ns: i64,
     start: String,
     end: String,
-    mode: CoverageMode,
     window_policy: String,
     exchange_count: usize,
     instrument_count: usize,
     file_count: usize,
-    record_count: usize,
+    data_size_bytes: u64,
     covered_ns: i64,
     coverage_pct: f64,
     exchanges: Vec<ExchangeCoverage>,
@@ -314,7 +281,7 @@ struct ExchangeCoverage {
     name: String,
     instrument_count: usize,
     file_count: usize,
-    record_count: usize,
+    data_size_bytes: u64,
     covered_ns: i64,
     coverage_pct: f64,
     instruments: Vec<InstrumentCoverage>,
@@ -325,7 +292,7 @@ struct InstrumentCoverage {
     id: String,
     raw_id: String,
     file_count: usize,
-    record_count: usize,
+    data_size_bytes: u64,
     covered_ns: i64,
     coverage_pct: f64,
     periods: Vec<Period>,
@@ -336,7 +303,7 @@ struct InstrumentCoverage {
 struct StreamCoverage {
     name: String,
     file_count: usize,
-    record_count: usize,
+    data_size_bytes: u64,
     covered_ns: i64,
     coverage_pct: f64,
     periods: Vec<Period>,
@@ -358,7 +325,7 @@ struct Segment {
     start: String,
     end: String,
     file: String,
-    record_count: usize,
+    data_size_bytes: u64,
     precise: bool,
 }
 
@@ -389,7 +356,7 @@ struct SegmentBuilder {
     start_ns: i64,
     end_ns: i64,
     file: String,
-    record_count: usize,
+    data_size_bytes: u64,
     precise: bool,
 }
 
@@ -397,7 +364,6 @@ fn scan_market_data_root(
     market_data_root: &Path,
     start_ns: i64,
     end_ns: i64,
-    mode: CoverageMode,
     labels: &InstrumentLabels,
 ) -> Result<CoverageResponse> {
     if !market_data_root.exists() {
@@ -420,41 +386,19 @@ fn scan_market_data_root(
         if file_info.file_start_ns >= end_ns || file_stop_ns <= start_ns {
             continue;
         }
-
-        let data_span = match mode {
-            CoverageMode::Window => Some(DataSpan {
-                start_ns: file_info.file_start_ns,
-                end_ns: file_stop_ns,
-                record_count: 0,
-                precise: file_info.file_stop_ns.is_some(),
-            }),
-            CoverageMode::Records => match read_data_span(&path) {
-                Ok(Some(span)) => Some(span),
-                Ok(None) => None,
-                Err(err) => {
-                    builder.warnings.push(format!(
-                        "using file window for {}: {err:#}",
-                        rel_path.display()
-                    ));
-                    Some(DataSpan {
-                        start_ns: file_info.file_start_ns,
-                        end_ns: file_stop_ns,
-                        record_count: 0,
-                        precise: file_info.file_stop_ns.is_some(),
-                    })
-                }
-            },
+        let data_size_bytes = match fs::metadata(&path) {
+            Ok(metadata) => metadata.len(),
+            Err(err) => {
+                builder.warnings.push(format!(
+                    "could not read file size for {}: {err:#}",
+                    rel_path.display()
+                ));
+                0
+            }
         };
 
-        let Some(span) = data_span else {
-            continue;
-        };
-        if span.start_ns >= end_ns || span.end_ns <= start_ns {
-            continue;
-        }
-
-        let start = span.start_ns.max(start_ns);
-        let end = span.end_ns.min(end_ns).max(start.saturating_add(1));
+        let start = file_info.file_start_ns.max(start_ns);
+        let end = file_stop_ns.min(end_ns).max(start.saturating_add(1));
         let exchange = builder
             .exchanges
             .entry(file_info.exchange.clone())
@@ -475,8 +419,8 @@ fn scan_market_data_root(
                 start_ns: start,
                 end_ns: end,
                 file: rel_path.display().to_string(),
-                record_count: span.record_count,
-                precise: span.precise,
+                data_size_bytes,
+                precise: file_info.file_stop_ns.is_some(),
             });
     }
 
@@ -485,7 +429,6 @@ fn scan_market_data_root(
         start_ns,
         end_ns,
         now_ns().unwrap_or(end_ns),
-        mode,
     ))
 }
 
@@ -496,25 +439,24 @@ impl CoverageBuilder {
         start_ns: i64,
         end_ns: i64,
         generated_at_ns: i64,
-        mode: CoverageMode,
     ) -> CoverageResponse {
         let range_ns = end_ns.saturating_sub(start_ns);
         let mut total_files = 0;
-        let mut total_records = 0;
+        let mut total_data_size_bytes = 0u64;
         let mut total_period_builders = Vec::new();
         let exchanges = self
             .exchanges
             .into_iter()
             .map(|(exchange_name, exchange_builder)| {
                 let mut exchange_files = 0;
-                let mut exchange_records = 0;
+                let mut exchange_data_size_bytes = 0u64;
                 let mut exchange_period_builders = Vec::new();
                 let instruments = exchange_builder
                     .instruments
                     .into_iter()
                     .map(|(instrument_id, instrument_builder)| {
                         let mut instrument_files = 0;
-                        let mut instrument_records = 0;
+                        let mut instrument_data_size_bytes = 0u64;
                         let mut instrument_period_builders = Vec::new();
                         let streams = instrument_builder
                             .streams
@@ -527,19 +469,20 @@ impl CoverageBuilder {
                                     merge_segment_builders(&stream_builder.segments);
                                 let covered_ns = covered_ns(&stream_period_builders);
                                 let file_count = stream_builder.segments.len();
-                                let record_count = stream_builder
+                                let data_size_bytes = stream_builder
                                     .segments
                                     .iter()
-                                    .map(|segment| segment.record_count)
+                                    .map(|segment| segment.data_size_bytes)
                                     .sum();
                                 instrument_files += file_count;
-                                instrument_records += record_count;
+                                instrument_data_size_bytes =
+                                    instrument_data_size_bytes.saturating_add(data_size_bytes);
                                 instrument_period_builders
                                     .extend(stream_period_builders.iter().cloned());
                                 StreamCoverage {
                                     name: stream_name,
                                     file_count,
-                                    record_count,
+                                    data_size_bytes,
                                     covered_ns,
                                     coverage_pct: pct(covered_ns, range_ns),
                                     periods: periods(stream_period_builders),
@@ -555,13 +498,14 @@ impl CoverageBuilder {
                             merge_period_builders(instrument_period_builders);
                         let covered_ns = covered_ns(&instrument_period_builders);
                         exchange_files += instrument_files;
-                        exchange_records += instrument_records;
+                        exchange_data_size_bytes =
+                            exchange_data_size_bytes.saturating_add(instrument_data_size_bytes);
                         exchange_period_builders.extend(instrument_period_builders.iter().cloned());
                         InstrumentCoverage {
                             id: instrument_id,
                             raw_id: instrument_builder.raw_id,
                             file_count: instrument_files,
-                            record_count: instrument_records,
+                            data_size_bytes: instrument_data_size_bytes,
                             covered_ns,
                             coverage_pct: pct(covered_ns, range_ns),
                             periods: periods(instrument_period_builders),
@@ -572,13 +516,14 @@ impl CoverageBuilder {
                 let exchange_period_builders = merge_period_builders(exchange_period_builders);
                 let covered_ns = covered_ns(&exchange_period_builders);
                 total_files += exchange_files;
-                total_records += exchange_records;
+                total_data_size_bytes =
+                    total_data_size_bytes.saturating_add(exchange_data_size_bytes);
                 total_period_builders.extend(exchange_period_builders.iter().cloned());
                 ExchangeCoverage {
                     name: exchange_name.to_ascii_uppercase(),
                     instrument_count: instruments.len(),
                     file_count: exchange_files,
-                    record_count: exchange_records,
+                    data_size_bytes: exchange_data_size_bytes,
                     covered_ns,
                     coverage_pct: pct(covered_ns, range_ns),
                     instruments,
@@ -596,7 +541,6 @@ impl CoverageBuilder {
             end_ns,
             start: ns_to_iso(start_ns),
             end: ns_to_iso(end_ns),
-            mode,
             window_policy: "finalized start_stop filenames; active start-only Kuru files fall back to 3h and CEX files fall back to UTC-day segment end".to_string(),
             exchange_count: exchanges.len(),
             instrument_count: exchanges
@@ -604,7 +548,7 @@ impl CoverageBuilder {
                 .map(|exchange| exchange.instrument_count)
                 .sum(),
             file_count: total_files,
-            record_count: total_records,
+            data_size_bytes: total_data_size_bytes,
             covered_ns,
             coverage_pct: pct(covered_ns, range_ns),
             exchanges,
@@ -1191,57 +1135,6 @@ fn normalize_perpl_symbol(value: &str) -> String {
     value.replace(['/', '-', '_'], "").to_ascii_uppercase()
 }
 
-#[derive(Debug)]
-struct DataSpan {
-    start_ns: i64,
-    end_ns: i64,
-    record_count: usize,
-    precise: bool,
-}
-
-fn read_data_span(path: &Path) -> Result<Option<DataSpan>> {
-    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-    let reader =
-        Reader::new(file).with_context(|| format!("failed to read Avro {}", path.display()))?;
-    let mut min_ts = i64::MAX;
-    let mut max_ts = i64::MIN;
-    let mut record_count = 0;
-    for value in reader {
-        let value = value.with_context(|| format!("failed to decode {}", path.display()))?;
-        if let Some(timestamp_ns) = timestamp_from_avro_value(&value) {
-            min_ts = min_ts.min(timestamp_ns);
-            max_ts = max_ts.max(timestamp_ns);
-            record_count += 1;
-        }
-    }
-    if record_count == 0 {
-        return Ok(None);
-    }
-    Ok(Some(DataSpan {
-        start_ns: min_ts,
-        end_ns: max_ts.max(min_ts.saturating_add(1)),
-        record_count,
-        precise: true,
-    }))
-}
-
-fn timestamp_from_avro_value(value: &AvroValue) -> Option<i64> {
-    let AvroValue::Record(fields) = value else {
-        return None;
-    };
-    fields.iter().find_map(|(name, value)| {
-        if matches!(name.as_str(), "timestampNs" | "snapshotTimestampNs") {
-            if let AvroValue::Long(value) = value {
-                Some(*value)
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    })
-}
-
 #[derive(Clone, Debug)]
 struct PeriodBuilder {
     start_ns: i64,
@@ -1300,7 +1193,7 @@ fn segment(segment: SegmentBuilder) -> Segment {
         start: ns_to_iso(segment.start_ns),
         end: ns_to_iso(segment.end_ns),
         file: segment.file,
-        record_count: segment.record_count,
+        data_size_bytes: segment.data_size_bytes,
         precise: segment.precise,
     }
 }
@@ -1447,7 +1340,7 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
 
     .summary {
       display: grid;
-      grid-template-columns: repeat(5, minmax(140px, 1fr));
+      grid-template-columns: repeat(6, minmax(130px, 1fr));
       gap: 10px;
       margin-bottom: 14px;
     }
@@ -1491,7 +1384,7 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
 
     .timeline-head {
       display: grid;
-      grid-template-columns: 300px 92px 110px 1fr;
+      grid-template-columns: 300px 92px 110px 110px 1fr;
       gap: 12px;
       align-items: center;
       padding: 9px 14px;
@@ -1513,7 +1406,7 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
 
     summary.exchange-title {
       display: grid;
-      grid-template-columns: 300px 92px 110px 1fr;
+      grid-template-columns: 300px 92px 110px 110px 1fr;
       gap: 12px;
       align-items: center;
       min-height: 46px;
@@ -1548,14 +1441,14 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
       transform: rotate(90deg);
     }
 
-    .count, .pct, .records {
+    .count, .data-size, .pct {
       color: var(--muted);
       font-variant-numeric: tabular-nums;
     }
 
     .instrument {
       display: grid;
-      grid-template-columns: 300px 92px 110px 1fr;
+      grid-template-columns: 300px 92px 110px 110px 1fr;
       gap: 12px;
       align-items: start;
       min-height: 58px;
@@ -1643,7 +1536,7 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
 
     .stream-row {
       display: grid;
-      grid-template-columns: 190px 84px 1fr;
+      grid-template-columns: 190px 84px 110px 1fr;
       gap: 10px;
       align-items: center;
       margin-top: 8px;
@@ -1760,13 +1653,6 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
           End
           <input id="end" type="datetime-local" step="3600" required />
         </label>
-        <label>
-          Mode
-          <select id="mode">
-            <option value="window">File-name spans</option>
-            <option value="records">Record spans</option>
-          </select>
-        </label>
         <div class="shift-buttons" aria-label="Shift range">
           <button id="shiftBack" type="button" title="Shift range back 1 day">-1d</button>
           <button id="shiftForward" type="button" title="Shift range forward 1 day">+1d</button>
@@ -1781,6 +1667,7 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
       <div class="timeline-head">
         <div>Exchange / instrument</div>
         <div>Files</div>
+        <div>Data</div>
         <div>Coverage</div>
         <div>Periods</div>
       </div>
@@ -1792,7 +1679,6 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
   <script>
     const startInput = document.getElementById('start');
     const endInput = document.getElementById('end');
-    const modeInput = document.getElementById('mode');
     const controls = document.getElementById('controls');
     const refreshButton = document.getElementById('refresh');
     const shiftBackButton = document.getElementById('shiftBack');
@@ -1891,6 +1777,18 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
       return `${Math.round(hours / 24)}d`;
     }
 
+    function humanBytes(bytes) {
+      const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+      let value = Number(bytes) || 0;
+      let unit = 0;
+      while (value >= 1024 && unit < units.length - 1) {
+        value /= 1024;
+        unit += 1;
+      }
+      const maximumFractionDigits = unit === 0 || value >= 100 ? 0 : value >= 10 ? 1 : 2;
+      return `${value.toLocaleString(undefined, { maximumFractionDigits })} ${units[unit]}`;
+    }
+
     function metric(label, value, sub = '') {
       return `<div class="metric"><div class="label">${label}</div><div class="value">${value}</div><div class="sub">${sub}</div></div>`;
     }
@@ -1929,14 +1827,13 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
 
     function render(data) {
       rootEl.textContent = data.market_data_root;
-      const countedRecords = data.mode === 'records';
-      const recordText = countedRecords ? `${data.record_count.toLocaleString()} records` : 'record scan off';
       summaryEl.innerHTML = [
         metric('Exchanges', data.exchange_count, `${data.instrument_count} instruments`),
-        metric('Files', data.file_count.toLocaleString(), recordText),
+        metric('Files', data.file_count.toLocaleString(), 'filename windows'),
+        metric('Data', humanBytes(data.data_size_bytes), `${data.data_size_bytes.toLocaleString()} bytes`),
         metric('Coverage', `${data.coverage_pct.toFixed(2)}%`, humanDuration(data.covered_ns)),
         metric('Range', humanDuration(data.end_ns - data.start_ns), `${fmt.format(new Date(nsToMs(data.start_ns)))} - ${fmt.format(new Date(nsToMs(data.end_ns)))}`),
-        metric('Mode', data.mode === 'records' ? 'Records' : 'File names', fmt.format(new Date(nsToMs(data.generated_at_ns))))
+        metric('Updated', fmt.format(new Date(nsToMs(data.generated_at_ns))), 'filename spans')
       ].join('');
 
       if (!data.exchanges.length) {
@@ -1949,6 +1846,7 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
             <summary class="exchange-title">
               <div class="name"><span class="chev">›</span><span>${escapeHtml(exchange.name)}</span></div>
               <div class="count">${exchange.file_count.toLocaleString()} files</div>
+              <div class="data-size" title="${exchange.data_size_bytes.toLocaleString()} bytes">${humanBytes(exchange.data_size_bytes)}</div>
               <div class="pct">${exchange.coverage_pct.toFixed(2)}%</div>
               <div class="bar-wrap">${timeline(exchange.instruments.flatMap(i => i.periods), data.start_ns, data.end_ns)}</div>
             </summary>
@@ -1958,7 +1856,8 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
                   <div class="instrument-id" title="${escapeHtml(instrument.id)}">${escapeHtml(instrument.id)}</div>
                   <div class="raw-id" title="${escapeHtml(instrument.raw_id)}">${escapeHtml(instrument.raw_id)}</div>
                 </div>
-                <div class="count">${instrument.file_count.toLocaleString()} files<br>${countedRecords ? `${instrument.record_count.toLocaleString()} records` : 'file names'}</div>
+                <div class="count">${instrument.file_count.toLocaleString()} files</div>
+                <div class="data-size" title="${instrument.data_size_bytes.toLocaleString()} bytes">${humanBytes(instrument.data_size_bytes)}</div>
                 <div class="pct">${instrument.coverage_pct.toFixed(2)}%</div>
                 <div class="bar-wrap">
                   ${timeline(instrument.periods, data.start_ns, data.end_ns)}
@@ -1969,7 +1868,8 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
                   ${instrument.streams.map((stream, idx) => `
                     <div class="stream-row">
                       <div class="stream-name" title="${escapeHtml(stream.name)}">${escapeHtml(stream.name)}</div>
-                      <div>${stream.file_count.toLocaleString()} files<br>${countedRecords ? `${stream.record_count.toLocaleString()} records` : `${stream.coverage_pct.toFixed(2)}%`}</div>
+                      <div>${stream.file_count.toLocaleString()} files<br>${stream.coverage_pct.toFixed(2)}%</div>
+                      <div class="data-size" title="${stream.data_size_bytes.toLocaleString()} bytes">${humanBytes(stream.data_size_bytes)}</div>
                       <div>${timeline(stream.periods, data.start_ns, data.end_ns, `stream-${(idx % 2) + 1}`)}${periods(stream.periods)}</div>
                     </div>
                   `).join('')}
@@ -1997,8 +1897,7 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
       showStatus('Scanning coverage...');
       const params = new URLSearchParams({
         start: range.start.toISOString(),
-        end: range.end.toISOString(),
-        mode: modeInput.value
+        end: range.end.toISOString()
       });
       try {
         const response = await fetch(`/api/coverage?${params}`);
@@ -2193,16 +2092,12 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("tests/fixtures/market_data");
-        let coverage = scan_market_data_root(
-            &root,
-            1779750000000000000,
-            1780600000000000000,
-            CoverageMode::Window,
-            &labels,
-        )
-        .expect("scan succeeds");
+        let coverage =
+            scan_market_data_root(&root, 1779750000000000000, 1780600000000000000, &labels)
+                .expect("scan succeeds");
         assert_eq!(coverage.exchange_count, 6);
         assert!(coverage.file_count >= 13);
+        assert!(coverage.data_size_bytes > 0);
         assert!(coverage
             .exchanges
             .iter()
