@@ -418,6 +418,37 @@ Each partition should have a manifest that lists completed segments, time ranges
 counts, checksums, and writer metadata. A database catalog can be added later if
 query planning or scheduling outgrows object manifests.
 
+The v1 local implementation is the Python `market_data_catalog` module, with a
+script wrapper at `scripts/market_data_catalog.py`. It scans a `MARKET_DATA_ROOT`
+and writes manifests under the positional catalog hierarchy:
+
+```text
+catalog/
+  KURU/
+    MONUSDC/
+      default/
+        2026-06-20/
+          manifest.json
+```
+
+Example:
+
+```sh
+PYTHONPATH=src python scripts/market_data_catalog.py build \
+  --market-data-root /data/market_data \
+  --catalog-root /srv/algo-mm-catalog
+```
+
+The builder loads checked-in market-data configs by default so exchange-specific
+path components such as Kuru market addresses, Hyperliquid coins, OKX instrument
+ids, and Perpl market ids map back to the replay instrument ids. Extra configs
+can be supplied with repeated `--market-data-config` flags. Use
+`--no-default-configs` when building against an isolated test config.
+
+The builder includes active `STARTNS.avro` files by default and marks them
+`closed=false`. Use `--closed-only` when generating a production catalog that
+should include only finalized `STARTNS_STOPNS.avro` files.
+
 Historical servers maintain local caches of partitions they need. Object
 storage is the source of truth. If a historical server dies, the data is not
 lost and another server can fetch the needed partitions.

@@ -1,0 +1,490 @@
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import UTC, datetime
+import hashlib
+import json
+from pathlib import Path
+import os
+import tempfile
+from typing import Any
+
+JsonObject = dict[str, Any]
+DEFAULT_CHANNEL = "default"
+CATALOG_SCHEMA_VERSION = 1
+
+
+@dataclass(frozen=True)
+class PartitionKey:
+    exchange: str
+    instrument: str
+    channel: str
+    date: str
+
+    @property
+    def instrument_id(self) -> str:
+        return f"{self.exchange}.{self.instrument}"
+
+    def catalog_dir(self, root: Path) -> Path:
+        return root / self.exchange / self.instrument / self.channel / self.date
+
+
+@dataclass(frozen=True)
+class Segment:
+    partition: PartitionKey
+    source_stream: str
+    path: str
+    start_ns: int
+    end_ns: int | None
+    closed: bool
+    byte_size: int
+    sha256: str
+
+    def to_dict(self) -> JsonObject:
+        return {
+            "path": self.path,
+            "source_stream": self.source_stream,
+            "start_ns": self.start_ns,
+            "end_ns": self.end_ns,
+            "closed": self.closed,
+            "byte_size": self.byte_size,
+            "sha256": self.sha256,
+        }
+
+
+@dataclass(frozen=True)
+class CatalogBuildSummary:
+    scanned_files: int
+    cataloged_segments: int
+    skipped_files: int
+    manifests_written: int
+    catalog_root: Path
+
+    def to_dict(self) -> JsonObject:
+        return {
+            "scanned_files": self.scanned_files,
+            "cataloged_segments": self.cataloged_segments,
+            "skipped_files": self.skipped_files,
+            "manifests_written": self.manifests_written,
+            "catalog_root": str(self.catalog_root),
+        }
+
+
+class MarketConfigIndex:
+    def __init__(self) -> None:
+        self.kuru_by_address: dict[str, str] = {}
+        self.hyperliquid_by_coin: dict[str, str] = {}
+        self.coinbase_by_product: dict[str, str] = {}
+        self.okx_by_category_inst_id: dict[tuple[str, str], str] = {}
+        self.perpl_by_id: dict[str, str] = {}
+
+    @classmethod
+    def from_paths(cls, paths: list[Path]) -> "MarketConfigIndex":
+        index = cls()
+        for path in paths:
+            if path.exists():
+                index.load(path)
+        return index
+
+    def load(self, path: Path) -> None:
+        with path.open(encoding="utf-8") as handle:
+            data = json.load(handle)
+        name = path.name.lower()
+        if "kuru" in name:
+            self._load_kuru(data)
+        elif "hyperliquid" in name:
+            self._load_hyperliquid(data)
+        elif "coinbase" in name:
+            self._load_coinbase(data)
+        elif "okx" in name:
+            self._load_okx(data)
+        elif "perpl" in name:
+            self._load_perpl(data)
+
+    def _load_kuru(self, data: JsonObject) -> None:
+        for market in _markets(data):
+            address = market.get("address")
+            symbol = market.get("symbol")
+            if isinstance(address, str) and isinstance(symbol, str):
+                self.kuru_by_address[_normalize_address(address)] = normalize_symbol(symbol)
+
+    def _load_hyperliquid(self, data: JsonObject) -> None:
+        for market in _markets(data):
+            coin = market.get("coin")
+            symbol = market.get("symbol") or coin
+            if isinstance(coin, str) and isinstance(symbol, str):
+                self.hyperliquid_by_coin[coin.strip().upper()] = normalize_symbol(symbol)
+
+    def _load_coinbase(self, data: JsonObject) -> None:
+        for market in _markets(data):
+            product_id = market.get("product_id") or market.get("productId")
+            symbol = market.get("symbol") or product_id
+            if isinstance(product_id, str) and isinstance(symbol, str):
+                self.coinbase_by_product[_normalize_product_id(product_id)] = normalize_symbol(
+                    symbol
+                )
+
+    def _load_okx(self, data: JsonObject) -> None:
+        for market in _markets(data):
+            category = _okx_category(str(market.get("category", "swap")))
+            inst_id = market.get("inst_id") or market.get("instId")
+            symbol = market.get("symbol") or inst_id
+            if isinstance(inst_id, str) and isinstance(symbol, str):
+                self.okx_by_category_inst_id[(category, _normalize_inst_id(inst_id))] = (
+                    _okx_instrument_symbol(category, normalize_okx_symbol(symbol))
+                )
+
+    def _load_perpl(self, data: JsonObject) -> None:
+        for market in _markets(data):
+            market_id = market.get("id")
+            symbol = market.get("symbol")
+            if market_id is not None and isinstance(symbol, str):
+                self.perpl_by_id[str(market_id)] = normalize_symbol(symbol)
+
+
+def build_catalog(
+    *,
+    market_data_root: str | Path,
+    catalog_root: str | Path,
+    config_paths: list[str | Path] | None = None,
+    include_default_configs: bool = True,
+    closed_only: bool = False,
+) -> CatalogBuildSummary:
+    market_data_root = Path(market_data_root)
+    catalog_root = Path(catalog_root)
+    config_index = MarketConfigIndex.from_paths(
+        _catalog_config_paths(config_paths or [], include_default_configs=include_default_configs)
+    )
+
+    manifests: dict[PartitionKey, list[Segment]] = defaultdict(list)
+    scanned_files = 0
+    skipped_files = 0
+    for path in sorted(market_data_root.rglob("*.avro")):
+        scanned_files += 1
+        segment = segment_from_path(
+            market_data_root,
+            path,
+            config_index,
+            closed_only=closed_only,
+        )
+        if segment is None:
+            skipped_files += 1
+            continue
+        manifests[segment.partition].append(segment)
+
+    for key, segments in manifests.items():
+        write_manifest(
+            catalog_root=catalog_root,
+            market_data_root=market_data_root,
+            key=key,
+            segments=segments,
+        )
+
+    return CatalogBuildSummary(
+        scanned_files=scanned_files,
+        cataloged_segments=sum(len(segments) for segments in manifests.values()),
+        skipped_files=skipped_files,
+        manifests_written=len(manifests),
+        catalog_root=catalog_root,
+    )
+
+
+def segment_from_path(
+    market_data_root: Path,
+    path: Path,
+    config_index: MarketConfigIndex,
+    *,
+    closed_only: bool = False,
+) -> Segment | None:
+    try:
+        relative = path.relative_to(market_data_root)
+    except ValueError:
+        return None
+    parts = relative.parts
+    if len(parts) < 6:
+        return None
+    year, month, day = parts[-4:-1]
+    if not (_is_date_component(year, 4) and _is_date_component(month, 2) and _is_date_component(day, 2)):
+        return None
+    window = parse_avro_window(path)
+    if window is None:
+        return None
+    start_ns, end_ns = window
+    closed = end_ns is not None
+    if closed_only and not closed:
+        return None
+
+    prefix = parts[:-4]
+    classified = classify_partition(prefix, config_index)
+    if classified is None:
+        return None
+    key, source_stream = classified
+    dated_key = PartitionKey(
+        exchange=key.exchange,
+        instrument=key.instrument,
+        channel=key.channel,
+        date=f"{year}-{month}-{day}",
+    )
+    return Segment(
+        partition=dated_key,
+        source_stream=source_stream,
+        path=relative.as_posix(),
+        start_ns=start_ns,
+        end_ns=end_ns,
+        closed=closed,
+        byte_size=path.stat().st_size,
+        sha256=file_sha256(path),
+    )
+
+
+def classify_partition(
+    prefix: tuple[str, ...],
+    config_index: MarketConfigIndex,
+) -> tuple[PartitionKey, str] | None:
+    if not prefix:
+        return None
+    exchange = prefix[0].lower()
+    if exchange == "coinbase" and len(prefix) >= 3 and prefix[1] == "events":
+        product_id = _normalize_product_id(prefix[2])
+        instrument = config_index.coinbase_by_product.get(product_id, normalize_symbol(product_id))
+        return _key("COINBASE", instrument), "events"
+
+    if exchange == "hyperliquid" and len(prefix) >= 3 and prefix[1] == "events":
+        coin = prefix[2].strip().upper()
+        instrument = config_index.hyperliquid_by_coin.get(coin, normalize_symbol(coin))
+        return _key("HYPERLIQUID", instrument), "events"
+
+    if exchange == "binance" and len(prefix) >= 4 and prefix[2] == "events":
+        category = _binance_category(prefix[1])
+        symbol = normalize_symbol(prefix[3])
+        return _key("BINANCE", _category_instrument_symbol(category, symbol)), "events"
+
+    if exchange == "bybit" and len(prefix) >= 4 and prefix[2] == "events":
+        category = _bybit_category(prefix[1])
+        symbol = normalize_symbol(prefix[3])
+        return _key("BYBIT", _category_instrument_symbol(category, symbol)), "events"
+
+    if exchange == "okx" and len(prefix) >= 4 and prefix[2] == "events":
+        category = _okx_category(prefix[1])
+        inst_id = _normalize_inst_id(prefix[3])
+        instrument = config_index.okx_by_category_inst_id.get(
+            (category, inst_id),
+            _okx_instrument_symbol(category, normalize_okx_symbol(inst_id)),
+        )
+        return _key("OKX", instrument), "events"
+
+    if exchange == "kuru" and len(prefix) >= 3 and prefix[1] in {"incremental", "snapshot"}:
+        address = _normalize_address(prefix[2])
+        instrument = config_index.kuru_by_address.get(address, address)
+        return _key("KURU", instrument), prefix[1]
+
+    if exchange == "perpl" and len(prefix) >= 3 and prefix[1] in {
+        "order_events",
+        "orderbook_snapshots",
+    }:
+        market_id = prefix[2]
+        instrument = config_index.perpl_by_id.get(market_id, market_id)
+        return _key("PERPL", instrument), prefix[1]
+
+    return None
+
+
+def write_manifest(
+    *,
+    catalog_root: Path,
+    market_data_root: Path,
+    key: PartitionKey,
+    segments: list[Segment],
+) -> Path:
+    manifest_dir = key.catalog_dir(catalog_root)
+    manifest_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = manifest_dir / "manifest.json"
+    payload = {
+        "schema_version": CATALOG_SCHEMA_VERSION,
+        "exchange": key.exchange,
+        "instrument": key.instrument,
+        "instrument_id": key.instrument_id,
+        "channel": key.channel,
+        "date": key.date,
+        "market_data_root": str(market_data_root),
+        "generated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        "segment_count": len(segments),
+        "closed_segment_count": sum(1 for segment in segments if segment.closed),
+        "active_segment_count": sum(1 for segment in segments if not segment.closed),
+        "segments": [
+            segment.to_dict()
+            for segment in sorted(
+                segments,
+                key=lambda segment: (
+                    segment.start_ns,
+                    segment.end_ns if segment.end_ns is not None else 2**63 - 1,
+                    segment.source_stream,
+                    segment.path,
+                ),
+            )
+        ],
+    }
+    _atomic_write_json(manifest_path, payload)
+    return manifest_path
+
+
+def parse_avro_window(path: Path) -> tuple[int, int | None] | None:
+    if path.suffix != ".avro":
+        return None
+    stem = path.stem
+    if "_" in stem:
+        start_raw, end_raw = stem.split("_", 1)
+        try:
+            return int(start_raw), int(end_raw)
+        except ValueError:
+            return None
+    try:
+        return int(stem), None
+    except ValueError:
+        return None
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def normalize_symbol(value: str) -> str:
+    return value.strip().upper().replace("/", "").replace("-", "").replace("_", "")
+
+
+def normalize_okx_symbol(value: str) -> str:
+    return normalize_symbol(value.strip().upper().removesuffix("-SWAP"))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _arg_parser()
+    args = parser.parse_args(argv)
+    if args.command == "build":
+        summary = build_catalog(
+            market_data_root=args.market_data_root,
+            catalog_root=args.catalog_root,
+            config_paths=args.market_data_config,
+            include_default_configs=not args.no_default_configs,
+            closed_only=args.closed_only,
+        )
+        print(json.dumps(summary.to_dict(), indent=2))
+        return 0
+    parser.error("a command is required")
+    return 2
+
+
+def _arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="market-data-catalog",
+        description="Build local market-data catalog manifests from Avro files.",
+    )
+    subparsers = parser.add_subparsers(dest="command")
+    build = subparsers.add_parser("build", help="scan a market-data root and write manifests")
+    build.add_argument("--market-data-root", required=True, help="market data root to scan")
+    build.add_argument("--catalog-root", required=True, help="catalog root to write")
+    build.add_argument(
+        "--market-data-config",
+        action="append",
+        default=[],
+        help="exchange market-data config JSON; may be repeated",
+    )
+    build.add_argument(
+        "--no-default-configs",
+        action="store_true",
+        help="do not load checked-in crates/historical_data/config/*.json files",
+    )
+    build.add_argument(
+        "--closed-only",
+        action="store_true",
+        help="skip active STARTNS.avro files that do not include an end timestamp",
+    )
+    return parser
+
+
+def _catalog_config_paths(
+    config_paths: list[str | Path],
+    *,
+    include_default_configs: bool,
+) -> list[Path]:
+    paths: list[Path] = []
+    if include_default_configs:
+        config_dir = _repo_root() / "crates" / "historical_data" / "config"
+        paths.extend(sorted(config_dir.glob("*-market-data.json")))
+    paths.extend(Path(path) for path in config_paths)
+    return paths
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+def _markets(data: JsonObject) -> list[JsonObject]:
+    markets = data.get("markets", [])
+    return [market for market in markets if isinstance(market, dict)]
+
+
+def _key(exchange: str, instrument: str) -> PartitionKey:
+    return PartitionKey(exchange=exchange, instrument=instrument, channel=DEFAULT_CHANNEL, date="")
+
+
+def _is_date_component(value: str, width: int) -> bool:
+    return len(value) == width and value.isdigit()
+
+
+def _normalize_address(value: str) -> str:
+    return value.strip().lower()
+
+
+def _normalize_product_id(value: str) -> str:
+    return value.strip().upper().replace("/", "-").replace("_", "-")
+
+
+def _normalize_inst_id(value: str) -> str:
+    return value.strip().upper().replace("_", "-")
+
+
+def _binance_category(value: str) -> str:
+    value = value.strip().lower()
+    return "spot" if value == "spot" else "usdm"
+
+
+def _bybit_category(value: str) -> str:
+    value = value.strip().lower()
+    return "spot" if value == "spot" else "linear"
+
+
+def _okx_category(value: str) -> str:
+    value = value.strip().lower()
+    return "spot" if value == "spot" else "swap"
+
+
+def _category_instrument_symbol(category: str, symbol: str) -> str:
+    return symbol if category == "spot" else f"{symbol}P"
+
+
+def _okx_instrument_symbol(category: str, symbol: str) -> str:
+    return symbol if category == "spot" else f"{symbol}P"
+
+
+def _atomic_write_json(path: Path, payload: JsonObject) -> None:
+    raw = f"{json.dumps(payload, indent=2, sort_keys=True)}\n"
+    with tempfile.NamedTemporaryFile(
+        "w",
+        encoding="utf-8",
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        delete=False,
+    ) as tmp:
+        tmp.write(raw)
+        tmp_path = Path(tmp.name)
+    os.replace(tmp_path, path)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

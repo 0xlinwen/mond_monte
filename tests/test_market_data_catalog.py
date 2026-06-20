@@ -1,0 +1,254 @@
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from market_data_catalog import build_catalog, main
+
+
+class MarketDataCatalogTests(unittest.TestCase):
+    def test_build_catalog_writes_positional_manifests(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            config_paths = self._write_configs(root)
+            address = "0x065c9d28e428a0db40191a54d33d5b7c71a9c394"
+            incremental = self._write_avro(
+                market_data_root
+                / "kuru"
+                / "incremental"
+                / address
+                / "2026"
+                / "05"
+                / "26"
+                / "100_200.avro",
+                b"incremental",
+            )
+            snapshot = self._write_avro(
+                market_data_root
+                / "kuru"
+                / "snapshot"
+                / address
+                / "2026"
+                / "05"
+                / "26"
+                / "50_90.avro",
+                b"snapshot",
+            )
+            self._write_avro(
+                market_data_root
+                / "coinbase"
+                / "events"
+                / "MON-USD"
+                / "2026"
+                / "06"
+                / "03"
+                / "300.avro",
+                b"active coinbase",
+            )
+            self._write_avro(
+                market_data_root
+                / "okx"
+                / "swap"
+                / "events"
+                / "MON-USDT-SWAP"
+                / "2026"
+                / "06"
+                / "04"
+                / "400_450.avro",
+                b"okx",
+            )
+
+            summary = build_catalog(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+                config_paths=config_paths,
+                include_default_configs=False,
+            )
+
+            self.assertEqual(summary.scanned_files, 4)
+            self.assertEqual(summary.cataloged_segments, 4)
+            self.assertEqual(summary.skipped_files, 0)
+            kuru_manifest_path = catalog_root / "KURU" / "MONUSDC" / "default" / "2026-05-26" / "manifest.json"
+            self.assertTrue(kuru_manifest_path.exists())
+            self.assertFalse(any("exchange=" in str(path) for path in catalog_root.rglob("*")))
+            kuru_manifest = json.loads(kuru_manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(kuru_manifest["instrument_id"], "KURU.MONUSDC")
+            self.assertEqual(kuru_manifest["segment_count"], 2)
+            self.assertEqual(kuru_manifest["closed_segment_count"], 2)
+            self.assertEqual(kuru_manifest["active_segment_count"], 0)
+            self.assertEqual(
+                [segment["source_stream"] for segment in kuru_manifest["segments"]],
+                ["snapshot", "incremental"],
+            )
+            self.assertEqual(kuru_manifest["segments"][0]["path"], snapshot.relative_to(market_data_root).as_posix())
+            self.assertEqual(kuru_manifest["segments"][1]["path"], incremental.relative_to(market_data_root).as_posix())
+            self.assertEqual(
+                kuru_manifest["segments"][1]["sha256"],
+                hashlib.sha256(b"incremental").hexdigest(),
+            )
+
+            coinbase_manifest = json.loads(
+                (
+                    catalog_root
+                    / "COINBASE"
+                    / "MONUSD"
+                    / "default"
+                    / "2026-06-03"
+                    / "manifest.json"
+                ).read_text(encoding="utf-8")
+            )
+            self.assertFalse(coinbase_manifest["segments"][0]["closed"])
+            self.assertIsNone(coinbase_manifest["segments"][0]["end_ns"])
+
+            self.assertTrue(
+                (
+                    catalog_root
+                    / "OKX"
+                    / "MONUSDTP"
+                    / "default"
+                    / "2026-06-04"
+                    / "manifest.json"
+                ).exists()
+            )
+
+    def test_closed_only_skips_active_files(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            self._write_avro(
+                market_data_root
+                / "coinbase"
+                / "events"
+                / "MON-USD"
+                / "2026"
+                / "06"
+                / "03"
+                / "100.avro",
+                b"active",
+            )
+            self._write_avro(
+                market_data_root
+                / "coinbase"
+                / "events"
+                / "MON-USD"
+                / "2026"
+                / "06"
+                / "03"
+                / "200_300.avro",
+                b"closed",
+            )
+
+            summary = build_catalog(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+                include_default_configs=False,
+                closed_only=True,
+            )
+
+            self.assertEqual(summary.scanned_files, 2)
+            self.assertEqual(summary.cataloged_segments, 1)
+            manifest = json.loads(
+                (
+                    catalog_root
+                    / "COINBASE"
+                    / "MONUSD"
+                    / "default"
+                    / "2026-06-03"
+                    / "manifest.json"
+                ).read_text(encoding="utf-8")
+            )
+            self.assertEqual(manifest["segments"][0]["start_ns"], 200)
+
+    def test_cli_build_outputs_summary(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            self._write_avro(
+                market_data_root
+                / "hyperliquid"
+                / "events"
+                / "MON"
+                / "2026"
+                / "06"
+                / "02"
+                / "100_200.avro",
+                b"hl",
+            )
+            hyper_config = root / "hyperliquid-market-data.json"
+            hyper_config.write_text(
+                json.dumps({"markets": [{"coin": "MON", "symbol": "MONUSDCP"}]}),
+                encoding="utf-8",
+            )
+
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = main(
+                    [
+                        "build",
+                        "--market-data-root",
+                        str(market_data_root),
+                        "--catalog-root",
+                        str(catalog_root),
+                        "--market-data-config",
+                        str(hyper_config),
+                        "--no-default-configs",
+                    ]
+                )
+
+            self.assertEqual(rc, 0)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["cataloged_segments"], 1)
+            self.assertTrue(
+                (
+                    catalog_root
+                    / "HYPERLIQUID"
+                    / "MONUSDCP"
+                    / "default"
+                    / "2026-06-02"
+                    / "manifest.json"
+                ).exists()
+            )
+
+    @staticmethod
+    def _write_avro(path: Path, body: bytes) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+        return path
+
+    @staticmethod
+    def _write_configs(root: Path) -> list[Path]:
+        configs = {
+            "kuru-market-data.json": {
+                "markets": [
+                    {
+                        "symbol": "MON/USDC",
+                        "address": "0x065c9d28e428a0db40191a54d33d5b7c71a9c394",
+                    }
+                ]
+            },
+            "coinbase-market-data.json": {
+                "markets": [{"product_id": "MON-USD", "symbol": "MONUSD"}]
+            },
+            "okx-market-data.json": {
+                "markets": [{"category": "swap", "inst_id": "MON-USDT-SWAP"}]
+            },
+        }
+        paths = []
+        for name, payload in configs.items():
+            path = root / name
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            paths.append(path)
+        return paths
+
+
+if __name__ == "__main__":
+    unittest.main()
