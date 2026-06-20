@@ -449,6 +449,43 @@ The builder includes active `STARTNS.avro` files by default and marks them
 `closed=false`. Use `--closed-only` when generating a production catalog that
 should include only finalized `STARTNS_STOPNS.avro` files.
 
+The v1 object-storage sync implementation is the Python `market_data_sync`
+module, with a script wrapper at `scripts/market_data_sync.py`. It uses `rclone`
+as the first provider-neutral object-storage adapter. For Hetzner, configure an
+S3-compatible rclone remote and pass the remote bucket explicitly.
+
+Upload closed segments and filtered manifests:
+
+```sh
+PYTHONPATH=src python scripts/market_data_sync.py upload \
+  --market-data-root /data/market_data \
+  --catalog-root /srv/algo-mm-catalog \
+  --remote hetzner:team-market-data \
+  --data-prefix market-data/v1 \
+  --catalog-prefix catalog/v1 \
+  --execute
+```
+
+By default, active `STARTNS.avro` segments are not uploaded and manifests are
+rewritten in-flight to include only uploaded segments. Use `--include-active`
+only for development or explicit active-file replication.
+
+Fetch a partition onto a historical server:
+
+```sh
+PYTHONPATH=src python scripts/market_data_sync.py fetch-partition \
+  --market-data-root /data/market_data \
+  --catalog-root /srv/algo-mm-catalog \
+  --remote hetzner:team-market-data \
+  --partition KURU/MONUSDC/default/2026-06-20 \
+  --execute
+```
+
+If the local manifest is missing, `fetch-partition` first fetches the remote
+manifest. Rerun the command after that, or use `--refresh-manifest` when the
+local manifest should be replaced before planning segment downloads. Downloaded
+segments are verified against manifest sha256 values.
+
 Historical servers maintain local caches of partitions they need. Object
 storage is the source of truth. If a historical server dies, the data is not
 lost and another server can fetch the needed partitions.

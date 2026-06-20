@@ -1,0 +1,263 @@
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+
+from market_data_sync import (
+    ObjectStore,
+    build_fetch_partition_plan,
+    build_upload_plan,
+    execute_fetch_plan,
+    main,
+)
+
+
+class MarketDataSyncTests(unittest.TestCase):
+    def test_upload_plan_filters_active_segments_and_rewrites_manifest(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            closed = self._write_file(
+                market_data_root / "kuru" / "incremental" / "addr" / "2026" / "06" / "20" / "100_200.avro",
+                b"closed",
+            )
+            active = self._write_file(
+                market_data_root / "kuru" / "incremental" / "addr" / "2026" / "06" / "20" / "300.avro",
+                b"active",
+            )
+            manifest = catalog_root / "KURU" / "MONUSDC" / "default" / "2026-06-20" / "manifest.json"
+            self._write_manifest(
+                manifest,
+                [
+                    self._segment(market_data_root, closed, 100, 200, True),
+                    self._segment(market_data_root, active, 300, None, False),
+                ],
+            )
+
+            plan = build_upload_plan(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+                store=ObjectStore("hetzner:team-bucket"),
+            )
+
+            self.assertEqual(plan.skipped_active_segments, 1)
+            self.assertEqual([action.kind for action in plan.actions], ["upload_segment", "upload_manifest"])
+            self.assertEqual(
+                plan.actions[0].remote_path,
+                "hetzner:team-bucket/market-data/v1/kuru/incremental/addr/2026/06/20/100_200.avro",
+            )
+            payload = plan.manifest_payloads["KURU/MONUSDC/default/2026-06-20"]
+            self.assertEqual(payload["segment_count"], 1)
+            self.assertEqual(payload["active_segment_count"], 0)
+            self.assertEqual(payload["segments"][0]["path"], plan.actions[0].source_path)
+
+    def test_upload_plan_can_include_active_segments(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            active = self._write_file(
+                market_data_root / "coinbase" / "events" / "MON-USD" / "2026" / "06" / "20" / "300.avro",
+                b"active",
+            )
+            manifest = catalog_root / "COINBASE" / "MONUSD" / "default" / "2026-06-20" / "manifest.json"
+            self._write_manifest(
+                manifest,
+                [self._segment(market_data_root, active, 300, None, False)],
+            )
+
+            plan = build_upload_plan(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+                store=ObjectStore("hetzner:team-bucket"),
+                include_active=True,
+            )
+
+            self.assertEqual(plan.skipped_active_segments, 0)
+            self.assertEqual(plan.manifest_payloads["COINBASE/MONUSD/default/2026-06-20"]["active_segment_count"], 1)
+
+    def test_fetch_partition_plan_uses_local_manifest_and_missing_segments(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            relative = "coinbase/events/MON-USD/2026/06/20/100_200.avro"
+            manifest = catalog_root / "COINBASE" / "MONUSD" / "default" / "2026-06-20" / "manifest.json"
+            self._write_manifest(
+                manifest,
+                [
+                    {
+                        "path": relative,
+                        "source_stream": "events",
+                        "start_ns": 100,
+                        "end_ns": 200,
+                        "closed": True,
+                        "byte_size": 6,
+                        "sha256": hashlib.sha256(b"closed").hexdigest(),
+                    }
+                ],
+            )
+
+            plan = build_fetch_partition_plan(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+                store=ObjectStore("hetzner:team-bucket"),
+                partition="COINBASE/MONUSD/default/2026-06-20",
+            )
+
+            self.assertFalse(plan.needs_remote_manifest)
+            self.assertEqual(len(plan.actions), 1)
+            self.assertEqual(plan.actions[0].kind, "download_segment")
+            self.assertEqual(
+                plan.actions[0].remote_path,
+                f"hetzner:team-bucket/market-data/v1/{relative}",
+            )
+
+            self._write_file(market_data_root / relative, b"closed")
+            plan = build_fetch_partition_plan(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+                store=ObjectStore("hetzner:team-bucket"),
+                partition="COINBASE/MONUSD/default/2026-06-20",
+            )
+            self.assertEqual(plan.actions, ())
+
+    def test_fetch_partition_without_local_manifest_only_fetches_manifest(self) -> None:
+        with TemporaryDirectory() as tmp:
+            plan = build_fetch_partition_plan(
+                market_data_root=Path(tmp) / "market_data",
+                catalog_root=Path(tmp) / "catalog",
+                store=ObjectStore("hetzner:team-bucket"),
+                partition="KURU/MONUSDC/default/2026-06-20",
+            )
+
+            self.assertTrue(plan.needs_remote_manifest)
+            self.assertEqual(len(plan.actions), 1)
+            self.assertEqual(plan.actions[0].kind, "download_manifest")
+            self.assertEqual(
+                plan.actions[0].remote_path,
+                "hetzner:team-bucket/catalog/v1/KURU/MONUSDC/default/2026-06-20/manifest.json",
+            )
+
+    def test_execute_fetch_plan_verifies_checksum(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            relative = "coinbase/events/MON-USD/2026/06/20/100_200.avro"
+            manifest = catalog_root / "COINBASE" / "MONUSD" / "default" / "2026-06-20" / "manifest.json"
+            self._write_manifest(
+                manifest,
+                [
+                    {
+                        "path": relative,
+                        "source_stream": "events",
+                        "start_ns": 100,
+                        "end_ns": 200,
+                        "closed": True,
+                        "byte_size": 6,
+                        "sha256": hashlib.sha256(b"closed").hexdigest(),
+                    }
+                ],
+            )
+            plan = build_fetch_partition_plan(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+                store=ObjectStore("hetzner:team-bucket"),
+                partition="COINBASE/MONUSD/default/2026-06-20",
+            )
+
+            def fake_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+                Path(argv[3]).write_bytes(b"closed")
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            results = execute_fetch_plan(plan, runner=fake_runner)
+
+            self.assertEqual(len(results), 1)
+
+    def test_cli_upload_dry_run_outputs_actions(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            closed = self._write_file(
+                market_data_root / "coinbase" / "events" / "MON-USD" / "2026" / "06" / "20" / "100_200.avro",
+                b"closed",
+            )
+            self._write_manifest(
+                catalog_root / "COINBASE" / "MONUSD" / "default" / "2026-06-20" / "manifest.json",
+                [self._segment(market_data_root, closed, 100, 200, True)],
+            )
+
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = main(
+                    [
+                        "upload",
+                        "--market-data-root",
+                        str(market_data_root),
+                        "--catalog-root",
+                        str(catalog_root),
+                        "--remote",
+                        "hetzner:team-bucket",
+                    ]
+                )
+
+            self.assertEqual(rc, 0)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["skipped_active_segments"], 0)
+            self.assertEqual(payload["actions"][0]["kind"], "upload_segment")
+            self.assertEqual(payload["actions"][1]["kind"], "upload_manifest")
+
+    @staticmethod
+    def _write_file(path: Path, body: bytes) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+        return path
+
+    @staticmethod
+    def _write_manifest(path: Path, segments: list[dict[str, object]]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "exchange": path.parts[-5],
+                    "instrument": path.parts[-4],
+                    "channel": path.parts[-3],
+                    "date": path.parts[-2],
+                    "segments": segments,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    @staticmethod
+    def _segment(
+        market_data_root: Path,
+        path: Path,
+        start_ns: int,
+        end_ns: int | None,
+        closed: bool,
+    ) -> dict[str, object]:
+        body = path.read_bytes()
+        return {
+            "path": path.relative_to(market_data_root).as_posix(),
+            "source_stream": "events",
+            "start_ns": start_ns,
+            "end_ns": end_ns,
+            "closed": closed,
+            "byte_size": len(body),
+            "sha256": hashlib.sha256(body).hexdigest(),
+        }
+
+
+if __name__ == "__main__":
+    unittest.main()
