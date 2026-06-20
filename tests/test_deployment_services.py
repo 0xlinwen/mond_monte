@@ -20,6 +20,7 @@ class DeploymentServicesTests(unittest.TestCase):
                 "market_data_root": "/data/market_data",
                 "catalog_root": "/data/catalog",
                 "rclone_remote": "hetzner:team-market-data",
+                "rclone_config_path": "/etc/algo-mm/rclone.conf",
                 "capture_services": [
                     {
                         "name": "coinbase",
@@ -59,6 +60,7 @@ class DeploymentServicesTests(unittest.TestCase):
             env = (root / "etc" / "algo-mm.env.example").read_text(encoding="utf-8")
             self.assertIn("MARKET_DATA_ROOT=/data/market_data", env)
             self.assertIn("ALGO_MM_RCLONE_REMOTE=hetzner:team-market-data", env)
+            self.assertIn("RCLONE_CONFIG=/etc/algo-mm/rclone.conf", env)
 
     def test_cli_generate_outputs_written_paths(self) -> None:
         with TemporaryDirectory() as tmp:

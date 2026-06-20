@@ -42,6 +42,7 @@ class DeploymentConfig:
     catalog_root: str = DEFAULT_CATALOG_ROOT
     avro_codec: str = DEFAULT_AVRO_CODEC
     rclone_remote: str | None = None
+    rclone_config_path: str | None = None
     data_prefix: str = DEFAULT_DATA_PREFIX
     catalog_prefix: str = DEFAULT_CATALOG_PREFIX
     sync_interval: str = DEFAULT_SYNC_INTERVAL
@@ -70,6 +71,7 @@ class DeploymentConfig:
             catalog_root=str(data.get("catalog_root", DEFAULT_CATALOG_ROOT)),
             avro_codec=str(data.get("avro_codec", DEFAULT_AVRO_CODEC)),
             rclone_remote=_optional_str(data.get("rclone_remote")),
+            rclone_config_path=_optional_str(data.get("rclone_config_path")),
             data_prefix=str(data.get("data_prefix", DEFAULT_DATA_PREFIX)),
             catalog_prefix=str(data.get("catalog_prefix", DEFAULT_CATALOG_PREFIX)),
             sync_interval=str(data.get("sync_interval", DEFAULT_SYNC_INTERVAL)),
@@ -235,6 +237,8 @@ def env_example(config: DeploymentConfig) -> str:
         f"ALGO_MM_CATALOG_ROOT={config.catalog_root}",
         f"ALGO_MM_RCLONE_REMOTE={config.rclone_remote or 'hetzner:your-bucket-name'}",
     ]
+    if config.rclone_config_path:
+        lines.append(f"RCLONE_CONFIG={config.rclone_config_path}")
     for service in config.capture_services:
         if service.config_env and service.config_path:
             lines.append(f"{service.config_env}={service.config_path}")

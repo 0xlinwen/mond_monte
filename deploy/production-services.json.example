@@ -7,6 +7,7 @@
   "catalog_root": "/data/algo-mm-catalog",
   "avro_codec": "zstandard",
   "rclone_remote": "hetzner:team-market-data",
+  "rclone_config_path": "/etc/algo-mm/rclone.conf",
   "data_prefix": "market-data/v1",
   "catalog_prefix": "catalog/v1",
   "sync_interval": "5min",

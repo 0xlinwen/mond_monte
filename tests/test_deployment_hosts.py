@@ -1,0 +1,195 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+
+from deployment_hosts import (
+    HostDeployConfig,
+    build_host_deploy_plan,
+    execute_host_deploy_plan,
+    main,
+)
+from deployment_services import DeploymentConfig
+
+
+class DeploymentHostsTests(unittest.TestCase):
+    def test_build_host_deploy_plan_bootstraps_and_installs_services(self) -> None:
+        services = DeploymentConfig.from_dict(
+            {
+                "repo_path": "/srv/algo-mm",
+                "user": "algo",
+                "group": "algo",
+                "market_data_root": "/data/market_data",
+                "catalog_root": "/data/catalog",
+                "rclone_remote": "hetzner:team-bucket",
+                "rclone_config_path": "/etc/algo-mm/rclone.conf",
+                "capture_services": [
+                    {
+                        "name": "coinbase",
+                        "binary": "coinbase_market_data_writer",
+                        "config_env": "COINBASE_MARKET_DATA_CONFIG",
+                        "config_path": "/srv/algo-mm/crates/historical_data/config/coinbase-market-data.json",
+                    }
+                ],
+            }
+        )
+        host = HostDeployConfig.from_dict(
+            {
+                "host": "203.0.113.10",
+                "ssh_user": "root",
+                "ssh_args": ["-o", "BatchMode=yes"],
+                "repo_url": "git@example.com:team/algo-mm.git",
+                "branch": "main",
+                "local_rclone_config_path": "rclone.conf",
+            }
+        )
+
+        plan = build_host_deploy_plan(
+            host_config=host,
+            services_config=services,
+            services_config_path="deploy/production-services.json",
+        )
+
+        descriptions = [action.description for action in plan.actions]
+        self.assertEqual(
+            descriptions,
+            [
+                "bootstrap host packages and directories",
+                "checkout algo-mm repository",
+                "upload production services config",
+                "install production services config",
+                "upload rclone config",
+                "install rclone config",
+                "build release binaries",
+                "generate and install systemd services",
+            ],
+        )
+        bootstrap = plan.actions[0].argv[-1]
+        self.assertIn("apt-get update", bootstrap)
+        self.assertIn("apt-get install -y", bootstrap)
+        self.assertIn("rustup toolchain install 1.95.0", bootstrap)
+
+        checkout = plan.actions[1].argv[-1]
+        self.assertIn("git clone --branch main", checkout)
+        self.assertIn("/srv/algo-mm", checkout)
+
+        upload = plan.actions[2].argv
+        self.assertEqual(upload[0], "scp")
+        self.assertIn("deploy/production-services.json", upload)
+        self.assertEqual(upload[-1], "root@203.0.113.10:/tmp/algo-mm-production-services.json")
+
+        build = plan.actions[6].argv[-1]
+        self.assertIn("cargo build --release -p algo-mm-historical-data --bins", build)
+
+        install = plan.actions[7].argv[-1]
+        self.assertIn("scripts/deployment_services.py generate", install)
+        self.assertIn("systemctl enable --now algo-mm-catalog-upload.timer", install)
+        self.assertIn("systemctl enable --now algo-mm-capture-coinbase.service", install)
+
+    def test_non_root_user_uses_sudo_and_custom_port(self) -> None:
+        services = DeploymentConfig.from_dict({"repo_path": "/srv/algo-mm"})
+        host = HostDeployConfig.from_dict(
+            {
+                "host": "host.example.com",
+                "ssh_user": "deployer",
+                "ssh_port": 2222,
+                "bootstrap": False,
+                "build_release": False,
+                "enable_capture_services": False,
+            }
+        )
+
+        plan = build_host_deploy_plan(
+            host_config=host,
+            services_config=services,
+            services_config_path="services.json",
+        )
+
+        self.assertEqual(plan.actions[0].argv[:3], ("scp", "-P", "2222"))
+        install_config = plan.actions[1].argv
+        self.assertEqual(install_config[:3], ("ssh", "-p", "2222"))
+        self.assertIn("deployer@host.example.com", install_config)
+        self.assertIn("sudo install", install_config[-1])
+
+        bootstrap_host = HostDeployConfig.from_dict(
+            {
+                "host": "host.example.com",
+                "ssh_user": "deployer",
+                "repo_url": "git@example.com:team/algo-mm.git",
+            }
+        )
+        bootstrap_plan = build_host_deploy_plan(
+            host_config=bootstrap_host,
+            services_config=services,
+            services_config_path="services.json",
+        )
+        self.assertIn("sudo chown -R deployer:algo /srv/algo-mm", bootstrap_plan.actions[0].argv[-1])
+
+    def test_execute_host_deploy_plan_runs_each_action(self) -> None:
+        services = DeploymentConfig.from_dict({"repo_path": "/srv/algo-mm"})
+        host = HostDeployConfig.from_dict(
+            {
+                "host": "203.0.113.10",
+                "bootstrap": False,
+                "build_release": False,
+            }
+        )
+        plan = build_host_deploy_plan(
+            host_config=host,
+            services_config=services,
+            services_config_path="services.json",
+        )
+        calls: list[list[str]] = []
+
+        def fake_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        results = execute_host_deploy_plan(plan, runner=fake_runner)
+
+        self.assertEqual(len(results), len(plan.actions))
+        self.assertEqual(calls, [list(action.argv) for action in plan.actions])
+
+    def test_cli_plan_outputs_actions(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            host_path = root / "host.json"
+            services_path = root / "services.json"
+            host_path.write_text(
+                json.dumps(
+                    {
+                        "host": "203.0.113.10",
+                        "bootstrap": False,
+                        "build_release": False,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            services_path.write_text(
+                json.dumps({"repo_path": "/srv/algo-mm"}),
+                encoding="utf-8",
+            )
+
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = main(
+                    [
+                        "--host-config",
+                        str(host_path),
+                        "--services-config",
+                        str(services_path),
+                    ]
+                )
+
+            self.assertEqual(rc, 0)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["actions"][0]["kind"], "upload")
+
+
+if __name__ == "__main__":
+    unittest.main()

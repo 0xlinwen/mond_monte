@@ -1,0 +1,507 @@
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import shlex
+import subprocess
+from typing import Any, Callable
+
+from deployment_services import DeploymentConfig
+
+JsonObject = dict[str, Any]
+Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
+DEFAULT_REMOTE_SERVICES_CONFIG = "/etc/algo-mm/production-services.json"
+DEFAULT_REMOTE_RCLONE_CONFIG = "/etc/algo-mm/rclone.conf"
+DEFAULT_BUNDLE_DIR = "/tmp/algo-mm-production-services"
+DEFAULT_RUST_TOOLCHAIN = "1.95.0"
+DEFAULT_PACKAGES = (
+    "build-essential",
+    "ca-certificates",
+    "clang",
+    "curl",
+    "git",
+    "libssl-dev",
+    "pkg-config",
+    "python3",
+    "rclone",
+)
+
+
+@dataclass(frozen=True)
+class HostDeployConfig:
+    host: str
+    ssh_user: str = "root"
+    ssh_port: int = 22
+    ssh_args: tuple[str, ...] = ()
+    become: str | None = None
+    repo_url: str | None = None
+    branch: str = "main"
+    repo_path: str | None = None
+    local_services_config_path: str | None = None
+    remote_services_config_path: str = DEFAULT_REMOTE_SERVICES_CONFIG
+    local_rclone_config_path: str | None = None
+    remote_rclone_config_path: str = DEFAULT_REMOTE_RCLONE_CONFIG
+    bundle_dir: str = DEFAULT_BUNDLE_DIR
+    rust_toolchain: str = DEFAULT_RUST_TOOLCHAIN
+    bootstrap: bool = True
+    build_release: bool = True
+    enable_capture_services: bool = True
+    package_names: tuple[str, ...] = DEFAULT_PACKAGES
+
+    @classmethod
+    def from_file(cls, path: str | Path) -> "HostDeployConfig":
+        with Path(path).open(encoding="utf-8") as handle:
+            return cls.from_dict(json.load(handle), base_dir=Path(path).resolve().parent)
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: JsonObject,
+        *,
+        base_dir: Path | None = None,
+    ) -> "HostDeployConfig":
+        if not isinstance(data, dict):
+            raise ValueError("host deploy config must be a JSON object")
+        host = data.get("host")
+        if not isinstance(host, str) or not host:
+            raise ValueError("host is required")
+
+        base_dir = base_dir or Path.cwd()
+        return cls(
+            host=host,
+            ssh_user=str(data.get("ssh_user", "root")),
+            ssh_port=int(data.get("ssh_port", 22)),
+            ssh_args=tuple(str(arg) for arg in data.get("ssh_args", [])),
+            become=_optional_str(data.get("become")),
+            repo_url=_optional_str(data.get("repo_url")),
+            branch=str(data.get("branch", "main")),
+            repo_path=_optional_str(data.get("repo_path")),
+            local_services_config_path=_optional_path_str(
+                data.get("local_services_config_path"),
+                base_dir=base_dir,
+            ),
+            remote_services_config_path=str(
+                data.get("remote_services_config_path", DEFAULT_REMOTE_SERVICES_CONFIG)
+            ),
+            local_rclone_config_path=_optional_path_str(
+                data.get("local_rclone_config_path"),
+                base_dir=base_dir,
+            ),
+            remote_rclone_config_path=str(
+                data.get("remote_rclone_config_path", DEFAULT_REMOTE_RCLONE_CONFIG)
+            ),
+            bundle_dir=str(data.get("bundle_dir", DEFAULT_BUNDLE_DIR)),
+            rust_toolchain=str(data.get("rust_toolchain", DEFAULT_RUST_TOOLCHAIN)),
+            bootstrap=bool(data.get("bootstrap", True)),
+            build_release=bool(data.get("build_release", True)),
+            enable_capture_services=bool(data.get("enable_capture_services", True)),
+            package_names=tuple(
+                str(package)
+                for package in data.get("package_names", list(DEFAULT_PACKAGES))
+            ),
+        )
+
+    @property
+    def ssh_target(self) -> str:
+        return f"{self.ssh_user}@{self.host}" if self.ssh_user else self.host
+
+    def become_prefix(self) -> str:
+        if self.become is not None:
+            return f"{self.become} " if self.become else ""
+        return "" if self.ssh_user == "root" else "sudo "
+
+
+@dataclass(frozen=True)
+class HostDeployAction:
+    kind: str
+    description: str
+    argv: tuple[str, ...]
+
+    def to_dict(self) -> JsonObject:
+        return {
+            "kind": self.kind,
+            "description": self.description,
+            "argv": list(self.argv),
+        }
+
+
+@dataclass(frozen=True)
+class HostDeployPlan:
+    actions: tuple[HostDeployAction, ...]
+
+    def to_dict(self) -> JsonObject:
+        return {"actions": [action.to_dict() for action in self.actions]}
+
+
+def build_host_deploy_plan(
+    *,
+    host_config: HostDeployConfig,
+    services_config: DeploymentConfig,
+    services_config_path: str | Path | None = None,
+) -> HostDeployPlan:
+    repo_path = host_config.repo_path or services_config.repo_path
+    local_services_config = (
+        str(services_config_path)
+        if services_config_path is not None
+        else host_config.local_services_config_path
+    )
+    if local_services_config is None:
+        raise ValueError("services_config_path or local_services_config_path is required")
+
+    actions: list[HostDeployAction] = []
+    if host_config.bootstrap:
+        actions.append(
+            _ssh_action(
+                host_config,
+                "bootstrap host packages and directories",
+                _bootstrap_command(host_config, services_config, repo_path),
+            )
+        )
+
+    if host_config.repo_url:
+        actions.append(
+            _ssh_action(
+                host_config,
+                "checkout algo-mm repository",
+                _repo_checkout_command(host_config, repo_path),
+            )
+        )
+
+    actions.append(
+        _upload_action(
+            host_config,
+            "upload production services config",
+            local_services_config,
+            "/tmp/algo-mm-production-services.json",
+        )
+    )
+    actions.append(
+        _ssh_action(
+            host_config,
+            "install production services config",
+            _install_file_command(
+                host_config,
+                "/tmp/algo-mm-production-services.json",
+                host_config.remote_services_config_path,
+                mode="0640",
+                owner="root",
+                group=services_config.group,
+            ),
+        )
+    )
+
+    if host_config.local_rclone_config_path:
+        actions.append(
+            _upload_action(
+                host_config,
+                "upload rclone config",
+                host_config.local_rclone_config_path,
+                "/tmp/algo-mm-rclone.conf",
+            )
+        )
+        actions.append(
+            _ssh_action(
+                host_config,
+                "install rclone config",
+                _install_file_command(
+                    host_config,
+                    "/tmp/algo-mm-rclone.conf",
+                    host_config.remote_rclone_config_path,
+                    mode="0640",
+                    owner="root",
+                    group=services_config.group,
+                ),
+            )
+        )
+
+    if host_config.build_release:
+        actions.append(
+            _ssh_action(
+                host_config,
+                "build release binaries",
+                _build_release_command(repo_path, host_config.rust_toolchain),
+            )
+        )
+
+    actions.append(
+        _ssh_action(
+            host_config,
+            "generate and install systemd services",
+            _install_services_command(host_config, services_config, repo_path),
+        )
+    )
+
+    return HostDeployPlan(actions=tuple(actions))
+
+
+def execute_host_deploy_plan(
+    plan: HostDeployPlan,
+    *,
+    runner: Runner | None = None,
+) -> list[subprocess.CompletedProcess[str]]:
+    runner = runner or _run_checked
+    results: list[subprocess.CompletedProcess[str]] = []
+    for action in plan.actions:
+        results.append(runner(list(action.argv)))
+    return results
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _arg_parser()
+    args = parser.parse_args(argv)
+    host_config = HostDeployConfig.from_file(args.host_config)
+    services_config = DeploymentConfig.from_file(args.services_config)
+    plan = build_host_deploy_plan(
+        host_config=host_config,
+        services_config=services_config,
+        services_config_path=args.services_config,
+    )
+    if args.execute:
+        results = execute_host_deploy_plan(plan)
+        print(json.dumps({"completed_actions": len(results)}, indent=2))
+        return 0
+    print(json.dumps(plan.to_dict(), indent=2))
+    return 0
+
+
+def _bootstrap_command(
+    host_config: HostDeployConfig,
+    services_config: DeploymentConfig,
+    repo_path: str,
+) -> str:
+    become = host_config.become_prefix()
+    env_become = f"{become}env " if become else "env "
+    package_list = " ".join(shlex.quote(package) for package in host_config.package_names)
+    dirs = " ".join(
+        shlex.quote(path)
+        for path in {
+            "/etc/algo-mm",
+            "/opt/algo-mm/bin",
+            services_config.market_data_root,
+            services_config.catalog_root,
+            repo_path,
+        }
+    )
+    commands = [
+        f"{become}apt-get update",
+        f"{env_become}DEBIAN_FRONTEND=noninteractive apt-get install -y {package_list}",
+        f"{become}groupadd --system {shlex.quote(services_config.group)} 2>/dev/null || true",
+        (
+            f"id -u {shlex.quote(services_config.user)} >/dev/null 2>&1 || "
+            f"{become}useradd --system --create-home "
+            f"--gid {shlex.quote(services_config.group)} "
+            f"--shell /usr/sbin/nologin {shlex.quote(services_config.user)}"
+        ),
+        f"{become}install -d -m 0755 {dirs}",
+        (
+            f"{become}chown -R "
+            f"{shlex.quote(services_config.user)}:{shlex.quote(services_config.group)} "
+            f"{shlex.quote(services_config.market_data_root)} "
+            f"{shlex.quote(services_config.catalog_root)}"
+        ),
+        _repo_owner_command(host_config, services_config, repo_path),
+        _rustup_command(host_config.rust_toolchain),
+    ]
+    return _join_remote_commands(commands)
+
+
+def _repo_checkout_command(host_config: HostDeployConfig, repo_path: str) -> str:
+    if host_config.repo_url is None:
+        raise ValueError("repo_url is required for checkout")
+    repo_url = shlex.quote(host_config.repo_url)
+    repo_path_q = shlex.quote(repo_path)
+    branch = shlex.quote(host_config.branch)
+    return _join_remote_commands(
+        [
+            (
+                f"if [ ! -d {repo_path_q}/.git ]; then "
+                f"git clone --branch {branch} {repo_url} {repo_path_q}; "
+                f"else cd {repo_path_q} && git fetch origin {branch} "
+                f"&& git checkout {branch} && git pull --ff-only origin {branch}; "
+                "fi"
+            )
+        ]
+    )
+
+
+def _repo_owner_command(
+    host_config: HostDeployConfig,
+    services_config: DeploymentConfig,
+    repo_path: str,
+) -> str:
+    if host_config.ssh_user == "root":
+        return "true"
+    return (
+        f"{host_config.become_prefix()}chown -R "
+        f"{shlex.quote(host_config.ssh_user)}:{shlex.quote(services_config.group)} "
+        f"{shlex.quote(repo_path)}"
+    )
+
+
+def _build_release_command(repo_path: str, rust_toolchain: str) -> str:
+    repo_path_q = shlex.quote(repo_path)
+    toolchain = shlex.quote(rust_toolchain)
+    return _join_remote_commands(
+        [
+            f"cd {repo_path_q}",
+            '. "$HOME/.cargo/env" 2>/dev/null || true',
+            f"rustup default {toolchain}",
+            "cargo build --release -p algo-mm-historical-data --bins",
+        ]
+    )
+
+
+def _install_services_command(
+    host_config: HostDeployConfig,
+    services_config: DeploymentConfig,
+    repo_path: str,
+) -> str:
+    become = host_config.become_prefix()
+    repo_path_q = shlex.quote(repo_path)
+    bundle_dir = shlex.quote(host_config.bundle_dir)
+    config_path = shlex.quote(host_config.remote_services_config_path)
+    service_units = " ".join(
+        shlex.quote(service.unit_name)
+        for service in services_config.capture_services
+    )
+    enable_capture = (
+        f"{become}systemctl enable --now {service_units}"
+        if host_config.enable_capture_services and service_units
+        else "true"
+    )
+    commands = [
+        f"cd {repo_path_q}",
+        f"PYTHONPATH=src python3 scripts/deployment_services.py generate --config {config_path} --output-dir {bundle_dir}",
+        f"{become}install -d -m 0755 /opt/algo-mm/bin /etc/algo-mm /etc/systemd/system",
+        f"{become}install -m 0755 {bundle_dir}/bin/algo-mm-catalog-upload.sh /opt/algo-mm/bin/algo-mm-catalog-upload.sh",
+        (
+            f"test -f {shlex.quote(services_config.env_file)} || "
+            f"{become}install -m 0640 -o root -g {shlex.quote(services_config.group)} "
+            f"{bundle_dir}/etc/algo-mm.env.example {shlex.quote(services_config.env_file)}"
+        ),
+        f"{become}install -m 0644 {bundle_dir}/systemd/*.service /etc/systemd/system/",
+        f"{become}install -m 0644 {bundle_dir}/systemd/*.timer /etc/systemd/system/",
+        f"{become}systemctl daemon-reload",
+        f"{become}systemctl enable --now algo-mm-catalog-upload.timer",
+        enable_capture,
+    ]
+    return _join_remote_commands(commands)
+
+
+def _install_file_command(
+    host_config: HostDeployConfig,
+    source: str,
+    dest: str,
+    *,
+    mode: str,
+    owner: str,
+    group: str,
+) -> str:
+    become = host_config.become_prefix()
+    return (
+        f"{become}install -m {shlex.quote(mode)} "
+        f"-o {shlex.quote(owner)} -g {shlex.quote(group)} "
+        f"{shlex.quote(source)} {shlex.quote(dest)}"
+    )
+
+
+def _rustup_command(rust_toolchain: str) -> str:
+    toolchain = shlex.quote(rust_toolchain)
+    return _join_remote_commands(
+        [
+            (
+                "if ! command -v rustup >/dev/null 2>&1; then "
+                "curl https://sh.rustup.rs -sSf | sh -s -- -y "
+                f"--default-toolchain {toolchain}; "
+                "fi"
+            ),
+            '. "$HOME/.cargo/env" 2>/dev/null || true',
+            f"rustup toolchain install {toolchain}",
+            f"rustup default {toolchain}",
+        ]
+    )
+
+
+def _ssh_action(
+    host_config: HostDeployConfig,
+    description: str,
+    command: str,
+) -> HostDeployAction:
+    return HostDeployAction(
+        kind="ssh",
+        description=description,
+        argv=tuple(_ssh_argv(host_config, command)),
+    )
+
+
+def _upload_action(
+    host_config: HostDeployConfig,
+    description: str,
+    local_path: str | Path,
+    remote_path: str,
+) -> HostDeployAction:
+    return HostDeployAction(
+        kind="upload",
+        description=description,
+        argv=tuple(_scp_argv(host_config, local_path, remote_path)),
+    )
+
+
+def _ssh_argv(host_config: HostDeployConfig, command: str) -> list[str]:
+    argv = ["ssh", *host_config.ssh_args]
+    if host_config.ssh_port != 22:
+        argv.extend(["-p", str(host_config.ssh_port)])
+    argv.extend([host_config.ssh_target, command])
+    return argv
+
+
+def _scp_argv(
+    host_config: HostDeployConfig,
+    local_path: str | Path,
+    remote_path: str,
+) -> list[str]:
+    argv = ["scp", *host_config.ssh_args]
+    if host_config.ssh_port != 22:
+        argv.extend(["-P", str(host_config.ssh_port)])
+    argv.extend([str(local_path), f"{host_config.ssh_target}:{remote_path}"])
+    return argv
+
+
+def _join_remote_commands(commands: list[str]) -> str:
+    return " && ".join(f"({command})" for command in commands)
+
+
+def _run_checked(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(argv, text=True, capture_output=True, check=True)
+
+
+def _arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="deployment-hosts",
+        description="Plan or execute host bootstrap/install steps for algo-mm services.",
+    )
+    parser.add_argument("--host-config", required=True, help="host deployment JSON")
+    parser.add_argument("--services-config", required=True, help="production services JSON")
+    parser.add_argument("--execute", action="store_true", help="run the SSH/SCP plan")
+    return parser
+
+
+def _optional_str(value: Any) -> str | None:
+    if value is None:
+        return None
+    return str(value)
+
+
+def _optional_path_str(value: Any, *, base_dir: Path) -> str | None:
+    if value is None:
+        return None
+    path = Path(str(value))
+    if not path.is_absolute():
+        path = base_dir / path
+    return str(path)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
