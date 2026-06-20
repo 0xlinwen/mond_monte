@@ -369,12 +369,13 @@ be distinguishable from complete files.
 
 ```text
 market_data/
-  exchange=KURU/
-    instrument=MONUSDC/
-      date=2026-06-20/
-        part-000001.avro.tmp
-        part-000001.avro
-        _manifest.json
+  KURU/
+    MONUSDC/
+      default/
+        2026-06-20/
+          part-000001.avro.tmp
+          part-000001.avro
+          _manifest.json
 ```
 
 The exact path schema can match the current repository's exchange-specific
@@ -421,11 +422,12 @@ Historical servers maintain local caches of partitions they need. Object
 storage is the source of truth. If a historical server dies, the data is not
 lost and another server can fetch the needed partitions.
 
-A practical partition scheme is by exchange, instrument, and UTC day:
+A practical partition scheme is by exchange, instrument, channel, and UTC day:
 
 ```text
 exchange
 instrument
+channel
 date
 ```
 
@@ -463,6 +465,68 @@ historical-dispatch signal-dump \
 
 The job description format should still be explicit and durable enough to reuse
 later if pull-based workers or a central assignment service are added.
+
+The v1 implementation is the Python `historical_dispatch` module, with a script
+wrapper at `scripts/historical_dispatch.py`. It is dry-run by default and only
+launches jobs when `--execute` is supplied. A starter config is checked in at
+`deploy/historical-dispatch.json.example`.
+
+Example config:
+
+```json
+{
+  "catalog_root": "/srv/algo-mm-catalog",
+  "default_channel": "default",
+  "signal_dump_command": "cargo run -q -p algo-mm-historical-data --bin signal_dump --",
+  "ssh_args": ["-o", "BatchMode=yes"],
+  "servers": [
+    {
+      "name": "historical-1",
+      "host": "historical-1.internal",
+      "user": "algo",
+      "repo_path": "/srv/algo-mm",
+      "market_data_root": "/data/market_data",
+      "market_data_config": "/srv/algo-mm/crates/historical_data/config/kuru-market-data.json",
+      "output_root": "/data/historical_outputs",
+      "cached_partitions": [
+        "KURU.MONUSDC/default/2026-06-20"
+      ]
+    }
+  ]
+}
+```
+
+Dry-run:
+
+```sh
+PYTHONPATH=src python scripts/historical_dispatch.py signal-dump \
+  --config deploy/historical-dispatch.json \
+  --spec research/specs/kuru-signal-dump.json \
+  --instrument KURU.MONUSDC \
+  --channel default \
+  --start 2026-06-01T00:00:00Z \
+  --end 2026-06-07T00:00:00Z
+```
+
+Execute the generated plan:
+
+```sh
+PYTHONPATH=src python scripts/historical_dispatch.py signal-dump \
+  --config deploy/historical-dispatch.json \
+  --spec research/specs/kuru-signal-dump.json \
+  --instrument KURU.MONUSDC \
+  --channel default \
+  --start 2026-06-01T00:00:00Z \
+  --end 2026-06-07T00:00:00Z \
+  --execute
+```
+
+The dispatcher sends a generated per-shard DataCapture spec to `signal_dump`
+over stdin and passes each shard's output path on the command line. If a job is
+split across several days, each shard gets its own `init_ts`, `start_ts`, and
+`end_ts`. Stateful signals that need cross-day warmup should use
+`--init-lookback-seconds` or run as a single shard until the historical worker
+model supports persisted cross-shard state.
 
 Historical caches should be append-only by default. Market data continues to be
 valuable, so the normal operating model is to let local caches grow and add disk
