@@ -73,7 +73,7 @@ class DeploymentHostsTests(unittest.TestCase):
         bootstrap = plan.actions[0].argv[-1]
         self.assertIn("apt-get update", bootstrap)
         self.assertIn("apt-get install -y", bootstrap)
-        self.assertIn("rustup toolchain install 1.95.0", bootstrap)
+        self.assertIn("$HOME/.cargo/bin/rustup toolchain install 1.95.0", bootstrap)
 
         checkout = plan.actions[1].argv[-1]
         self.assertIn("GIT_SSH_COMMAND='ssh -i ~/.ssh/algo-trading-deploy -o IdentitiesOnly=yes' git clone --branch main", checkout)
@@ -86,12 +86,15 @@ class DeploymentHostsTests(unittest.TestCase):
         self.assertEqual(upload[-1], "root@203.0.113.10:/tmp/algo-mm-production-services.json")
 
         build = plan.actions[6].argv[-1]
-        self.assertIn("cargo build --release -p algo-mm-historical-data --bins", build)
+        self.assertIn("cd /srv/algo-mm &&", build)
+        self.assertIn("$HOME/.cargo/bin/cargo build --release -p algo-mm-historical-data --bins", build)
 
         install = plan.actions[7].argv[-1]
+        self.assertIn("cd /srv/algo-mm &&", install)
         self.assertIn("scripts/deployment_services.py generate", install)
         self.assertIn("systemctl enable --now algo-mm-catalog-upload.timer", install)
-        self.assertIn("systemctl enable --now algo-mm-capture-coinbase.service", install)
+        self.assertIn("systemctl enable algo-mm-capture-coinbase.service", install)
+        self.assertIn("systemctl restart algo-mm-capture-coinbase.service", install)
 
     def test_non_root_user_uses_sudo_and_custom_port(self) -> None:
         services = DeploymentConfig.from_dict({"repo_path": "/srv/algo-mm"})

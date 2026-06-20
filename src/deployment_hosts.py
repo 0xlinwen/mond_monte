@@ -353,13 +353,12 @@ def _repo_owner_command(
 def _build_release_command(repo_path: str, rust_toolchain: str) -> str:
     repo_path_q = shlex.quote(repo_path)
     toolchain = shlex.quote(rust_toolchain)
-    return _join_remote_commands(
+    return _join_remote_commands_in_dir(
+        repo_path_q,
         [
-            f"cd {repo_path_q}",
-            '. "$HOME/.cargo/env" 2>/dev/null || true',
-            f"rustup default {toolchain}",
-            "cargo build --release -p algo-mm-historical-data --bins",
-        ]
+            f"$HOME/.cargo/bin/rustup default {toolchain}",
+            "$HOME/.cargo/bin/cargo build --release -p algo-mm-historical-data --bins",
+        ],
     )
 
 
@@ -383,12 +382,11 @@ def _install_services_command(
         for service in services_config.capture_services
     )
     enable_capture = (
-        f"{become}systemctl enable --now {service_units}"
+        f"{become}systemctl enable {service_units} && {become}systemctl restart {service_units}"
         if host_config.enable_capture_services and service_units
         else "true"
     )
     commands = [
-        f"cd {repo_path_q}",
         f"PYTHONPATH=src python3 scripts/deployment_services.py generate --config {config_path} --output-dir {bundle_dir}",
         f"{become}install -d -m 0755 /opt/algo-mm/bin /etc/algo-mm /etc/systemd/system",
         f"{become}install -m 0755 {bundle_dir}/bin/algo-mm-catalog-upload.sh /opt/algo-mm/bin/algo-mm-catalog-upload.sh",
@@ -403,7 +401,7 @@ def _install_services_command(
         f"{become}systemctl enable --now algo-mm-catalog-upload.timer",
         enable_capture,
     ]
-    return _join_remote_commands(commands)
+    return _join_remote_commands_in_dir(repo_path_q, commands)
 
 
 def _install_file_command(
@@ -433,9 +431,8 @@ def _rustup_command(rust_toolchain: str) -> str:
                 f"--default-toolchain {toolchain}; "
                 "fi"
             ),
-            '. "$HOME/.cargo/env" 2>/dev/null || true',
-            f"rustup toolchain install {toolchain}",
-            f"rustup default {toolchain}",
+            f"$HOME/.cargo/bin/rustup toolchain install {toolchain}",
+            f"$HOME/.cargo/bin/rustup default {toolchain}",
         ]
     )
 
@@ -487,6 +484,10 @@ def _scp_argv(
 
 def _join_remote_commands(commands: list[str]) -> str:
     return " && ".join(f"({command})" for command in commands)
+
+
+def _join_remote_commands_in_dir(directory: str, commands: list[str]) -> str:
+    return f"cd {directory} && " + _join_remote_commands(commands)
 
 
 def _run_checked(argv: list[str]) -> subprocess.CompletedProcess[str]:

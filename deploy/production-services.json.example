@@ -16,31 +16,36 @@
       "name": "coinbase",
       "binary": "coinbase_market_data_writer",
       "config_env": "COINBASE_MARKET_DATA_CONFIG",
-      "config_path": "/srv/algo-mm/crates/historical_data/config/coinbase-market-data.json"
+      "config_path": "/srv/algo-mm/crates/historical_data/config/coinbase-market-data.json",
+      "extra_env": { "RUN_SECONDS": "300" }
     },
     {
       "name": "hyperliquid",
       "binary": "hyperliquid_market_data_writer",
       "config_env": "HYPERLIQUID_MARKET_DATA_CONFIG",
-      "config_path": "/srv/algo-mm/crates/historical_data/config/hyperliquid-market-data.json"
+      "config_path": "/srv/algo-mm/crates/historical_data/config/hyperliquid-market-data.json",
+      "extra_env": { "RUN_SECONDS": "300" }
     },
     {
       "name": "binance",
       "binary": "binance_market_data_writer",
       "config_env": "BINANCE_MARKET_DATA_CONFIG",
-      "config_path": "/srv/algo-mm/crates/historical_data/config/binance-market-data.json"
+      "config_path": "/srv/algo-mm/crates/historical_data/config/binance-market-data.json",
+      "extra_env": { "RUN_SECONDS": "300" }
     },
     {
       "name": "bybit",
       "binary": "bybit_market_data_writer",
       "config_env": "BYBIT_MARKET_DATA_CONFIG",
-      "config_path": "/srv/algo-mm/crates/historical_data/config/bybit-market-data.json"
+      "config_path": "/srv/algo-mm/crates/historical_data/config/bybit-market-data.json",
+      "extra_env": { "RUN_SECONDS": "300" }
     },
     {
       "name": "okx",
       "binary": "okx_market_data_writer",
       "config_env": "OKX_MARKET_DATA_CONFIG",
-      "config_path": "/srv/algo-mm/crates/historical_data/config/okx-market-data.json"
+      "config_path": "/srv/algo-mm/crates/historical_data/config/okx-market-data.json",
+      "extra_env": { "RUN_SECONDS": "300" }
     }
   ]
 }
