@@ -25,6 +25,18 @@
       "config_path": "/srv/algo-mm/crates/historical_data/config/hyperliquid-market-data.json"
     },
     {
+      "name": "binance",
+      "binary": "binance_market_data_writer",
+      "config_env": "BINANCE_MARKET_DATA_CONFIG",
+      "config_path": "/srv/algo-mm/crates/historical_data/config/binance-market-data.json"
+    },
+    {
+      "name": "bybit",
+      "binary": "bybit_market_data_writer",
+      "config_env": "BYBIT_MARKET_DATA_CONFIG",
+      "config_path": "/srv/algo-mm/crates/historical_data/config/bybit-market-data.json"
+    },
+    {
       "name": "okx",
       "binary": "okx_market_data_writer",
       "config_env": "OKX_MARKET_DATA_CONFIG",

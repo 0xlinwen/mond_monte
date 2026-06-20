@@ -1,0 +1,7 @@
+[hetzner]
+type = s3
+provider = Other
+access_key_id = YOUR_HETZNER_OBJECT_STORAGE_ACCESS_KEY
+secret_access_key = YOUR_HETZNER_OBJECT_STORAGE_SECRET_KEY
+endpoint = https://YOUR_HETZNER_OBJECT_STORAGE_ENDPOINT
+acl = private

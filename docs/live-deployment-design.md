@@ -788,6 +788,17 @@ For a fresh Hetzner box, the practical credential inputs are:
 The rclone remote name and bucket remain configurable; nothing in the deployment
 tooling assumes a globally unique bucket name.
 
+The checked-in files are templates. For a real deployment, copy them to ignored
+local files and fill in host, bucket, and secret values:
+
+```sh
+cp deploy/production-host.json.example deploy/production-host.json
+cp deploy/production-services.json.example deploy/production-services.json
+cp deploy/rclone.conf.example deploy/rclone.conf
+```
+
+The real files are ignored by git.
+
 ## 11. Reliability Rules
 
 The live strategy path should target sub-ms local fanout latency, but public

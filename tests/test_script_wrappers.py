@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+
+class ScriptWrapperTests(unittest.TestCase):
+    def test_deployment_services_wrapper_prefers_src_module(self) -> None:
+        result = self._run(
+            [
+                "scripts/deployment_services.py",
+                "validate",
+                "--config",
+                "deploy/production-services.json.example",
+                "--repo-root",
+                ".",
+            ]
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)["ok"])
+
+    def test_historical_research_wrapper_prefers_src_module(self) -> None:
+        result = self._run(
+            [
+                "scripts/historical_research.py",
+                "partitions",
+                "--instrument",
+                "COINBASE.MONUSD",
+                "--start",
+                "2026-06-20T00:00:00Z",
+                "--end",
+                "2026-06-20T00:01:00Z",
+            ]
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout)["partitions"],
+            ["COINBASE/MONUSD/default/2026-06-20"],
+        )
+
+    @staticmethod
+    def _run(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        env["PYTHONPATH"] = "src"
+        return subprocess.run(
+            [sys.executable, *argv],
+            text=True,
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
