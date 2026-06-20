@@ -38,6 +38,7 @@ class HostDeployConfig:
     become: str | None = None
     repo_url: str | None = None
     branch: str = "main"
+    git_ssh_command: str | None = None
     repo_path: str | None = None
     local_services_config_path: str | None = None
     remote_services_config_path: str = DEFAULT_REMOTE_SERVICES_CONFIG
@@ -77,6 +78,7 @@ class HostDeployConfig:
             become=_optional_str(data.get("become")),
             repo_url=_optional_str(data.get("repo_url")),
             branch=str(data.get("branch", "main")),
+            git_ssh_command=_optional_str(data.get("git_ssh_command")),
             repo_path=_optional_str(data.get("repo_path")),
             local_services_config_path=_optional_path_str(
                 data.get("local_services_config_path"),
@@ -313,15 +315,23 @@ def _repo_checkout_command(host_config: HostDeployConfig, repo_path: str) -> str
     repo_url = shlex.quote(host_config.repo_url)
     repo_path_q = shlex.quote(repo_path)
     branch = shlex.quote(host_config.branch)
+    git = _git_command(host_config)
     return _join_remote_commands(
         [
             (
                 f"if [ ! -d {repo_path_q}/.git ]; then "
-                f"git clone --branch {branch} {repo_url} {repo_path_q}; "
-                f"else cd {repo_path_q} && git fetch origin {branch} "
-                f"&& git checkout {branch} && git pull --ff-only origin {branch}; "
+                f"{git} clone --branch {branch} {repo_url} {repo_path_q}; "
+                f"else cd {repo_path_q} && {git} fetch origin {branch} "
+                f"&& git checkout {branch} && {git} pull --ff-only origin {branch}; "
                 "fi"
-            )
+            ),
+            f"cd {repo_path_q} && git remote set-url origin {repo_url}",
+            (
+                f"cd {repo_path_q} && git config core.sshCommand "
+                f"{shlex.quote(host_config.git_ssh_command)}"
+                if host_config.git_ssh_command
+                else "true"
+            ),
         ]
     )
 
@@ -351,6 +361,12 @@ def _build_release_command(repo_path: str, rust_toolchain: str) -> str:
             "cargo build --release -p algo-mm-historical-data --bins",
         ]
     )
+
+
+def _git_command(host_config: HostDeployConfig) -> str:
+    if not host_config.git_ssh_command:
+        return "git"
+    return f"GIT_SSH_COMMAND={shlex.quote(host_config.git_ssh_command)} git"
 
 
 def _install_services_command(

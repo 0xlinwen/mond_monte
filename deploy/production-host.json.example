@@ -5,6 +5,7 @@
   "ssh_args": ["-o", "BatchMode=yes"],
   "repo_url": "git@github.com:your-org/algo-mm.git",
   "branch": "main",
+  "git_ssh_command": "ssh -i ~/.ssh/algo-trading-deploy -o IdentitiesOnly=yes",
   "local_services_config_path": "production-services.json",
   "remote_services_config_path": "/etc/algo-mm/production-services.json",
   "local_rclone_config_path": "rclone.conf.example",

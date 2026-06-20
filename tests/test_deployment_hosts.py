@@ -45,6 +45,7 @@ class DeploymentHostsTests(unittest.TestCase):
                 "ssh_args": ["-o", "BatchMode=yes"],
                 "repo_url": "git@example.com:team/algo-mm.git",
                 "branch": "main",
+                "git_ssh_command": "ssh -i ~/.ssh/algo-trading-deploy -o IdentitiesOnly=yes",
                 "local_rclone_config_path": "rclone.conf",
             }
         )
@@ -75,8 +76,9 @@ class DeploymentHostsTests(unittest.TestCase):
         self.assertIn("rustup toolchain install 1.95.0", bootstrap)
 
         checkout = plan.actions[1].argv[-1]
-        self.assertIn("git clone --branch main", checkout)
+        self.assertIn("GIT_SSH_COMMAND='ssh -i ~/.ssh/algo-trading-deploy -o IdentitiesOnly=yes' git clone --branch main", checkout)
         self.assertIn("/srv/algo-mm", checkout)
+        self.assertIn("git config core.sshCommand 'ssh -i ~/.ssh/algo-trading-deploy -o IdentitiesOnly=yes'", checkout)
 
         upload = plan.actions[2].argv
         self.assertEqual(upload[0], "scp")
