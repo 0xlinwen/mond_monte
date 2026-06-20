@@ -596,6 +596,58 @@ split across several days, each shard gets its own `init_ts`, `start_ts`, and
 `--init-lookback-seconds` or run as a single shard until the historical worker
 model supports persisted cross-shard state.
 
+For notebook-driven research, the v1 implementation also includes the Python
+`historical_research` helper and `scripts/historical_research.py` wrapper. This
+is intended for the common flow where data has been captured and uploaded, and a
+researcher wants to run a signal dump over that captured interval from Jupyter.
+The helper can:
+
+- compute the catalog/object-store partitions needed for a set of instruments
+  and a UTC time range.
+- fetch missing local manifests and segment files from object storage through
+  `rclone`.
+- run the existing Rust `signal_dump` binary using a normal Python
+  `DataCaptureSpec`.
+
+Minimal notebook example:
+
+```python
+from data_capture import BookSampler, DataCaptureSpec
+from historical_research import HistoricalResearchClient, HistoricalResearchConfig
+from signals import Midpoint
+
+client = HistoricalResearchClient(
+    HistoricalResearchConfig(
+        market_data_root="/data/market_data",
+        catalog_root="/data/algo-mm-catalog",
+        remote="hetzner:team-market-data",
+    )
+)
+
+instrument = "COINBASE.MONUSD"
+mid = Midpoint(instrument)
+
+spec = DataCaptureSpec(
+    signals=[mid],
+    capture_signals=[mid],
+    samplers=[BookSampler(instrument, bbo_price_only=True)],
+    start_ts="2026-06-20T00:00:00Z",
+    end_ts="2026-06-20T00:05:00Z",
+)
+
+client.signal_dump(spec, output_path="coinbase_monusd_midpoint.csv")
+```
+
+The helper fetches the required partitions by default before running the signal
+dump. For dry-run inspection, use `client.prefetch(..., execute=False)` or:
+
+```sh
+PYTHONPATH=src python scripts/historical_research.py partitions \
+  --instrument COINBASE.MONUSD \
+  --start 2026-06-20T00:00:00Z \
+  --end 2026-06-20T00:05:00Z
+```
+
 Historical caches should be append-only by default. Market data continues to be
 valuable, so the normal operating model is to let local caches grow and add disk
 capacity when needed. Eviction support may still be useful as an operational

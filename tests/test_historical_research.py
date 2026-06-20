@@ -1,0 +1,169 @@
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+
+from data_capture import BookSampler, DataCaptureSpec
+from historical_research import (
+    HistoricalResearchClient,
+    HistoricalResearchConfig,
+    main,
+    partitions_for_range,
+)
+from signals import Midpoint
+
+
+class HistoricalResearchTests(unittest.TestCase):
+    def test_partitions_for_range_splits_by_day_and_deduplicates(self) -> None:
+        partitions = partitions_for_range(
+            ["KURU.MONUSDC", "KURU.MONUSDC", "COINBASE.MONUSD"],
+            start="2026-06-01T12:00:00Z",
+            end="2026-06-03T00:30:00Z",
+        )
+
+        self.assertEqual(
+            partitions,
+            [
+                "KURU/MONUSDC/default/2026-06-01",
+                "KURU/MONUSDC/default/2026-06-02",
+                "KURU/MONUSDC/default/2026-06-03",
+                "COINBASE/MONUSD/default/2026-06-01",
+                "COINBASE/MONUSD/default/2026-06-02",
+                "COINBASE/MONUSD/default/2026-06-03",
+            ],
+        )
+
+    def test_prefetch_downloads_manifest_then_segment_when_manifest_missing(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            segment_body = b"segment"
+            relative = "coinbase/events/MON-USD/2026/06/20/100_200.avro"
+            commands: list[list[str]] = []
+            client = HistoricalResearchClient(
+                HistoricalResearchConfig(
+                    market_data_root=market_data_root,
+                    catalog_root=catalog_root,
+                    remote="hetzner:team-bucket",
+                )
+            )
+
+            def fake_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+                commands.append(argv)
+                local_path = Path(argv[3])
+                local_path.parent.mkdir(parents=True, exist_ok=True)
+                if local_path.name == "manifest.json":
+                    local_path.write_text(
+                        json.dumps(
+                            {
+                                "segments": [
+                                    {
+                                        "path": relative,
+                                        "start_ns": 100,
+                                        "end_ns": 200,
+                                        "closed": True,
+                                        "byte_size": len(segment_body),
+                                        "sha256": hashlib.sha256(segment_body).hexdigest(),
+                                    }
+                                ]
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                else:
+                    local_path.write_bytes(segment_body)
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            plans = client.prefetch(
+                ["COINBASE.MONUSD"],
+                start="2026-06-20T00:00:00Z",
+                end="2026-06-20T00:01:00Z",
+                runner=fake_runner,
+            )
+
+            self.assertEqual(len(plans), 2)
+            self.assertEqual([action.kind for action in plans[0].actions], ["download_manifest"])
+            self.assertEqual([action.kind for action in plans[1].actions], ["download_segment"])
+            self.assertEqual([command[1] for command in commands], ["copyto", "copyto"])
+            self.assertTrue((market_data_root / relative).exists())
+
+    def test_signal_dump_invokes_capture_binary_with_market_data_env(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "fake_signal_dump.py"
+            output_path = root / "capture.csv"
+            binary.write_text(
+                "\n".join(
+                    [
+                        "#!/usr/bin/env python3",
+                        "import json",
+                        "import os",
+                        "import pathlib",
+                        "import sys",
+                        "payload = json.loads(sys.stdin.read())",
+                        "path = pathlib.Path(payload['output_path'])",
+                        "path.write_text('timestamp,mid\\n1,2\\n', encoding='utf-8')",
+                        "print(os.environ['MARKET_DATA_ROOT'])",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+
+            instrument = "COINBASE.MONUSD"
+            mid = Midpoint(instrument)
+            spec = DataCaptureSpec(
+                signals=[mid],
+                capture_signals=[mid],
+                samplers=[BookSampler(instrument, bbo_price_only=True)],
+                start_ts="2026-06-20T00:00:00Z",
+                end_ts="2026-06-20T00:01:00Z",
+            )
+            client = HistoricalResearchClient(
+                HistoricalResearchConfig(
+                    market_data_root=root / "market_data",
+                    catalog_root=root / "catalog",
+                    signal_dump_binary_path=binary,
+                )
+            )
+
+            result = client.signal_dump(spec, output_path=output_path, fetch=False)
+
+            self.assertEqual(result.stdout.strip(), str(root / "market_data"))
+            self.assertEqual(
+                output_path.read_text(encoding="utf-8"),
+                "timestamp,mid\n1,2\n",
+            )
+
+    def test_cli_partitions_prints_needed_partitions(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            rc = main(
+                [
+                    "partitions",
+                    "--instrument",
+                    "KURU.MONUSDC",
+                    "--start",
+                    "2026-06-01T00:00:00Z",
+                    "--end",
+                    "2026-06-02T00:00:00Z",
+                ]
+            )
+
+        self.assertEqual(rc, 0)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(
+            payload["partitions"],
+            ["KURU/MONUSDC/default/2026-06-01"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

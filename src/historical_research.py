@@ -1,0 +1,358 @@
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import subprocess
+from typing import Any, Callable, Sequence
+
+from data_capture import Capturer, DataCaptureSpec
+from historical_dispatch import parse_timestamp_ns, split_by_utc_day, split_instrument
+from market_data_sync import (
+    FetchPlan,
+    ObjectStore,
+    build_fetch_partition_plan,
+    execute_fetch_plan,
+)
+
+JsonObject = dict[str, Any]
+DEFAULT_CHANNEL = "default"
+Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
+
+
+@dataclass(frozen=True)
+class HistoricalResearchConfig:
+    market_data_root: str | Path
+    catalog_root: str | Path
+    remote: str | None = None
+    data_prefix: str = "market-data/v1"
+    catalog_prefix: str = "catalog/v1"
+    market_data_config_path: str | Path | None = None
+    signal_dump_binary_path: str | Path | Sequence[str | Path] | None = None
+    rclone_bin: str = "rclone"
+
+    @classmethod
+    def from_file(cls, path: str | Path) -> "HistoricalResearchConfig":
+        with Path(path).open(encoding="utf-8") as handle:
+            return cls.from_dict(json.load(handle), base_dir=Path(path).resolve().parent)
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: JsonObject,
+        *,
+        base_dir: Path | None = None,
+    ) -> "HistoricalResearchConfig":
+        if not isinstance(data, dict):
+            raise ValueError("historical research config must be a JSON object")
+        base_dir = base_dir or Path.cwd()
+        return cls(
+            market_data_root=_required_path(data, "market_data_root", base_dir=base_dir),
+            catalog_root=_required_path(data, "catalog_root", base_dir=base_dir),
+            remote=_optional_str(data.get("remote")),
+            data_prefix=str(data.get("data_prefix", "market-data/v1")),
+            catalog_prefix=str(data.get("catalog_prefix", "catalog/v1")),
+            market_data_config_path=_optional_path(
+                data.get("market_data_config_path"),
+                base_dir=base_dir,
+            ),
+            signal_dump_binary_path=_optional_command(data.get("signal_dump_binary_path")),
+            rclone_bin=str(data.get("rclone_bin", "rclone")),
+        )
+
+    @property
+    def object_store(self) -> ObjectStore:
+        if self.remote is None:
+            raise ValueError("remote is required for object-store fetches")
+        return ObjectStore(
+            remote=self.remote,
+            data_prefix=self.data_prefix,
+            catalog_prefix=self.catalog_prefix,
+        )
+
+
+class HistoricalResearchClient:
+    """Notebook-friendly helper for fetching market data and running SignalDump."""
+
+    def __init__(self, config: HistoricalResearchConfig) -> None:
+        self.config = config
+
+    def partitions_for_range(
+        self,
+        instruments: Sequence[str],
+        *,
+        start: str | int,
+        end: str | int,
+        channel: str = DEFAULT_CHANNEL,
+    ) -> list[str]:
+        return partitions_for_range(instruments, start=start, end=end, channel=channel)
+
+    def prefetch(
+        self,
+        instruments: Sequence[str],
+        *,
+        start: str | int,
+        end: str | int,
+        channel: str = DEFAULT_CHANNEL,
+        execute: bool = True,
+        refresh_manifest: bool = False,
+        runner: Runner | None = None,
+    ) -> list[FetchPlan]:
+        plans: list[FetchPlan] = []
+        for partition in self.partitions_for_range(
+            instruments,
+            start=start,
+            end=end,
+            channel=channel,
+        ):
+            plan = build_fetch_partition_plan(
+                market_data_root=self.config.market_data_root,
+                catalog_root=self.config.catalog_root,
+                store=self.config.object_store,
+                partition=partition,
+                refresh_manifest=refresh_manifest,
+            )
+            plans.append(plan)
+            if execute:
+                if plan.needs_remote_manifest or refresh_manifest:
+                    manifest_plan = FetchPlan(
+                        actions=tuple(
+                            action
+                            for action in plan.actions
+                            if action.kind == "download_manifest"
+                        ),
+                        needs_remote_manifest=plan.needs_remote_manifest,
+                    )
+                    if manifest_plan.actions:
+                        execute_fetch_plan(
+                            manifest_plan,
+                            rclone_bin=self.config.rclone_bin,
+                            runner=runner,
+                        )
+                    followup = build_fetch_partition_plan(
+                        market_data_root=self.config.market_data_root,
+                        catalog_root=self.config.catalog_root,
+                        store=self.config.object_store,
+                        partition=partition,
+                    )
+                    execute_fetch_plan(
+                        followup,
+                        rclone_bin=self.config.rclone_bin,
+                        runner=runner,
+                    )
+                    plans.append(followup)
+                else:
+                    execute_fetch_plan(
+                        plan,
+                        rclone_bin=self.config.rclone_bin,
+                        runner=runner,
+                    )
+        return plans
+
+    def signal_dump(
+        self,
+        spec: DataCaptureSpec | JsonObject,
+        *,
+        output_path: str | Path | None = None,
+        fetch: bool = True,
+        channel: str = DEFAULT_CHANNEL,
+        refresh_manifest: bool = False,
+        fetch_runner: Runner | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        payload = data_capture_spec_dict(spec)
+        if output_path is not None:
+            payload["output_path"] = str(output_path)
+        if "output_path" not in payload:
+            raise ValueError("signal_dump requires output_path or a spec with output_path")
+        instruments = instruments_from_spec(payload)
+        start = payload.get("start_ts")
+        end = payload.get("end_ts")
+        if start is None or end is None:
+            raise ValueError("signal dump spec requires start_ts and end_ts")
+
+        if fetch:
+            self.prefetch(
+                instruments,
+                start=start,
+                end=end,
+                channel=channel,
+                execute=True,
+                refresh_manifest=refresh_manifest,
+                runner=fetch_runner,
+            )
+
+        env: dict[str, str | Path] = {
+            "MARKET_DATA_ROOT": self.config.market_data_root,
+        }
+        if self.config.market_data_config_path is not None:
+            env["MARKET_DATA_CONFIG"] = self.config.market_data_config_path
+
+        return Capturer.capture_json(
+            json.dumps(payload, separators=(",", ":")),
+            binary_path=self.config.signal_dump_binary_path,
+            env=env,
+        )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _arg_parser()
+    args = parser.parse_args(argv)
+    if args.command == "partitions":
+        partitions = partitions_for_range(
+            args.instrument,
+            start=args.start,
+            end=args.end,
+            channel=args.channel,
+        )
+        print(json.dumps({"partitions": partitions}, indent=2))
+        return 0
+
+    if args.command == "prefetch":
+        client = HistoricalResearchClient(
+            HistoricalResearchConfig(
+                market_data_root=args.market_data_root,
+                catalog_root=args.catalog_root,
+                remote=args.remote,
+                data_prefix=args.data_prefix,
+                catalog_prefix=args.catalog_prefix,
+                rclone_bin=args.rclone_bin,
+            )
+        )
+        plans = client.prefetch(
+            args.instrument,
+            start=args.start,
+            end=args.end,
+            channel=args.channel,
+            execute=args.execute,
+            refresh_manifest=args.refresh_manifest,
+        )
+        print(json.dumps({"plans": [plan.to_dict() for plan in plans]}, indent=2))
+        return 0
+
+    parser.error("a command is required")
+    return 2
+
+
+def partitions_for_range(
+    instruments: Sequence[str],
+    *,
+    start: str | int,
+    end: str | int,
+    channel: str = DEFAULT_CHANNEL,
+) -> list[str]:
+    start_ns = parse_timestamp_ns(start)
+    end_ns = parse_timestamp_ns(end)
+    partitions: list[str] = []
+    seen: set[str] = set()
+    for instrument in instruments:
+        exchange, market_instrument = split_instrument(instrument)
+        for shard_start, _ in split_by_utc_day(start_ns, end_ns):
+            date = _date_from_ns(shard_start)
+            partition = f"{exchange}/{market_instrument}/{channel}/{date}"
+            if partition not in seen:
+                seen.add(partition)
+                partitions.append(partition)
+    return partitions
+
+
+def data_capture_spec_dict(spec: DataCaptureSpec | JsonObject) -> JsonObject:
+    if isinstance(spec, DataCaptureSpec):
+        return spec.to_dict()
+    return json.loads(json.dumps(spec))
+
+
+def instruments_from_spec(spec: JsonObject) -> list[str]:
+    feeds = spec.get("feeds")
+    instruments: list[str] = []
+    if not isinstance(feeds, list):
+        raise ValueError("spec must include feeds")
+    for feed in feeds:
+        if not isinstance(feed, dict) or not isinstance(feed.get("instrument"), str):
+            raise ValueError("each feed must include an instrument")
+        instruments.append(feed["instrument"])
+    return instruments
+
+
+def _date_from_ns(timestamp_ns: int) -> str:
+    from datetime import UTC, datetime
+
+    return datetime.fromtimestamp(timestamp_ns // 1_000_000_000, UTC).date().isoformat()
+
+
+def _arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="historical-research",
+        description="Notebook-oriented helpers for fetching market data and running signal dumps.",
+    )
+    subparsers = parser.add_subparsers(dest="command")
+
+    partitions = subparsers.add_parser(
+        "partitions",
+        help="print object-store/catalog partitions needed for a time range",
+    )
+    _add_range_args(partitions)
+
+    prefetch = subparsers.add_parser(
+        "prefetch",
+        help="fetch market-data partitions into a local research cache",
+    )
+    _add_range_args(prefetch)
+    prefetch.add_argument("--market-data-root", required=True)
+    prefetch.add_argument("--catalog-root", required=True)
+    prefetch.add_argument("--remote", required=True, help="rclone remote, e.g. hetzner:bucket")
+    prefetch.add_argument("--data-prefix", default="market-data/v1")
+    prefetch.add_argument("--catalog-prefix", default="catalog/v1")
+    prefetch.add_argument("--rclone-bin", default="rclone")
+    prefetch.add_argument("--refresh-manifest", action="store_true")
+    prefetch.add_argument("--execute", action="store_true")
+    return parser
+
+
+def _add_range_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--instrument",
+        action="append",
+        required=True,
+        help="instrument to fetch, e.g. KURU.MONUSDC; repeat for multiple feeds",
+    )
+    parser.add_argument("--start", required=True)
+    parser.add_argument("--end", required=True)
+    parser.add_argument("--channel", default=DEFAULT_CHANNEL)
+
+
+def _optional_str(value: Any) -> str | None:
+    if value is None:
+        return None
+    return str(value)
+
+
+def _required_path(data: JsonObject, key: str, *, base_dir: Path) -> Path:
+    if key not in data:
+        raise ValueError(f"{key} is required")
+    return _resolve_path(data[key], base_dir=base_dir)
+
+
+def _optional_path(value: Any, *, base_dir: Path) -> Path | None:
+    if value is None:
+        return None
+    return _resolve_path(value, base_dir=base_dir)
+
+
+def _resolve_path(value: Any, *, base_dir: Path) -> Path:
+    path = Path(str(value))
+    if not path.is_absolute():
+        path = base_dir / path
+    return path
+
+
+def _optional_command(value: Any) -> str | Path | Sequence[str | Path] | None:
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return [str(part) for part in value]
+    return str(value)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
