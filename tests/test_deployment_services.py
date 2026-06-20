@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from deployment_services import DeploymentConfig, generate_deployment, main
+
+
+class DeploymentServicesTests(unittest.TestCase):
+    def test_generate_deployment_bundle(self) -> None:
+        config = DeploymentConfig.from_dict(
+            {
+                "repo_path": "/srv/algo-mm",
+                "user": "algo",
+                "group": "algo",
+                "market_data_root": "/data/market_data",
+                "catalog_root": "/data/catalog",
+                "rclone_remote": "hetzner:team-market-data",
+                "capture_services": [
+                    {
+                        "name": "coinbase",
+                        "binary": "coinbase_market_data_writer",
+                        "config_env": "COINBASE_MARKET_DATA_CONFIG",
+                        "config_path": "/srv/algo-mm/config/coinbase.json",
+                        "extra_env": {"RUN_SECONDS": "60"},
+                    }
+                ],
+            }
+        )
+        with TemporaryDirectory() as tmp:
+            written = generate_deployment(config, tmp)
+            root = Path(tmp)
+
+            self.assertIn(root / "systemd" / "algo-mm-capture-coinbase.service", written)
+            unit = (root / "systemd" / "algo-mm-capture-coinbase.service").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("ExecStart=/srv/algo-mm/target/release/coinbase_market_data_writer", unit)
+            self.assertIn("Environment=COINBASE_MARKET_DATA_CONFIG=/srv/algo-mm/config/coinbase.json", unit)
+            self.assertIn("Environment=RUN_SECONDS=60", unit)
+
+            upload_script = (root / "bin" / "algo-mm-catalog-upload.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("scripts/market_data_catalog.py build", upload_script)
+            self.assertIn("scripts/market_data_sync.py upload", upload_script)
+            self.assertIn("REMOTE=hetzner:team-market-data", upload_script)
+            self.assertIn("--closed-only", upload_script)
+
+            timer = (root / "systemd" / "algo-mm-catalog-upload.timer").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("OnUnitActiveSec=5min", timer)
+
+            env = (root / "etc" / "algo-mm.env.example").read_text(encoding="utf-8")
+            self.assertIn("MARKET_DATA_ROOT=/data/market_data", env)
+            self.assertIn("ALGO_MM_RCLONE_REMOTE=hetzner:team-market-data", env)
+
+    def test_cli_generate_outputs_written_paths(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config_path = root / "deployment.json"
+            output_dir = root / "bundle"
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "repo_path": "/srv/algo-mm",
+                        "capture_services": [
+                            {
+                                "name": "okx",
+                                "binary": "okx_market_data_writer",
+                                "config_env": "OKX_MARKET_DATA_CONFIG",
+                                "config_path": "/srv/algo-mm/config/okx.json",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = main(["generate", "--config", str(config_path), "--output-dir", str(output_dir)])
+
+            self.assertEqual(rc, 0)
+            payload = json.loads(stdout.getvalue())
+            self.assertTrue(any(path.endswith("algo-mm-capture-okx.service") for path in payload["written"]))
+            self.assertTrue((output_dir / "README.md").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

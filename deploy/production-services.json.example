@@ -1,0 +1,33 @@
+{
+  "repo_path": "/srv/algo-mm",
+  "user": "algo",
+  "group": "algo",
+  "env_file": "/etc/algo-mm/algo-mm.env",
+  "market_data_root": "/data/market_data",
+  "catalog_root": "/data/algo-mm-catalog",
+  "avro_codec": "zstandard",
+  "rclone_remote": "hetzner:team-market-data",
+  "data_prefix": "market-data/v1",
+  "catalog_prefix": "catalog/v1",
+  "sync_interval": "5min",
+  "capture_services": [
+    {
+      "name": "coinbase",
+      "binary": "coinbase_market_data_writer",
+      "config_env": "COINBASE_MARKET_DATA_CONFIG",
+      "config_path": "/srv/algo-mm/crates/historical_data/config/coinbase-market-data.json"
+    },
+    {
+      "name": "hyperliquid",
+      "binary": "hyperliquid_market_data_writer",
+      "config_env": "HYPERLIQUID_MARKET_DATA_CONFIG",
+      "config_path": "/srv/algo-mm/crates/historical_data/config/hyperliquid-market-data.json"
+    },
+    {
+      "name": "okx",
+      "binary": "okx_market_data_writer",
+      "config_env": "OKX_MARKET_DATA_CONFIG",
+      "config_path": "/srv/algo-mm/crates/historical_data/config/okx-market-data.json"
+    }
+  ]
+}
