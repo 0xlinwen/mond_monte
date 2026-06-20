@@ -7,7 +7,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from deployment_services import DeploymentConfig, generate_deployment, main
+from deployment_services import (
+    DeploymentConfig,
+    generate_deployment,
+    main,
+    validate_deployment,
+)
 
 
 class DeploymentServicesTests(unittest.TestCase):
@@ -92,6 +97,59 @@ class DeploymentServicesTests(unittest.TestCase):
             payload = json.loads(stdout.getvalue())
             self.assertTrue(any(path.endswith("algo-mm-capture-okx.service") for path in payload["written"]))
             self.assertTrue((output_dir / "README.md").exists())
+
+    def test_validate_deployment_accepts_checked_in_writer_configs(self) -> None:
+        config = DeploymentConfig.from_file("deploy/production-services.json.example")
+
+        errors = validate_deployment(config, repo_root=".")
+
+        self.assertEqual(errors, [])
+
+    def test_validate_deployment_reports_missing_binary_and_config(self) -> None:
+        config = DeploymentConfig.from_dict(
+            {
+                "repo_path": "/srv/algo-mm",
+                "rclone_remote": "missing-colon",
+                "rclone_config_path": "relative-rclone.conf",
+                "capture_services": [
+                    {
+                        "name": "bad",
+                        "binary": "missing_writer",
+                        "config_env": "MISSING_CONFIG",
+                        "config_path": "/srv/algo-mm/crates/historical_data/config/missing.json",
+                    },
+                    {
+                        "name": "bad",
+                        "binary": "coinbase_market_data_writer",
+                    },
+                ],
+            }
+        )
+
+        errors = validate_deployment(config, repo_root=".")
+
+        self.assertTrue(any("rclone_remote" in error for error in errors))
+        self.assertTrue(any("rclone_config_path" in error for error in errors))
+        self.assertTrue(any("missing Rust writer binary source" in error for error in errors))
+        self.assertTrue(any("missing market-data config" in error for error in errors))
+        self.assertTrue(any("duplicate capture service unit" in error for error in errors))
+
+    def test_cli_validate_outputs_result(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            rc = main(
+                [
+                    "validate",
+                    "--config",
+                    "deploy/production-services.json.example",
+                    "--repo-root",
+                    ".",
+                ]
+            )
+
+        self.assertEqual(rc, 0)
+        payload = json.loads(stdout.getvalue())
+        self.assertTrue(payload["ok"])
 
 
 if __name__ == "__main__":

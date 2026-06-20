@@ -718,6 +718,14 @@ PYTHONPATH=src python scripts/deployment_services.py generate \
   --output-dir /tmp/algo-mm-production-services
 ```
 
+Validate a production service config against a local checkout before deploying:
+
+```sh
+PYTHONPATH=src python scripts/deployment_services.py validate \
+  --config deploy/production-services.json \
+  --repo-root .
+```
+
 The example config at `deploy/production-services.json.example` is intentionally
 provider-neutral except for the sample rclone remote name. On a Hetzner host,
 configure rclone with a Hetzner Object Storage S3-compatible remote, set the

@@ -4,6 +4,7 @@ import argparse
 from dataclasses import dataclass
 import json
 from pathlib import Path
+from pathlib import PurePosixPath
 import shlex
 from typing import Any
 
@@ -121,6 +122,47 @@ def generate_deployment(config: DeploymentConfig, output_dir: str | Path) -> lis
     written.append(readme_path)
 
     return written
+
+
+def validate_deployment(
+    config: DeploymentConfig,
+    *,
+    repo_root: str | Path,
+) -> list[str]:
+    repo_root = Path(repo_root)
+    errors: list[str] = []
+
+    if config.rclone_remote is not None and ":" not in config.rclone_remote:
+        errors.append("rclone_remote should have shape REMOTE:BUCKET_OR_PATH")
+    if config.rclone_config_path is not None and not Path(config.rclone_config_path).is_absolute():
+        errors.append("rclone_config_path must be absolute when set")
+
+    seen_units: set[str] = set()
+    for service in config.capture_services:
+        if service.unit_name in seen_units:
+            errors.append(f"duplicate capture service unit {service.unit_name}")
+        seen_units.add(service.unit_name)
+
+        bin_path = repo_root / "crates" / "historical_data" / "src" / "bin" / f"{service.binary}.rs"
+        if not bin_path.exists():
+            errors.append(f"missing Rust writer binary source for {service.binary}: {bin_path}")
+
+        if bool(service.config_env) != bool(service.config_path):
+            errors.append(
+                f"{service.name} must set both config_env and config_path, or neither"
+            )
+        if service.config_path:
+            local_config_path = _local_config_path(
+                service.config_path,
+                repo_path=config.repo_path,
+                repo_root=repo_root,
+            )
+            if not local_config_path.exists():
+                errors.append(
+                    f"missing market-data config for {service.name}: {local_config_path}"
+                )
+
+    return errors
 
 
 def capture_unit(config: DeploymentConfig, service: CaptureService) -> str:
@@ -274,18 +316,20 @@ Enable capture units after reviewing `{config.env_file}` and building release bi
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="deployment-services",
-        description="Generate systemd service scaffolding for algo-mm deployments.",
-    )
-    parser.add_argument("generate", choices=["generate"])
-    parser.add_argument("--config", required=True, help="deployment config JSON")
-    parser.add_argument("--output-dir", required=True, help="directory to write bundle")
+    parser = _arg_parser()
     args = parser.parse_args(argv)
-    config = DeploymentConfig.from_file(args.config)
-    written = generate_deployment(config, args.output_dir)
-    print(json.dumps({"written": [str(path) for path in written]}, indent=2))
-    return 0
+    if args.command == "generate":
+        config = DeploymentConfig.from_file(args.config)
+        written = generate_deployment(config, args.output_dir)
+        print(json.dumps({"written": [str(path) for path in written]}, indent=2))
+        return 0
+    if args.command == "validate":
+        config = DeploymentConfig.from_file(args.config)
+        errors = validate_deployment(config, repo_root=args.repo_root)
+        print(json.dumps({"ok": not errors, "errors": errors}, indent=2))
+        return 0 if not errors else 1
+    parser.error("a command is required")
+    return 2
 
 
 def _capture_service_from_dict(data: JsonObject) -> CaptureService:
@@ -313,6 +357,47 @@ def _optional_str(value: Any) -> str | None:
     if value is None:
         return None
     return str(value)
+
+
+def _local_config_path(
+    config_path: str,
+    *,
+    repo_path: str,
+    repo_root: Path,
+) -> Path:
+    remote_repo = PurePosixPath(repo_path)
+    remote_config = PurePosixPath(config_path)
+    try:
+        relative = remote_config.relative_to(remote_repo)
+        return repo_root / relative
+    except ValueError:
+        path = Path(config_path)
+        if path.is_absolute():
+            return path
+        return repo_root / path
+
+
+def _arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="deployment-services",
+        description="Generate and validate systemd service scaffolding for algo-mm deployments.",
+    )
+    subparsers = parser.add_subparsers(dest="command")
+
+    generate = subparsers.add_parser(
+        "generate",
+        help="generate a deployment service bundle",
+    )
+    generate.add_argument("--config", required=True, help="deployment config JSON")
+    generate.add_argument("--output-dir", required=True, help="directory to write bundle")
+
+    validate = subparsers.add_parser(
+        "validate",
+        help="validate a deployment service config against a repo checkout",
+    )
+    validate.add_argument("--config", required=True, help="deployment config JSON")
+    validate.add_argument("--repo-root", default=".", help="local repo root")
+    return parser
 
 
 if __name__ == "__main__":
