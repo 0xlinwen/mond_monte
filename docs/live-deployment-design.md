@@ -1,0 +1,569 @@
+# Live Deployment Design
+
+This document describes the target deployment model for running continuous
+market data capture, live strategies, and historical research services.
+
+The design goal is to capture each live exchange feed once, fan it out to any
+number of live strategies, persist it for historical replay, and keep historical
+research load away from production strategy processes.
+
+This is a target design. Some current binaries already implement parts of the
+capture and replay paths, but the full live feed publisher, durable fanout, and
+deployment automation are planned work.
+
+## 1. Services
+
+The system is split into four service types.
+
+| Service | Responsibility | Runtime Pattern |
+| --- | --- | --- |
+| Market Data Listener, also called Feed Publisher | Connects to exchange live feeds, normalizes packets, maintains feed state, publishes updates, serves current snapshots. | Long-running production process. |
+| Data Archiver | Consumes market data from the publisher's durable path and writes normalized Avro files. | Long-running production process. |
+| Live Strategy Runner | Consumes selected live feeds, computes signals, sends orders. One process per strategy. | Starts and stops independently. |
+| Historical Service | Runs historical Strategy Runner jobs or Signal Dump jobs over persisted market data. | Batch or service process on historical hosts. |
+
+The Market Data Listener should be separate from the Data Archiver and Live
+Strategy Runner. This avoids duplicate exchange subscriptions when several live
+strategies need the same feeds.
+
+The publisher must not contain strategy-specific logic. Its job is accurate
+market capture, normalization, local feed state, snapshot serving, fanout, and
+operational health.
+
+## 2. Server Classes
+
+Servers are grouped by workload type.
+
+| Server Class | Runs | Primary Concern |
+| --- | --- | --- |
+| Production | Feed publishers, data archivers, live strategy runners. | Low latency and continuous capture. |
+| Historical | Historical strategy runs, Signal Dump jobs, research services. | Throughput and isolation from production. |
+
+The minimum deployment can be a single server running everything. The more
+likely deployment is one production server or production group, plus one
+historical server or historical group. Historical jobs should not read production
+disks or talk to production-only processes directly.
+
+## 3. Data Flow
+
+Live market data has two separate downstream paths:
+
+1. A low-latency live path for strategy fanout.
+2. A durable archive path for data completeness.
+
+```mermaid
+flowchart LR
+    Exchange["Exchange WebSocket / RPC"] --> Publisher["Market Data Listener / Feed Publisher"]
+
+    Publisher --> LiveBus["Low-Latency Live Bus"]
+    LiveBus --> Strategy1["Live Strategy Runner 1"]
+    LiveBus --> Strategy2["Live Strategy Runner 2"]
+
+    Publisher --> Durable["Durable Stream or Local WAL"]
+    Durable --> Archiver["Data Archiver"]
+    Archiver --> Files["Closed Avro Segments"]
+    Files --> ObjectStore["Object Storage"]
+    ObjectStore --> Hist1["Historical Server Cache"]
+    ObjectStore --> Hist2["Historical Server Cache"]
+    Hist1 --> Jobs1["Historical Jobs"]
+    Hist2 --> Jobs2["Historical Jobs"]
+```
+
+The live path should not wait for Avro writes, object storage uploads,
+replication, or durable acknowledgements. The archiver path may lag by
+milliseconds or seconds, but it must be complete and observable.
+
+## 4. Live Fanout Transport
+
+For live strategy listeners, the transport should prioritize latency and
+dynamic subscriptions.
+
+Expected rough latency hierarchy:
+
+| Transport | Approximate Same-Host Latency | Role |
+| --- | ---: | --- |
+| In-process callbacks | sub-us to a few us | Lowest latency, but no process isolation. |
+| Shared-memory ring buffer | single-digit to tens of us | Future low-latency option. |
+| Unix socket or custom TCP loopback | tens to low hundreds of us | Simple local fanout option. |
+| Core NATS | sub-ms in normal deployments | Good first production fanout choice. |
+| NATS JetStream | sub-ms to ms+, depending storage and ack policy | Archive or replay path, not the strategy hot path. |
+| Kafka or Redpanda | ms-level, often more with batching and durability | Durable log infrastructure, not preferred for live strategy fanout. |
+
+Core NATS is a good default for the live strategy path because it provides
+subject-based pub/sub, dynamic subscriptions, and low operational complexity.
+NATS describes Core NATS as best-effort pub/sub and JetStream as the persistence
+and replay layer. See:
+
+- [Core NATS](https://docs.nats.io/nats-concepts/core-nats)
+- [Subject-Based Messaging](https://docs.nats.io/nats-concepts/subjects)
+- [JetStream](https://docs.nats.io/nats-concepts/jetstream)
+
+If the system later needs tens of microseconds of local fanout latency, the live
+path can be replaced with a shared-memory ring buffer or custom IPC protocol
+without changing the archive path.
+
+## 5. Subject Model
+
+The publisher emits one subject per exchange, instrument, and channel. The
+channel is a sub-instrument stream namespace, not the market data event type.
+In practice, ordinary books and trades should usually share the `default`
+channel. Other channels can be used later for alternative data streams.
+
+A simple subject schema is:
+
+```text
+md.<exchange>.<instrument>.<channel>
+```
+
+Examples:
+
+```text
+md.kuru.monusdc.default
+md.coinbase.monusd.default
+md.hyperliquid.mon.default
+```
+
+Book updates, trade updates, snapshots, heartbeats, and similar packet types are
+distinguished inside the normalized message envelope, for example with
+`packet_type` and typed update payloads.
+
+Publishers should publish to fully specified subjects. Strategies subscribe to
+the subjects they need. Wildcards are useful for monitoring, debugging, and
+generic archiver configurations, but strategy configs should usually list their
+required feeds explicitly.
+
+Queue groups should not be used for live strategy feed delivery. Queue groups
+load-balance messages across consumers, but every subscribed strategy needs every
+market data update for its feeds.
+
+NATS can route live subscriptions dynamically, but it should not be the source
+of truth for desired service topology. Strategy-to-feed requirements should live
+in this system's deployment config or catalog. NATS monitoring endpoints such as
+`/connz?subs=1` and `/subsz` can be used to inspect actual runtime subscriptions.
+See [NATS Monitoring](https://docs.nats.io/running-a-nats-service/nats_admin/monitoring).
+
+## 6. Normalized Envelope
+
+Core NATS live publishing and JetStream archive publishing should use the same
+normalized envelope. The publisher should emit one envelope per source packet or
+normalized packet, not one message per book level or trade. This preserves
+packet boundaries for replay, signal callbacks, impulse zeroing, and debugging.
+
+The envelope is a small universal wrapper around typed market data updates:
+
+```rust
+struct MarketDataEnvelopeV1 {
+    schema_version: u16,
+
+    feed_id: String,             // "KURU.MONUSDC.default"
+    exchange: String,            // "KURU"
+    instrument: String,          // "MONUSDC"
+    market_type: Option<String>, // spot, usdm, linear, swap, etc.
+    channel: String,             // usually "default"
+
+    publisher_sequence: u64,     // monotonic per feed_id
+    publisher_session_id: String,
+
+    packet_type: PacketType,     // Data, Snapshot, Heartbeat, Status
+    event_ts_ns: Option<i64>,
+    received_ts_ns: i64,
+    normalized_ts_ns: i64,
+    published_ts_ns: Option<i64>,
+
+    source: SourceAttrs,
+    updates: Vec<NormalizedUpdate>,
+}
+```
+
+`market_type` must not be encoded in `channel`. For example, spot and perpetual
+markets should have distinct instruments or `market_type` values, while ordinary
+books and trades remain on the `default` channel.
+
+```rust
+enum PacketType {
+    Data,
+    Snapshot,
+    Heartbeat,
+    Status,
+}
+
+struct SourceAttrs {
+    source_sequence: Option<String>,
+    source_message_id: Option<String>,
+    source_connection_id: Option<String>,
+
+    block_number: Option<u64>,
+    transaction_index: Option<u64>,
+    log_index: Option<u64>,
+    transaction_hash: Option<String>,
+
+    raw_exchange_ts_ns: Option<i64>,
+}
+```
+
+Source identifiers and source sequences are strings in the normalized envelope
+because exchanges disagree on integer widths and id formats.
+
+```rust
+enum NormalizedUpdate {
+    BookSnapshot(BookSnapshotUpdate),
+    BookDelta(BookDeltaUpdate),
+    Trade(TradeUpdate),
+    Status(StatusUpdate),
+}
+```
+
+`BookSnapshot` replaces the current book view for the feed. It is used for
+explicit snapshots and for sources that publish full or partial book replacement
+events. `BookDelta` is used for price-level or order-level deltas.
+
+```rust
+struct BookSnapshotUpdate {
+    book_type: BookType, // LevelBook or OrderBook
+    bids: Vec<BookLevel>,
+    asks: Vec<BookLevel>,
+}
+
+struct BookDeltaUpdate {
+    side: Side,
+    price: f64,
+    qty_before: Option<f64>,
+    qty_after: f64,
+
+    level: Option<u32>,
+    order_id: Option<String>,
+    order_qty_after: Option<f64>,
+    previous_order_side: Option<Side>,
+    previous_order_price: Option<f64>,
+}
+
+struct TradeUpdate {
+    side: Side,
+    price: f64,
+    quantity: f64,
+    trade_id: Option<String>,
+}
+```
+
+Trade side semantics must be documented per exchange adapter. When the source
+reports aggressor side, `side` should be aggressor side. When the source only
+identifies maker/resting side, the adapter must either normalize to aggressor
+side or explicitly document the exchange-specific interpretation.
+
+Sequencing rules:
+
+- `publisher_sequence` increments once per envelope, not once per update.
+- `publisher_sequence` is monotonic per `feed_id`.
+- `publisher_session_id` changes when the publisher process restarts.
+- `updates` are ordered and must be applied in order.
+- One envelope has one replay timestamp, `event_ts_ns`.
+- If one exchange websocket message contains multiple event timestamps, the
+  publisher should split it into multiple envelopes.
+- A consumer that detects a sequence gap must mark that feed invalid and resync
+  from a publisher-owned snapshot.
+
+Current exchange mappings:
+
+| Exchange | Source Shape | Envelope Mapping |
+| --- | --- | --- |
+| Coinbase | `Snapshot`, `L2Update`, `Trade`, writer sequence, optional source sequence. | `Snapshot -> BookSnapshot`, `L2Update -> BookDelta[]`, `Trade -> Trade`. |
+| Binance | Coinbase-like L2/trade shape plus market category. | Same as Coinbase, with category in `market_type` or `source`. |
+| Bybit | `Snapshot`, `L2Update`, `Trade`, cross sequence and update id when present. | Same as Coinbase, with `source_sequence` and `source_message_id` populated where useful. |
+| OKX | `Snapshot`, `L2Update`, `Trade`, book sequence when present. | Same as Coinbase, with `source_sequence` populated when present. |
+| Hyperliquid | `L2Book`, `Bbo`, `Trade`. | `L2Book -> BookSnapshot`; `Bbo ->` publisher applies BBO to local book and emits `BookSnapshot` if changed; `Trade -> Trade`. |
+| Kuru | Snapshot plus order-level `OrderCreated`, `OrderCanceled`, `Trade`, with blockchain attrs. | Snapshot -> `BookSnapshot`; create/cancel -> `BookDelta`; trade -> `BookDelta + Trade` in the same envelope; blockchain attrs in `source`. |
+
+## 7. Strategy Lifecycle
+
+Feed publishers are expected to run continuously. Strategy runners may be
+started, stopped, and deployed independently.
+
+Adding a new strategy should not require restarting a feed publisher. The new
+strategy connects to the live bus, subscribes to its required subjects, and
+starts receiving future messages.
+
+The key lifecycle issue is startup state. A strategy that starts after the feed
+has been running cannot safely apply incremental book updates until it has a
+valid current book.
+
+Each feed publisher should build and maintain the current book for every feed it
+publishes. It should also serve snapshots directly. A separate snapshot process
+may be useful later as a read replica, but it should not be the canonical source
+for live strategy bootstrap.
+
+Each feed publisher should support a snapshot bootstrap protocol:
+
+1. Strategy connects and subscribes to live update subjects.
+2. Strategy buffers live updates but does not trade yet.
+3. Strategy requests the current feed snapshot from the publisher.
+4. Snapshot includes the publisher sequence number used to build it.
+5. Strategy applies buffered updates with sequence greater than the snapshot
+   sequence.
+6. Strategy marks the feed live and allows trading.
+
+Snapshots should be served by the feed publisher through NATS request-reply for
+the first implementation. A separate local service endpoint can be added later
+if snapshot payloads become too large for the live NATS deployment. Snapshot
+responses must include the publisher sequence number that corresponds to the
+returned book. The snapshot handler should not block exchange packet ingestion
+or live publishing for expensive work; it should read from a cheap, bounded
+snapshot view of the publisher's current feed state.
+
+Every market data update should include enough metadata to detect gaps and stale
+feeds:
+
+```text
+feed_id
+exchange
+instrument
+channel
+packet_type
+publisher_sequence
+exchange_sequence, if available
+exchange_event_ts, if available
+listener_recv_ns
+```
+
+If a strategy sees a sequence gap, falls behind, or reconnects after missing
+messages, it should mark the affected feed invalid and resync from snapshot
+before trading from that feed again.
+
+## 8. Archiver Lifecycle
+
+The archiver is a completeness-oriented consumer. It should not be just another
+best-effort Core NATS subscriber unless data loss is explicitly acceptable.
+
+Preferred archive path options:
+
+| Option | How The Archiver Listens | Tradeoff |
+| --- | --- | --- |
+| Publisher-local WAL | Tails a local append-only log. | Fast and simple, but custom replay and retention logic. |
+| NATS JetStream | Durable consumer with explicit acknowledgements. | Good default, built-in replay and consumer offsets. |
+| Kafka or Redpanda | Consumes durable topic partitions. | Strong log model, but heavier operational footprint. |
+
+The initial implementation should use:
+
+- Core NATS for live strategy fanout.
+- NATS JetStream for archive durability.
+
+The archiver should consume the same logical feed subjects as strategies, but
+through a durable mechanism. For JetStream, one possible setup is:
+
+```text
+stream: MARKET_DATA
+subjects:
+  md.*.*.*
+
+durable consumer:
+  name: archiver-kuru-monusdc-default
+  filter subjects:
+    md.kuru.monusdc.default
+```
+
+The archiver should acknowledge a message only after the update is safely
+included in a durable local segment or closed Avro file. If the archiver crashes,
+it resumes from the durable consumer offset or WAL position.
+
+The archiver should write closed, immutable file segments. Active files should
+be distinguishable from complete files.
+
+```text
+market_data/
+  exchange=KURU/
+    instrument=MONUSDC/
+      date=2026-06-20/
+        part-000001.avro.tmp
+        part-000001.avro
+        _manifest.json
+```
+
+The exact path schema can match the current repository's exchange-specific
+layout, but the important properties are:
+
+- Files are append-only while open.
+- Closed files are immutable.
+- Readers do not consume active files unless explicitly configured to do so.
+- Manifests record complete segments, time ranges, counts, and checksums.
+- Object storage receives only complete files and manifests.
+
+The archiver should archive the normalized update stream, not reconstructed
+truth from feed state. Order books can be rebuilt later by replaying the
+archived stream.
+
+## 9. Production To Historical Data Movement
+
+Production servers should not push data directly to specific historical
+servers as the primary abstraction. The canonical archive should be configurable
+S3-compatible object storage.
+
+```text
+Production Archiver
+  -> object storage
+  -> manifest/catalog
+  -> Historical Server local caches
+```
+
+The object storage bucket name, endpoint, region/location, credentials, and key
+prefix must be deployment config. Multiple teams may deploy independent copies
+of the system, so the bucket name must not be hard-coded.
+
+For Hetzner deployments, use Hetzner Object Storage as the canonical archive.
+It is S3-compatible and matches the immutable closed-segment model well. The
+same object-storage abstraction should also work with AWS S3, Cloudflare R2,
+Backblaze B2, or self-hosted MinIO.
+
+The first catalog implementation should be manifest files in object storage.
+Each partition should have a manifest that lists completed segments, time ranges,
+counts, checksums, and writer metadata. A database catalog can be added later if
+query planning or scheduling outgrows object manifests.
+
+Historical servers maintain local caches of partitions they need. Object
+storage is the source of truth. If a historical server dies, the data is not
+lost and another server can fetch the needed partitions.
+
+A practical partition scheme is by exchange, instrument, and UTC day:
+
+```text
+exchange
+instrument
+date
+```
+
+Day-based assignment is a good scheduling heuristic, but should not be the
+source of truth. The catalog should know which partitions exist in object
+storage and which historical servers currently cache them.
+
+Example catalog records:
+
+```text
+KURU.MONUSDC / 2026-06-20 -> object path X
+KURU.MONUSDC / 2026-06-20 -> cached on historical-1
+KURU.MONUSDC / 2026-06-19 -> cached on historical-2
+```
+
+When a research job needs many days, the historical dispatch tool can split the
+work by day and send each shard to a server that already has that day's data. If
+no server has a needed partition, the dispatch tool assigns one to download it
+from object storage.
+
+The first scheduler implementation should be simple command-line dispatch. A CLI
+should resolve manifests, split jobs by day, choose historical servers based on
+known cache locality, and launch jobs remotely. There should be no always-on
+scheduler service in the first deployment.
+
+Example:
+
+```text
+historical-dispatch signal-dump \
+  --instrument KURU.MONUSDC \
+  --channel default \
+  --start 2026-06-01T00:00:00Z \
+  --end 2026-06-07T00:00:00Z
+```
+
+The job description format should still be explicit and durable enough to reuse
+later if pull-based workers or a central assignment service are added.
+
+Historical caches should be append-only by default. Market data continues to be
+valuable, so the normal operating model is to let local caches grow and add disk
+capacity when needed. Eviction support may still be useful as an operational
+tool, but it should be explicit/manual or guarded by operator-configured
+policies rather than automatic default behavior.
+
+If eviction is enabled later, it should respect active job leases and pinned
+partitions, and should prefer least-recently-used whole-day partitions.
+
+## 10. Deployment Shapes
+
+### Single-Server Minimum
+
+One server can run:
+
+- Feed publisher.
+- Data archiver.
+- Live strategy runners.
+- Historical jobs.
+- Local market data root.
+
+This is the simplest setup and is useful for development or small deployments.
+It has weak isolation: historical jobs can interfere with production CPU, disk,
+and network.
+
+### Split Production And Historical
+
+A more robust setup uses:
+
+- One or more production servers for live publisher, archiver, and strategies.
+- One or more historical servers for research, signal dump, and historical
+  strategy replay.
+- Object storage as the canonical archive.
+- Local caches on historical servers.
+
+This prevents historical jobs from competing with production strategy processes.
+
+### Provider Notes
+
+The deployment tooling should use a provider-neutral module layout, with
+Hetzner as the first concrete provider implementation:
+
+- Terraform or OpenTofu for machines, volumes, firewalls, object storage, and
+  DNS.
+- Cloud-init or Ansible for host bootstrap.
+- Systemd or Docker Compose for service supervision.
+- Provider-specific modules for AWS, Hetzner, and other clouds.
+
+AWS is usually better for managed primitives, IAM, observability, and enterprise
+deployment expectations. Hetzner is usually better for simple and inexpensive
+VM-heavy deployments. The core service design should work on either.
+
+## 11. Reliability Rules
+
+The live strategy path should target sub-ms local fanout latency, but public
+exchange websocket latency will usually dominate local IPC latency. The system
+should measure receive latency and jitter rather than guessing.
+
+Each packet should carry timestamps where available:
+
+```text
+exchange_event_ts
+listener_recv_ns
+post_parse_ns
+publish_ns
+strategy_recv_ns
+```
+
+Core reliability rules:
+
+- Live strategy delivery must not block on archive upload.
+- Archive completeness must not depend on a best-effort subscriber staying
+  connected.
+- Every per-feed update stream must have a monotonic publisher sequence.
+- Strategies and archivers must detect sequence gaps.
+- Feed publishers must expose current snapshots for strategy bootstrap.
+- Slow consumers must be visible in metrics and alerts.
+- NATS monitoring ports must not be exposed publicly.
+- Object storage should receive only completed immutable segments.
+
+## 12. Implementation Plan
+
+1. Define the normalized live packet envelope, including feed id, market type,
+   channel, packet type, sequence, timestamps, source attrs, and typed updates.
+2. Implement the Market Data Listener / Feed Publisher as the only live exchange
+   subscriber in production.
+3. Add Core NATS live publishing with subject names based on exchange,
+   instrument, and channel.
+4. Add a NATS request-reply snapshot API per feed for strategy bootstrap.
+5. Add a durable archive path using JetStream.
+6. Implement the Data Archiver as a durable consumer that writes closed Avro
+   segments and manifests.
+7. Add object storage upload for completed segments and manifests.
+8. Add historical server cache management and a partition catalog.
+9. Add a CLI historical dispatch tool that assigns historical jobs based on the
+   partition catalog and cache locality.
+10. Add provider-neutral deployment modules for the single-server and split
+    production/historical topologies, with Hetzner as the first provider.
+
+## 13. Open Questions
+
+- None at this level of the deployment design. Remaining decisions should be
+  made during implementation against concrete module and service boundaries.

@@ -2,6 +2,10 @@
 
 This document describes the target process layout for the market-making system. The current codebase covers part of the Strategy Runner, implements Signal Dump Mode over normalized historical files, includes a Kuru Historical Market Data Writer for Monad log backpopulation, and includes standalone normalized live-capture writers for Coinbase and Hyperliquid. The full Market Data Publisher fanout process and additional non-Kuru historical backpopulation integrations are planned additions.
 
+For the target production deployment model, including live feed fanout, archiver
+durability, strategy subscription lifecycle, and historical server data movement,
+see [Live Deployment Design](live-deployment-design.md).
+
 The system has four major architecture sections:
 
 1. Market Data Publisher
