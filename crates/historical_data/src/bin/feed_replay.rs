@@ -11,6 +11,8 @@ const BOOK_DEPTH: usize = 10;
 const LEVEL_INDEX_WIDTH: usize = 2;
 const TOTAL_WIDTH: usize = 15;
 const FIELD_NAME_WIDTH: usize = 24;
+const TRANSACTION_HASH_WIDTH: usize = 66;
+const PACKET_SEPARATOR_WIDTH: usize = 2 + FIELD_NAME_WIDTH + 1 + TRANSACTION_HASH_WIDTH;
 
 fn main() -> Result<()> {
     dotenvy::dotenv().ok();
@@ -62,12 +64,12 @@ impl FeedReplay {
             format_timestamp(self.stop_ns)
         );
 
-        let mut event_index = 0usize;
         let mut printed_packet_index = 0usize;
         for packet in self.replay.load_packets()? {
             let packet_timestamp = packet.timestamp();
             let packet_update_count = packet.len();
             let mut printed_packet_boundary = false;
+            let mut printed_update_index = 0usize;
             for update in packet.into_updates() {
                 let timestamp = update.timestamp();
                 let instrument = update.instrument().clone();
@@ -90,16 +92,16 @@ impl FeedReplay {
                     && self.args.event_filter.matches(event_type_match)
                 {
                     if !printed_packet_boundary {
-                        printed_packet_index += 1;
                         print_packet_boundary(
                             printed_packet_index,
                             packet_timestamp,
                             packet_update_count,
                         );
+                        printed_packet_index += 1;
                         printed_packet_boundary = true;
                     }
-                    event_index += 1;
-                    print_replay_update(event_index, &update_text, cycle_feed(&cycle));
+                    print_replay_update(printed_update_index, &update_text, cycle_feed(&cycle));
+                    printed_update_index += 1;
                 }
             }
             self.market_data.on_end_of_packet();
@@ -346,7 +348,7 @@ fn packet_boundary_to_string(
         ("timestamp_utc", format_timestamp(timestamp)),
         ("updates", update_count.to_string()),
     ];
-    let mut lines = vec![format!("packet {packet_index}")];
+    let mut lines = vec![packet_separator(packet_index)];
     lines.extend(fields.into_iter().map(|(name, value)| {
         let label = format!("{name}:");
         format!("  {label:<FIELD_NAME_WIDTH$} {value}")
@@ -354,9 +356,25 @@ fn packet_boundary_to_string(
     lines.join("\n")
 }
 
-fn print_replay_update(event_index: usize, update_text: &str, feed: &Feed) {
+fn packet_separator(packet_index: usize) -> String {
+    let label = format!(" packet {packet_index} ");
+    if label.len() >= PACKET_SEPARATOR_WIDTH {
+        return label;
+    }
+    let dash_count = PACKET_SEPARATOR_WIDTH - label.len();
+    let left_dash_count = dash_count / 2;
+    let right_dash_count = dash_count - left_dash_count;
+    format!(
+        "{}{}{}",
+        "-".repeat(left_dash_count),
+        label,
+        "-".repeat(right_dash_count)
+    )
+}
+
+fn print_replay_update(update_index: usize, update_text: &str, feed: &Feed) {
     println!();
-    println!("update {event_index}");
+    println!("update {update_index}");
     println!("{update_text}");
     print_feed_book(feed);
 }
@@ -673,9 +691,16 @@ mod tests {
 
     #[test]
     fn packet_boundary_to_string_formats_packet_metadata() {
-        let text = packet_boundary_to_string(7, 1_782_068_416_994_000_000, 15);
+        let text = packet_boundary_to_string(0, 1_782_068_416_994_000_000, 15);
+        let packet_line = text.lines().next().unwrap();
+        let transaction_hash_line = format!(
+            "  {:<FIELD_NAME_WIDTH$} {}",
+            "transaction_hash:",
+            "0x2e75255beb05ed2bbbf1b4cdc03d7b7bbb66c35553c7cca6ecb9341e8919a0f9"
+        );
 
-        assert!(text.contains("packet 7"));
+        assert!(packet_line.contains("packet 0"));
+        assert_eq!(packet_line.len(), transaction_hash_line.len());
         assert!(text.contains("timestamp_ns:"));
         assert!(text.contains("1782068416994000000"));
         assert!(text.contains("timestamp_utc:"));
