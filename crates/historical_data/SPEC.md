@@ -304,7 +304,7 @@ The same pattern is used for side:
 | Field | Type | Notes |
 | --- | --- | --- |
 | `orderId` | `long` | Maker order id as a number. |
-| `side` | Avro enum | Maker order side, `Buy=1` or `Sell=2`. |
+| `side` | Avro enum | Taker/aggressor side from the source `isBuy` field, `Buy=1` or `Sell=2`. Do not use this field as the resting maker side when reducing the book. |
 | `maker` | `fixed(20)` | 20-byte maker address. |
 | `taker` | `fixed(20)` | 20-byte taker address. |
 | `priceRaw` | fixed decimal | Raw uint256 trade price. |
@@ -404,7 +404,9 @@ When a `Trade` event is received:
 
 1. Validate required fields.
 2. Look up the maker order by `(market_address, order_id)`.
-3. If found, update its remaining size from `remainingSizeRaw`.
+3. If found, preserve the active order side and price, then update its
+   remaining size from `remainingSizeRaw`. The trade payload `side` is the
+   taker/aggressor side, not the resting maker side.
 4. If the remaining size becomes zero, remove the order from the live book.
 5. Update the affected level.
 6. Write one incremental `Trade` row.

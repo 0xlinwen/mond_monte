@@ -225,7 +225,9 @@ struct KuruOrderCanceledAction {
 
 #[derive(Clone, Debug)]
 struct KuruTradeAction {
-    resting_order: KuruRestingOrder,
+    order_id: i64,
+    taker_side: Side,
+    price: f64,
     maker: String,
     taker: String,
     price_raw: String,
@@ -358,16 +360,28 @@ impl KuruBookState {
                 )])
             }
             KuruIncrementalAction::Trade(action) => {
-                let resting_order = action.resting_order;
-                let side = resting_order.side;
-                let price = resting_order.price;
-                let order_id = resting_order.order_id;
-                let order_size = resting_order.size;
+                let previous_order = self.orders.get(&action.order_id).cloned();
+                let side = previous_order
+                    .as_ref()
+                    .map(|order| order.side)
+                    .unwrap_or_else(|| opposite_side(action.taker_side));
+                let price = previous_order
+                    .as_ref()
+                    .map(|order| order.price)
+                    .unwrap_or(action.price);
+                let order_id = action.order_id;
+                let order_size = action.remaining_size;
                 let qty_before = self.quantity_at(side, price);
-                let replaced = if resting_order.size > 0.0 {
-                    self.orders.insert(resting_order.order_id, resting_order)
+                let updated_order = KuruRestingOrder {
+                    order_id,
+                    side,
+                    price,
+                    size: action.remaining_size,
+                };
+                let replaced = if action.remaining_size > 0.0 {
+                    self.orders.insert(order_id, updated_order)
                 } else {
-                    self.orders.remove(&resting_order.order_id)
+                    self.orders.remove(&order_id)
                 };
                 let qty_after = self.quantity_at(side, price);
                 let previous_location = previous_order_location(replaced.as_ref(), side, price);
@@ -382,8 +396,12 @@ impl KuruBookState {
                     previous_location,
                     blockchain_attrs,
                 );
-                let taker_side = opposite_side(side);
-                let trade_update = TradeUpdate::new(timestamp, side, price, action.filled_size);
+                let trade_update = TradeUpdate::new(
+                    timestamp,
+                    action.taker_side,
+                    action.price,
+                    action.filled_size,
+                );
                 Ok(vec![MarketDataUpdate::kuru_trade_order(
                     instrument,
                     KuruTradeOrderUpdate {
@@ -393,9 +411,9 @@ impl KuruBookState {
                         maker: action.maker,
                         taker: action.taker,
                         maker_side: side,
-                        taker_side,
+                        taker_side: action.taker_side,
                         price_raw: action.price_raw,
-                        price,
+                        price: action.price,
                         filled_size_raw: action.filled_size_raw,
                         filled_size: action.filled_size,
                         remaining_size_raw: action.remaining_size_raw,
@@ -589,12 +607,9 @@ fn incremental_action(fields: &[(String, AvroValue)]) -> Result<KuruIncrementalA
             },
         )),
         2 => Ok(KuruIncrementalAction::Trade(KuruTradeAction {
-            resting_order: KuruRestingOrder {
-                order_id: long_field(payload_fields, "orderId")?,
-                side: side_field(payload_fields, "side")?,
-                price: decimal_to_f64(payload_fields, "price", 6)?,
-                size: decimal_to_f64(payload_fields, "remainingSize", 6)?,
-            },
+            order_id: long_field(payload_fields, "orderId")?,
+            taker_side: side_field(payload_fields, "side")?,
+            price: decimal_to_f64(payload_fields, "price", 6)?,
             maker: fixed_hex_field(payload_fields, "maker")?,
             taker: fixed_hex_field(payload_fields, "taker")?,
             price_raw: decimal_string_field(payload_fields, "priceRaw")?,
@@ -677,4 +692,64 @@ fn normalize_address(value: &str) -> Result<String> {
         bail!("expected 20 byte address, got {} for {value}", bytes.len());
     }
     Ok(format!("0x{}", hex::encode(bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use algo_mm_strategy::{MarketDataUpdatePayload, TradeOrderUpdate};
+
+    #[test]
+    fn trade_preserves_active_order_side_when_event_side_is_taker_side() {
+        let mut book = KuruBookState::default();
+        book.orders.insert(
+            61722943,
+            KuruRestingOrder {
+                order_id: 61722943,
+                side: Side::Sell,
+                price: 0.021063,
+                size: 24_976.270219,
+            },
+        );
+
+        let updates = book
+            .apply_incremental_action(
+                KuruIncrementalAction::Trade(KuruTradeAction {
+                    order_id: 61722943,
+                    taker_side: Side::Buy,
+                    price: 0.021063,
+                    maker: "0xd0f8a6422ccdd812f29d8fb75cf5fcd41483badc".to_string(),
+                    taker: "0xdc5166f35250d36b2151036e9e7c6390e0eee552".to_string(),
+                    price_raw: "21063000000000000".to_string(),
+                    filled_size_raw: "57976810886179".to_string(),
+                    filled_size: 5_797.6810886179,
+                    remaining_size_raw: "191785891304365".to_string(),
+                    remaining_size: 19_178.5891304365,
+                    notional: 122.116557,
+                }),
+                1,
+                None,
+                InstrumentId::from("KURU.MONUSDC"),
+            )
+            .unwrap();
+
+        assert_eq!(updates.len(), 1);
+        let book_update = updates[0].as_book_update().unwrap();
+        assert_eq!(book_update.side, Side::Sell);
+        assert_eq!(book_update.price, 0.021063);
+        assert_eq!(book_update.qty_before, 24_976.270219);
+        assert_eq!(book_update.qty_after, 19_178.5891304365);
+        assert_eq!(book_update.order_qty_after, Some(19_178.5891304365));
+
+        let trade_update = updates[0].as_trade_update().unwrap();
+        assert_eq!(trade_update.side, Side::Buy);
+
+        let MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Kuru(update)) =
+            &updates[0].payload
+        else {
+            panic!("expected Kuru TradeOrderUpdate");
+        };
+        assert_eq!(update.maker_side, Side::Sell);
+        assert_eq!(update.taker_side, Side::Buy);
+    }
 }
