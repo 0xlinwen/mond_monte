@@ -1,4 +1,4 @@
-use crate::avro_files::{finalize_avro_file, floor_to_utc_day_start, next_utc_day_start};
+use crate::avro_files::{finalize_avro_file, live_segment_end_for, live_segment_start_for};
 use algo_mm_core::Side;
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Codec, Schema, Writer, types::Value};
@@ -55,6 +55,7 @@ impl App {
                             config.data_dir.clone(),
                             market,
                             capture_start_ns,
+                            config.segment_duration,
                         ),
                         sequence_number: 0,
                     },
@@ -113,8 +114,13 @@ impl App {
             .config
             .run_seconds
             .map(|duration| Instant::now() + duration);
+        let mut rotate_tick = tokio::time::interval(Duration::from_secs(1));
+        rotate_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
+                _ = rotate_tick.tick() => {
+                    self.close_expired_writers(now_timestamp_ns()?)?;
+                }
                 _ = async {
                     if let Some(stop_at) = stop_at {
                         sleep_until(stop_at).await;
@@ -143,6 +149,13 @@ impl App {
             }
         }
 
+        Ok(())
+    }
+
+    fn close_expired_writers(&mut self, now_ns: i64) -> Result<()> {
+        for market in self.markets.values_mut() {
+            market.writer.close_expired(now_ns)?;
+        }
         Ok(())
     }
 
@@ -281,6 +294,7 @@ struct Config {
     ws_url: String,
     data_dir: PathBuf,
     run_seconds: Option<Duration>,
+    segment_duration: Option<Duration>,
     initial_lookback: Duration,
     avro_codec: AvroCodecChoice,
     markets: Vec<MarketConfig>,
@@ -304,6 +318,7 @@ impl Config {
                 Ok::<Duration, anyhow::Error>(Duration::from_secs(secs))
             })
             .transpose()?;
+        let segment_duration = parse_segment_duration_env()?;
         let avro_codec = env::var("AVRO_CODEC")
             .ok()
             .map(|value| AvroCodecChoice::parse(&value))
@@ -325,6 +340,7 @@ impl Config {
             ws_url,
             data_dir,
             run_seconds,
+            segment_duration,
             initial_lookback,
             avro_codec,
             markets,
@@ -401,6 +417,20 @@ fn parse_markets(config: CoinbaseMarketDataConfigFile) -> Result<Vec<MarketConfi
             }))
         })
         .collect()
+}
+
+fn parse_segment_duration_env() -> Result<Option<Duration>> {
+    env::var("SEGMENT_SECONDS")
+        .or_else(|_| env::var("SEGMENT_INTERVAL_SECONDS"))
+        .ok()
+        .map(|value| {
+            let secs: u64 = value.parse().context("invalid SEGMENT_SECONDS")?;
+            if secs == 0 {
+                bail!("SEGMENT_SECONDS must be greater than zero");
+            }
+            Ok::<Duration, anyhow::Error>(Duration::from_secs(secs))
+        })
+        .transpose()
 }
 
 #[derive(Clone)]
@@ -569,6 +599,7 @@ struct RotatingAvroWriter {
     data_dir: PathBuf,
     market: MarketConfig,
     capture_start_ns: i64,
+    segment_duration_ns: Option<i64>,
     current: Option<OpenAvroFile>,
 }
 
@@ -586,13 +617,17 @@ impl RotatingAvroWriter {
         data_dir: PathBuf,
         market: &MarketConfig,
         capture_start_ns: i64,
+        segment_duration: Option<Duration>,
     ) -> Self {
+        let segment_duration_ns =
+            segment_duration.map(|duration| duration.as_nanos().min(i64::MAX as u128) as i64);
         Self {
             schema,
             codec,
             data_dir,
             market: market.clone(),
             capture_start_ns,
+            segment_duration_ns,
             current: None,
         }
     }
@@ -611,6 +646,18 @@ impl RotatingAvroWriter {
 
     fn close(&mut self) -> Result<()> {
         self.close_current()
+    }
+
+    fn close_expired(&mut self, now_ns: i64) -> Result<()> {
+        if self
+            .current
+            .as_ref()
+            .map(|current| now_ns >= current.segment_end_ns)
+            .unwrap_or(false)
+        {
+            self.close_current()?;
+        }
+        Ok(())
     }
 
     fn ensure_open(&mut self, segment_start_ns: i64) -> Result<()> {
@@ -641,7 +688,7 @@ impl RotatingAvroWriter {
     }
 
     fn open_file(&self, segment_start_ns: i64) -> Result<OpenAvroFile> {
-        let segment_end_ns = next_utc_day_start(segment_start_ns);
+        let segment_end_ns = live_segment_end_for(segment_start_ns, self.segment_duration_ns);
         let path = self.file_path(segment_start_ns);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
@@ -702,12 +749,11 @@ impl RotatingAvroWriter {
                 return current.segment_start_ns;
             }
         }
-        let first_segment_end_ns = next_utc_day_start(self.capture_start_ns);
-        if timestamp_ns < first_segment_end_ns {
-            self.capture_start_ns
-        } else {
-            floor_to_utc_day_start(timestamp_ns)
-        }
+        live_segment_start_for(
+            timestamp_ns,
+            self.capture_start_ns,
+            self.segment_duration_ns,
+        )
     }
 }
 

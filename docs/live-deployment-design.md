@@ -486,6 +486,63 @@ manifest. Rerun the command after that, or use `--refresh-manifest` when the
 local manifest should be replaced before planning segment downloads. Downloaded
 segments are verified against manifest sha256 values.
 
+### Historical Backpopulation for On-Chain Feeds
+
+Kuru and Perpl can be backpopulated from Monad RPC logs. The v1 supervisor is
+the Python `market_data_backfill` module, with a script wrapper at
+`scripts/market_data_backfill.py`. It shares the staging, finalization,
+promotion, catalog, and upload logic across both exchanges, while keeping only
+the writer binary and config environment exchange-specific.
+
+Backfill runs must be separate from live capture runs:
+
+- use a backfill-specific checkpoint, never the live service checkpoint
+- write into a staging root first
+- finalize active Avro files before promotion
+- promote closed segments into `MARKET_DATA_ROOT`
+- rebuild the closed-only catalog and upload to object storage
+
+Because Kuru and Perpl are order-book feeds, a backfill needs a book-state
+warmup source. Provide either a seed checkpoint or an explicit replay start
+block that is early enough to reconstruct resting orders. Use `--no-warmup`
+only for diagnostics or event-only output where an incomplete starting book is
+acceptable.
+
+Example Kuru backfill:
+
+```sh
+PYTHONPATH=/srv/algo-mm/src python3 /srv/algo-mm/scripts/market_data_backfill.py run \
+  --exchange kuru \
+  --start 2026-06-20T00:00:00Z \
+  --end 2026-06-20T03:00:00Z \
+  --replay-start-block <block-with-valid-book-state> \
+  --market-data-root /data/market_data \
+  --staging-root /data/backfill-staging \
+  --repo-root /srv/algo-mm \
+  --binary-dir /srv/algo-mm/target/release \
+  --catalog-root /data/algo-mm-catalog \
+  --remote hetzner:team-market-data
+```
+
+Example Perpl backfill:
+
+```sh
+PYTHONPATH=/srv/algo-mm/src python3 /srv/algo-mm/scripts/market_data_backfill.py run \
+  --exchange perpl \
+  --start 2026-06-20T00:00:00Z \
+  --end 2026-06-20T03:00:00Z \
+  --seed-checkpoint /data/market_data/perpl/checkpoints/perpl-known-good.checkpoint.json \
+  --market-data-root /data/market_data \
+  --staging-root /data/backfill-staging \
+  --repo-root /srv/algo-mm \
+  --binary-dir /srv/algo-mm/target/release \
+  --catalog-root /data/algo-mm-catalog \
+  --remote hetzner:team-market-data
+```
+
+Use the `plan` subcommand with the same arguments to inspect commands, explicit
+writer environment, staging paths, and block ranges without executing the run.
+
 Historical servers maintain local caches of partitions they need. Object
 storage is the source of truth. If a historical server dies, the data is not
 lost and another server can fetch the needed partitions.

@@ -43,6 +43,29 @@ class ScriptWrapperTests(unittest.TestCase):
             ["COINBASE/MONUSD/default/2026-06-20"],
         )
 
+    def test_market_data_backfill_wrapper_prefers_src_module(self) -> None:
+        result = self._run(
+            [
+                "scripts/market_data_backfill.py",
+                "plan",
+                "--exchange",
+                "kuru",
+                "--start",
+                "2026-06-20T00:00:00Z",
+                "--end",
+                "2026-06-20T00:01:00Z",
+                "--market-data-root",
+                "/tmp/algo-mm-market-data",
+                "--replay-start-block",
+                "100",
+                "--end-block",
+                "200",
+            ]
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["exchange"], "kuru")
+
     @staticmethod
     def _run(argv: list[str]) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()

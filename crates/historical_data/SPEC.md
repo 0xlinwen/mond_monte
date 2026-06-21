@@ -28,11 +28,12 @@ The authoritative schema is
 [schemas/hyperliquid_market_event.avsc](schemas/hyperliquid_market_event.avsc).
 
 Live websocket capture opens the first file with `<segment_start_ns>` equal to
-the capture start timestamp. It cuts over at UTC day boundaries, using the day
-boundary as the next segment start. Files are created as
-`<segment_start_ns>.avro`; when a file is closed, the writer reads the Avro rows
-and renames it to `<segment_start_ns>_<last_timestamp_ns>.avro` when a final row
-timestamp exists.
+the capture start timestamp. When `SEGMENT_SECONDS` is configured, the writer
+cuts over to a new file at that interval while keeping the websocket connection
+open. Without `SEGMENT_SECONDS`, it cuts over at UTC day boundaries. Files are
+created as `<segment_start_ns>.avro`; when a file is closed, the writer reads
+the Avro rows and renames it to `<segment_start_ns>_<last_timestamp_ns>.avro`
+when a final row timestamp exists.
 
 `l2Book` rows are full aggregate book snapshots for the levels Hyperliquid
 publishes. `bbo` rows are top-of-book corrections between `l2Book` snapshots.
@@ -75,9 +76,10 @@ The authoritative schema is
 [schemas/coinbase_market_event.avsc](schemas/coinbase_market_event.avsc).
 
 Live websocket capture follows the same segment naming contract as Hyperliquid:
-the first segment starts at capture start, later segments start at UTC day
-boundaries, and closed files are finalized from `START.avro` to
-`START_STOP.avro` using the last persisted event timestamp.
+the first segment starts at capture start, later segments start at configured
+`SEGMENT_SECONDS` intervals or UTC day boundaries when no interval is set, and
+closed files are finalized from `START.avro` to `START_STOP.avro` using the last
+persisted event timestamp.
 
 `snapshot` rows replace the full aggregate L2 book. `l2update` rows apply
 Coinbase's `side`/`price_level`/`new_quantity` price-level updates, where

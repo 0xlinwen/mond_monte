@@ -23,6 +23,34 @@ pub fn next_utc_day_start(timestamp_ns: i64) -> i64 {
     floor_to_utc_day_start(timestamp_ns) + DAY_NS
 }
 
+pub fn live_segment_end_for(segment_start_ns: i64, segment_duration_ns: Option<i64>) -> i64 {
+    segment_duration_ns
+        .filter(|duration_ns| *duration_ns > 0)
+        .map(|duration_ns| segment_start_ns.saturating_add(duration_ns))
+        .unwrap_or_else(|| next_utc_day_start(segment_start_ns))
+}
+
+pub fn live_segment_start_for(
+    timestamp_ns: i64,
+    capture_start_ns: i64,
+    segment_duration_ns: Option<i64>,
+) -> i64 {
+    let Some(segment_duration_ns) = segment_duration_ns.filter(|duration_ns| *duration_ns > 0)
+    else {
+        let first_segment_end_ns = next_utc_day_start(capture_start_ns);
+        if timestamp_ns < first_segment_end_ns {
+            return capture_start_ns;
+        }
+        return floor_to_utc_day_start(timestamp_ns);
+    };
+    if timestamp_ns < capture_start_ns.saturating_add(segment_duration_ns) {
+        return capture_start_ns;
+    }
+    let elapsed_ns = timestamp_ns.saturating_sub(capture_start_ns);
+    capture_start_ns
+        .saturating_add(elapsed_ns.div_euclid(segment_duration_ns) * segment_duration_ns)
+}
+
 pub fn finalize_avro_file(
     path: &Path,
     start_ns: i64,

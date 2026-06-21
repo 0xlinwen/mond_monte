@@ -25,7 +25,8 @@ Each live writer:
 - Writes Avro OCF event files under `MARKET_DATA_ROOT/<exchange>/...`.
 - Creates active files as `STARTNS.avro`.
 - Starts the first file at the capture start timestamp.
-- Rotates later files at UTC day boundaries.
+- Rotates later files at `SEGMENT_SECONDS` boundaries when configured, falling
+  back to UTC day boundaries otherwise.
 - Finalizes closed files as `STARTNS_STOPNS.avro`, where `STOPNS` is the last
   event timestamp in the file.
 
@@ -48,6 +49,7 @@ AVRO_CODEC=zstandard
 Optional shared controls:
 
 ```sh
+SEGMENT_SECONDS=300
 RUN_SECONDS=60
 CAPTURE_SECONDS=60
 INITIAL_LOOKBACK_SECONDS=5
@@ -55,6 +57,9 @@ INITIAL_LOOKBACK_SECONDS=5
 
 Notes:
 
+- Set `SEGMENT_SECONDS` for persistent captures that should publish closed files
+  frequently without reconnecting. Production capture services use
+  `SEGMENT_SECONDS=300`.
 - Omit `RUN_SECONDS` and `CAPTURE_SECONDS` for persistent captures.
 - `RUN_SECONDS`/`CAPTURE_SECONDS` are useful for smoke tests.
 - `AVRO_CODEC` defaults to `zstandard`. Supported values are `zstandard`,
@@ -322,10 +327,11 @@ For each live-only exchange:
 3. Configure a persistent process with:
    - `MARKET_DATA_ROOT`
    - `AVRO_CODEC`
+   - `SEGMENT_SECONDS=300`
    - the exchange-specific config env var
    - any exchange-specific websocket/depth overrides
 4. Send stdout/stderr to durable logs.
-5. Use a restart policy, but monitor restarts as data-gap events.
+5. Use a restart policy for crashes only; monitor restarts as data-gap events.
 6. Make sure only one writer owns a given exchange/category/market path.
 7. Alert when no Avro file has grown recently for an expected live market.
 8. Alert on active `STARTNS.avro` files that are older than the current UTC day
