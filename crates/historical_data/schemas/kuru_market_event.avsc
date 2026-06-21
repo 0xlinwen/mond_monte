@@ -14,6 +14,21 @@
       "doc": "Valid binary enum codes are OrderCreated=1, OrderCanceled=2, Trade=3. Reserved0 is invalid."
     },
     {
+      "name": "sourceEventType",
+      "type": {
+        "type": "enum",
+        "name": "SourceEventType",
+        "symbols": [
+          "OrderCreated",
+          "FlipOrderCreated",
+          "FlippedOrderCreated",
+          "OrderCanceled",
+          "Trade"
+        ]
+      },
+      "doc": "Original Kuru contract event before normalized eventType grouping."
+    },
+    {
       "name": "blockNumber",
       "type": "long"
     },
@@ -103,6 +118,26 @@
                 "precision": 35,
                 "scale": 6
               }
+            },
+            {
+              "name": "flippedId",
+              "type": "long",
+              "doc": "Paired flip order id for FlipOrderCreated/FlippedOrderCreated; zero for regular OrderCreated."
+            },
+            {
+              "name": "flippedPriceRaw",
+              "type": "long",
+              "doc": "Raw paired flip price for FlipOrderCreated/FlippedOrderCreated; zero for regular OrderCreated."
+            },
+            {
+              "name": "flippedPrice",
+              "type": {
+                "type": "bytes",
+                "logicalType": "decimal",
+                "precision": 20,
+                "scale": 6
+              },
+              "doc": "Display paired flip price; zero for regular OrderCreated."
             }
           ]
         },

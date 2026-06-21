@@ -253,6 +253,7 @@ Each incremental row uses:
 | Field | Type | Notes |
 | --- | --- | --- |
 | `eventType` | Avro enum | Valid codes are `OrderCreated=1`, `OrderCanceled=2`, `Trade=3`. The schema reserves `0` as `Reserved0`. |
+| `sourceEventType` | Avro enum | Original Kuru contract event before normalization: `OrderCreated`, `FlipOrderCreated`, `FlippedOrderCreated`, `OrderCanceled`, or `Trade`. |
 | `blockNumber` | `long` | Block number. |
 | `transactionIndex` | `long` | Transaction index within the block. |
 | `logIndex` | `long` | Log index within the block, across all transactions. This is not the index within the transaction. |
@@ -289,6 +290,9 @@ The same pattern is used for side:
 | `price` | decimal(scale=6) | Display price formatted with `pricePrecision`. |
 | `sizeRaw` | fixed decimal | Raw uint96 size. |
 | `size` | decimal(scale=6) | Display size formatted with `sizePrecision`. |
+| `flippedId` | `long` | Paired flip order id for `FlipOrderCreated` or `FlippedOrderCreated`; zero for regular `OrderCreated`. |
+| `flippedPriceRaw` | `long` | Raw paired flip price for `FlipOrderCreated` or `FlippedOrderCreated`; zero for regular `OrderCreated`. |
+| `flippedPrice` | decimal(scale=6) | Display paired flip price formatted with `pricePrecision`; zero for regular `OrderCreated`. |
 
 ### OrderCanceled Payload
 

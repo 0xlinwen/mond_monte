@@ -1,7 +1,10 @@
 use crate::avro_files::discover_avro_files;
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_feed::{BlockchainAttrs, BookOrder, BookUpdate, FeedBookLevel, TradeUpdate};
-use algo_mm_strategy::{BookSnapshot, MarketDataPacket, MarketDataUpdate};
+use algo_mm_strategy::{
+    BookSnapshot, KuruAddOrderUpdate, KuruCancelOrderUpdate, KuruSourceEventType,
+    KuruTradeOrderUpdate, MarketDataPacket, MarketDataUpdate,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Reader, types::Value as AvroValue};
 use serde::Deserialize;
@@ -13,7 +16,8 @@ use std::{
 
 use super::{
     THREE_HOURS_NS, array_field, blockchain_attrs, canonical_market_data_config_path,
-    collect_packets, decimal_to_f64, long_field, record_fields, side_field, union_record_field,
+    collect_packets, decimal_field, decimal_to_f64, fixed_hex_field, long_field,
+    optional_long_field, record_fields, side_field, union_record_field,
 };
 
 pub(crate) struct KuruHistoricalSource {
@@ -191,14 +195,45 @@ enum KuruBookEventKind {
 
 #[derive(Clone, Debug)]
 enum KuruIncrementalAction {
-    OrderCreated(KuruRestingOrder),
-    OrderCanceled {
-        order_id: i64,
-    },
-    Trade {
-        resting_order: KuruRestingOrder,
-        filled_size: f64,
-    },
+    OrderCreated(KuruOrderCreatedAction),
+    OrderCanceled(KuruOrderCanceledAction),
+    Trade(KuruTradeAction),
+}
+
+#[derive(Clone, Debug)]
+struct KuruOrderCreatedAction {
+    source_event_type: KuruSourceEventType,
+    resting_order: KuruRestingOrder,
+    owner: String,
+    price_raw: i64,
+    size_raw: String,
+    flipped_id: i64,
+    flipped_price_raw: i64,
+    flipped_price: f64,
+}
+
+#[derive(Clone, Debug)]
+struct KuruOrderCanceledAction {
+    order_id: i64,
+    owner: String,
+    side: Side,
+    price_raw: i64,
+    price: f64,
+    size_raw: String,
+    size: f64,
+}
+
+#[derive(Clone, Debug)]
+struct KuruTradeAction {
+    resting_order: KuruRestingOrder,
+    maker: String,
+    taker: String,
+    price_raw: String,
+    filled_size_raw: String,
+    filled_size: f64,
+    remaining_size_raw: String,
+    remaining_size: f64,
+    notional: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -230,12 +265,14 @@ impl KuruBookState {
                     .into_iter()
                     .map(|order| (order.order_id, order))
                     .collect();
-                Ok(vec![MarketDataUpdate::book_snapshot(BookSnapshot::new(
-                    timestamp,
-                    instrument,
-                    self.feed_levels(Side::Buy),
-                    self.feed_levels(Side::Sell),
-                ))])
+                Ok(vec![MarketDataUpdate::kuru_order_book_snapshot(
+                    BookSnapshot::new(
+                        timestamp,
+                        instrument,
+                        self.feed_levels(Side::Buy),
+                        self.feed_levels(Side::Sell),
+                    ),
+                )])
             }
             KuruBookEventKind::Incremental { action } => {
                 self.apply_incremental_action(action, timestamp, blockchain_attrs, instrument)
@@ -251,7 +288,8 @@ impl KuruBookState {
         instrument: InstrumentId,
     ) -> Result<Vec<MarketDataUpdate>> {
         match action {
-            KuruIncrementalAction::OrderCreated(order) => {
+            KuruIncrementalAction::OrderCreated(action) => {
+                let order = action.resting_order;
                 let side = order.side;
                 let price = order.price;
                 let order_id = order.order_id;
@@ -260,45 +298,67 @@ impl KuruBookState {
                 let replaced = self.orders.insert(order_id, order);
                 let qty_after = self.quantity_at(side, price);
                 let previous_location = previous_order_location(replaced.as_ref(), side, price);
-                Ok(vec![MarketDataUpdate::book_update(
+                let book_update = book_update_with_attrs(
+                    timestamp,
+                    side,
+                    price,
+                    qty_before,
+                    qty_after,
+                    Some(order_id),
+                    Some(order_size),
+                    previous_location,
+                    blockchain_attrs,
+                );
+                Ok(vec![MarketDataUpdate::kuru_add_order(
                     instrument,
-                    book_update_with_attrs(
-                        timestamp,
+                    action.source_event_type,
+                    KuruAddOrderUpdate {
+                        book_update,
+                        order_id,
+                        owner: action.owner,
                         side,
+                        price_raw: action.price_raw,
                         price,
-                        qty_before,
-                        qty_after,
-                        Some(order_id),
-                        Some(order_size),
-                        previous_location,
-                        blockchain_attrs,
-                    ),
+                        size_raw: action.size_raw,
+                        size: order_size,
+                        flipped_id: action.flipped_id,
+                        flipped_price_raw: action.flipped_price_raw,
+                        flipped_price: action.flipped_price,
+                    },
                 )])
             }
-            KuruIncrementalAction::OrderCanceled { order_id } => {
-                let Some(order) = self.orders.remove(&order_id) else {
+            KuruIncrementalAction::OrderCanceled(action) => {
+                let Some(order) = self.orders.remove(&action.order_id) else {
                     return Ok(Vec::new());
                 };
                 let qty_after = self.quantity_at(order.side, order.price);
-                Ok(vec![MarketDataUpdate::book_update(
+                let book_update = book_update_with_attrs(
+                    timestamp,
+                    order.side,
+                    order.price,
+                    qty_after + order.size,
+                    qty_after,
+                    Some(order.order_id),
+                    Some(0.0),
+                    None,
+                    blockchain_attrs,
+                );
+                Ok(vec![MarketDataUpdate::kuru_cancel_order(
                     instrument,
-                    book_update_with_attrs(
-                        timestamp,
-                        order.side,
-                        order.price,
-                        qty_after + order.size,
-                        qty_after,
-                        Some(order.order_id),
-                        Some(0.0),
-                        None,
-                        blockchain_attrs,
-                    ),
+                    KuruCancelOrderUpdate {
+                        book_update,
+                        order_id: action.order_id,
+                        owner: action.owner,
+                        side: action.side,
+                        price_raw: action.price_raw,
+                        price: action.price,
+                        size_raw: action.size_raw,
+                        size: action.size,
+                    },
                 )])
             }
-            KuruIncrementalAction::Trade {
-                resting_order,
-                filled_size,
-            } => {
+            KuruIncrementalAction::Trade(action) => {
+                let resting_order = action.resting_order;
                 let side = resting_order.side;
                 let price = resting_order.price;
                 let order_id = resting_order.order_id;
@@ -311,26 +371,38 @@ impl KuruBookState {
                 };
                 let qty_after = self.quantity_at(side, price);
                 let previous_location = previous_order_location(replaced.as_ref(), side, price);
-                Ok(vec![
-                    MarketDataUpdate::book_update(
-                        instrument.clone(),
-                        book_update_with_attrs(
-                            timestamp,
-                            side,
-                            price,
-                            qty_before,
-                            qty_after,
-                            Some(order_id),
-                            Some(order_size),
-                            previous_location,
-                            blockchain_attrs,
-                        ),
-                    ),
-                    MarketDataUpdate::trade_update(
-                        instrument,
-                        TradeUpdate::new(timestamp, side, price, filled_size),
-                    ),
-                ])
+                let book_update = book_update_with_attrs(
+                    timestamp,
+                    side,
+                    price,
+                    qty_before,
+                    qty_after,
+                    Some(order_id),
+                    Some(order_size),
+                    previous_location,
+                    blockchain_attrs,
+                );
+                let taker_side = opposite_side(side);
+                let trade_update = TradeUpdate::new(timestamp, side, price, action.filled_size);
+                Ok(vec![MarketDataUpdate::kuru_trade_order(
+                    instrument,
+                    KuruTradeOrderUpdate {
+                        book_update,
+                        trade_update,
+                        order_id,
+                        maker: action.maker,
+                        taker: action.taker,
+                        maker_side: side,
+                        taker_side,
+                        price_raw: action.price_raw,
+                        price,
+                        filled_size_raw: action.filled_size_raw,
+                        filled_size: action.filled_size,
+                        remaining_size_raw: action.remaining_size_raw,
+                        remaining_size: action.remaining_size,
+                        notional: action.notional,
+                    },
+                )])
             }
         }
     }
@@ -483,25 +555,107 @@ fn read_incremental_file(
 fn incremental_action(fields: &[(String, AvroValue)]) -> Result<KuruIncrementalAction> {
     let (payload_index, payload_fields) = union_record_field(fields, "payload")?;
     match payload_index {
-        0 => Ok(KuruIncrementalAction::OrderCreated(KuruRestingOrder {
-            order_id: long_field(payload_fields, "orderId")?,
-            side: side_field(payload_fields, "side")?,
-            price: decimal_to_f64(payload_fields, "price", 6)?,
-            size: decimal_to_f64(payload_fields, "size", 6)?,
-        })),
-        1 => Ok(KuruIncrementalAction::OrderCanceled {
-            order_id: long_field(payload_fields, "orderId")?,
-        }),
-        2 => Ok(KuruIncrementalAction::Trade {
+        0 => {
+            let source_event_type = source_event_type_field(fields, payload_index)?;
+            Ok(KuruIncrementalAction::OrderCreated(
+                KuruOrderCreatedAction {
+                    source_event_type,
+                    resting_order: KuruRestingOrder {
+                        order_id: long_field(payload_fields, "orderId")?,
+                        side: side_field(payload_fields, "side")?,
+                        price: decimal_to_f64(payload_fields, "price", 6)?,
+                        size: decimal_to_f64(payload_fields, "size", 6)?,
+                    },
+                    owner: fixed_hex_field(payload_fields, "owner")?,
+                    price_raw: long_field(payload_fields, "priceRaw")?,
+                    size_raw: decimal_string_field(payload_fields, "sizeRaw")?,
+                    flipped_id: optional_long_field(payload_fields, "flippedId")?.unwrap_or(0),
+                    flipped_price_raw: optional_long_field(payload_fields, "flippedPriceRaw")?
+                        .unwrap_or(0),
+                    flipped_price: optional_decimal_to_f64(payload_fields, "flippedPrice", 6)?
+                        .unwrap_or(0.0),
+                },
+            ))
+        }
+        1 => Ok(KuruIncrementalAction::OrderCanceled(
+            KuruOrderCanceledAction {
+                order_id: long_field(payload_fields, "orderId")?,
+                side: side_field(payload_fields, "side")?,
+                price: decimal_to_f64(payload_fields, "price", 6)?,
+                owner: fixed_hex_field(payload_fields, "owner")?,
+                price_raw: long_field(payload_fields, "priceRaw")?,
+                size_raw: decimal_string_field(payload_fields, "sizeRaw")?,
+                size: decimal_to_f64(payload_fields, "size", 6)?,
+            },
+        )),
+        2 => Ok(KuruIncrementalAction::Trade(KuruTradeAction {
             resting_order: KuruRestingOrder {
                 order_id: long_field(payload_fields, "orderId")?,
                 side: side_field(payload_fields, "side")?,
                 price: decimal_to_f64(payload_fields, "price", 6)?,
                 size: decimal_to_f64(payload_fields, "remainingSize", 6)?,
             },
+            maker: fixed_hex_field(payload_fields, "maker")?,
+            taker: fixed_hex_field(payload_fields, "taker")?,
+            price_raw: decimal_string_field(payload_fields, "priceRaw")?,
+            filled_size_raw: decimal_string_field(payload_fields, "filledSizeRaw")?,
             filled_size: decimal_to_f64(payload_fields, "filledSize", 6)?,
-        }),
+            remaining_size_raw: decimal_string_field(payload_fields, "remainingSizeRaw")?,
+            remaining_size: decimal_to_f64(payload_fields, "remainingSize", 6)?,
+            notional: decimal_to_f64(payload_fields, "notional", 6)?,
+        })),
         other => bail!("unsupported Kuru incremental payload union index {other}"),
+    }
+}
+
+fn source_event_type_field(
+    fields: &[(String, AvroValue)],
+    payload_index: u32,
+) -> Result<KuruSourceEventType> {
+    let Some(value) = fields
+        .iter()
+        .find_map(|(field_name, value)| (field_name == "sourceEventType").then_some(value))
+    else {
+        return Ok(match payload_index {
+            0 => KuruSourceEventType::OrderCreated,
+            1 => KuruSourceEventType::OrderCanceled,
+            2 => KuruSourceEventType::Trade,
+            _ => bail!("unsupported Kuru payload union index {payload_index}"),
+        });
+    };
+    let AvroValue::Enum(_, symbol) = value else {
+        bail!("field sourceEventType expected enum, got {value:?}");
+    };
+    match symbol.as_str() {
+        "OrderCreated" => Ok(KuruSourceEventType::OrderCreated),
+        "FlipOrderCreated" => Ok(KuruSourceEventType::FlipOrderCreated),
+        "FlippedOrderCreated" => Ok(KuruSourceEventType::FlippedOrderCreated),
+        "OrderCanceled" => Ok(KuruSourceEventType::OrderCanceled),
+        "Trade" => Ok(KuruSourceEventType::Trade),
+        other => bail!("unsupported Kuru sourceEventType {other}"),
+    }
+}
+
+fn decimal_string_field(fields: &[(String, AvroValue)], name: &str) -> Result<String> {
+    Ok(decimal_field(fields, name)?.to_str_radix(10))
+}
+
+fn optional_decimal_to_f64(
+    fields: &[(String, AvroValue)],
+    name: &str,
+    scale: i32,
+) -> Result<Option<f64>> {
+    if fields.iter().any(|(field_name, _)| field_name == name) {
+        decimal_to_f64(fields, name, scale).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+fn opposite_side(side: Side) -> Side {
+    match side {
+        Side::Buy => Side::Sell,
+        Side::Sell => Side::Buy,
     }
 }
 

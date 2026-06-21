@@ -1,7 +1,9 @@
 use crate::avro_files::discover_avro_files;
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_feed::{BlockchainAttrs, BookOrder, BookUpdate, FeedBookLevel, TradeUpdate};
-use algo_mm_strategy::{BookSnapshot, MarketDataPacket, MarketDataUpdate};
+use algo_mm_strategy::{
+    BookSnapshot, MarketDataPacket, MarketDataUpdate, PerplMakerOrderFilledUpdate,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Reader, types::Value as AvroValue};
 use serde::Deserialize;
@@ -13,7 +15,8 @@ use std::{
 
 use super::{
     THREE_HOURS_NS, array_field, blockchain_attrs, canonical_market_data_config_path,
-    collect_packets, decimal_to_f64, long_field, record_fields, side_field, union_record_field,
+    collect_packets, decimal_field, decimal_to_f64, long_field, record_fields, side_field,
+    union_record_field,
 };
 
 pub(crate) struct PerplHistoricalSource {
@@ -151,8 +154,11 @@ enum PerplRawEventKind {
         order_id: u64,
     },
     MakerOrderFilled {
+        account_id: u64,
         order_id: u64,
+        price_raw: String,
         price: f64,
+        filled_lot_raw: String,
         filled_lot: f64,
         remaining_lot: Option<f64>,
     },
@@ -217,8 +223,11 @@ impl PerplOrderBookState {
                 )])
             }
             PerplRawEventKind::MakerOrderFilled {
+                account_id,
                 order_id,
+                price_raw,
                 price,
+                filled_lot_raw,
                 filled_lot,
                 remaining_lot,
             } => {
@@ -232,19 +241,33 @@ impl PerplOrderBookState {
                     lot: remaining_lot,
                     ..previous
                 };
-                let book_update = self.upsert_order(
+                let book_market_update = self.upsert_order(
                     timestamp,
                     instrument.clone(),
                     updated,
                     event.blockchain_attrs,
                 );
-                Ok(vec![
-                    book_update,
-                    MarketDataUpdate::trade_update(
-                        instrument,
-                        TradeUpdate::new(timestamp, previous.side, price, filled_lot),
-                    ),
-                ])
+                let book_update = book_market_update
+                    .as_book_update()
+                    .expect("Perpl upsert_order must return a book update")
+                    .clone();
+                let trade_update = TradeUpdate::new(timestamp, previous.side, price, filled_lot);
+                Ok(vec![MarketDataUpdate::perpl_maker_order_filled(
+                    instrument,
+                    PerplMakerOrderFilledUpdate {
+                        book_update,
+                        trade_update,
+                        order_id,
+                        account_id,
+                        maker_side: previous.side,
+                        taker_side: opposite_side(previous.side),
+                        price_raw,
+                        price,
+                        filled_lot_raw,
+                        filled_lot,
+                        remaining_lot: Some(remaining_lot),
+                    },
+                )])
             }
         }
     }
@@ -473,9 +496,13 @@ fn order_event_kind(fields: &[(String, AvroValue)]) -> Result<Option<PerplRawEve
                 .context("Perpl orderId must be non-negative")?,
         })),
         5 => Ok(Some(PerplRawEventKind::MakerOrderFilled {
+            account_id: u64::try_from(long_field(payload_fields, "accountId")?)
+                .context("Perpl accountId must be non-negative")?,
             order_id: u64::try_from(long_field(payload_fields, "orderId")?)
                 .context("Perpl orderId must be non-negative")?,
+            price_raw: decimal_string_field(payload_fields, "priceRaw")?,
             price: decimal_to_f64(payload_fields, "price", 6)?,
+            filled_lot_raw: decimal_string_field(payload_fields, "filledLotRaw")?,
             filled_lot: decimal_to_f64(payload_fields, "filledLot", 6)?,
             remaining_lot: None,
         })),
@@ -492,6 +519,17 @@ fn order(fields: &[(String, AvroValue)]) -> Result<PerplOrder> {
         price: decimal_to_f64(fields, "price", 6)?,
         lot: decimal_to_f64(fields, "lot", 6)?,
     })
+}
+
+fn decimal_string_field(fields: &[(String, AvroValue)], name: &str) -> Result<String> {
+    Ok(decimal_field(fields, name)?.to_str_radix(10))
+}
+
+fn opposite_side(side: Side) -> Side {
+    match side {
+        Side::Buy => Side::Sell,
+        Side::Sell => Side::Buy,
+    }
 }
 
 fn market_data_partition_root(

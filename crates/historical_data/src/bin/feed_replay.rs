@@ -1,7 +1,10 @@
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_feed::{Feed, FeedBookLevel};
 use algo_mm_historical_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
-use algo_mm_strategy::{BookSnapshot, MarketDataEngine, MarketDataUpdate};
+use algo_mm_strategy::{
+    AddOrderUpdate, BookSnapshot, CancelOrderUpdate, MarketDataEngine, MarketDataUpdate,
+    MarketDataUpdatePayload, OrderUpdate, TradeOrderUpdate,
+};
 use algo_mm_valuation::SignalRegistry;
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Utc};
@@ -383,6 +386,14 @@ fn update_to_string(update: &MarketDataUpdate) -> String {
     fields.push(("instrument", update.instrument().to_string()));
     fields.push(("timestamp_ns", update.timestamp().to_string()));
     fields.push(("timestamp_utc", format_timestamp(update.timestamp())));
+    fields.push((
+        "source_exchange",
+        format!("{:?}", update.header.source_exchange),
+    ));
+    fields.push((
+        "source_event_type",
+        format!("{:?}", update.header.source_event_type),
+    ));
 
     if let Some(snapshot) = update.as_book_snapshot() {
         append_book_snapshot_fields(&mut fields, snapshot);
@@ -421,6 +432,7 @@ fn update_to_string(update: &MarketDataUpdate) -> String {
         fields.push(("trade_price", format_quantity(update.price)));
         fields.push(("trade_size", format_quantity(update.size)));
     }
+    append_source_leaf_fields(&mut fields, update);
 
     fields
         .into_iter()
@@ -434,13 +446,51 @@ fn update_to_string(update: &MarketDataUpdate) -> String {
 
 fn update_type(update: &MarketDataUpdate) -> &'static str {
     match &update.payload {
-        algo_mm_strategy::MarketDataUpdatePayload::Snapshot(_) => "BookSnapshot",
-        algo_mm_strategy::MarketDataUpdatePayload::Level(_) => "LevelUpdate",
-        algo_mm_strategy::MarketDataUpdatePayload::Order(_) => "OrderUpdate",
-        algo_mm_strategy::MarketDataUpdatePayload::TradeOrder(_) => "TradeOrderUpdate",
-        algo_mm_strategy::MarketDataUpdatePayload::PublicTrade(_) => "PublicTradeUpdate",
-        algo_mm_strategy::MarketDataUpdatePayload::AccountTrade(_) => "AccountTradeUpdate",
-        algo_mm_strategy::MarketDataUpdatePayload::OrderLifecycle(_) => "OrderLifecycleUpdate",
+        MarketDataUpdatePayload::Snapshot(_) => "BookSnapshot",
+        MarketDataUpdatePayload::Level(_) => "LevelUpdate",
+        MarketDataUpdatePayload::Order(_) => "OrderUpdate",
+        MarketDataUpdatePayload::TradeOrder(_) => "TradeOrderUpdate",
+        MarketDataUpdatePayload::PublicTrade(_) => "PublicTradeUpdate",
+        MarketDataUpdatePayload::AccountTrade(_) => "AccountTradeUpdate",
+        MarketDataUpdatePayload::OrderLifecycle(_) => "OrderLifecycleUpdate",
+    }
+}
+
+fn append_source_leaf_fields(fields: &mut Vec<(&'static str, String)>, update: &MarketDataUpdate) {
+    match &update.payload {
+        MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::Kuru(update))) => {
+            fields.push(("owner", update.owner.clone()));
+            fields.push(("price_raw", update.price_raw.to_string()));
+            fields.push(("size_raw", update.size_raw.clone()));
+            fields.push(("flipped_id", update.flipped_id.to_string()));
+            fields.push(("flipped_price_raw", update.flipped_price_raw.to_string()));
+            fields.push(("flipped_price", format_quantity(update.flipped_price)));
+        }
+        MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::Kuru(update))) => {
+            fields.push(("owner", update.owner.clone()));
+            fields.push(("price_raw", update.price_raw.to_string()));
+            fields.push(("size_raw", update.size_raw.clone()));
+        }
+        MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Kuru(update)) => {
+            fields.push(("maker", update.maker.clone()));
+            fields.push(("taker", update.taker.clone()));
+            fields.push(("maker_side", side_label(update.maker_side).to_owned()));
+            fields.push(("taker_side", side_label(update.taker_side).to_owned()));
+            fields.push(("price_raw", update.price_raw.clone()));
+            fields.push(("filled_size_raw", update.filled_size_raw.clone()));
+            fields.push(("remaining_size_raw", update.remaining_size_raw.clone()));
+            fields.push(("remaining_size", format_quantity(update.remaining_size)));
+            fields.push(("notional", format_quantity(update.notional)));
+        }
+        MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)) => {
+            fields.push(("account_id", update.account_id.to_string()));
+            fields.push(("maker_side", side_label(update.maker_side).to_owned()));
+            fields.push(("taker_side", side_label(update.taker_side).to_owned()));
+            fields.push(("price_raw", update.price_raw.clone()));
+            fields.push(("filled_lot_raw", update.filled_lot_raw.clone()));
+            fields.push(("remaining_lot", optional_quantity(update.remaining_lot)));
+        }
+        _ => {}
     }
 }
 

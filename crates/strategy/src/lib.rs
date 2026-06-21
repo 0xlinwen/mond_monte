@@ -499,7 +499,7 @@ pub struct KuruAddOrderUpdate {
     pub side: Side,
     pub price_raw: i64,
     pub price: f64,
-    pub size_raw: f64,
+    pub size_raw: String,
     pub size: f64,
     pub flipped_id: i64,
     pub flipped_price_raw: i64,
@@ -514,7 +514,7 @@ pub struct KuruCancelOrderUpdate {
     pub side: Side,
     pub price_raw: i64,
     pub price: f64,
-    pub size_raw: f64,
+    pub size_raw: String,
     pub size: f64,
 }
 
@@ -527,11 +527,11 @@ pub struct KuruTradeOrderUpdate {
     pub taker: String,
     pub maker_side: Side,
     pub taker_side: Side,
-    pub price_raw: f64,
+    pub price_raw: String,
     pub price: f64,
-    pub filled_size_raw: f64,
+    pub filled_size_raw: String,
     pub filled_size: f64,
-    pub remaining_size_raw: f64,
+    pub remaining_size_raw: String,
     pub remaining_size: f64,
     pub notional: f64,
 }
@@ -544,9 +544,9 @@ pub struct PerplMakerOrderFilledUpdate {
     pub account_id: u64,
     pub maker_side: Side,
     pub taker_side: Side,
-    pub price_raw: f64,
+    pub price_raw: String,
     pub price: f64,
-    pub filled_lot_raw: f64,
+    pub filled_lot_raw: String,
     pub filled_lot: f64,
     pub remaining_lot: Option<f64>,
 }
@@ -662,6 +662,22 @@ impl MarketDataUpdate {
         Self::new(
             header,
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Kuru(update)),
+        )
+    }
+
+    pub fn perpl_maker_order_filled(
+        instrument: impl Into<InstrumentId>,
+        update: PerplMakerOrderFilledUpdate,
+    ) -> Self {
+        let instrument = instrument.into();
+        let header = MarketUpdateHeader::new(
+            update.book_update.timestamp,
+            instrument,
+            SourceEventType::Perpl(PerplSourceEventType::MakerOrderFilled),
+        );
+        Self::new(
+            header,
+            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)),
         )
     }
 

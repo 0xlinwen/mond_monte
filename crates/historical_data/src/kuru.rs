@@ -371,6 +371,7 @@ impl App {
                 side,
                 price_raw,
                 size_raw,
+                ..
             } => {
                 market.orders.insert(
                     *order_id,
@@ -594,14 +595,40 @@ impl Side {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SourceEventType {
+    OrderCreated,
+    FlipOrderCreated,
+    FlippedOrderCreated,
+    OrderCanceled,
+    Trade,
+}
+
+impl SourceEventType {
+    fn avro_enum(self) -> Value {
+        match self {
+            SourceEventType::OrderCreated => Value::Enum(0, "OrderCreated".to_string()),
+            SourceEventType::FlipOrderCreated => Value::Enum(1, "FlipOrderCreated".to_string()),
+            SourceEventType::FlippedOrderCreated => {
+                Value::Enum(2, "FlippedOrderCreated".to_string())
+            }
+            SourceEventType::OrderCanceled => Value::Enum(3, "OrderCanceled".to_string()),
+            SourceEventType::Trade => Value::Enum(4, "Trade".to_string()),
+        }
+    }
+}
+
 #[derive(Clone)]
 enum EventPayload {
     OrderCreated {
+        source_event_type: SourceEventType,
         order_id: u64,
         owner: Address20,
         side: Side,
         price_raw: u64,
         size_raw: BigUint,
+        flipped_id: u64,
+        flipped_price_raw: u64,
     },
     OrderCanceled {
         order_id: u64,
@@ -1277,14 +1304,24 @@ fn build_incremental_avro(event: &DecodedEvent, params: &MarketParams) -> Result
         EventPayload::OrderCanceled { .. } => Value::Enum(2, "OrderCanceled".to_string()),
         EventPayload::Trade { .. } => Value::Enum(3, "Trade".to_string()),
     };
+    let source_event_type = match &event.payload {
+        EventPayload::OrderCreated {
+            source_event_type, ..
+        } => source_event_type.avro_enum(),
+        EventPayload::OrderCanceled { .. } => SourceEventType::OrderCanceled.avro_enum(),
+        EventPayload::Trade { .. } => SourceEventType::Trade.avro_enum(),
+    };
 
     let payload = match &event.payload {
         EventPayload::OrderCreated {
+            source_event_type: _,
             order_id,
             owner,
             side,
             price_raw,
             size_raw,
+            flipped_id,
+            flipped_price_raw,
         } => Value::Union(
             0,
             Box::new(Value::Record(vec![
@@ -1303,6 +1340,18 @@ fn build_incremental_avro(event: &DecodedEvent, params: &MarketParams) -> Result
                 (
                     "size".to_string(),
                     decimal_value_from_biguint(&round_to_scale_6(size_raw, &params.size_precision)),
+                ),
+                ("flippedId".to_string(), Value::Long(*flipped_id as i64)),
+                (
+                    "flippedPriceRaw".to_string(),
+                    Value::Long(*flipped_price_raw as i64),
+                ),
+                (
+                    "flippedPrice".to_string(),
+                    decimal_value_from_biguint(&round_to_scale_6(
+                        &BigUint::from(*flipped_price_raw),
+                        &BigUint::from(params.price_precision),
+                    )),
                 ),
             ])),
         ),
@@ -1396,6 +1445,7 @@ fn build_incremental_avro(event: &DecodedEvent, params: &MarketParams) -> Result
 
     Ok(Value::Record(vec![
         ("eventType".to_string(), event_type),
+        ("sourceEventType".to_string(), source_event_type),
         (
             "blockNumber".to_string(),
             Value::Long(event.block_number as i64),
@@ -1688,30 +1738,36 @@ fn ensure_words(words: &[Vec<u8>], expected: usize, label: &str) -> Result<()> {
 fn decode_order_created_payload(data_words: &[Vec<u8>]) -> Result<EventPayload> {
     ensure_words(data_words, 5, "OrderCreated")?;
     Ok(EventPayload::OrderCreated {
+        source_event_type: SourceEventType::OrderCreated,
         order_id: uint_word_to_u64(&data_words[0])?,
         owner: word_to_address(&data_words[1])?,
         side: bool_word_to_side(&data_words[4])?,
         price_raw: word_to_u64(&data_words[3])?,
         size_raw: word_to_biguint(&data_words[2])?,
+        flipped_id: 0,
+        flipped_price_raw: 0,
     })
 }
 
 fn decode_flip_order_created_payload(data_words: &[Vec<u8>], topic0: &str) -> Result<EventPayload> {
-    let label = if topic0 == FLIP_ORDER_CREATED_TOPIC0 {
-        "FlipOrderCreated"
+    let (label, source_event_type) = if topic0 == FLIP_ORDER_CREATED_TOPIC0 {
+        ("FlipOrderCreated", SourceEventType::FlipOrderCreated)
     } else {
-        "FlippedOrderCreated"
+        ("FlippedOrderCreated", SourceEventType::FlippedOrderCreated)
     };
     ensure_words(data_words, 7, label)?;
 
     // Both flip creation events carry flippedId and flippedPrice, but the
     // active book order is represented by orderId, owner, size, price, isBuy.
     Ok(EventPayload::OrderCreated {
+        source_event_type,
         order_id: uint_word_to_u64(&data_words[0])?,
         owner: word_to_address(&data_words[2])?,
         side: bool_word_to_side(&data_words[6])?,
         price_raw: word_to_u64(&data_words[4])?,
         size_raw: word_to_biguint(&data_words[3])?,
+        flipped_id: uint_word_to_u64(&data_words[1])?,
+        flipped_price_raw: word_to_u64(&data_words[5])?,
     })
 }
 
@@ -1831,12 +1887,16 @@ mod tests {
             decode_flip_order_created_payload(&data_words, FLIPPED_ORDER_CREATED_TOPIC0).unwrap();
         match payload {
             EventPayload::OrderCreated {
+                source_event_type,
                 order_id,
                 owner,
                 side,
                 price_raw,
                 size_raw,
+                flipped_id,
+                flipped_price_raw,
             } => {
+                assert_eq!(source_event_type, SourceEventType::FlippedOrderCreated);
                 assert_eq!(order_id, 49_049_904);
                 assert_eq!(
                     address_hex(&owner),
@@ -1845,6 +1905,8 @@ mod tests {
                 assert_eq!(side, Side::Buy);
                 assert_eq!(price_raw, 2_419_500);
                 assert_eq!(size_raw, BigUint::from(2_071_863_276_879u64));
+                assert_eq!(flipped_id, 0);
+                assert_eq!(flipped_price_raw, 2_420_000);
             }
             _ => panic!("expected normalized OrderCreated payload"),
         }
