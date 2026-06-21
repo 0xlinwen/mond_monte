@@ -551,9 +551,9 @@ mod tests {
             }),
         };
         let updates = book.apply_to_updates(placed, instrument.clone()).unwrap();
-        let MarketDataUpdate::BookUpdate { update, .. } = &updates[0] else {
-            panic!("expected book update");
-        };
+        let update = updates[0]
+            .as_book_update()
+            .unwrap_or_else(|| panic!("expected book update, got {:?}", updates[0]));
         assert_eq!(
             update.order_id.as_ref().map(ToString::to_string),
             Some("42".to_string())
@@ -567,9 +567,9 @@ mod tests {
             kind: PerplRawEventKind::OrderCancelled { order_id: 42 },
         };
         let updates = book.apply_to_updates(cancelled, instrument).unwrap();
-        let MarketDataUpdate::BookUpdate { update, .. } = &updates[0] else {
-            panic!("expected book update");
-        };
+        let update = updates[0]
+            .as_book_update()
+            .unwrap_or_else(|| panic!("expected book update, got {:?}", updates[0]));
         assert_eq!(update.order_qty_after, Some(0.0));
         assert_eq!(update.qty_before, 100.0);
         assert_eq!(update.qty_after, 0.0);

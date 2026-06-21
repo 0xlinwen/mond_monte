@@ -1,9 +1,9 @@
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_feed::{Feed, FeedBookLevel};
 use algo_mm_historical_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
-use algo_mm_strategy::{BookSnapshot, MarketDataEngine, MarketDataEngineCycle, MarketDataUpdate};
+use algo_mm_strategy::{BookSnapshot, MarketDataEngine, MarketDataUpdate};
 use algo_mm_valuation::SignalRegistry;
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Utc};
 use std::{env, path::PathBuf};
 
@@ -74,7 +74,7 @@ impl FeedReplay {
                 let timestamp = update.timestamp();
                 let instrument = update.instrument().clone();
                 let update_text = update_to_string(&update);
-                let is_trade = matches!(update, MarketDataUpdate::TradeUpdate { .. });
+                let is_trade = update.as_trade_update().is_some();
                 let before_bbo = self
                     .market_data
                     .feeds
@@ -82,8 +82,13 @@ impl FeedReplay {
                     .map(FeedBbo::from_feed)
                     .unwrap_or_default();
 
-                let cycle = self.market_data.on_update(update);
-                let after_bbo = FeedBbo::from_feed(cycle_feed(&cycle));
+                self.market_data.on_update(update);
+                let feed = self
+                    .market_data
+                    .feeds
+                    .get(&instrument)
+                    .ok_or_else(|| anyhow!("missing feed {instrument} after replay update"))?;
+                let after_bbo = FeedBbo::from_feed(feed);
                 let event_type_match =
                     EventTypeMatch::from_update(is_trade, &before_bbo, &after_bbo);
 
@@ -100,7 +105,7 @@ impl FeedReplay {
                         printed_packet_index += 1;
                         printed_packet_boundary = true;
                     }
-                    print_replay_update(printed_update_index, &update_text, cycle_feed(&cycle));
+                    print_replay_update(printed_update_index, &update_text, feed);
                     printed_update_index += 1;
                 }
             }
@@ -323,13 +328,6 @@ impl FeedBbo {
     }
 }
 
-fn cycle_feed(cycle: &MarketDataEngineCycle) -> &Feed {
-    match cycle {
-        MarketDataEngineCycle::Book { update, .. } => &update.feed,
-        MarketDataEngineCycle::Trade { update, .. } => &update.feed,
-    }
-}
-
 fn print_packet_boundary(packet_index: usize, timestamp: Timestamp, update_count: usize) {
     println!();
     println!(
@@ -386,44 +384,42 @@ fn update_to_string(update: &MarketDataUpdate) -> String {
     fields.push(("timestamp_ns", update.timestamp().to_string()));
     fields.push(("timestamp_utc", format_timestamp(update.timestamp())));
 
-    match update {
-        MarketDataUpdate::BookSnapshot(snapshot) => {
-            append_book_snapshot_fields(&mut fields, snapshot);
-        }
-        MarketDataUpdate::BookUpdate { update, .. } => {
-            fields.push(("side", side_label(update.side).to_owned()));
-            fields.push(("price", format_quantity(update.price)));
-            fields.push(("qty_before", format_quantity(update.qty_before)));
-            fields.push(("qty_after", format_quantity(update.qty_after)));
-            fields.push(("level", optional_display(update.level)));
-            fields.push(("order_id", optional_display(update.order_id.as_ref())));
-            fields.push(("order_qty_after", optional_quantity(update.order_qty_after)));
+    if let Some(snapshot) = update.as_book_snapshot() {
+        append_book_snapshot_fields(&mut fields, snapshot);
+    }
+    if let Some(update) = update.as_book_update() {
+        fields.push(("side", side_label(update.side).to_owned()));
+        fields.push(("price", format_quantity(update.price)));
+        fields.push(("qty_before", format_quantity(update.qty_before)));
+        fields.push(("qty_after", format_quantity(update.qty_after)));
+        fields.push(("level", optional_display(update.level)));
+        fields.push(("order_id", optional_display(update.order_id.as_ref())));
+        fields.push(("order_qty_after", optional_quantity(update.order_qty_after)));
+        fields.push((
+            "previous_order_side",
+            optional_side(update.previous_order_side),
+        ));
+        fields.push((
+            "previous_order_price",
+            optional_quantity(update.previous_order_price),
+        ));
+        if let Some(attrs) = &update.blockchain_attrs {
+            fields.push(("block_number", attrs.block_number.to_string()));
             fields.push((
-                "previous_order_side",
-                optional_side(update.previous_order_side),
+                "transaction_index",
+                optional_display(attrs.transaction_index),
             ));
+            fields.push(("log_index", attrs.log_index.to_string()));
             fields.push((
-                "previous_order_price",
-                optional_quantity(update.previous_order_price),
+                "transaction_hash",
+                optional_display(attrs.transaction_hash.as_deref()),
             ));
-            if let Some(attrs) = &update.blockchain_attrs {
-                fields.push(("block_number", attrs.block_number.to_string()));
-                fields.push((
-                    "transaction_index",
-                    optional_display(attrs.transaction_index),
-                ));
-                fields.push(("log_index", attrs.log_index.to_string()));
-                fields.push((
-                    "transaction_hash",
-                    optional_display(attrs.transaction_hash.as_deref()),
-                ));
-            }
         }
-        MarketDataUpdate::TradeUpdate { update, .. } => {
-            fields.push(("side", side_label(update.side).to_owned()));
-            fields.push(("price", format_quantity(update.price)));
-            fields.push(("size", format_quantity(update.size)));
-        }
+    }
+    if let Some(update) = update.as_trade_update() {
+        fields.push(("trade_side", side_label(update.side).to_owned()));
+        fields.push(("trade_price", format_quantity(update.price)));
+        fields.push(("trade_size", format_quantity(update.size)));
     }
 
     fields
@@ -437,10 +433,14 @@ fn update_to_string(update: &MarketDataUpdate) -> String {
 }
 
 fn update_type(update: &MarketDataUpdate) -> &'static str {
-    match update {
-        MarketDataUpdate::BookSnapshot(_) => "BookSnapshot",
-        MarketDataUpdate::BookUpdate { .. } => "BookUpdate",
-        MarketDataUpdate::TradeUpdate { .. } => "TradeUpdate",
+    match &update.payload {
+        algo_mm_strategy::MarketDataUpdatePayload::Snapshot(_) => "BookSnapshot",
+        algo_mm_strategy::MarketDataUpdatePayload::Level(_) => "LevelUpdate",
+        algo_mm_strategy::MarketDataUpdatePayload::Order(_) => "OrderUpdate",
+        algo_mm_strategy::MarketDataUpdatePayload::TradeOrder(_) => "TradeOrderUpdate",
+        algo_mm_strategy::MarketDataUpdatePayload::PublicTrade(_) => "PublicTradeUpdate",
+        algo_mm_strategy::MarketDataUpdatePayload::AccountTrade(_) => "AccountTradeUpdate",
+        algo_mm_strategy::MarketDataUpdatePayload::OrderLifecycle(_) => "OrderLifecycleUpdate",
     }
 }
 
@@ -539,11 +539,7 @@ fn format_quantity(value: f64) -> String {
 }
 
 fn display_zero(value: f64) -> f64 {
-    if value.abs() < 0.0000005 {
-        0.0
-    } else {
-        value
-    }
+    if value.abs() < 0.0000005 { 0.0 } else { value }
 }
 
 fn level_index(display_idx: usize, displayed_len: usize, innermost_first: bool) -> usize {

@@ -1581,11 +1581,9 @@ mod tests {
             vec![FeedBookLevel::aggregate(9.0, 5.0)],
             vec![FeedBookLevel::aggregate(10.0, 7.0)],
         );
-        let update = BookUpdate::new(1, Side::Buy, 9.0, 5.0, 6.0)
-            .with_blockchain_attrs(
-                BlockchainAttrs::new(77_013_785, 12, 34)
-                    .with_transaction_hash("0xabcdef"),
-            );
+        let update = BookUpdate::new(1, Side::Buy, 9.0, 5.0, 6.0).with_blockchain_attrs(
+            BlockchainAttrs::new(77_013_785, 12, 34).with_transaction_hash("0xabcdef"),
+        );
         feed.apply_book_update(&update);
         runtime.apply_feed_subscriptions(&mut feed);
         let updates = runtime.on_book_update(&FeedBookUpdate::new(feed, update));

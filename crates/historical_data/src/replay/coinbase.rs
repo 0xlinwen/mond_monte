@@ -438,9 +438,11 @@ mod tests {
     fn book_update_updates(updates: Vec<MarketDataUpdate>) -> Vec<BookUpdate> {
         updates
             .into_iter()
-            .map(|update| match update {
-                MarketDataUpdate::BookUpdate { update, .. } => update,
-                other => panic!("expected BookUpdate, got {other:?}"),
+            .map(|update| {
+                update
+                    .as_book_update()
+                    .unwrap_or_else(|| panic!("expected BookUpdate, got {update:?}"))
+                    .clone()
             })
             .collect()
     }

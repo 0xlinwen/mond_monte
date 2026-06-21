@@ -532,13 +532,11 @@ mod tests {
             .apply_to_updates(event, InstrumentId::from("OKX.MONUSDT"))
             .unwrap();
         assert_eq!(updates.len(), 1);
-        match &updates[0] {
-            MarketDataUpdate::BookSnapshot(snapshot) => {
-                assert_eq!(snapshot.bids[0].price, 100.0);
-                assert_eq!(snapshot.asks[0].price, 101.0);
-            }
-            other => panic!("expected snapshot, got {other:?}"),
-        }
+        let snapshot = updates[0]
+            .as_book_snapshot()
+            .unwrap_or_else(|| panic!("expected snapshot, got {:?}", updates[0]));
+        assert_eq!(snapshot.bids[0].price, 100.0);
+        assert_eq!(snapshot.asks[0].price, 101.0);
     }
 
     #[test]
@@ -579,15 +577,13 @@ mod tests {
             .unwrap();
 
         assert_eq!(updates.len(), 1);
-        match &updates[0] {
-            MarketDataUpdate::BookUpdate { update, .. } => {
-                assert_eq!(update.side, Side::Buy);
-                assert_eq!(update.price, 100.0);
-                assert_eq!(update.qty_before, 2.0);
-                assert_eq!(update.qty_after, 5.0);
-                assert_eq!(update.level, Some(0));
-            }
-            other => panic!("expected book update, got {other:?}"),
-        }
+        let update = updates[0]
+            .as_book_update()
+            .unwrap_or_else(|| panic!("expected book update, got {:?}", updates[0]));
+        assert_eq!(update.side, Side::Buy);
+        assert_eq!(update.price, 100.0);
+        assert_eq!(update.qty_before, 2.0);
+        assert_eq!(update.qty_after, 5.0);
+        assert_eq!(update.level, Some(0));
     }
 }
