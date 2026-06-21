@@ -46,6 +46,25 @@
       "config_env": "OKX_MARKET_DATA_CONFIG",
       "config_path": "/srv/algo-mm/crates/historical_data/config/okx-market-data.json",
       "extra_env": { "RUN_SECONDS": "300" }
+    },
+    {
+      "name": "kuru",
+      "binary": "kuru_historical_market_data_writer",
+      "config_env": "KURU_MARKET_DATA_CONFIG",
+      "config_path": "/srv/algo-mm/crates/historical_data/config/kuru-market-data.json",
+      "extra_env": {
+        "CHECKPOINT_PATH": "/data/market_data/kuru/checkpoints/kuru-live.checkpoint.json",
+        "FOLLOW": "true"
+      }
+    },
+    {
+      "name": "perpl",
+      "binary": "perpl_backfill",
+      "config_env": "PERPL_MARKET_DATA_CONFIG",
+      "config_path": "/srv/algo-mm/crates/historical_data/config/perpl-market-data.json",
+      "extra_env": {
+        "CHECKPOINT_PATH": "/data/market_data/perpl/checkpoints/perpl-live.checkpoint.json"
+      }
     }
   ]
 }
