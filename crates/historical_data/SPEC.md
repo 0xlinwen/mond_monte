@@ -29,11 +29,13 @@ The authoritative schema is
 
 Live websocket capture opens the first file with `<segment_start_ns>` equal to
 the capture start timestamp. When `SEGMENT_SECONDS` is configured, the writer
-cuts over to a new file at that interval while keeping the websocket connection
-open. Without `SEGMENT_SECONDS`, it cuts over at UTC day boundaries. Files are
-created as `<segment_start_ns>.avro`; when a file is closed, the writer reads
-the Avro rows and renames it to `<segment_start_ns>_<last_timestamp_ns>.avro`
-when a final row timestamp exists.
+cuts over at even interval boundaries measured from the Unix epoch, such as
+`:00`, `:05`, `:10` for `SEGMENT_SECONDS=300`, while keeping the websocket
+connection open. The first file after process start can therefore be shorter
+than the configured interval. Without `SEGMENT_SECONDS`, it cuts over at UTC day
+boundaries. Files are created as `<segment_start_ns>.avro`; when a file is
+closed, the writer reads the Avro rows and renames it to
+`<segment_start_ns>_<last_timestamp_ns>.avro` when a final row timestamp exists.
 
 `l2Book` rows are full aggregate book snapshots for the levels Hyperliquid
 publishes. `bbo` rows are top-of-book corrections between `l2Book` snapshots.
@@ -76,10 +78,9 @@ The authoritative schema is
 [schemas/coinbase_market_event.avsc](schemas/coinbase_market_event.avsc).
 
 Live websocket capture follows the same segment naming contract as Hyperliquid:
-the first segment starts at capture start, later segments start at configured
-`SEGMENT_SECONDS` intervals or UTC day boundaries when no interval is set, and
-closed files are finalized from `START.avro` to `START_STOP.avro` using the last
-persisted event timestamp.
+the first segment starts at capture start, configured `SEGMENT_SECONDS` segments
+close on even interval boundaries, and closed files are finalized from
+`START.avro` to `START_STOP.avro` using the last persisted event timestamp.
 
 `snapshot` rows replace the full aggregate L2 book. `l2update` rows apply
 Coinbase's `side`/`price_level`/`new_quantity` price-level updates, where
@@ -141,9 +142,11 @@ The Rust program is responsible for:
 - Persisting a complete derived book snapshot once per minute in Avro OCF.
 - Resuming from the last processed position without duplicating output.
 
-The writer is a historical backpopulation tool by default. `FOLLOW=true` can be
-used to continue processing newly confirmed heads after catch-up, but production
-live market data fanout belongs to the Market Data Publisher architecture.
+The writer has two modes. If `END_BLOCK` is set, it is a bounded historical
+backpopulation run and exits after finalizing files through that block. If
+`END_BLOCK` is not set, it is a live capture process: it resumes from its
+checkpoint, catches up to the confirmed head, subscribes to new heads, and keeps
+running. `START_BLOCK` is only valid together with `END_BLOCK`.
 
 The Rust program is not responsible for:
 
@@ -532,9 +535,9 @@ The environment variable name for the root market data folder remains
 `MARKET_DATA_ROOT`. `DATA_DIR` is accepted as a legacy fallback. Kuru data is
 stored under `MARKET_DATA_ROOT/kuru`.
 
-Runtime controls such as `CONFIRMATIONS`, `FOLLOW`, `AVRO_CODEC`, and
-`CHECKPOINT_PATH` are not market selection and should be configured separately
-from the checked-in market data config.
+Runtime controls such as `CONFIRMATIONS`, `END_BLOCK`, `SEGMENT_SECONDS`,
+`AVRO_CODEC`, and `CHECKPOINT_PATH` are not market selection and should be
+configured separately from the checked-in market data config.
 
 All timestamps are UTC.
 

@@ -40,7 +40,7 @@ EXCHANGES: dict[str, ExchangeBackfillDefinition] = {
         config_env="KURU_MARKET_DATA_CONFIG",
         default_config_path="crates/historical_data/config/kuru-market-data.json",
         data_subdir="kuru",
-        extra_env={"FOLLOW": "false"},
+        extra_env={},
     ),
     "perpl": ExchangeBackfillDefinition(
         exchange="perpl",

@@ -24,9 +24,11 @@ Each live writer:
   only as a legacy fallback.
 - Writes Avro OCF event files under `MARKET_DATA_ROOT/<exchange>/...`.
 - Creates active files as `STARTNS.avro`.
-- Starts the first file at the capture start timestamp.
-- Rotates later files at `SEGMENT_SECONDS` boundaries when configured, falling
-  back to UTC day boundaries otherwise.
+- Starts the first CEX websocket file at the capture start timestamp.
+- Rotates at even `SEGMENT_SECONDS` boundaries when configured, falling back to
+  UTC day boundaries otherwise. For example, `SEGMENT_SECONDS=300` rotates at
+  `:00`, `:05`, `:10`, and so on, so the first file after process start can be
+  shorter than 5 minutes.
 - Finalizes closed files as `STARTNS_STOPNS.avro`, where `STOPNS` is the last
   event timestamp in the file.
 
@@ -59,7 +61,7 @@ Notes:
 
 - Set `SEGMENT_SECONDS` for persistent captures that should publish closed files
   frequently without reconnecting. Production capture services use
-  `SEGMENT_SECONDS=300`.
+  `SEGMENT_SECONDS=300`, aligned to even 5-minute UTC boundaries.
 - Omit `RUN_SECONDS` and `CAPTURE_SECONDS` for persistent captures.
 - `RUN_SECONDS`/`CAPTURE_SECONDS` are useful for smoke tests.
 - `AVRO_CODEC` defaults to `zstandard`. Supported values are `zstandard`,
@@ -336,6 +338,12 @@ For each live-only exchange:
 7. Alert when no Avro file has grown recently for an expected live market.
 8. Alert on active `STARTNS.avro` files that are older than the current UTC day
    unless a writer still has them open.
+
+For Kuru and Perpl, live capture is selected by omitting `END_BLOCK`. A bounded
+historical backfill sets `START_BLOCK` and `END_BLOCK` and exits after
+finalizing the requested range; `START_BLOCK` without `END_BLOCK` is rejected.
+In live mode, both writers subscribe to websocket `newHeads` as the wakeup
+signal, then fetch confirmed logs through HTTP RPC before applying updates.
 
 ## Finalizer And Repair
 

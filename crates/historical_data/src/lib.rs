@@ -9,6 +9,7 @@ pub mod avro_files;
 pub mod binance;
 pub mod bybit;
 pub mod coinbase;
+pub mod evm_rpc;
 pub mod hyperliquid;
 pub mod kuru;
 pub mod okx;

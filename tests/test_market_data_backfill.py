@@ -70,10 +70,10 @@ class MarketDataBackfillTests(unittest.TestCase):
             self.assertEqual(plan.writer_env["MARKET_DATA_CONFIG"], plan.writer_env["KURU_MARKET_DATA_CONFIG"])
             self.assertEqual(plan.writer_env["START_BLOCK"], "10")
             self.assertEqual(plan.writer_env["END_BLOCK"], "20")
-            self.assertEqual(plan.writer_env["FOLLOW"], "false")
+            self.assertNotIn("FOLLOW", plan.writer_env)
             self.assertEqual(plan.writer_env["AVRO_CODEC"], "null")
 
-    def test_perpl_plan_uses_same_shape_without_kuru_follow_env(self) -> None:
+    def test_perpl_plan_uses_same_backfill_shape(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             request = BackfillRequest(

@@ -497,6 +497,8 @@ the writer binary and config environment exchange-specific.
 Backfill runs must be separate from live capture runs:
 
 - use a backfill-specific checkpoint, never the live service checkpoint
+- set both `START_BLOCK` and `END_BLOCK`; live Kuru/Perpl capture omits
+  `END_BLOCK` and resumes from its checkpoint
 - write into a staging root first
 - finalize active Avro files before promotion
 - promote closed segments into `MARKET_DATA_ROOT`

@@ -24,10 +24,14 @@ pub fn next_utc_day_start(timestamp_ns: i64) -> i64 {
 }
 
 pub fn live_segment_end_for(segment_start_ns: i64, segment_duration_ns: Option<i64>) -> i64 {
-    segment_duration_ns
-        .filter(|duration_ns| *duration_ns > 0)
-        .map(|duration_ns| segment_start_ns.saturating_add(duration_ns))
-        .unwrap_or_else(|| next_utc_day_start(segment_start_ns))
+    let Some(segment_duration_ns) = segment_duration_ns.filter(|duration_ns| *duration_ns > 0)
+    else {
+        return next_utc_day_start(segment_start_ns);
+    };
+    segment_start_ns
+        .div_euclid(segment_duration_ns)
+        .saturating_add(1)
+        .saturating_mul(segment_duration_ns)
 }
 
 pub fn live_segment_start_for(
@@ -43,12 +47,11 @@ pub fn live_segment_start_for(
         }
         return floor_to_utc_day_start(timestamp_ns);
     };
-    if timestamp_ns < capture_start_ns.saturating_add(segment_duration_ns) {
+    let first_segment_end_ns = live_segment_end_for(capture_start_ns, Some(segment_duration_ns));
+    if timestamp_ns < first_segment_end_ns {
         return capture_start_ns;
     }
-    let elapsed_ns = timestamp_ns.saturating_sub(capture_start_ns);
-    capture_start_ns
-        .saturating_add(elapsed_ns.div_euclid(segment_duration_ns) * segment_duration_ns)
+    timestamp_ns.div_euclid(segment_duration_ns) * segment_duration_ns
 }
 
 pub fn finalize_avro_file(
@@ -237,4 +240,43 @@ fn dated_partition_dir(root: &Path, timestamp_ns: i64) -> Result<PathBuf> {
         .join(format!("{:04}", dt.year()))
         .join(format!("{:02}", dt.month()))
         .join(format!("{:02}", dt.day())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIVE_MIN_NS: i64 = 5 * 60 * 1_000_000_000;
+
+    #[test]
+    fn live_segment_duration_ends_at_next_even_boundary() {
+        let start_ns = 7 * 60 * 1_000_000_000 + 37 * 1_000_000_000;
+
+        assert_eq!(
+            live_segment_end_for(start_ns, Some(FIVE_MIN_NS)),
+            10 * 60 * 1_000_000_000
+        );
+        assert_eq!(
+            live_segment_end_for(10 * 60 * 1_000_000_000, Some(FIVE_MIN_NS)),
+            15 * 60 * 1_000_000_000
+        );
+    }
+
+    #[test]
+    fn live_segment_start_keeps_first_short_segment_then_aligns() {
+        let capture_start_ns = 7 * 60 * 1_000_000_000 + 37 * 1_000_000_000;
+
+        assert_eq!(
+            live_segment_start_for(8 * 60 * 1_000_000_000, capture_start_ns, Some(FIVE_MIN_NS)),
+            capture_start_ns
+        );
+        assert_eq!(
+            live_segment_start_for(10 * 60 * 1_000_000_000, capture_start_ns, Some(FIVE_MIN_NS)),
+            10 * 60 * 1_000_000_000
+        );
+        assert_eq!(
+            live_segment_start_for(14 * 60 * 1_000_000_000, capture_start_ns, Some(FIVE_MIN_NS)),
+            10 * 60 * 1_000_000_000
+        );
+    }
 }

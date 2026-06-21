@@ -1,12 +1,18 @@
+use crate::avro_files::{
+    finalize_avro_file, find_avro_file_by_start, live_segment_end_for, live_segment_start_for,
+};
+use crate::evm_rpc::{
+    EvmRpcClient, RpcBlockInfo as BlockInfo, RpcLog, hex_seconds_to_ns, parse_hex_u64,
+    parse_new_head_message,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Codec, Decimal, Schema, Writer, types::Value};
 use chrono::{Datelike, TimeZone, Utc};
 use dotenvy::dotenv;
+use futures_util::StreamExt;
 use num_bigint::{BigInt, BigUint, Sign};
 use num_traits::{One, ToPrimitive, Zero};
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value as JsonValue, json};
 use std::{
     collections::{HashMap, VecDeque},
     env,
@@ -14,7 +20,7 @@ use std::{
     io::BufWriter,
     path::{Path, PathBuf},
 };
-use tokio::time::Duration;
+use tokio::time::{self, Duration};
 
 const PERPL_DATA_DIR_NAME: &str = "perpl";
 const DEFAULT_INSTANCE_ADDRESS: &str = "0x34b6552d57a35a1d042ccae1951bd1c370112a6f";
@@ -94,7 +100,11 @@ impl App {
         fs::create_dir_all(&config.data_dir)
             .with_context(|| format!("failed to create {}", config.data_dir.display()))?;
 
-        let rpc = RpcClient::new(config.http_rpc_url.clone(), config.rpc_timeout_secs)?;
+        let rpc = RpcClient::new(
+            config.http_rpc_url.clone(),
+            config.ws_rpc_url.clone(),
+            config.rpc_timeout_secs,
+        )?;
         let latest_head = rpc.block_number().await?;
         let confirmed_head = latest_head.saturating_sub(config.confirmations);
         let checkpoint = CheckpointFile::load(&config.checkpoint_path)?;
@@ -125,6 +135,7 @@ impl App {
                 config.data_dir.clone(),
                 market_cfg,
                 config.instance_address,
+                config.segment_duration,
                 cp_market.and_then(|market| market.event_file.clone()),
             );
             let snapshot_writer = RotatingAvroWriter::new(
@@ -134,6 +145,7 @@ impl App {
                 config.data_dir.clone(),
                 market_cfg,
                 config.instance_address,
+                config.segment_duration,
                 cp_market.and_then(|market| market.snapshot_file.clone()),
             );
             markets.insert(
@@ -172,7 +184,55 @@ impl App {
 
     async fn run(&mut self) -> Result<()> {
         self.catch_up_to_confirmed().await?;
-        self.flush_and_checkpoint().await
+        self.flush_and_checkpoint().await?;
+
+        if self.config.end_block.is_some() {
+            self.finalize_and_checkpoint().await?;
+            return Ok(());
+        }
+
+        loop {
+            match self.live_loop().await {
+                Ok(()) => {
+                    self.finalize_and_checkpoint().await?;
+                    return Ok(());
+                }
+                Err(error) => {
+                    eprintln!("Perpl websocket loop failed: {error:#}");
+                    time::sleep(Duration::from_secs(3)).await;
+                }
+            }
+        }
+    }
+
+    async fn live_loop(&mut self) -> Result<()> {
+        let (mut ws, subscription_id) = self.rpc.subscribe_new_heads().await?;
+        eprintln!("subscribed to Perpl new heads: {subscription_id}");
+
+        let mut tick = time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {
+                    let now_ns = Utc::now()
+                        .timestamp_nanos_opt()
+                        .context("system clock returned no nanos")?;
+                    self.emit_snapshots_through(floor_to_minute(now_ns))?;
+                    self.close_expired_writers(now_ns)?;
+                    self.flush_and_checkpoint().await?;
+                }
+                message = ws.next() => {
+                    let message = message.ok_or_else(|| anyhow!("websocket closed"))??;
+                    if let Some(head_number) = parse_new_head_message(message, &subscription_id)? {
+                        if head_number > self.latest_head {
+                            self.latest_head = head_number;
+                        }
+                        self.catch_up_to_confirmed().await?;
+                        self.flush_and_checkpoint().await?;
+                    }
+                }
+            }
+        }
     }
 
     async fn catch_up_to_confirmed(&mut self) -> Result<()> {
@@ -567,6 +627,22 @@ impl App {
             })
             .collect::<Result<Vec<_>>>()?;
         self.checkpoint.save(&self.config.checkpoint_path)
+    }
+
+    async fn finalize_and_checkpoint(&mut self) -> Result<()> {
+        for market in self.markets.values_mut() {
+            market.event_writer.close()?;
+            market.snapshot_writer.close()?;
+        }
+        self.flush_and_checkpoint().await
+    }
+
+    fn close_expired_writers(&mut self, now_ns: i64) -> Result<()> {
+        for market in self.markets.values_mut() {
+            market.event_writer.close_expired(now_ns)?;
+            market.snapshot_writer.close_expired(now_ns)?;
+        }
+        Ok(())
     }
 
     async fn block_info(&mut self, block_number: u64) -> Result<BlockInfo> {
@@ -1028,13 +1104,9 @@ struct NormalizedMakerFill {
 }
 
 #[derive(Clone)]
-struct BlockInfo {
-    timestamp_ns: i64,
-}
-
-#[derive(Clone)]
 struct Config {
     http_rpc_url: String,
+    ws_rpc_url: String,
     data_dir: PathBuf,
     checkpoint_path: PathBuf,
     instance_address: Address20,
@@ -1046,6 +1118,7 @@ struct Config {
     rpc_timeout_secs: u64,
     rpc_log_block_span: u64,
     avro_codec: AvroCodecChoice,
+    segment_duration: Option<Duration>,
     markets: Vec<MarketConfig>,
 }
 
@@ -1054,6 +1127,8 @@ impl Config {
         let config_file = PerplMarketDataConfigFile::load_from_env()?;
         let http_rpc_url = env_var_any(&["RPC_URL", "HTTP_RPC_URL"])
             .unwrap_or_else(|| "https://rpc.monad.xyz".to_string());
+        let ws_rpc_url = env_var_any(&["RPC_WEBSOCKET_URL", "WS_RPC_URL", "ws_rpc_url"])
+            .unwrap_or_else(|| "wss://rpc.monad.xyz".to_string());
         let market_data_root = env_var_any(&["MARKET_DATA_ROOT", "DATA_DIR"])
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("data"));
@@ -1104,6 +1179,7 @@ impl Config {
             .map(|v| AvroCodecChoice::parse(&v))
             .transpose()?
             .unwrap_or(AvroCodecChoice::Zstandard);
+        let segment_duration = parse_segment_duration_env()?;
         let markets = parse_markets(config_file)?;
         let checkpoint_path = env::var("CHECKPOINT_PATH")
             .ok()
@@ -1113,6 +1189,7 @@ impl Config {
 
         let config = Self {
             http_rpc_url,
+            ws_rpc_url,
             data_dir,
             checkpoint_path,
             instance_address: parse_address(&instance_address)?,
@@ -1124,6 +1201,7 @@ impl Config {
             rpc_timeout_secs,
             rpc_log_block_span,
             avro_codec,
+            segment_duration,
             markets,
         };
         config.validate()?;
@@ -1141,6 +1219,9 @@ impl Config {
             if start > end {
                 bail!("START_BLOCK must be <= END_BLOCK");
             }
+        }
+        if self.start_block.is_some() && self.end_block.is_none() {
+            bail!("START_BLOCK requires END_BLOCK; live Perpl capture resumes from checkpoint");
         }
         if let (Some(start), Some(end)) = (self.write_start_ns, self.write_end_ns) {
             if start >= end {
@@ -1274,62 +1355,18 @@ impl AvroCodecChoice {
 }
 
 struct RpcClient {
-    http: Client,
-    http_url: String,
+    inner: EvmRpcClient,
 }
 
 impl RpcClient {
-    fn new(http_url: String, timeout_secs: u64) -> Result<Self> {
-        let http = Client::builder()
-            .timeout(Duration::from_secs(timeout_secs))
-            .build()
-            .context("failed to build reqwest client")?;
-        Ok(Self { http, http_url })
-    }
-
-    async fn rpc<T: for<'de> Deserialize<'de>>(
-        &self,
-        method: &str,
-        params: JsonValue,
-    ) -> Result<T> {
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": method,
-            "params": params,
-        });
-        let response = self
-            .http
-            .post(&self.http_url)
-            .json(&payload)
-            .send()
-            .await
-            .with_context(|| format!("rpc send failed for {method}"))?;
-        let status = response.status();
-        let body = response
-            .text()
-            .await
-            .with_context(|| format!("rpc body read failed for {method}"))?;
-        if !status.is_success() {
-            bail!("rpc {method} failed with HTTP {status}: {body}");
-        }
-        let envelope: RpcEnvelope<T> = serde_json::from_str(&body)
-            .with_context(|| format!("rpc response decode failed for {method}: {body}"))?;
-        if let Some(error) = envelope.error {
-            bail!(
-                "rpc {method} returned error {}: {}",
-                error.code,
-                error.message
-            );
-        }
-        envelope
-            .result
-            .ok_or_else(|| anyhow!("rpc {method} returned no result"))
+    fn new(http_url: String, ws_url: String, timeout_secs: u64) -> Result<Self> {
+        Ok(Self {
+            inner: EvmRpcClient::new(http_url, Some(ws_url), timeout_secs)?,
+        })
     }
 
     async fn block_number(&self) -> Result<u64> {
-        let result: String = self.rpc("eth_blockNumber", json!([])).await?;
-        parse_hex_u64(&result)
+        self.inner.block_number().await
     }
 
     async fn logs(
@@ -1338,13 +1375,10 @@ impl RpcClient {
         from_block: u64,
         to_block: u64,
     ) -> Result<Vec<RpcLog>> {
-        self.rpc(
-            "eth_getLogs",
-            json!([{
-                "address": address_hex(&address),
-                "fromBlock": to_hex_quantity(from_block),
-                "toBlock": to_hex_quantity(to_block),
-                "topics": [[
+        self.inner
+            .logs(
+                &address_hex(&address),
+                &[
                     ORDER_REQUEST_TOPIC0,
                     ORDER_PLACED_TOPIC0,
                     ORDER_CHANGED_TOPIC0,
@@ -1360,60 +1394,21 @@ impl RpcClient {
                     CLEARING_REMAINING_LOCK_TOPIC0,
                     MAKER_ORDER_SETTLEMENT_FAILED_TOPIC0,
                     ORDER_POST_FAILED_TOPIC0,
-                    UNABLE_TO_CANCEL_ORDER_TOPIC0
-                ]],
-            }]),
-        )
-        .await
+                    UNABLE_TO_CANCEL_ORDER_TOPIC0,
+                ],
+                from_block,
+                to_block,
+            )
+            .await
     }
 
     async fn block_info(&self, block_number: u64) -> Result<BlockInfo> {
-        let block: RpcBlock = self
-            .rpc(
-                "eth_getBlockByNumber",
-                json!([to_hex_quantity(block_number), false]),
-            )
-            .await?;
-        Ok(BlockInfo {
-            timestamp_ns: hex_seconds_to_ns(&block.timestamp)?,
-        })
+        self.inner.block_info(block_number).await
     }
-}
 
-#[derive(Deserialize)]
-struct RpcEnvelope<T> {
-    result: Option<T>,
-    error: Option<RpcError>,
-}
-
-#[derive(Deserialize)]
-struct RpcError {
-    code: i64,
-    message: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct RpcLog {
-    topics: Vec<String>,
-    data: String,
-    #[serde(rename = "blockNumber")]
-    block_number: String,
-    #[serde(rename = "transactionIndex")]
-    transaction_index: String,
-    #[serde(rename = "logIndex")]
-    log_index: String,
-    #[serde(rename = "transactionHash")]
-    transaction_hash: String,
-    #[serde(rename = "blockHash")]
-    block_hash: Option<String>,
-    #[serde(rename = "blockTimestamp")]
-    block_timestamp: Option<String>,
-    removed: Option<bool>,
-}
-
-#[derive(Deserialize)]
-struct RpcBlock {
-    timestamp: String,
+    async fn subscribe_new_heads(&self) -> Result<(crate::evm_rpc::NewHeadsWebSocket, String)> {
+        self.inner.subscribe_new_heads().await
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1429,6 +1424,13 @@ impl DatasetKind {
             Self::OrderBookSnapshot => "orderbook_snapshots",
         }
     }
+
+    fn timestamp_fields(self) -> &'static [&'static str] {
+        match self {
+            Self::OrderEvent => &["timestampNs"],
+            Self::OrderBookSnapshot => &["snapshotTimestampNs"],
+        }
+    }
 }
 
 struct RotatingAvroWriter {
@@ -1438,13 +1440,16 @@ struct RotatingAvroWriter {
     data_dir: PathBuf,
     market: MarketConfig,
     instance_address: Address20,
+    segment_duration_ns: Option<i64>,
     current: Option<OpenAvroFile>,
+    last_appendable_file: Option<PersistedOpenFile>,
     known_markers: HashMap<i64, [u8; 16]>,
 }
 
 struct OpenAvroFile {
     window_start_ns: i64,
     marker: [u8; 16],
+    path: PathBuf,
     writer: Writer<'static, BufWriter<File>>,
 }
 
@@ -1456,6 +1461,7 @@ impl RotatingAvroWriter {
         data_dir: PathBuf,
         market: &MarketConfig,
         instance_address: Address20,
+        segment_duration: Option<Duration>,
         resume_state: Option<PersistedOpenFile>,
     ) -> Self {
         let mut known_markers = HashMap::new();
@@ -1464,6 +1470,8 @@ impl RotatingAvroWriter {
                 known_markers.insert(resume.window_start_ns, marker);
             }
         }
+        let segment_duration_ns =
+            segment_duration.map(|duration| duration.as_nanos().min(i64::MAX as u128) as i64);
         Self {
             dataset_kind,
             schema,
@@ -1471,13 +1479,15 @@ impl RotatingAvroWriter {
             data_dir,
             market: market.clone(),
             instance_address,
+            segment_duration_ns,
             current: None,
+            last_appendable_file: resume_state,
             known_markers,
         }
     }
 
     fn append(&mut self, timestamp_ns: i64, value: Value) -> Result<()> {
-        let window_start_ns = floor_to_window_start(timestamp_ns);
+        let window_start_ns = self.segment_start_for(timestamp_ns);
         self.ensure_open(window_start_ns)?;
         self.current
             .as_mut()
@@ -1498,11 +1508,30 @@ impl RotatingAvroWriter {
         Ok(())
     }
 
+    fn close(&mut self) -> Result<()> {
+        self.close_current()
+    }
+
+    fn close_expired(&mut self, now_ns: i64) -> Result<()> {
+        if self
+            .current
+            .as_ref()
+            .map(|current| now_ns >= self.segment_end_for(current.window_start_ns))
+            .unwrap_or(false)
+        {
+            self.close_current()?;
+        }
+        Ok(())
+    }
+
     fn current_file_state(&self) -> Option<PersistedOpenFile> {
-        self.current.as_ref().map(|current| PersistedOpenFile {
-            window_start_ns: current.window_start_ns,
-            marker_hex: hex::encode(current.marker),
-        })
+        self.current
+            .as_ref()
+            .map(|current| PersistedOpenFile {
+                window_start_ns: current.window_start_ns,
+                marker_hex: hex::encode(current.marker),
+            })
+            .or_else(|| self.last_appendable_file.clone())
     }
 
     fn ensure_open(&mut self, window_start_ns: i64) -> Result<()> {
@@ -1514,8 +1543,29 @@ impl RotatingAvroWriter {
         {
             return Ok(());
         }
-        self.flush()?;
+        self.close_current()?;
         self.current = Some(self.open_file(window_start_ns)?);
+        Ok(())
+    }
+
+    fn close_current(&mut self) -> Result<()> {
+        let Some(mut current) = self.current.take() else {
+            return Ok(());
+        };
+        current
+            .writer
+            .flush()
+            .context("failed to flush Perpl Avro writer")?;
+        drop(current.writer);
+        finalize_avro_file(
+            &current.path,
+            current.window_start_ns,
+            self.dataset_kind.timestamp_fields(),
+        )?;
+        self.last_appendable_file = Some(PersistedOpenFile {
+            window_start_ns: current.window_start_ns,
+            marker_hex: hex::encode(current.marker),
+        });
         Ok(())
     }
 
@@ -1525,7 +1575,7 @@ impl RotatingAvroWriter {
             fs::create_dir_all(parent)
                 .with_context(|| format!("failed to create {}", parent.display()))?;
         }
-        if path.exists() {
+        if let Some(existing_path) = find_avro_file_by_start(&path, window_start_ns)? {
             let marker = self
                 .known_markers
                 .get(&window_start_ns)
@@ -1536,6 +1586,15 @@ impl RotatingAvroWriter {
                         path.display()
                     )
                 })?;
+            if existing_path != path {
+                fs::rename(&existing_path, &path).with_context(|| {
+                    format!(
+                        "failed to rename {} -> {} for Avro append",
+                        existing_path.display(),
+                        path.display()
+                    )
+                })?;
+            }
             let file = OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -1546,6 +1605,7 @@ impl RotatingAvroWriter {
             return Ok(OpenAvroFile {
                 window_start_ns,
                 marker,
+                path,
                 writer,
             });
         }
@@ -1595,12 +1655,13 @@ impl RotatingAvroWriter {
         writer
             .add_user_metadata(
                 "window_end_ns".to_string(),
-                (window_start_ns + THREE_HOURS_NS).to_string(),
+                self.segment_end_for(window_start_ns).to_string(),
             )
             .context("failed to add Perpl Avro metadata window_end_ns")?;
         Ok(OpenAvroFile {
             window_start_ns,
             marker,
+            path,
             writer,
         })
     }
@@ -1612,6 +1673,22 @@ impl RotatingAvroWriter {
             window_start_ns,
         )
         .join(format!("{window_start_ns}.avro"))
+    }
+
+    fn segment_start_for(&self, timestamp_ns: i64) -> i64 {
+        if let Some(segment_duration_ns) = self.segment_duration_ns {
+            live_segment_start_for(timestamp_ns, 0, Some(segment_duration_ns))
+        } else {
+            floor_to_window_start(timestamp_ns)
+        }
+    }
+
+    fn segment_end_for(&self, window_start_ns: i64) -> i64 {
+        if let Some(segment_duration_ns) = self.segment_duration_ns {
+            live_segment_end_for(window_start_ns, Some(segment_duration_ns))
+        } else {
+            window_start_ns.saturating_add(THREE_HOURS_NS)
+        }
     }
 }
 
@@ -2524,6 +2601,20 @@ fn env_var_any(keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| env::var(key).ok())
 }
 
+fn parse_segment_duration_env() -> Result<Option<Duration>> {
+    env::var("SEGMENT_SECONDS")
+        .or_else(|_| env::var("SEGMENT_INTERVAL_SECONDS"))
+        .ok()
+        .map(|value| {
+            let secs: u64 = value.parse().context("invalid SEGMENT_SECONDS")?;
+            if secs == 0 {
+                bail!("SEGMENT_SECONDS must be greater than zero");
+            }
+            Ok::<Duration, anyhow::Error>(Duration::from_secs(secs))
+        })
+        .transpose()
+}
+
 fn resolve_data_path(data_dir: &Path, path: PathBuf) -> PathBuf {
     if path.is_absolute() {
         path
@@ -2571,15 +2662,6 @@ fn market_window_dir(base_dir: &Path, market_id: u64, timestamp_ns: i64) -> Path
         .join(format!("{:02}", dt.day()))
 }
 
-fn to_hex_quantity(value: u64) -> String {
-    format!("0x{value:x}")
-}
-
-fn parse_hex_u64(value: &str) -> Result<u64> {
-    let trimmed = value.trim_start_matches("0x");
-    u64::from_str_radix(trimmed, 16).with_context(|| format!("invalid hex quantity {value}"))
-}
-
 fn parse_address(value: &str) -> Result<Address20> {
     parse_hex_bytes::<20>(value)
 }
@@ -2605,14 +2687,6 @@ fn address_hex(address: &Address20) -> String {
 
 fn hash_hex(hash: &Hash32) -> String {
     format!("0x{}", hex::encode(hash))
-}
-
-fn hex_seconds_to_ns(value: &str) -> Result<i64> {
-    let seconds = parse_hex_u64(value)?;
-    let seconds = i64::try_from(seconds).context("block timestamp exceeds i64")?;
-    seconds
-        .checked_mul(1_000_000_000)
-        .ok_or_else(|| anyhow!("timestamp overflow for {value}"))
 }
 
 fn abi_words(data: &str) -> Result<Vec<Vec<u8>>> {
@@ -2780,6 +2854,7 @@ mod tests {
                 &market,
                 [0; 20],
                 None,
+                None,
             ),
             snapshot_writer: RotatingAvroWriter::new(
                 DatasetKind::OrderBookSnapshot,
@@ -2790,6 +2865,7 @@ mod tests {
                 PathBuf::from("/tmp"),
                 &market,
                 [0; 20],
+                None,
                 None,
             ),
         };

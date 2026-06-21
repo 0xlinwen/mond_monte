@@ -1,14 +1,19 @@
-use crate::avro_files::{finalize_avro_file, find_avro_file_by_start};
+use crate::avro_files::{
+    finalize_avro_file, find_avro_file_by_start, live_segment_end_for, live_segment_start_for,
+};
+use crate::evm_rpc::{
+    EvmRpcClient, RpcBlockInfo as BlockInfo, RpcLog, hex_seconds_to_ns, parse_hex_u64,
+    parse_new_head_message,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Codec, Decimal, Schema, Writer, types::Value};
 use chrono::{Datelike, TimeZone, Utc};
 use dotenvy::dotenv;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use num_bigint::{BigInt, BigUint, Sign};
 use num_traits::{ToPrimitive, Zero};
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value as JsonValue, json};
+use serde_json::json;
 use std::{
     collections::HashMap,
     env,
@@ -17,8 +22,6 @@ use std::{
     path::{Path, PathBuf},
 };
 use tokio::time::{self, Duration};
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 const DEFAULT_MARKET_SYMBOL: &str = "MON/USDC";
 const DEFAULT_MARKET_ADDRESS: &str = "0x065c9d28e428a0db40191a54d33d5b7c71a9c394";
@@ -116,6 +119,7 @@ impl App {
                 codec,
                 config.data_dir.clone(),
                 market_cfg,
+                config.segment_duration,
                 cp_market.and_then(|m| m.incremental_file.clone()),
             );
             let snapshot_writer = RotatingAvroWriter::new(
@@ -124,6 +128,7 @@ impl App {
                 codec,
                 config.data_dir.clone(),
                 market_cfg,
+                config.segment_duration,
                 cp_market.and_then(|m| m.snapshot_file.clone()),
             );
 
@@ -158,7 +163,7 @@ impl App {
         self.catch_up_to_confirmed().await?;
         self.flush_and_checkpoint().await?;
 
-        if !self.config.follow {
+        if self.config.end_block.is_some() {
             self.finalize_and_checkpoint().await?;
             return Ok(());
         }
@@ -187,8 +192,10 @@ impl App {
         loop {
             tokio::select! {
                 _ = tick.tick() => {
-                    let minute_now = floor_to_minute(Utc::now().timestamp_nanos_opt().context("system clock returned no nanos")?);
+                    let now_ns = Utc::now().timestamp_nanos_opt().context("system clock returned no nanos")?;
+                    let minute_now = floor_to_minute(now_ns);
                     self.emit_snapshots_through(minute_now)?;
+                    self.close_expired_writers(now_ns)?;
                     self.flush_and_checkpoint().await?;
                 }
                 message = ws.next() => {
@@ -275,10 +282,14 @@ impl App {
     }
 
     async fn decode_log(&mut self, raw: RpcLog) -> Result<DecodedEvent> {
-        let market_address = parse_address(&raw.address)?;
+        let market_address = parse_address(
+            raw.address
+                .as_deref()
+                .ok_or_else(|| anyhow!("Kuru log is missing address"))?,
+        )?;
         let market_key = address_hex(&market_address);
         if !self.markets.contains_key(&market_key) {
-            bail!("received log for unconfigured market {}", raw.address);
+            bail!("received log for unconfigured market {market_key}");
         }
 
         let block_number = parse_hex_u64(&raw.block_number)?;
@@ -481,6 +492,14 @@ impl App {
         self.flush_and_checkpoint().await
     }
 
+    fn close_expired_writers(&mut self, now_ns: i64) -> Result<()> {
+        for market in self.markets.values_mut() {
+            market.incremental_writer.close_expired(now_ns)?;
+            market.snapshot_writer.close_expired(now_ns)?;
+        }
+        Ok(())
+    }
+
     async fn block_info(&mut self, block_number: u64) -> Result<BlockInfo> {
         if let Some(info) = self.block_cache.get(&block_number) {
             return Ok(info.clone());
@@ -615,11 +634,6 @@ struct DecodedEvent {
 }
 
 #[derive(Clone)]
-struct BlockInfo {
-    timestamp_ns: i64,
-}
-
-#[derive(Clone)]
 struct Config {
     http_rpc_url: String,
     ws_rpc_url: String,
@@ -628,11 +642,11 @@ struct Config {
     confirmations: u64,
     start_block: Option<u64>,
     end_block: Option<u64>,
-    follow: bool,
     write_start_ns: Option<i64>,
     write_end_ns: Option<i64>,
     rpc_timeout_secs: u64,
     avro_codec: AvroCodecChoice,
+    segment_duration: Option<Duration>,
     markets: Vec<MarketConfig>,
 }
 
@@ -663,11 +677,6 @@ impl Config {
             .map(|v| v.parse())
             .transpose()
             .context("invalid END_BLOCK")?;
-        let follow = env::var("FOLLOW")
-            .ok()
-            .map(|v| parse_bool_env(&v))
-            .transpose()?
-            .unwrap_or(false);
         let write_start_ns = env::var("WRITE_START_NS")
             .ok()
             .map(|v| v.parse())
@@ -689,6 +698,7 @@ impl Config {
             .map(|v| AvroCodecChoice::parse(&v))
             .transpose()?
             .unwrap_or(AvroCodecChoice::Zstandard);
+        let segment_duration = parse_segment_duration_env()?;
         let markets = parse_markets(market_data_config.as_ref())?;
         let checkpoint_path = if let Ok(path) = env::var("CHECKPOINT_PATH") {
             resolve_data_path(&data_dir, PathBuf::from(path))
@@ -704,11 +714,11 @@ impl Config {
             confirmations,
             start_block,
             end_block,
-            follow,
             write_start_ns,
             write_end_ns,
             rpc_timeout_secs,
             avro_codec,
+            segment_duration,
             markets,
         };
         config.validate()?;
@@ -720,6 +730,9 @@ impl Config {
             if start_block > end_block {
                 bail!("START_BLOCK must be <= END_BLOCK");
             }
+        }
+        if self.start_block.is_some() && self.end_block.is_none() {
+            bail!("START_BLOCK requires END_BLOCK; live Kuru capture resumes from checkpoint");
         }
         if let (Some(write_start_ns), Some(write_end_ns)) = (self.write_start_ns, self.write_end_ns)
         {
@@ -790,71 +803,18 @@ impl AvroCodecChoice {
 }
 
 struct RpcClient {
-    http: Client,
-    http_url: String,
-    ws_url: String,
+    inner: EvmRpcClient,
 }
 
 impl RpcClient {
     fn new(http_url: String, ws_url: String, timeout_secs: u64) -> Result<Self> {
-        let http = Client::builder()
-            .timeout(Duration::from_secs(timeout_secs))
-            .build()
-            .context("failed to build reqwest client")?;
         Ok(Self {
-            http,
-            http_url,
-            ws_url,
+            inner: EvmRpcClient::new(http_url, Some(ws_url), timeout_secs)?,
         })
     }
 
-    async fn rpc<T: for<'de> Deserialize<'de>>(
-        &self,
-        method: &str,
-        params: JsonValue,
-    ) -> Result<T> {
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": method,
-            "params": params,
-        });
-
-        let response = self
-            .http
-            .post(&self.http_url)
-            .json(&payload)
-            .send()
-            .await
-            .with_context(|| format!("rpc send failed for {method}"))?;
-
-        let status = response.status();
-        let body = response
-            .text()
-            .await
-            .with_context(|| format!("rpc body read failed for {method}"))?;
-        if !status.is_success() {
-            bail!("rpc {method} failed with HTTP {status}: {body}");
-        }
-
-        let envelope: RpcEnvelope<T> = serde_json::from_str(&body)
-            .with_context(|| format!("rpc response decode failed for {method}: {body}"))?;
-        if let Some(error) = envelope.error {
-            bail!(
-                "rpc {method} returned error {}: {}",
-                error.code,
-                error.message
-            );
-        }
-
-        envelope
-            .result
-            .ok_or_else(|| anyhow!("rpc {method} returned no result"))
-    }
-
     async fn block_number(&self) -> Result<u64> {
-        let result: String = self.rpc("eth_blockNumber", json!([])).await?;
-        parse_hex_u64(&result)
+        self.inner.block_number().await
     }
 
     async fn logs(
@@ -863,38 +823,29 @@ impl RpcClient {
         from_block: u64,
         to_block: u64,
     ) -> Result<Vec<RpcLog>> {
-        self.rpc(
-            "eth_getLogs",
-            json!([{
-                "address": address_hex(&address),
-                "fromBlock": to_hex_quantity(from_block),
-                "toBlock": to_hex_quantity(to_block),
-                "topics": [[
+        self.inner
+            .logs(
+                &address_hex(&address),
+                &[
                     TRADE_TOPIC0,
                     ORDER_CREATED_TOPIC0,
                     ORDER_CANCELED_TOPIC0,
                     FLIP_ORDER_CREATED_TOPIC0,
-                    FLIPPED_ORDER_CREATED_TOPIC0
-                ]],
-            }]),
-        )
-        .await
+                    FLIPPED_ORDER_CREATED_TOPIC0,
+                ],
+                from_block,
+                to_block,
+            )
+            .await
     }
 
     async fn block_info(&self, block_number: u64) -> Result<BlockInfo> {
-        let block: RpcBlock = self
-            .rpc(
-                "eth_getBlockByNumber",
-                json!([to_hex_quantity(block_number), false]),
-            )
-            .await?;
-        Ok(BlockInfo {
-            timestamp_ns: hex_seconds_to_ns(&block.timestamp)?,
-        })
+        self.inner.block_info(block_number).await
     }
 
     async fn market_params(&self, market_address: Address20) -> Result<MarketParams> {
         let response: String = self
+            .inner
             .rpc(
                 "eth_call",
                 json!([
@@ -915,104 +866,9 @@ impl RpcClient {
         })
     }
 
-    async fn subscribe_new_heads(
-        &self,
-    ) -> Result<(
-        WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
-        String,
-    )> {
-        let (mut ws, _) = connect_async(self.ws_url.clone())
-            .await
-            .context("failed to connect websocket")?;
-
-        ws.send(Message::Text(
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "eth_subscribe",
-                "params": ["newHeads"],
-            })
-            .to_string()
-            .into(),
-        ))
-        .await
-        .context("failed to send eth_subscribe")?;
-
-        while let Some(message) = ws.next().await {
-            let message = message.context("websocket read error during subscribe")?;
-            if let Message::Text(text) = message {
-                let response: WsSubscribeResponse = serde_json::from_str(&text)
-                    .with_context(|| format!("failed to decode subscribe response: {text}"))?;
-                if let Some(error) = response.error {
-                    bail!("eth_subscribe failed: {} {}", error.code, error.message);
-                }
-                if let Some(result) = response.result {
-                    return Ok((ws, result));
-                }
-            }
-        }
-
-        bail!("websocket closed before subscription completed")
+    async fn subscribe_new_heads(&self) -> Result<(crate::evm_rpc::NewHeadsWebSocket, String)> {
+        self.inner.subscribe_new_heads().await
     }
-}
-
-#[derive(Deserialize)]
-struct RpcEnvelope<T> {
-    result: Option<T>,
-    error: Option<RpcError>,
-}
-
-#[derive(Deserialize)]
-struct RpcError {
-    code: i64,
-    message: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct RpcLog {
-    address: String,
-    topics: Vec<String>,
-    data: String,
-    #[serde(rename = "blockNumber")]
-    block_number: String,
-    #[serde(rename = "transactionIndex")]
-    transaction_index: String,
-    #[serde(rename = "logIndex")]
-    log_index: String,
-    #[serde(rename = "transactionHash")]
-    transaction_hash: String,
-    #[serde(rename = "blockHash")]
-    block_hash: Option<String>,
-    #[serde(rename = "blockTimestamp")]
-    block_timestamp: Option<String>,
-    removed: Option<bool>,
-}
-
-#[derive(Deserialize)]
-struct RpcBlock {
-    timestamp: String,
-}
-
-#[derive(Deserialize)]
-struct WsSubscribeResponse {
-    result: Option<String>,
-    error: Option<RpcError>,
-}
-
-#[derive(Deserialize)]
-struct WsNotification {
-    params: WsNotificationParams,
-}
-
-#[derive(Deserialize)]
-struct WsNotificationParams {
-    subscription: String,
-    result: WsHeadResult,
-}
-
-#[derive(Deserialize)]
-struct WsHeadResult {
-    number: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -1044,6 +900,7 @@ struct RotatingAvroWriter {
     data_dir: PathBuf,
     market_symbol: String,
     market_address: Address20,
+    segment_duration_ns: Option<i64>,
     current: Option<OpenAvroFile>,
     last_appendable_file: Option<PersistedOpenFile>,
     known_markers: HashMap<i64, [u8; 16]>,
@@ -1063,6 +920,7 @@ impl RotatingAvroWriter {
         codec: Codec,
         data_dir: PathBuf,
         market: &MarketConfig,
+        segment_duration: Option<Duration>,
         resume_state: Option<PersistedOpenFile>,
     ) -> Self {
         let mut known_markers = HashMap::new();
@@ -1071,6 +929,8 @@ impl RotatingAvroWriter {
                 known_markers.insert(resume.window_start_ns, marker);
             }
         }
+        let segment_duration_ns =
+            segment_duration.map(|duration| duration.as_nanos().min(i64::MAX as u128) as i64);
 
         Self {
             dataset_kind,
@@ -1079,6 +939,7 @@ impl RotatingAvroWriter {
             data_dir,
             market_symbol: market.symbol.clone(),
             market_address: market.address,
+            segment_duration_ns,
             current: None,
             last_appendable_file: resume_state,
             known_markers,
@@ -1086,7 +947,7 @@ impl RotatingAvroWriter {
     }
 
     fn append(&mut self, timestamp_ns: i64, value: Value) -> Result<()> {
-        let window_start_ns = floor_to_window_start(timestamp_ns);
+        let window_start_ns = self.segment_start_for(timestamp_ns);
         self.ensure_open(window_start_ns)?;
         self.current
             .as_mut()
@@ -1109,6 +970,18 @@ impl RotatingAvroWriter {
 
     fn close(&mut self) -> Result<()> {
         self.close_current()
+    }
+
+    fn close_expired(&mut self, now_ns: i64) -> Result<()> {
+        if self
+            .current
+            .as_ref()
+            .map(|current| now_ns >= self.segment_end_for(current.window_start_ns))
+            .unwrap_or(false)
+        {
+            self.close_current()?;
+        }
+        Ok(())
     }
 
     fn current_file_state(&self) -> Option<PersistedOpenFile> {
@@ -1234,7 +1107,7 @@ impl RotatingAvroWriter {
         writer
             .add_user_metadata(
                 "window_end_ns".to_string(),
-                (window_start_ns + THREE_HOURS_NS).to_string(),
+                self.segment_end_for(window_start_ns).to_string(),
             )
             .context("failed to add Avro metadata window_end_ns")?;
 
@@ -1253,6 +1126,22 @@ impl RotatingAvroWriter {
             window_start_ns,
         )
         .join(format!("{window_start_ns}.avro"))
+    }
+
+    fn segment_start_for(&self, timestamp_ns: i64) -> i64 {
+        if let Some(segment_duration_ns) = self.segment_duration_ns {
+            live_segment_start_for(timestamp_ns, 0, Some(segment_duration_ns))
+        } else {
+            floor_to_window_start(timestamp_ns)
+        }
+    }
+
+    fn segment_end_for(&self, window_start_ns: i64) -> i64 {
+        if let Some(segment_duration_ns) = self.segment_duration_ns {
+            live_segment_end_for(window_start_ns, Some(segment_duration_ns))
+        } else {
+            window_start_ns.saturating_add(THREE_HOURS_NS)
+        }
     }
 }
 
@@ -1651,38 +1540,6 @@ fn encode_decimal_bytes(value: &BigUint) -> Vec<u8> {
     bytes
 }
 
-fn parse_new_head_message(message: Message, subscription_id: &str) -> Result<Option<u64>> {
-    match message {
-        Message::Text(text) => {
-            let value: JsonValue = serde_json::from_str(&text)
-                .with_context(|| format!("failed to decode websocket message: {text}"))?;
-
-            if value.get("result").is_some() && value.get("id").is_some() {
-                return Ok(None);
-            }
-            if value.get("method").and_then(JsonValue::as_str) != Some("eth_subscription") {
-                return Ok(None);
-            }
-
-            let notification: WsNotification =
-                serde_json::from_value(value).context("failed to decode head notification")?;
-            if notification.params.subscription != subscription_id {
-                return Ok(None);
-            }
-            let number = notification
-                .params
-                .result
-                .number
-                .ok_or_else(|| anyhow!("newHeads notification missing block number"))?;
-            Ok(Some(parse_hex_u64(&number)?))
-        }
-        Message::Ping(_) | Message::Pong(_) => Ok(None),
-        Message::Binary(_) => Ok(None),
-        Message::Frame(_) => Ok(None),
-        Message::Close(frame) => bail!("websocket closed: {frame:?}"),
-    }
-}
-
 fn parse_markets(file_config: Option<&KuruMarketDataConfigFile>) -> Result<Vec<MarketConfig>> {
     if let Some(file_config) = file_config {
         if file_config.markets.is_empty() {
@@ -1729,12 +1586,18 @@ fn default_checkpoint_path(data_dir: &Path) -> PathBuf {
         .join("kuru-market-data.checkpoint.json")
 }
 
-fn parse_bool_env(value: &str) -> Result<bool> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "y" | "on" => Ok(true),
-        "0" | "false" | "no" | "n" | "off" => Ok(false),
-        other => bail!("invalid boolean value {other}"),
-    }
+fn parse_segment_duration_env() -> Result<Option<Duration>> {
+    env::var("SEGMENT_SECONDS")
+        .or_else(|_| env::var("SEGMENT_INTERVAL_SECONDS"))
+        .ok()
+        .map(|value| {
+            let secs: u64 = value.parse().context("invalid SEGMENT_SECONDS")?;
+            if secs == 0 {
+                bail!("SEGMENT_SECONDS must be greater than zero");
+            }
+            Ok::<Duration, anyhow::Error>(Duration::from_secs(secs))
+        })
+        .transpose()
 }
 
 fn should_write_timestamp(
@@ -1776,15 +1639,6 @@ fn random_marker() -> [u8; 16] {
     rand::random()
 }
 
-fn to_hex_quantity(value: u64) -> String {
-    format!("0x{value:x}")
-}
-
-fn parse_hex_u64(value: &str) -> Result<u64> {
-    let trimmed = value.trim_start_matches("0x");
-    u64::from_str_radix(trimmed, 16).with_context(|| format!("invalid hex quantity {value}"))
-}
-
 fn parse_address(value: &str) -> Result<Address20> {
     parse_hex_bytes::<20>(value)
 }
@@ -1810,14 +1664,6 @@ fn address_hex(address: &Address20) -> String {
 
 fn hash_hex(hash: &Hash32) -> String {
     format!("0x{}", hex::encode(hash))
-}
-
-fn hex_seconds_to_ns(value: &str) -> Result<i64> {
-    let seconds = parse_hex_u64(value)?;
-    let seconds = i64::try_from(seconds).context("block timestamp exceeds i64")?;
-    seconds
-        .checked_mul(1_000_000_000)
-        .ok_or_else(|| anyhow!("timestamp overflow for {value}"))
 }
 
 fn abi_words(data: &str) -> Result<Vec<Vec<u8>>> {

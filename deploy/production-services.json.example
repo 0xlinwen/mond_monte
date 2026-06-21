@@ -54,7 +54,7 @@
       "config_path": "/srv/algo-mm/crates/historical_data/config/kuru-market-data.json",
       "extra_env": {
         "CHECKPOINT_PATH": "/data/market_data/kuru/checkpoints/kuru-live.checkpoint.json",
-        "FOLLOW": "true"
+        "SEGMENT_SECONDS": "300"
       }
     },
     {
@@ -63,7 +63,8 @@
       "config_env": "PERPL_MARKET_DATA_CONFIG",
       "config_path": "/srv/algo-mm/crates/historical_data/config/perpl-market-data.json",
       "extra_env": {
-        "CHECKPOINT_PATH": "/data/market_data/perpl/checkpoints/perpl-live.checkpoint.json"
+        "CHECKPOINT_PATH": "/data/market_data/perpl/checkpoints/perpl-live.checkpoint.json",
+        "SEGMENT_SECONDS": "300"
       }
     }
   ]
