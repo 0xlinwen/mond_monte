@@ -12,6 +12,8 @@ the browser.
 
 Project: `mf-exp/algo-trading-data`
 
+Public URL: <https://algo-trading-md-zeta.vercel.app>
+
 Set the Vercel Root Directory to `data-dashboard`. For Hetzner Object Storage,
 configure these Production environment variables:
 
