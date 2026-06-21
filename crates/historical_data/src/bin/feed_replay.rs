@@ -68,6 +68,7 @@ impl FeedReplay {
         );
 
         let mut printed_packet_index = 0usize;
+        let mut in_range_update_count = 0usize;
         for packet in self.replay.load_packets()? {
             let packet_timestamp = packet.timestamp();
             let packet_update_count = packet.len();
@@ -75,6 +76,10 @@ impl FeedReplay {
             let mut printed_update_index = 0usize;
             for update in packet.into_updates() {
                 let timestamp = update.timestamp();
+                let in_requested_range = timestamp >= self.start_ns && timestamp < self.stop_ns;
+                if in_requested_range {
+                    in_range_update_count += 1;
+                }
                 let instrument = update.instrument().clone();
                 let update_text = update_to_string(&update);
                 let is_trade = update.as_trade_update().is_some();
@@ -95,10 +100,7 @@ impl FeedReplay {
                 let event_type_match =
                     EventTypeMatch::from_update(is_trade, &before_bbo, &after_bbo);
 
-                if timestamp >= self.start_ns
-                    && timestamp < self.stop_ns
-                    && self.args.event_filter.matches(event_type_match)
-                {
+                if in_requested_range && self.args.event_filter.matches(event_type_match) {
                     if !printed_packet_boundary {
                         print_packet_boundary(
                             printed_packet_index,
@@ -113,6 +115,16 @@ impl FeedReplay {
                 }
             }
             self.market_data.on_end_of_packet();
+        }
+
+        if in_range_update_count == 0 {
+            bail!(
+                "no market data found for instrument {} between {} and {} under {}",
+                self.args.instrument,
+                format_timestamp_pair(self.start_ns),
+                format_timestamp_pair(self.stop_ns),
+                self.args.market_data_root.display()
+            );
         }
 
         Ok(())
@@ -345,8 +357,7 @@ fn packet_boundary_to_string(
     update_count: usize,
 ) -> String {
     let fields = [
-        ("timestamp_ns", timestamp.to_string()),
-        ("timestamp_utc", format_timestamp(timestamp)),
+        ("timestamp", format_timestamp_pair(timestamp)),
         ("updates", update_count.to_string()),
     ];
     let mut lines = vec![packet_separator(packet_index)];
@@ -384,12 +395,7 @@ fn update_to_string(update: &MarketDataUpdate) -> String {
     let mut fields = Vec::new();
     fields.push(("update_type", update_type(update).to_owned()));
     fields.push(("instrument", update.instrument().to_string()));
-    fields.push(("timestamp_ns", update.timestamp().to_string()));
-    fields.push(("timestamp_utc", format_timestamp(update.timestamp())));
-    fields.push((
-        "source_exchange",
-        format!("{:?}", update.header.source_exchange),
-    ));
+    fields.push(("timestamp", format_timestamp_pair(update.timestamp())));
     fields.push((
         "source_event_type",
         format!("{:?}", update.header.source_event_type),
@@ -558,24 +564,49 @@ fn print_feed_side(label: &str, displayed_levels: Vec<&FeedBookLevel>, innermost
     println!("  {label}:");
     for (display_idx, level) in displayed_levels.iter().enumerate() {
         let level_idx = level_index(display_idx, displayed_levels.len(), innermost_first);
-        let orders = level
-            .orders
-            .iter()
-            .map(|order| match &order.order_id {
-                Some(order_id) => format!("{}:{}", order_id, format_quantity(order.quantity)),
-                None => format!("aggregate:{}", format_quantity(order.quantity)),
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        println!(
-            "    {:>index_width$} price={} total={} orders=[{}]",
-            level_idx,
-            format_quantity(level.price),
-            format_total(level.quantity()),
-            orders,
-            index_width = LEVEL_INDEX_WIDTH
-        );
+        println!("{}", feed_book_level_to_string(level_idx, level));
     }
+}
+
+fn feed_book_level_to_string(level_idx: usize, level: &FeedBookLevel) -> String {
+    let line = format!(
+        "    {:>index_width$} price={} total={}",
+        level_idx,
+        format_quantity(level.price),
+        format_total(level.quantity()),
+        index_width = LEVEL_INDEX_WIDTH
+    );
+    if is_level_granularity(level) {
+        line
+    } else {
+        format!("{line} orders=[{}]", order_details(level))
+    }
+}
+
+fn is_level_granularity(level: &FeedBookLevel) -> bool {
+    level.orders.iter().all(|order| match &order.order_id {
+        Some(order_id) => is_synthetic_level_order_id(order_id.as_str()),
+        None => true,
+    })
+}
+
+fn is_synthetic_level_order_id(order_id: &str) -> bool {
+    matches!(
+        order_id.split_once(':').map(|(prefix, _)| prefix),
+        Some("binance-level" | "bybit-level" | "coinbase-level" | "okx-level")
+    )
+}
+
+fn order_details(level: &FeedBookLevel) -> String {
+    level
+        .orders
+        .iter()
+        .map(|order| match &order.order_id {
+            Some(order_id) => format!("{}:{}", order_id, format_quantity(order.quantity)),
+            None => format!("aggregate:{}", format_quantity(order.quantity)),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn format_total(value: f64) -> String {
@@ -630,6 +661,10 @@ fn format_timestamp(timestamp_ns: Timestamp) -> String {
         .to_rfc3339_opts(SecondsFormat::Nanos, true)
 }
 
+fn format_timestamp_pair(timestamp_ns: Timestamp) -> String {
+    format!("{timestamp_ns} [{}]", format_timestamp(timestamp_ns))
+}
+
 fn side_label(side: Side) -> &'static str {
     match side {
         Side::Buy => "Buy",
@@ -644,7 +679,7 @@ fn env_var_any(keys: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use algo_mm_feed::{BookUpdate, FeedBookLevel, TradeUpdate};
+    use algo_mm_feed::{BookOrder, BookUpdate, FeedBookLevel, TradeUpdate};
 
     fn parse_args(extra: &[&str]) -> Args {
         let mut args = vec![
@@ -747,10 +782,10 @@ mod tests {
 
         assert!(packet_line.contains("packet 0"));
         assert_eq!(packet_line.len(), transaction_hash_line.len());
-        assert!(text.contains("timestamp_ns:"));
-        assert!(text.contains("1782068416994000000"));
-        assert!(text.contains("timestamp_utc:"));
-        assert!(text.contains("2026-06-21T19:00:16.994000000Z"));
+        assert!(text.contains("timestamp:"));
+        assert!(text.contains("1782068416994000000 [2026-06-21T19:00:16.994000000Z]"));
+        assert!(!text.contains("timestamp_ns:"));
+        assert!(!text.contains("timestamp_utc:"));
         assert!(text.contains("updates:"));
         assert!(text.contains("15"));
     }
@@ -770,6 +805,11 @@ mod tests {
         assert!(text.contains("LevelUpdate"));
         assert!(text.contains("instrument:"));
         assert!(text.contains("EX.A"));
+        assert!(text.contains("timestamp:"));
+        assert!(text.contains("1 [1970-01-01T00:00:00.000000001Z]"));
+        assert!(!text.contains("timestamp_ns:"));
+        assert!(!text.contains("timestamp_utc:"));
+        assert!(!text.contains("source_exchange:"));
         assert!(text.contains("order_id:"));
         assert!(text.contains("order-1"));
     }
@@ -803,5 +843,26 @@ mod tests {
         assert!(text.contains("bid_levels:"));
         assert!(text.contains("best_bid_price:"));
         assert!(text.contains("10.000000"));
+    }
+
+    #[test]
+    fn feed_book_level_to_string_omits_synthetic_level_orders() {
+        let aggregate = FeedBookLevel::aggregate(10.0, 2.0);
+        let synthetic = FeedBookLevel::new(
+            10.0,
+            vec![BookOrder::new("binance-level:10.000000000000", 2.0)],
+        );
+
+        assert!(!feed_book_level_to_string(0, &aggregate).contains("orders=["));
+        assert!(!feed_book_level_to_string(0, &synthetic).contains("orders=["));
+    }
+
+    #[test]
+    fn feed_book_level_to_string_includes_real_order_ids() {
+        let level = FeedBookLevel::new(10.0, vec![BookOrder::new("61722943", 2.0)]);
+
+        let text = feed_book_level_to_string(0, &level);
+
+        assert!(text.contains("orders=[61722943:2.000000]"));
     }
 }
