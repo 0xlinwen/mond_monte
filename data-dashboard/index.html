@@ -344,9 +344,9 @@
         <input id="endInput" type="text" inputmode="numeric" placeholder="2026-06-21T00:00:00Z" required>
       </label>
       <div class="quick" aria-label="quick ranges">
-        <button type="button" data-minutes="15">15m</button>
         <button type="button" data-minutes="60">1h</button>
         <button type="button" data-minutes="360">6h</button>
+        <button type="button" data-minutes="1440">24h</button>
       </div>
       <button class="primary" id="refreshButton" type="submit">Refresh</button>
     </form>
@@ -373,12 +373,18 @@
 
     const nf = new Intl.NumberFormat();
     const pct = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const fiveMinutesMs = 5 * 60 * 1000;
+    const catalogFreshnessLagMs = 2 * 60 * 1000;
 
     function setRange(minutes) {
-      const end = new Date(Math.floor(Date.now() / 1000) * 1000);
+      const end = mostRecentFiveMinuteMark();
       const start = new Date(end.getTime() - minutes * 60 * 1000);
       els.start.value = toUtcInput(start);
       els.end.value = toUtcInput(end);
+    }
+
+    function mostRecentFiveMinuteMark() {
+      return new Date(Math.floor((Date.now() - catalogFreshnessLagMs) / fiveMinutesMs) * fiveMinutesMs);
     }
 
     function toUtcInput(date) {
