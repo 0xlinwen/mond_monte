@@ -25,6 +25,12 @@
       "symbol": "SOLAUSDP",
       "price_decimals": 2,
       "size_decimals": 3
+    },
+    {
+      "id": 40,
+      "symbol": "HYPEAUSDP",
+      "price_decimals": 4,
+      "size_decimals": 2
     }
   ]
 }

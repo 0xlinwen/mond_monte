@@ -515,12 +515,15 @@ mod tests {
 
     #[test]
     fn canonical_config_includes_perpl_context_markets() {
+        // Perpl market ids and display metadata are published at:
+        // https://app.perpl.xyz/api/v1/pub/context
         let source = PerplHistoricalSource::new(None).unwrap();
         for instrument in [
             "PERPL.BTCAUSDP",
             "PERPL.MONAUSDP",
             "PERPL.ETHAUSDP",
             "PERPL.SOLAUSDP",
+            "PERPL.HYPEAUSDP",
         ] {
             assert!(
                 source
