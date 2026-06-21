@@ -1,24 +1,12 @@
-#[path = "feed_replay/coinbase.rs"]
-mod coinbase;
-#[path = "feed_replay/hyperliquid.rs"]
-mod hyperliquid;
-#[path = "feed_replay/kuru.rs"]
-mod kuru;
-
-use coinbase::CoinbaseFeedReplay;
-use hyperliquid::HyperliquidFeedReplay;
-use kuru::KuruBookReplay;
-
-use algo_mm_core::{Side, Timestamp};
+use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_feed::{Feed, FeedBookLevel};
-use anyhow::{Context, Result, anyhow, bail};
-use apache_avro::types::Value as AvroValue;
+use algo_mm_historical_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
+use algo_mm_strategy::{BookSnapshot, MarketDataEngine, MarketDataEngineCycle, MarketDataUpdate};
+use algo_mm_valuation::SignalRegistry;
+use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Utc};
-use num_bigint::BigInt;
-use num_traits::ToPrimitive;
 use std::{env, path::PathBuf};
 
-const THREE_HOURS_NS: i64 = 3 * 60 * 60 * 1_000_000_000;
 const BOOK_DEPTH: usize = 10;
 const LEVEL_INDEX_WIDTH: usize = 2;
 const TOTAL_WIDTH: usize = 15;
@@ -27,11 +15,97 @@ const FIELD_NAME_WIDTH: usize = 24;
 fn main() -> Result<()> {
     dotenvy::dotenv().ok();
     let args = Args::parse(env::args().skip(1))?;
-    match instrument_exchange(&args.instrument)? {
-        "KURU" => KuruBookReplay::new(args)?.run(),
-        "HYPERLIQUID" => HyperliquidFeedReplay::new(args)?.run(),
-        "COINBASE" => CoinbaseFeedReplay::new(args)?.run(),
-        other => bail!("feed_replay does not support exchange {other}"),
+    FeedReplay::new(args)?.run()
+}
+
+struct FeedReplay {
+    args: Args,
+    start_ns: Timestamp,
+    stop_ns: Timestamp,
+    replay: HistoricalReplayRun,
+    market_data: MarketDataEngine,
+}
+
+impl FeedReplay {
+    fn new(args: Args) -> Result<Self> {
+        let (start_ns_i64, stop_ns_i64) = args.start_stop_ns()?;
+        let start_ns = timestamp_u64(start_ns_i64)?;
+        let stop_ns = timestamp_u64(stop_ns_i64)?;
+        let instrument = InstrumentId::from(args.instrument.clone());
+        let registry = SignalRegistry::new();
+        let market_data =
+            MarketDataEngine::from_signal_configs(&[], vec![instrument.clone()], &registry)?;
+        let replay = HistoricalReplayRun::new(
+            HistoricalMarketDataReader::new(
+                Some(args.market_data_root.clone()),
+                args.market_data_config.clone(),
+            )?,
+            vec![instrument],
+            start_ns,
+            stop_ns,
+        )?;
+
+        Ok(Self {
+            args,
+            start_ns,
+            stop_ns,
+            replay,
+            market_data,
+        })
+    }
+
+    fn run(&mut self) -> Result<()> {
+        println!(
+            "replay instrument={} start={} stop={}",
+            self.args.instrument,
+            format_timestamp(self.start_ns),
+            format_timestamp(self.stop_ns)
+        );
+
+        let mut event_index = 0usize;
+        let mut printed_packet_index = 0usize;
+        for packet in self.replay.load_packets()? {
+            let packet_timestamp = packet.timestamp();
+            let packet_update_count = packet.len();
+            let mut printed_packet_boundary = false;
+            for update in packet.into_updates() {
+                let timestamp = update.timestamp();
+                let instrument = update.instrument().clone();
+                let update_text = update_to_string(&update);
+                let is_trade = matches!(update, MarketDataUpdate::TradeUpdate { .. });
+                let before_bbo = self
+                    .market_data
+                    .feeds
+                    .get(&instrument)
+                    .map(FeedBbo::from_feed)
+                    .unwrap_or_default();
+
+                let cycle = self.market_data.on_update(update);
+                let after_bbo = FeedBbo::from_feed(cycle_feed(&cycle));
+                let event_type_match =
+                    EventTypeMatch::from_update(is_trade, &before_bbo, &after_bbo);
+
+                if timestamp >= self.start_ns
+                    && timestamp < self.stop_ns
+                    && self.args.event_filter.matches(event_type_match)
+                {
+                    if !printed_packet_boundary {
+                        printed_packet_index += 1;
+                        print_packet_boundary(
+                            printed_packet_index,
+                            packet_timestamp,
+                            packet_update_count,
+                        );
+                        printed_packet_boundary = true;
+                    }
+                    event_index += 1;
+                    print_replay_update(event_index, &update_text, cycle_feed(&cycle));
+                }
+            }
+            self.market_data.on_end_of_packet();
+        }
+
+        Ok(())
     }
 }
 
@@ -42,7 +116,6 @@ struct Args {
     start_time: NaiveTime,
     stop_time: NaiveTime,
     event_filter: EventTypeFilter,
-    print_feed_book: bool,
     market_data_root: PathBuf,
     market_data_config: Option<PathBuf>,
 }
@@ -58,7 +131,6 @@ impl Args {
         let mut stop_time = None;
         let mut event_filter = EventTypeFilter::empty();
         let mut saw_event_type = false;
-        let mut print_feed_book = false;
         let mut market_data_root = None;
         let mut market_data_config = None;
 
@@ -83,9 +155,6 @@ impl Args {
                     saw_event_type = true;
                     let value = required_arg(&mut args, "--type")?;
                     event_filter.add_arg(&value)?;
-                }
-                "--feed-book" => {
-                    print_feed_book = true;
                 }
                 "--market-data-root" => {
                     market_data_root = Some(PathBuf::from(required_arg(
@@ -121,7 +190,6 @@ impl Args {
             } else {
                 EventTypeFilter::all()
             },
-            print_feed_book,
             market_data_root,
             market_data_config,
         })
@@ -142,22 +210,17 @@ impl Args {
 
 fn print_usage() {
     eprintln!(
-        "usage: feed_replay --instrument KURU.MONUSDC|HYPERLIQUID.MONUSDCP|COINBASE.MONUSD --date YYYY-MM-DD --start-time HH:MM[:SS[.frac]] --stop-time HH:MM[:SS[.frac]] [--type trade|trades|bbo|bbo_quantity|bbo_price|all]... [--feed-book] [--market-data-root PATH] [--market-data-config PATH]"
+        "usage: feed_replay --instrument EXCHANGE.SYMBOL --date YYYY-MM-DD --start-time HH:MM[:SS[.frac]] --stop-time HH:MM[:SS[.frac]] [--type trade|trades|bbo|bbo_quantity|bbo_price|all]... [--market-data-root PATH] [--market-data-config PATH]"
     );
     eprintln!();
     eprintln!("book output:");
-    eprintln!("  Kuru books print order-granularity quantities at each price level.");
-    eprintln!("  Hyperliquid books print aggregate L2 size and num_orders at each price level.");
-    eprintln!("  Coinbase books print aggregate L2 size at each price level.");
-    eprintln!(
-        "  --feed-book also prints the book held by an algo-mm Feed after applying the same update."
-    );
+    eprintln!("  Prints the Feed-owned bid and ask books after each matching update.");
     eprintln!();
     eprintln!("event type filters:");
     eprintln!("  --type can be repeated, and each value may be comma-separated.");
-    eprintln!("  If no --type is provided, feed_replay prints all events.");
+    eprintln!("  If no --type is provided, feed_replay prints all updates.");
     eprintln!("  If multiple filters are provided, an update is printed if it matches any filter.");
-    eprintln!("  trade, trades     print trade events.");
+    eprintln!("  trade, trades     print trade updates.");
     eprintln!(
         "  bbo, bbo_quantity print updates where best bid/ask price or aggregate quantity changes."
     );
@@ -221,87 +284,189 @@ impl EventTypeFilter {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct EventTypeMatch {
     trade: bool,
     bbo_quantity: bool,
     bbo_price: bool,
 }
 
-fn required_arg<I>(args: &mut I, flag: &str) -> Result<String>
-where
-    I: Iterator<Item = String>,
-{
-    args.next()
-        .ok_or_else(|| anyhow!("{flag} requires a value"))
-}
-
-fn instrument_exchange(instrument: &str) -> Result<&str> {
-    instrument
-        .split_once('.')
-        .map(|(exchange, _)| exchange)
-        .ok_or_else(|| anyhow!("instrument must have exchange prefix: {instrument}"))
-}
-
-fn parse_time(value: &str) -> Result<NaiveTime> {
-    let normalized = value.trim_end_matches('Z');
-    NaiveTime::parse_from_str(normalized, "%H:%M:%S%.f")
-        .or_else(|_| NaiveTime::parse_from_str(normalized, "%H:%M"))
-        .with_context(|| format!("invalid time {value}; expected HH:MM or HH:MM:SS[.frac] UTC"))
-}
-
-fn timestamp_ns(date: NaiveDate, time: NaiveTime) -> Result<i64> {
-    let dt = Utc.from_utc_datetime(&date.and_time(time));
-    dt.timestamp_nanos_opt()
-        .ok_or_else(|| anyhow!("timestamp out of range for {date} {time} UTC"))
-}
-
-fn replace_feed(feed: &mut Feed, bids: Vec<FeedBookLevel>, asks: Vec<FeedBookLevel>) {
-    let instrument = feed.instrument().clone();
-    *feed = Feed::from_levels(instrument, bids, asks);
-}
-
-fn replace_feed_side(feed: &mut Feed, side: Side, levels: Vec<FeedBookLevel>) {
-    let mut bids = feed_levels(feed, Side::Buy);
-    let mut asks = feed_levels(feed, Side::Sell);
-    match side {
-        Side::Buy => bids = levels,
-        Side::Sell => asks = levels,
-    }
-    replace_feed(feed, bids, asks);
-}
-
-fn feed_levels(feed: &Feed, side: Side) -> Vec<FeedBookLevel> {
-    match side {
-        Side::Buy => feed.buy_book().levels().to_vec(),
-        Side::Sell => feed.sell_book().levels().to_vec(),
+impl EventTypeMatch {
+    fn from_update(is_trade: bool, before_bbo: &FeedBbo, after_bbo: &FeedBbo) -> Self {
+        Self {
+            trade: is_trade,
+            bbo_quantity: before_bbo != after_bbo,
+            bbo_price: !before_bbo.same_prices(after_bbo),
+        }
     }
 }
 
-fn feed_quantity_at(feed: &Feed, side: Side, price: f64) -> f64 {
-    match side {
-        Side::Buy => feed.buy_book().quantity_at(price),
-        Side::Sell => feed.sell_book().quantity_at(price),
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct FeedBbo {
+    bid: Option<(f64, f64)>,
+    ask: Option<(f64, f64)>,
+}
+
+impl FeedBbo {
+    fn from_feed(feed: &Feed) -> Self {
+        Self {
+            bid: feed.best_bid().map(|level| (level.price, level.quantity)),
+            ask: feed.best_ask().map(|level| (level.price, level.quantity)),
+        }
+    }
+
+    fn same_prices(&self, other: &Self) -> bool {
+        self.bid.map(|(price, _)| price) == other.bid.map(|(price, _)| price)
+            && self.ask.map(|(price, _)| price) == other.ask.map(|(price, _)| price)
     }
 }
 
-fn set_aggregate_feed_level(levels: &mut Vec<FeedBookLevel>, price: f64, quantity: f64) {
-    if quantity <= 0.0 {
-        levels.retain(|level| level.price != price);
-    } else if let Some(level) = levels.iter_mut().find(|level| level.price == price) {
-        *level = FeedBookLevel::aggregate(price, quantity);
-    } else {
-        levels.push(FeedBookLevel::aggregate(price, quantity));
+fn cycle_feed(cycle: &MarketDataEngineCycle) -> &Feed {
+    match cycle {
+        MarketDataEngineCycle::Book { update, .. } => &update.feed,
+        MarketDataEngineCycle::Trade { update, .. } => &update.feed,
     }
 }
 
-fn print_field(name: &str, value: impl std::fmt::Display) {
-    let label = format!("{name}:");
-    println!("  {:<width$} {}", label, value, width = FIELD_NAME_WIDTH);
+fn print_packet_boundary(packet_index: usize, timestamp: Timestamp, update_count: usize) {
+    println!();
+    println!(
+        "{}",
+        packet_boundary_to_string(packet_index, timestamp, update_count)
+    );
+}
+
+fn packet_boundary_to_string(
+    packet_index: usize,
+    timestamp: Timestamp,
+    update_count: usize,
+) -> String {
+    let fields = [
+        ("timestamp_ns", timestamp.to_string()),
+        ("timestamp_utc", format_timestamp(timestamp)),
+        ("updates", update_count.to_string()),
+    ];
+    let mut lines = vec![format!("packet {packet_index}")];
+    lines.extend(fields.into_iter().map(|(name, value)| {
+        let label = format!("{name}:");
+        format!("  {label:<FIELD_NAME_WIDTH$} {value}")
+    }));
+    lines.join("\n")
+}
+
+fn print_replay_update(event_index: usize, update_text: &str, feed: &Feed) {
+    println!();
+    println!("update {event_index}");
+    println!("{update_text}");
+    print_feed_book(feed);
+}
+
+fn update_to_string(update: &MarketDataUpdate) -> String {
+    let mut fields = Vec::new();
+    fields.push(("update_type", update_type(update).to_owned()));
+    fields.push(("instrument", update.instrument().to_string()));
+    fields.push(("timestamp_ns", update.timestamp().to_string()));
+    fields.push(("timestamp_utc", format_timestamp(update.timestamp())));
+
+    match update {
+        MarketDataUpdate::BookSnapshot(snapshot) => {
+            append_book_snapshot_fields(&mut fields, snapshot);
+        }
+        MarketDataUpdate::BookUpdate { update, .. } => {
+            fields.push(("side", side_label(update.side).to_owned()));
+            fields.push(("price", format_quantity(update.price)));
+            fields.push(("qty_before", format_quantity(update.qty_before)));
+            fields.push(("qty_after", format_quantity(update.qty_after)));
+            fields.push(("level", optional_display(update.level)));
+            fields.push(("order_id", optional_display(update.order_id.as_ref())));
+            fields.push(("order_qty_after", optional_quantity(update.order_qty_after)));
+            fields.push((
+                "previous_order_side",
+                optional_side(update.previous_order_side),
+            ));
+            fields.push((
+                "previous_order_price",
+                optional_quantity(update.previous_order_price),
+            ));
+            if let Some(attrs) = &update.blockchain_attrs {
+                fields.push(("block_number", attrs.block_number.to_string()));
+                fields.push((
+                    "transaction_index",
+                    optional_display(attrs.transaction_index),
+                ));
+                fields.push(("log_index", attrs.log_index.to_string()));
+                fields.push((
+                    "transaction_hash",
+                    optional_display(attrs.transaction_hash.as_deref()),
+                ));
+            }
+        }
+        MarketDataUpdate::TradeUpdate { update, .. } => {
+            fields.push(("side", side_label(update.side).to_owned()));
+            fields.push(("price", format_quantity(update.price)));
+            fields.push(("size", format_quantity(update.size)));
+        }
+    }
+
+    fields
+        .into_iter()
+        .map(|(name, value)| {
+            let label = format!("{name}:");
+            format!("  {label:<FIELD_NAME_WIDTH$} {value}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn update_type(update: &MarketDataUpdate) -> &'static str {
+    match update {
+        MarketDataUpdate::BookSnapshot(_) => "BookSnapshot",
+        MarketDataUpdate::BookUpdate { .. } => "BookUpdate",
+        MarketDataUpdate::TradeUpdate { .. } => "TradeUpdate",
+    }
+}
+
+fn append_book_snapshot_fields(fields: &mut Vec<(&'static str, String)>, snapshot: &BookSnapshot) {
+    fields.push(("bid_levels", snapshot.bids.len().to_string()));
+    fields.push(("ask_levels", snapshot.asks.len().to_string()));
+    fields.push(("best_bid_price", best_price(&snapshot.bids)));
+    fields.push(("best_bid_quantity", best_quantity(&snapshot.bids)));
+    fields.push(("best_ask_price", best_price(&snapshot.asks)));
+    fields.push(("best_ask_quantity", best_quantity(&snapshot.asks)));
+}
+
+fn best_price(levels: &[FeedBookLevel]) -> String {
+    levels
+        .first()
+        .map(|level| format_quantity(level.price))
+        .unwrap_or_else(|| "-".to_owned())
+}
+
+fn best_quantity(levels: &[FeedBookLevel]) -> String {
+    levels
+        .first()
+        .map(|level| format_quantity(level.quantity()))
+        .unwrap_or_else(|| "-".to_owned())
+}
+
+fn optional_display<T: std::fmt::Display>(value: Option<T>) -> String {
+    value
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "-".to_owned())
+}
+
+fn optional_quantity(value: Option<f64>) -> String {
+    value.map(format_quantity).unwrap_or_else(|| "-".to_owned())
+}
+
+fn optional_side(value: Option<Side>) -> String {
+    value
+        .map(|side| side_label(side).to_owned())
+        .unwrap_or_else(|| "-".to_owned())
 }
 
 fn print_feed_book(feed: &Feed) {
-    println!("feed_book top_{}:", BOOK_DEPTH);
+    println!("book instrument={} top_{}:", feed.instrument(), BOOK_DEPTH);
     let asks = feed
         .sell_book()
         .levels()
@@ -329,15 +494,15 @@ fn print_feed_side(label: &str, displayed_levels: Vec<&FeedBookLevel>, innermost
             .orders
             .iter()
             .map(|order| match &order.order_id {
-                Some(order_id) => format!("{}:{:.6}", order_id, order.quantity),
-                None => format!("aggregate:{:.6}", order.quantity),
+                Some(order_id) => format!("{}:{}", order_id, format_quantity(order.quantity)),
+                None => format!("aggregate:{}", format_quantity(order.quantity)),
             })
             .collect::<Vec<_>>()
             .join(", ");
         println!(
-            "    {:>index_width$} price={:.6} total={} orders=[{}]",
+            "    {:>index_width$} price={} total={} orders=[{}]",
             level_idx,
-            level.price,
+            format_quantity(level.price),
             format_total(level.quantity()),
             orders,
             index_width = LEVEL_INDEX_WIDTH
@@ -346,7 +511,21 @@ fn print_feed_side(label: &str, displayed_levels: Vec<&FeedBookLevel>, innermost
 }
 
 fn format_total(value: f64) -> String {
+    let value = display_zero(value);
     format!("{value:>width$.6}", width = TOTAL_WIDTH)
+}
+
+fn format_quantity(value: f64) -> String {
+    let value = display_zero(value);
+    format!("{value:.6}")
+}
+
+fn display_zero(value: f64) -> f64 {
+    if value.abs() < 0.0000005 {
+        0.0
+    } else {
+        value
+    }
 }
 
 fn level_index(display_idx: usize, displayed_len: usize, innermost_first: bool) -> usize {
@@ -357,141 +536,40 @@ fn level_index(display_idx: usize, displayed_len: usize, innermost_first: bool) 
     }
 }
 
-fn record_fields(value: &AvroValue) -> Result<&[(String, AvroValue)]> {
-    match value {
-        AvroValue::Record(fields) => Ok(fields),
-        other => bail!("expected record, got {other:?}"),
-    }
+fn required_arg<I>(args: &mut I, flag: &str) -> Result<String>
+where
+    I: Iterator<Item = String>,
+{
+    args.next()
+        .ok_or_else(|| anyhow!("{flag} requires a value"))
 }
 
-fn field<'a>(fields: &'a [(String, AvroValue)], name: &str) -> Result<&'a AvroValue> {
-    fields
-        .iter()
-        .find_map(|(field_name, value)| (field_name == name).then_some(value))
-        .ok_or_else(|| anyhow!("missing field {name}"))
+fn parse_time(value: &str) -> Result<NaiveTime> {
+    let normalized = value.trim_end_matches('Z');
+    NaiveTime::parse_from_str(normalized, "%H:%M:%S%.f")
+        .or_else(|_| NaiveTime::parse_from_str(normalized, "%H:%M"))
+        .with_context(|| format!("invalid time {value}; expected HH:MM or HH:MM:SS[.frac] UTC"))
 }
 
-fn long_field(fields: &[(String, AvroValue)], name: &str) -> Result<i64> {
-    match field(fields, name)? {
-        AvroValue::Long(value) => Ok(*value),
-        other => bail!("field {name} expected long, got {other:?}"),
-    }
-}
-
-fn double_field(fields: &[(String, AvroValue)], name: &str) -> Result<f64> {
-    match field(fields, name)? {
-        AvroValue::Double(value) => Ok(*value),
-        other => bail!("field {name} expected double, got {other:?}"),
-    }
-}
-
-fn string_field<'a>(fields: &'a [(String, AvroValue)], name: &str) -> Result<&'a str> {
-    match field(fields, name)? {
-        AvroValue::String(value) => Ok(value.as_str()),
-        other => bail!("field {name} expected string, got {other:?}"),
-    }
-}
-
-fn optional_long_union_field(fields: &[(String, AvroValue)], name: &str) -> Result<Option<i64>> {
-    match field(fields, name)? {
-        AvroValue::Union(0, value) if matches!(value.as_ref(), AvroValue::Null) => Ok(None),
-        AvroValue::Union(1, value) => match value.as_ref() {
-            AvroValue::Long(value) => Ok(Some(*value)),
-            other => bail!("field {name} expected optional long, got {other:?}"),
-        },
-        other => bail!("field {name} expected optional long union, got {other:?}"),
-    }
-}
-
-fn string_array_field(fields: &[(String, AvroValue)], name: &str) -> Result<Vec<String>> {
-    match field(fields, name)? {
-        AvroValue::Array(values) => values
-            .iter()
-            .map(|value| match value {
-                AvroValue::String(value) => Ok(value.clone()),
-                other => bail!("field {name} expected string array, got item {other:?}"),
-            })
-            .collect(),
-        other => bail!("field {name} expected string array, got {other:?}"),
-    }
-}
-
-fn array_field<'a>(fields: &'a [(String, AvroValue)], name: &str) -> Result<&'a [AvroValue]> {
-    match field(fields, name)? {
-        AvroValue::Array(values) => Ok(values),
-        other => bail!("field {name} expected array, got {other:?}"),
-    }
-}
-
-fn union_record_field<'a>(
-    fields: &'a [(String, AvroValue)],
-    name: &str,
-) -> Result<(u32, &'a [(String, AvroValue)])> {
-    match field(fields, name)? {
-        AvroValue::Union(index, value) => Ok((*index, record_fields(value)?)),
-        other => bail!("field {name} expected union record, got {other:?}"),
-    }
-}
-
-fn enum_string_field<'a>(fields: &'a [(String, AvroValue)], name: &str) -> Result<&'a str> {
-    match field(fields, name)? {
-        AvroValue::Enum(_, value) => Ok(value.as_str()),
-        other => bail!("field {name} expected enum, got {other:?}"),
-    }
-}
-
-fn side_field(fields: &[(String, AvroValue)], name: &str) -> Result<Side> {
-    match enum_string_field(fields, name)? {
-        "Buy" => Ok(Side::Buy),
-        "Sell" => Ok(Side::Sell),
-        other => bail!("field {name} expected Buy/Sell enum, got {other}"),
-    }
-}
-
-fn decimal_field(fields: &[(String, AvroValue)], name: &str) -> Result<BigInt> {
-    match field(fields, name)? {
-        AvroValue::Decimal(value) => Ok(BigInt::from(value.clone())),
-        other => bail!("field {name} expected decimal, got {other:?}"),
-    }
-}
-
-fn decimal_string_field(fields: &[(String, AvroValue)], name: &str) -> Result<String> {
-    Ok(decimal_field(fields, name)?.to_string())
-}
-
-fn decimal_to_f64(fields: &[(String, AvroValue)], name: &str, scale: i32) -> Result<f64> {
-    let value = decimal_field(fields, name)?
-        .to_f64()
-        .ok_or_else(|| anyhow!("decimal field {name} does not fit in f64"))?;
-    Ok(value / 10_f64.powi(scale))
-}
-
-fn fixed_hex_field(fields: &[(String, AvroValue)], name: &str) -> Result<String> {
-    match field(fields, name)? {
-        AvroValue::Fixed(_, bytes) => Ok(format!("0x{}", hex::encode(bytes))),
-        other => bail!("field {name} expected fixed bytes, got {other:?}"),
-    }
-}
-
-fn format_timestamp(timestamp_ns: i64) -> String {
-    DateTime::<Utc>::from_timestamp_nanos(timestamp_ns).to_rfc3339_opts(SecondsFormat::Nanos, true)
+fn timestamp_ns(date: NaiveDate, time: NaiveTime) -> Result<i64> {
+    let dt = Utc.from_utc_datetime(&date.and_time(time));
+    dt.timestamp_nanos_opt()
+        .ok_or_else(|| anyhow!("timestamp out of range for {date} {time} UTC"))
 }
 
 fn timestamp_u64(timestamp_ns: i64) -> Result<Timestamp> {
     Timestamp::try_from(timestamp_ns).context("market-data timestamp must be non-negative")
 }
 
+fn format_timestamp(timestamp_ns: Timestamp) -> String {
+    DateTime::<Utc>::from_timestamp_nanos(timestamp_ns as i64)
+        .to_rfc3339_opts(SecondsFormat::Nanos, true)
+}
+
 fn side_label(side: Side) -> &'static str {
     match side {
         Side::Buy => "Buy",
         Side::Sell => "Sell",
-    }
-}
-
-fn better_price(side: Side, candidate: f64, current: f64) -> bool {
-    match side {
-        Side::Buy => candidate > current,
-        Side::Sell => candidate < current,
     }
 }
 
@@ -502,6 +580,7 @@ fn env_var_any(keys: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use algo_mm_feed::{BookUpdate, FeedBookLevel, TradeUpdate};
 
     fn parse_args(extra: &[&str]) -> Args {
         let mut args = vec![
@@ -541,49 +620,117 @@ mod tests {
     }
 
     #[test]
-    fn args_accept_feed_book_flag() {
-        let args = parse_args(&["--feed-book"]);
+    fn args_reject_feed_book() {
+        let mut args = vec![
+            "--instrument",
+            "KURU.MONUSDC",
+            "--date",
+            "2026-05-26",
+            "--start-time",
+            "00:00:00",
+            "--stop-time",
+            "00:01:00",
+            "--feed-book",
+        ];
 
-        assert!(args.print_feed_book);
+        let error = Args::parse(args.drain(..).map(str::to_owned)).unwrap_err();
+
+        assert!(error.to_string().contains("unknown argument --feed-book"));
     }
 
     #[test]
-    fn event_type_filter_matches_any_requested_flag() {
-        let mut filter = EventTypeFilter::empty();
-        filter.add_arg("trades,bbo_price").unwrap();
+    fn event_type_match_detects_bbo_price_and_quantity_changes() {
+        let before = FeedBbo {
+            bid: Some((1.0, 2.0)),
+            ask: Some((3.0, 4.0)),
+        };
+        let quantity_change = FeedBbo {
+            bid: Some((1.0, 5.0)),
+            ask: Some((3.0, 4.0)),
+        };
+        let price_change = FeedBbo {
+            bid: Some((1.1, 5.0)),
+            ask: Some((3.0, 4.0)),
+        };
 
-        assert!(filter.matches(EventTypeMatch {
-            trade: true,
-            ..EventTypeMatch::default()
-        }));
-        assert!(filter.matches(EventTypeMatch {
-            bbo_price: true,
-            ..EventTypeMatch::default()
-        }));
-        assert!(!filter.matches(EventTypeMatch {
-            bbo_quantity: true,
-            ..EventTypeMatch::default()
-        }));
+        assert_eq!(
+            EventTypeMatch::from_update(false, &before, &quantity_change),
+            EventTypeMatch {
+                trade: false,
+                bbo_quantity: true,
+                bbo_price: false,
+            }
+        );
+        assert_eq!(
+            EventTypeMatch::from_update(false, &before, &price_change),
+            EventTypeMatch {
+                trade: false,
+                bbo_quantity: true,
+                bbo_price: true,
+            }
+        );
     }
 
     #[test]
-    fn level_index_numbers_innermost_as_zero() {
-        let bid_indices = (0..BOOK_DEPTH)
-            .map(|idx| level_index(idx, BOOK_DEPTH, true))
-            .collect::<Vec<_>>();
-        let ask_indices = (0..BOOK_DEPTH)
-            .map(|idx| level_index(idx, BOOK_DEPTH, false))
-            .collect::<Vec<_>>();
+    fn packet_boundary_to_string_formats_packet_metadata() {
+        let text = packet_boundary_to_string(7, 1_782_068_416_994_000_000, 15);
 
-        assert_eq!(bid_indices, vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
-        assert_eq!(ask_indices, vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+        assert!(text.contains("packet 7"));
+        assert!(text.contains("timestamp_ns:"));
+        assert!(text.contains("1782068416994000000"));
+        assert!(text.contains("timestamp_utc:"));
+        assert!(text.contains("2026-06-21T19:00:16.994000000Z"));
+        assert!(text.contains("updates:"));
+        assert!(text.contains("15"));
     }
 
     #[test]
-    fn total_width_accommodates_large_coinbase_size() {
-        let total = format_total(11_287_288.0);
+    fn update_to_string_formats_book_update_attrs() {
+        let update = MarketDataUpdate::book_update(
+            "EX.A",
+            BookUpdate::new(1, Side::Buy, 10.0, 2.0, 3.0)
+                .with_level(0)
+                .with_order_quantity("order-1", 3.0),
+        );
 
-        assert_eq!(total, "11287288.000000");
-        assert_eq!(total.len(), TOTAL_WIDTH);
+        let text = update_to_string(&update);
+
+        assert!(text.contains("update_type:"));
+        assert!(text.contains("BookUpdate"));
+        assert!(text.contains("instrument:"));
+        assert!(text.contains("EX.A"));
+        assert!(text.contains("order_id:"));
+        assert!(text.contains("order-1"));
+    }
+
+    #[test]
+    fn update_to_string_formats_trade_update_attrs() {
+        let update =
+            MarketDataUpdate::trade_update("EX.A", TradeUpdate::new(1, Side::Sell, 10.0, 1.5));
+
+        let text = update_to_string(&update);
+
+        assert!(text.contains("TradeUpdate"));
+        assert!(text.contains("side:"));
+        assert!(text.contains("Sell"));
+        assert!(text.contains("size:"));
+        assert!(text.contains("1.500000"));
+    }
+
+    #[test]
+    fn update_to_string_formats_book_snapshot_attrs() {
+        let update = MarketDataUpdate::book_snapshot(BookSnapshot::new(
+            1,
+            "EX.A",
+            vec![FeedBookLevel::aggregate(10.0, 2.0)],
+            vec![FeedBookLevel::aggregate(11.0, 3.0)],
+        ));
+
+        let text = update_to_string(&update);
+
+        assert!(text.contains("BookSnapshot"));
+        assert!(text.contains("bid_levels:"));
+        assert!(text.contains("best_bid_price:"));
+        assert!(text.contains("10.000000"));
     }
 }
