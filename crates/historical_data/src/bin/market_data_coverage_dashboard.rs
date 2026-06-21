@@ -1,12 +1,13 @@
-use anyhow::{anyhow, bail, Context, Result};
-use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
-use serde::Serialize;
+use anyhow::{Context, Result, anyhow, bail};
+use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
     env, fs,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
+    process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -22,15 +23,15 @@ fn main() -> Result<()> {
     let addr = format!("{}:{}", args.host, args.port);
     let listener = TcpListener::bind(&addr).with_context(|| format!("failed to bind {addr}"))?;
     println!(
-        "market data coverage dashboard: http://{addr}/\nMARKET_DATA_ROOT={}",
-        args.market_data_root.display()
+        "market data coverage dashboard: http://{addr}/\nSOURCE={}",
+        args.source.display()
     );
 
     let labels = InstrumentLabels::load();
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
-                if let Err(err) = handle_connection(stream, &args.market_data_root, &labels) {
+                if let Err(err) = handle_connection(stream, &args.source, &labels) {
                     eprintln!("request failed: {err:#}");
                 }
             }
@@ -42,7 +43,7 @@ fn main() -> Result<()> {
 
 #[derive(Debug)]
 struct Args {
-    market_data_root: PathBuf,
+    source: CoverageSource,
     host: String,
     port: u16,
 }
@@ -52,6 +53,11 @@ impl Args {
         let mut market_data_root = env_var_any(&["MARKET_DATA_ROOT", "DATA_DIR"])
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("data"));
+        let mut object_store_remote = env_var_any(&["ALGO_MM_RCLONE_REMOTE"]);
+        let mut catalog_prefix =
+            env::var("ALGO_MM_CATALOG_PREFIX").unwrap_or_else(|_| "catalog/v1".to_string());
+        let mut rclone_bin = env::var("RCLONE_BIN").unwrap_or_else(|_| "rclone".to_string());
+        let mut rclone_config = env::var("RCLONE_CONFIG").ok().map(PathBuf::from);
         let mut host = DEFAULT_HOST.to_string();
         let mut port = DEFAULT_PORT;
         let mut args = args.into_iter();
@@ -61,6 +67,14 @@ impl Args {
                 "--market-data-root" => {
                     market_data_root = PathBuf::from(required_arg(&mut args, "--market-data-root")?)
                 }
+                "--object-store-remote" | "--remote" => {
+                    object_store_remote = Some(required_arg(&mut args, "--object-store-remote")?)
+                }
+                "--catalog-prefix" => catalog_prefix = required_arg(&mut args, "--catalog-prefix")?,
+                "--rclone-bin" => rclone_bin = required_arg(&mut args, "--rclone-bin")?,
+                "--rclone-config" => {
+                    rclone_config = Some(PathBuf::from(required_arg(&mut args, "--rclone-config")?))
+                }
                 "--host" => host = required_arg(&mut args, "--host")?,
                 "--port" => {
                     port = required_arg(&mut args, "--port")?
@@ -69,7 +83,7 @@ impl Args {
                 }
                 "-h" | "--help" => {
                     println!(
-                        "Usage: market_data_coverage_dashboard [--market-data-root PATH] [--host HOST] [--port PORT]"
+                        "Usage: market_data_coverage_dashboard [--object-store-remote REMOTE] [--catalog-prefix PREFIX] [--rclone-config PATH] [--market-data-root PATH] [--host HOST] [--port PORT]"
                     );
                     std::process::exit(0);
                 }
@@ -77,11 +91,71 @@ impl Args {
             }
         }
 
-        Ok(Self {
-            market_data_root,
-            host,
-            port,
-        })
+        let source = match object_store_remote {
+            Some(remote) => CoverageSource::ObjectStore(ObjectStoreCatalogSource {
+                remote,
+                catalog_prefix,
+                rclone_bin,
+                rclone_config,
+            }),
+            None => CoverageSource::MarketDataRoot(market_data_root),
+        };
+
+        Ok(Self { source, host, port })
+    }
+}
+
+#[derive(Debug)]
+enum CoverageSource {
+    MarketDataRoot(PathBuf),
+    ObjectStore(ObjectStoreCatalogSource),
+}
+
+impl CoverageSource {
+    fn display(&self) -> String {
+        match self {
+            Self::MarketDataRoot(path) => path.display().to_string(),
+            Self::ObjectStore(source) => source.display(),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ObjectStoreCatalogSource {
+    remote: String,
+    catalog_prefix: String,
+    rclone_bin: String,
+    rclone_config: Option<PathBuf>,
+}
+
+impl ObjectStoreCatalogSource {
+    fn display(&self) -> String {
+        format!(
+            "{}/{}",
+            self.remote.trim_end_matches('/'),
+            self.catalog_prefix.trim_matches('/')
+        )
+    }
+
+    fn catalog_remote(&self) -> String {
+        format!(
+            "{}/{}",
+            self.remote.trim_end_matches('/'),
+            self.catalog_prefix.trim_matches('/')
+        )
+    }
+
+    fn manifest_remote(&self, path: &str) -> String {
+        format!("{}/{}", self.catalog_remote(), path.trim_start_matches('/'))
+    }
+
+    fn rclone_command(&self, subcommand: &str) -> Command {
+        let mut command = Command::new(&self.rclone_bin);
+        if let Some(config) = &self.rclone_config {
+            command.arg("--config").arg(config);
+        }
+        command.arg(subcommand);
+        command
     }
 }
 
@@ -96,7 +170,7 @@ fn env_var_any(names: &[&str]) -> Option<String> {
 
 fn handle_connection(
     mut stream: TcpStream,
-    market_data_root: &Path,
+    source: &CoverageSource,
     labels: &InstrumentLabels,
 ) -> Result<()> {
     let mut buffer = [0; 8192];
@@ -130,7 +204,7 @@ fn handle_connection(
         ),
         "/api/coverage" => {
             match QueryParams::parse(query).and_then(|params| {
-                scan_market_data_root(market_data_root, params.start_ns, params.end_ns, labels)
+                scan_coverage_source(source, params.start_ns, params.end_ns, labels)
             }) {
                 Ok(coverage) => {
                     let body = serde_json::to_string(&coverage)
@@ -425,17 +499,234 @@ fn scan_market_data_root(
     }
 
     Ok(builder.finish(
-        market_data_root,
+        &market_data_root.display().to_string(),
         start_ns,
         end_ns,
         now_ns().unwrap_or(end_ns),
     ))
 }
 
+fn scan_coverage_source(
+    source: &CoverageSource,
+    start_ns: i64,
+    end_ns: i64,
+    labels: &InstrumentLabels,
+) -> Result<CoverageResponse> {
+    match source {
+        CoverageSource::MarketDataRoot(root) => {
+            scan_market_data_root(root, start_ns, end_ns, labels)
+        }
+        CoverageSource::ObjectStore(source) => scan_object_store_catalog(source, start_ns, end_ns),
+    }
+}
+
+fn scan_object_store_catalog(
+    source: &ObjectStoreCatalogSource,
+    start_ns: i64,
+    end_ns: i64,
+) -> Result<CoverageResponse> {
+    let manifests = load_object_store_manifests(source, start_ns, end_ns)?;
+    Ok(scan_catalog_manifests(
+        &source.display(),
+        manifests,
+        start_ns,
+        end_ns,
+    ))
+}
+
+fn load_object_store_manifests(
+    source: &ObjectStoreCatalogSource,
+    start_ns: i64,
+    end_ns: i64,
+) -> Result<Vec<CatalogManifest>> {
+    let entries = list_object_store_manifests(source)
+        .with_context(|| format!("failed to list catalog manifests from {}", source.display()))?;
+    let mut manifests = Vec::new();
+    for entry in entries {
+        if !manifest_path_overlaps_range(&entry.path, start_ns, end_ns) {
+            continue;
+        }
+        let raw = read_object_store_manifest(source, &entry.path)
+            .with_context(|| format!("failed to read catalog manifest {}", entry.path))?;
+        manifests.push(
+            serde_json::from_str::<CatalogManifest>(&raw)
+                .with_context(|| format!("failed to parse catalog manifest {}", entry.path))?,
+        );
+    }
+    Ok(manifests)
+}
+
+fn list_object_store_manifests(source: &ObjectStoreCatalogSource) -> Result<Vec<RcloneListEntry>> {
+    let output = source
+        .rclone_command("lsjson")
+        .args(["--recursive", "--files-only", &source.catalog_remote()])
+        .output()
+        .context("failed to run rclone lsjson")?;
+    if !output.status.success() {
+        bail!(
+            "rclone lsjson failed with status {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let entries = serde_json::from_slice::<Vec<RcloneListEntry>>(&output.stdout)
+        .context("failed to parse rclone lsjson output")?
+        .into_iter()
+        .filter(|entry| entry.path.ends_with("/manifest.json") || entry.path == "manifest.json")
+        .collect();
+    Ok(entries)
+}
+
+fn read_object_store_manifest(source: &ObjectStoreCatalogSource, path: &str) -> Result<String> {
+    let output = source
+        .rclone_command("cat")
+        .arg(source.manifest_remote(path))
+        .output()
+        .context("failed to run rclone cat")?;
+    if !output.status.success() {
+        bail!(
+            "rclone cat failed with status {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    String::from_utf8(output.stdout).context("manifest is not valid UTF-8")
+}
+
+fn scan_catalog_manifests(
+    source_label: &str,
+    manifests: Vec<CatalogManifest>,
+    start_ns: i64,
+    end_ns: i64,
+) -> CoverageResponse {
+    let mut builder = CoverageBuilder::default();
+    for manifest in manifests {
+        let exchange_name = manifest.exchange.to_ascii_lowercase();
+        let instrument_id = manifest.instrument_id.unwrap_or_else(|| {
+            format!(
+                "{}.{}",
+                manifest.exchange.to_ascii_uppercase(),
+                manifest.instrument
+            )
+        });
+        let raw_instrument_id = manifest.instrument;
+        for segment in manifest.segments {
+            if !segment.closed {
+                continue;
+            }
+            let Some(segment_end_ns) = segment.end_ns else {
+                continue;
+            };
+            if segment.start_ns >= end_ns || segment_end_ns <= start_ns {
+                continue;
+            }
+            let start = segment.start_ns.max(start_ns);
+            let end = segment_end_ns.min(end_ns).max(start.saturating_add(1));
+            add_segment(
+                &mut builder,
+                SegmentInput {
+                    exchange: exchange_name.clone(),
+                    instrument_id: instrument_id.clone(),
+                    raw_instrument_id: raw_instrument_id.clone(),
+                    stream: segment.source_stream,
+                    start_ns: start,
+                    end_ns: end,
+                    file: segment.path,
+                    data_size_bytes: segment.byte_size.unwrap_or(0),
+                    precise: true,
+                },
+            );
+        }
+    }
+    builder.finish(source_label, start_ns, end_ns, now_ns().unwrap_or(end_ns))
+}
+
+fn manifest_path_overlaps_range(path: &str, start_ns: i64, end_ns: i64) -> bool {
+    let parts = path.split('/').collect::<Vec<_>>();
+    let Some(date) = parts.iter().rev().nth(1) else {
+        return false;
+    };
+    let Some(day_start_ns) = parse_utc_date_start_ns(date) else {
+        return false;
+    };
+    let day_end_ns = day_start_ns.saturating_add(DAY_NS);
+    day_start_ns < end_ns && day_end_ns > start_ns
+}
+
+fn parse_utc_date_start_ns(date: &str) -> Option<i64> {
+    let date = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    Utc.with_ymd_and_hms(date.year(), date.month(), date.day(), 0, 0, 0)
+        .single()?
+        .timestamp_nanos_opt()
+}
+
+#[derive(Debug, Deserialize)]
+struct RcloneListEntry {
+    #[serde(rename = "Path")]
+    path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CatalogManifest {
+    exchange: String,
+    instrument: String,
+    #[serde(default)]
+    instrument_id: Option<String>,
+    #[serde(default)]
+    segments: Vec<CatalogSegment>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CatalogSegment {
+    path: String,
+    source_stream: String,
+    start_ns: i64,
+    end_ns: Option<i64>,
+    #[serde(default)]
+    closed: bool,
+    #[serde(default)]
+    byte_size: Option<u64>,
+}
+
+struct SegmentInput {
+    exchange: String,
+    instrument_id: String,
+    raw_instrument_id: String,
+    stream: String,
+    start_ns: i64,
+    end_ns: i64,
+    file: String,
+    data_size_bytes: u64,
+    precise: bool,
+}
+
+fn add_segment(builder: &mut CoverageBuilder, segment: SegmentInput) {
+    let exchange = builder.exchanges.entry(segment.exchange).or_default();
+    let instrument = exchange
+        .instruments
+        .entry(segment.instrument_id)
+        .or_insert_with(|| InstrumentBuilder {
+            raw_id: segment.raw_instrument_id,
+            streams: BTreeMap::new(),
+        });
+    instrument
+        .streams
+        .entry(segment.stream)
+        .or_default()
+        .segments
+        .push(SegmentBuilder {
+            start_ns: segment.start_ns,
+            end_ns: segment.end_ns,
+            file: segment.file,
+            data_size_bytes: segment.data_size_bytes,
+            precise: segment.precise,
+        });
+}
+
 impl CoverageBuilder {
     fn finish(
         self,
-        market_data_root: &Path,
+        source_label: &str,
         start_ns: i64,
         end_ns: i64,
         generated_at_ns: i64,
@@ -534,14 +825,14 @@ impl CoverageBuilder {
         let total_period_builders = merge_period_builders(total_period_builders);
         let covered_ns = covered_ns(&total_period_builders);
         CoverageResponse {
-            market_data_root: market_data_root.display().to_string(),
+            market_data_root: source_label.to_string(),
             generated_at_ns,
             generated_at: ns_to_iso(generated_at_ns),
             start_ns,
             end_ns,
             start: ns_to_iso(start_ns),
             end: ns_to_iso(end_ns),
-            window_policy: "finalized start_stop filenames; active start-only Kuru files fall back to 3h and CEX files fall back to UTC-day segment end".to_string(),
+            window_policy: "object-store manifests use closed segment start/end times; local file scans use finalized start_stop filenames and active-file fallbacks".to_string(),
             exchange_count: exchanges.len(),
             instrument_count: exchanges
                 .iter()
@@ -1829,11 +2120,11 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
       rootEl.textContent = data.market_data_root;
       summaryEl.innerHTML = [
         metric('Exchanges', data.exchange_count, `${data.instrument_count} instruments`),
-        metric('Files', data.file_count.toLocaleString(), 'filename windows'),
+        metric('Segments', data.file_count.toLocaleString(), 'cataloged windows'),
         metric('Data', humanBytes(data.data_size_bytes), `${data.data_size_bytes.toLocaleString()} bytes`),
         metric('Coverage', `${data.coverage_pct.toFixed(2)}%`, humanDuration(data.covered_ns)),
         metric('Range', humanDuration(data.end_ns - data.start_ns), `${fmt.format(new Date(nsToMs(data.start_ns)))} - ${fmt.format(new Date(nsToMs(data.end_ns)))}`),
-        metric('Updated', fmt.format(new Date(nsToMs(data.generated_at_ns))), 'filename spans')
+        metric('Updated', fmt.format(new Date(nsToMs(data.generated_at_ns))), 'availability source')
       ].join('');
 
       if (!data.exchanges.length) {
@@ -2098,13 +2389,78 @@ mod tests {
         assert_eq!(coverage.exchange_count, 6);
         assert!(coverage.file_count >= 13);
         assert!(coverage.data_size_bytes > 0);
-        assert!(coverage
-            .exchanges
-            .iter()
-            .any(|exchange| exchange.name == "KURU"
+        assert!(coverage.exchanges.iter().any(|exchange| {
+            exchange.name == "KURU"
                 && exchange
                     .instruments
                     .iter()
-                    .any(|instrument| instrument.id == "KURU.MONUSDC")));
+                    .any(|instrument| instrument.id == "KURU.MONUSDC")
+        }));
+    }
+
+    #[test]
+    fn scans_catalog_manifests_from_object_store_source() {
+        let coverage = scan_catalog_manifests(
+            "hetzner:algo-trading/catalog/v1",
+            vec![CatalogManifest {
+                exchange: "COINBASE".to_string(),
+                instrument: "MONUSD".to_string(),
+                instrument_id: Some("COINBASE.MONUSD".to_string()),
+                segments: vec![
+                    CatalogSegment {
+                        path: "coinbase/events/MON-USD/2026/06/20/100_200.avro".to_string(),
+                        source_stream: "events".to_string(),
+                        start_ns: 100,
+                        end_ns: Some(200),
+                        closed: true,
+                        byte_size: Some(123),
+                    },
+                    CatalogSegment {
+                        path: "coinbase/events/MON-USD/2026/06/20/200.avro".to_string(),
+                        source_stream: "events".to_string(),
+                        start_ns: 200,
+                        end_ns: None,
+                        closed: false,
+                        byte_size: Some(456),
+                    },
+                ],
+            }],
+            50,
+            250,
+        );
+
+        assert_eq!(coverage.market_data_root, "hetzner:algo-trading/catalog/v1");
+        assert_eq!(coverage.exchange_count, 1);
+        assert_eq!(coverage.file_count, 1);
+        assert_eq!(coverage.data_size_bytes, 123);
+        assert_eq!(coverage.covered_ns, 100);
+        let exchange = &coverage.exchanges[0];
+        assert_eq!(exchange.name, "COINBASE");
+        assert_eq!(exchange.instruments[0].id, "COINBASE.MONUSD");
+        assert_eq!(exchange.instruments[0].raw_id, "MONUSD");
+        assert_eq!(exchange.instruments[0].streams[0].name, "events");
+        assert_eq!(
+            exchange.instruments[0].streams[0].segments[0].file,
+            "coinbase/events/MON-USD/2026/06/20/100_200.avro"
+        );
+    }
+
+    #[test]
+    fn filters_manifest_paths_by_utc_day() {
+        assert!(manifest_path_overlaps_range(
+            "COINBASE/MONUSD/default/2026-06-20/manifest.json",
+            1781990000000000000,
+            1782000000000000000,
+        ));
+        assert!(!manifest_path_overlaps_range(
+            "COINBASE/MONUSD/default/2026-06-19/manifest.json",
+            1781990000000000000,
+            1782000000000000000,
+        ));
+        assert!(!manifest_path_overlaps_range(
+            "COINBASE/MONUSD/default/not-a-date/manifest.json",
+            1781990000000000000,
+            1782000000000000000,
+        ));
     }
 }
