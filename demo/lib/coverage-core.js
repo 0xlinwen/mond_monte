@@ -1,0 +1,602 @@
+"use strict";
+
+const crypto = require("crypto");
+
+const DEFAULT_CATALOG_PREFIX = "catalog/v1";
+const DEFAULT_REGION = "fsn1";
+const HOUR_NS = 3_600_000_000_000;
+const DAY_NS = 86_400_000_000_000;
+
+function coverageHandler(req, res) {
+  return handleCoverageRequest(req, res).catch((error) => {
+    const status = error.statusCode || 500;
+    sendJson(res, status, {
+      error: error.publicMessage || error.message || "coverage request failed",
+    });
+  });
+}
+
+async function handleCoverageRequest(req, res) {
+  if (req.method === "OPTIONS") {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
+  if (req.method !== "GET") {
+    const error = new Error("method not allowed");
+    error.statusCode = 405;
+    error.publicMessage = "method not allowed";
+    throw error;
+  }
+
+  const requestUrl = new URL(req.url || "/", `https://${req.headers.host || "localhost"}`);
+  const now = Date.now() * 1_000_000;
+  const endNs = requestUrl.searchParams.has("end")
+    ? parseIsoToNs(requestUrl.searchParams.get("end"))
+    : now;
+  const startNs = requestUrl.searchParams.has("start")
+    ? parseIsoToNs(requestUrl.searchParams.get("start"))
+    : endNs - HOUR_NS;
+  if (!(Number.isFinite(startNs) && Number.isFinite(endNs)) || startNs >= endNs) {
+    const error = new Error("start must be before end");
+    error.statusCode = 400;
+    error.publicMessage = "start must be before end";
+    throw error;
+  }
+
+  const config = buildCatalogConfigFromEnv(process.env);
+  const coverage = await loadCoverageFromBucket(config, startNs, endNs, globalThis.fetch);
+  sendJson(res, 200, coverage, {
+    "Cache-Control": "s-maxage=60, stale-while-revalidate=300",
+  });
+}
+
+function buildCatalogConfigFromEnv(env) {
+  const endpoint = pickEnv(env, [
+    "MARKET_DATA_S3_ENDPOINT",
+    "HETZNER_S3_ENDPOINT",
+    "S3_ENDPOINT",
+    "AWS_ENDPOINT_URL_S3",
+    "AWS_ENDPOINT_URL",
+  ]);
+  const accessKeyId = pickEnv(env, [
+    "MARKET_DATA_S3_ACCESS_KEY_ID",
+    "HETZNER_S3_ACCESS_KEY_ID",
+    "S3_ACCESS_KEY_ID",
+    "AWS_ACCESS_KEY_ID",
+  ]);
+  const secretAccessKey = pickEnv(env, [
+    "MARKET_DATA_S3_SECRET_ACCESS_KEY",
+    "HETZNER_S3_SECRET_ACCESS_KEY",
+    "S3_SECRET_ACCESS_KEY",
+    "AWS_SECRET_ACCESS_KEY",
+  ]);
+  const bucket = pickEnv(env, [
+    "MARKET_DATA_S3_BUCKET",
+    "MARKET_DATA_BUCKET",
+    "HETZNER_S3_BUCKET",
+    "S3_BUCKET",
+  ]);
+
+  const missing = [];
+  if (!endpoint) missing.push("MARKET_DATA_S3_ENDPOINT");
+  if (!accessKeyId) missing.push("MARKET_DATA_S3_ACCESS_KEY_ID");
+  if (!secretAccessKey) missing.push("MARKET_DATA_S3_SECRET_ACCESS_KEY");
+  if (missing.length > 0) {
+    const error = new Error(`missing Vercel environment variables: ${missing.join(", ")}`);
+    error.statusCode = 500;
+    error.publicMessage = error.message;
+    throw error;
+  }
+
+  const region = pickEnv(env, ["MARKET_DATA_S3_REGION", "HETZNER_S3_REGION", "S3_REGION", "AWS_REGION"]) || DEFAULT_REGION;
+  const catalogPrefix = cleanPrefix(
+    pickEnv(env, ["MARKET_DATA_CATALOG_PREFIX", "ALGO_MM_CATALOG_PREFIX"]) || DEFAULT_CATALOG_PREFIX,
+  );
+  const forcePathStyle = parseBoolean(
+    pickEnv(env, ["MARKET_DATA_S3_FORCE_PATH_STYLE", "S3_FORCE_PATH_STYLE"]),
+  );
+  const endpointUrl = normalizeEndpoint(endpoint, bucket, forcePathStyle);
+
+  return {
+    endpointUrl,
+    accessKeyId,
+    secretAccessKey,
+    bucket: bucket || "",
+    region,
+    catalogPrefix,
+    forcePathStyle,
+    sourceLabel: sourceLabel(endpointUrl, bucket || "", catalogPrefix),
+  };
+}
+
+function pickEnv(env, names) {
+  for (const name of names) {
+    if (typeof env[name] === "string" && env[name].trim() !== "") {
+      return env[name].trim();
+    }
+  }
+  return "";
+}
+
+function parseBoolean(value) {
+  if (!value) return false;
+  return ["1", "true", "yes", "on"].includes(value.trim().toLowerCase());
+}
+
+function cleanPrefix(prefix) {
+  return String(prefix || "").replace(/^\/+|\/+$/g, "");
+}
+
+function normalizeEndpoint(endpoint, bucket, forcePathStyle) {
+  let raw = endpoint.trim().replace(/\/+$/g, "");
+  if (!/^https?:\/\//i.test(raw)) {
+    raw = `https://${raw}`;
+  }
+  const url = new URL(raw);
+  if (bucket && !forcePathStyle && !url.hostname.startsWith(`${bucket}.`)) {
+    url.hostname = `${bucket}.${url.hostname}`;
+  }
+  url.pathname = url.pathname.replace(/\/+$/g, "");
+  url.search = "";
+  return url.toString().replace(/\/+$/g, "");
+}
+
+function sourceLabel(endpointUrl, bucket, catalogPrefix) {
+  const url = new URL(endpointUrl);
+  if (bucket && !url.hostname.startsWith(`${bucket}.`)) {
+    return `s3://${bucket}/${catalogPrefix}`;
+  }
+  return `${url.hostname}/${catalogPrefix}`;
+}
+
+async function loadCoverageFromBucket(config, startNs, endNs, fetchImpl) {
+  if (typeof fetchImpl !== "function") {
+    throw new Error("global fetch is unavailable in this runtime");
+  }
+
+  const keys = await listManifestKeys(config, startNs, endNs, fetchImpl);
+  const warnings = [];
+  const manifests = (
+    await mapLimit(keys, 8, async (key) => {
+      try {
+        return JSON.parse(await getObjectText(config, key, fetchImpl));
+      } catch (error) {
+        warnings.push(`failed to read ${key}: ${error.message}`);
+        return null;
+      }
+    })
+  ).filter(Boolean);
+
+  const coverage = scanCatalogManifests({
+    sourceLabel: config.sourceLabel,
+    manifests,
+    startNs,
+    endNs,
+    generatedAtNs: Date.now() * 1_000_000,
+  });
+  coverage.warnings.push(...warnings);
+  return coverage;
+}
+
+async function listManifestKeys(config, startNs, endNs, fetchImpl) {
+  const keys = [];
+  let continuationToken = "";
+  do {
+    const url = s3Url(config, "", {
+      "list-type": "2",
+      prefix: `${config.catalogPrefix}/`,
+      ...(continuationToken ? { "continuation-token": continuationToken } : {}),
+    });
+    const response = await signedFetch(config, url, fetchImpl);
+    const parsed = parseListObjectsXml(await response.text());
+    for (const key of parsed.keys) {
+      if (key.endsWith("/manifest.json") && manifestKeyOverlapsRange(key, startNs, endNs)) {
+        keys.push(key);
+      }
+    }
+    continuationToken = parsed.nextContinuationToken || "";
+  } while (continuationToken);
+  return keys;
+}
+
+async function getObjectText(config, key, fetchImpl) {
+  const response = await signedFetch(config, s3Url(config, key), fetchImpl);
+  return response.text();
+}
+
+async function signedFetch(config, url, fetchImpl) {
+  const headers = signS3Request({
+    method: "GET",
+    url,
+    accessKeyId: config.accessKeyId,
+    secretAccessKey: config.secretAccessKey,
+    region: config.region,
+  });
+  const response = await fetchImpl(url, { method: "GET", headers });
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw new Error(`S3 request failed with HTTP ${response.status}: ${body.slice(0, 300)}`);
+  }
+  return response;
+}
+
+function s3Url(config, key, query = {}) {
+  const url = new URL(config.endpointUrl);
+  const pathParts = [];
+  if (config.forcePathStyle && config.bucket) {
+    pathParts.push(config.bucket);
+  }
+  if (key) {
+    pathParts.push(...String(key).split("/").filter(Boolean));
+  }
+  url.pathname = `/${pathParts.map(encodeURIComponent).join("/")}`;
+  url.search = "";
+  for (const [name, value] of Object.entries(query)) {
+    if (value !== undefined && value !== null && String(value) !== "") {
+      url.searchParams.set(name, String(value));
+    }
+  }
+  return url;
+}
+
+function signS3Request({ method, url, accessKeyId, secretAccessKey, region }) {
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const payloadHash = sha256Hex("");
+  const headers = {
+    host: url.host,
+    "x-amz-content-sha256": payloadHash,
+    "x-amz-date": amzDate,
+  };
+  const signedHeaders = Object.keys(headers).sort().join(";");
+  const canonicalHeaders = Object.keys(headers)
+    .sort()
+    .map((name) => `${name}:${headers[name]}\n`)
+    .join("");
+  const canonicalRequest = [
+    method,
+    canonicalUri(url.pathname),
+    canonicalQuery(url.searchParams),
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join("\n");
+  const credentialScope = `${dateStamp}/${region}/s3/aws4_request`;
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    credentialScope,
+    sha256Hex(canonicalRequest),
+  ].join("\n");
+  const signingKey = getSignatureKey(secretAccessKey, dateStamp, region, "s3");
+  const signature = hmacHex(signingKey, stringToSign);
+  return {
+    ...headers,
+    Authorization:
+      `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${credentialScope}, ` +
+      `SignedHeaders=${signedHeaders}, Signature=${signature}`,
+  };
+}
+
+function canonicalUri(pathname) {
+  const path = pathname || "/";
+  return path
+    .split("/")
+    .map((segment) => encodeRfc3986(decodeURIComponent(segment)))
+    .join("/");
+}
+
+function canonicalQuery(searchParams) {
+  const entries = [];
+  searchParams.forEach((value, key) => entries.push([key, value]));
+  entries.sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0])));
+  return entries.map(([key, value]) => `${encodeRfc3986(key)}=${encodeRfc3986(value)}`).join("&");
+}
+
+function encodeRfc3986(value) {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (char) =>
+    `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+function sha256Hex(value) {
+  return crypto.createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function hmac(key, value) {
+  return crypto.createHmac("sha256", key).update(value, "utf8").digest();
+}
+
+function hmacHex(key, value) {
+  return crypto.createHmac("sha256", key).update(value, "utf8").digest("hex");
+}
+
+function getSignatureKey(secretAccessKey, dateStamp, region, service) {
+  const kDate = hmac(`AWS4${secretAccessKey}`, dateStamp);
+  const kRegion = hmac(kDate, region);
+  const kService = hmac(kRegion, service);
+  return hmac(kService, "aws4_request");
+}
+
+function parseListObjectsXml(xml) {
+  return {
+    keys: xmlTagValues(xml, "Key"),
+    nextContinuationToken: xmlTagValues(xml, "NextContinuationToken")[0] || "",
+  };
+}
+
+function xmlTagValues(xml, tagName) {
+  const values = [];
+  const pattern = new RegExp(`<${tagName}>([\\s\\S]*?)</${tagName}>`, "g");
+  let match;
+  while ((match = pattern.exec(xml))) {
+    values.push(decodeXml(match[1]));
+  }
+  return values;
+}
+
+function decodeXml(value) {
+  return value
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, "\"")
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+function scanCatalogManifests({ sourceLabel, manifests, startNs, endNs, generatedAtNs }) {
+  const exchangeBuilders = new Map();
+  for (const manifest of manifests) {
+    const exchangeName = String(manifest.exchange || "").toUpperCase();
+    const instrument = String(manifest.instrument || "");
+    if (!exchangeName || !instrument) continue;
+    const instrumentId = String(manifest.instrument_id || `${exchangeName}.${instrument}`);
+    const rawId = instrument;
+
+    for (const segment of Array.isArray(manifest.segments) ? manifest.segments : []) {
+      if (!segment || !segment.closed || segment.end_ns == null) continue;
+      const segmentStart = Number(segment.start_ns);
+      const segmentEnd = Number(segment.end_ns);
+      if (!Number.isFinite(segmentStart) || !Number.isFinite(segmentEnd)) continue;
+      if (segmentStart >= endNs || segmentEnd <= startNs) continue;
+      addSegment(exchangeBuilders, {
+        exchangeName,
+        instrumentId,
+        rawId,
+        streamName: String(segment.source_stream || "events"),
+        startNs: Math.max(segmentStart, startNs),
+        endNs: Math.min(segmentEnd, endNs),
+        file: String(segment.path || ""),
+        dataSizeBytes: Number(segment.byte_size || 0),
+        precise: true,
+      });
+    }
+  }
+  return finishCoverage(exchangeBuilders, sourceLabel, startNs, endNs, generatedAtNs);
+}
+
+function addSegment(exchangeBuilders, segment) {
+  if (!exchangeBuilders.has(segment.exchangeName)) {
+    exchangeBuilders.set(segment.exchangeName, { instruments: new Map() });
+  }
+  const exchange = exchangeBuilders.get(segment.exchangeName);
+  if (!exchange.instruments.has(segment.instrumentId)) {
+    exchange.instruments.set(segment.instrumentId, {
+      raw_id: segment.rawId,
+      streams: new Map(),
+    });
+  }
+  const instrument = exchange.instruments.get(segment.instrumentId);
+  if (!instrument.streams.has(segment.streamName)) {
+    instrument.streams.set(segment.streamName, { segments: [] });
+  }
+  instrument.streams.get(segment.streamName).segments.push({
+    start_ns: segment.startNs,
+    end_ns: segment.endNs,
+    start: nsToIso(segment.startNs),
+    end: nsToIso(segment.endNs),
+    file: segment.file,
+    data_size_bytes: segment.dataSizeBytes,
+    precise: segment.precise,
+  });
+}
+
+function finishCoverage(exchangeBuilders, sourceLabel, startNs, endNs, generatedAtNs) {
+  const exchanges = [];
+  const totalPeriods = [];
+  let totalFiles = 0;
+  let totalBytes = 0;
+
+  for (const [exchangeName, exchangeBuilder] of sortedEntries(exchangeBuilders)) {
+    const instruments = [];
+    const exchangePeriods = [];
+    let exchangeFiles = 0;
+    let exchangeBytes = 0;
+
+    for (const [instrumentId, instrumentBuilder] of sortedEntries(exchangeBuilder.instruments)) {
+      const streams = [];
+      const instrumentPeriods = [];
+      let instrumentFiles = 0;
+      let instrumentBytes = 0;
+
+      for (const [streamName, streamBuilder] of sortedEntries(instrumentBuilder.streams)) {
+        const segments = streamBuilder.segments
+          .slice()
+          .sort((a, b) => a.start_ns - b.start_ns || a.end_ns - b.end_ns || a.file.localeCompare(b.file));
+        const streamPeriods = mergePeriods(segments.map((segment) => [segment.start_ns, segment.end_ns]));
+        const streamFiles = segments.length;
+        const streamBytes = segments.reduce((sum, segment) => sum + segment.data_size_bytes, 0);
+        const streamCovered = coveredNs(streamPeriods);
+        streams.push({
+          name: streamName,
+          file_count: streamFiles,
+          data_size_bytes: streamBytes,
+          covered_ns: streamCovered,
+          coverage_pct: coveragePct(streamCovered, startNs, endNs),
+          periods: streamPeriods.map(([start, end]) => periodPayload(start, end)),
+          segments,
+        });
+        instrumentPeriods.push(...streamPeriods);
+        instrumentFiles += streamFiles;
+        instrumentBytes += streamBytes;
+      }
+
+      const mergedInstrumentPeriods = mergePeriods(instrumentPeriods);
+      const instrumentCovered = coveredNs(mergedInstrumentPeriods);
+      instruments.push({
+        id: instrumentId,
+        raw_id: instrumentBuilder.raw_id,
+        file_count: instrumentFiles,
+        data_size_bytes: instrumentBytes,
+        covered_ns: instrumentCovered,
+        coverage_pct: coveragePct(instrumentCovered, startNs, endNs),
+        periods: mergedInstrumentPeriods.map(([start, end]) => periodPayload(start, end)),
+        streams,
+      });
+      exchangePeriods.push(...mergedInstrumentPeriods);
+      exchangeFiles += instrumentFiles;
+      exchangeBytes += instrumentBytes;
+    }
+
+    const mergedExchangePeriods = mergePeriods(exchangePeriods);
+    const exchangeCovered = coveredNs(mergedExchangePeriods);
+    exchanges.push({
+      name: exchangeName,
+      instrument_count: instruments.length,
+      file_count: exchangeFiles,
+      data_size_bytes: exchangeBytes,
+      covered_ns: exchangeCovered,
+      coverage_pct: coveragePct(exchangeCovered, startNs, endNs),
+      instruments,
+    });
+    totalPeriods.push(...mergedExchangePeriods);
+    totalFiles += exchangeFiles;
+    totalBytes += exchangeBytes;
+  }
+
+  const mergedTotalPeriods = mergePeriods(totalPeriods);
+  const totalCovered = coveredNs(mergedTotalPeriods);
+  return {
+    market_data_root: sourceLabel,
+    generated_at_ns: generatedAtNs,
+    generated_at: nsToIso(generatedAtNs),
+    start_ns: startNs,
+    end_ns: endNs,
+    start: nsToIso(startNs),
+    end: nsToIso(endNs),
+    window_policy:
+      "object-store manifests use closed segment start/end times; local active files are not counted",
+    exchange_count: exchanges.length,
+    instrument_count: exchanges.reduce((sum, exchange) => sum + exchange.instrument_count, 0),
+    file_count: totalFiles,
+    data_size_bytes: totalBytes,
+    covered_ns: totalCovered,
+    coverage_pct: coveragePct(totalCovered, startNs, endNs),
+    exchanges,
+    warnings: [],
+  };
+}
+
+function sortedEntries(map) {
+  return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+function mergePeriods(periods) {
+  const sorted = periods
+    .filter(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && start < end)
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged = [];
+  for (const [start, end] of sorted) {
+    const previous = merged[merged.length - 1];
+    if (!previous || start > previous[1]) {
+      merged.push([start, end]);
+    } else if (end > previous[1]) {
+      previous[1] = end;
+    }
+  }
+  return merged;
+}
+
+function coveredNs(periods) {
+  return periods.reduce((sum, [start, end]) => sum + (end - start), 0);
+}
+
+function coveragePct(covered, startNs, endNs) {
+  const range = endNs - startNs;
+  return range > 0 ? (covered / range) * 100 : 0;
+}
+
+function periodPayload(start, end) {
+  return {
+    start_ns: start,
+    end_ns: end,
+    start: nsToIso(start),
+    end: nsToIso(end),
+  };
+}
+
+function parseIsoToNs(value) {
+  const ms = Date.parse(value || "");
+  if (!Number.isFinite(ms)) {
+    const error = new Error(`invalid timestamp: ${value}`);
+    error.statusCode = 400;
+    error.publicMessage = `invalid timestamp: ${value}`;
+    throw error;
+  }
+  return ms * 1_000_000;
+}
+
+function nsToIso(ns) {
+  return new Date(Math.floor(ns / 1_000_000)).toISOString().replace(".000Z", "Z");
+}
+
+function manifestKeyOverlapsRange(key, startNs, endNs) {
+  const match = String(key).match(/(\d{4}-\d{2}-\d{2})\/manifest\.json$/);
+  if (!match) return false;
+  const dayStartNs = Date.parse(`${match[1]}T00:00:00Z`) * 1_000_000;
+  if (!Number.isFinite(dayStartNs)) return false;
+  const dayEndNs = dayStartNs + DAY_NS;
+  return dayStartNs < endNs && dayEndNs > startNs;
+}
+
+async function mapLimit(values, limit, mapper) {
+  const results = new Array(values.length);
+  let next = 0;
+  async function worker() {
+    while (next < values.length) {
+      const index = next;
+      next += 1;
+      results[index] = await mapper(values[index], index);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, values.length) }, worker));
+  return results;
+}
+
+function sendJson(res, status, payload, headers = {}) {
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  for (const [name, value] of Object.entries(headers)) {
+    res.setHeader(name, value);
+  }
+  res.end(JSON.stringify(payload));
+}
+
+module.exports = {
+  buildCatalogConfigFromEnv,
+  coverageHandler,
+  loadCoverageFromBucket,
+  manifestKeyOverlapsRange,
+  nsToIso,
+  parseIsoToNs,
+  parseListObjectsXml,
+  s3Url,
+  scanCatalogManifests,
+  signS3Request,
+};
