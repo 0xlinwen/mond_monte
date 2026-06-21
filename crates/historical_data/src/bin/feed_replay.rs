@@ -767,7 +767,7 @@ mod tests {
         let text = update_to_string(&update);
 
         assert!(text.contains("update_type:"));
-        assert!(text.contains("BookUpdate"));
+        assert!(text.contains("LevelUpdate"));
         assert!(text.contains("instrument:"));
         assert!(text.contains("EX.A"));
         assert!(text.contains("order_id:"));
