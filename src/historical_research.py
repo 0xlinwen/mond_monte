@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import hashlib
 import json
+import posixpath
 from pathlib import Path
+import shlex
 import subprocess
+import tempfile
 from typing import Any, Callable, Sequence
 
 from data_capture import Capturer, DataCaptureSpec
@@ -195,6 +199,198 @@ class HistoricalResearchClient:
         )
 
 
+@dataclass(frozen=True)
+class RemoteHistoricalResearchConfig:
+    host: str
+    user: str | None = "root"
+    ssh_port: int = 22
+    ssh_args: tuple[str, ...] = ("-o", "BatchMode=yes")
+    repo_path: str | Path = "/srv/algo-mm"
+    market_data_root: str | Path = "/data/market_data"
+    catalog_root: str | Path = "/data/algo-mm-catalog"
+    remote: str = "hetzner:algo-trading"
+    data_prefix: str = "market-data/v1"
+    catalog_prefix: str = "catalog/v1"
+    remote_rclone_config_path: str | Path = "/etc/algo-mm/rclone.conf"
+    remote_output_root: str | Path = "/data/historical_outputs"
+    signal_dump_command: str = "target/release/signal_dump"
+    python_bin: str = "python3"
+
+    @classmethod
+    def from_deployment_files(
+        cls,
+        host_config_path: str | Path,
+        services_config_path: str | Path,
+    ) -> "RemoteHistoricalResearchConfig":
+        host_config = _read_json(Path(host_config_path))
+        services_config = _read_json(Path(services_config_path))
+        return cls(
+            host=str(host_config["host"]),
+            user=_optional_str(host_config.get("ssh_user", "root")),
+            ssh_port=int(host_config.get("ssh_port", 22)),
+            ssh_args=tuple(
+                str(arg)
+                for arg in host_config.get("ssh_args", ["-o", "BatchMode=yes"])
+            ),
+            repo_path=str(
+                host_config.get("repo_path")
+                or services_config.get("repo_path", "/srv/algo-mm")
+            ),
+            market_data_root=str(
+                services_config.get("market_data_root", "/data/market_data")
+            ),
+            catalog_root=str(services_config.get("catalog_root", "/data/algo-mm-catalog")),
+            remote=str(services_config.get("rclone_remote", "hetzner:algo-trading")),
+            data_prefix=str(services_config.get("data_prefix", "market-data/v1")),
+            catalog_prefix=str(services_config.get("catalog_prefix", "catalog/v1")),
+            remote_rclone_config_path=str(
+                host_config.get("remote_rclone_config_path", "/etc/algo-mm/rclone.conf")
+            ),
+        )
+
+    @property
+    def ssh_target(self) -> str:
+        if self.user:
+            return f"{self.user}@{self.host}"
+        return self.host
+
+
+class RemoteHistoricalResearchClient:
+    """Run captures on a remote historical host and copy the CSV back locally."""
+
+    def __init__(self, config: RemoteHistoricalResearchConfig) -> None:
+        self.config = config
+
+    def capture_data(
+        self,
+        spec: DataCaptureSpec | JsonObject,
+        *,
+        output_path: str | Path | None = None,
+        channel: str = DEFAULT_CHANNEL,
+        refresh_manifest: bool = True,
+        runner: Runner | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        runner = runner or _run_checked
+        payload = data_capture_spec_dict(spec)
+        local_output_path = _local_output_path(spec, payload, output_path)
+        local_output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        instruments = instruments_from_spec(payload)
+        start = payload.get("start_ts")
+        end = payload.get("end_ts")
+        if start is None or end is None:
+            raise ValueError("remote capture spec requires start_ts and end_ts")
+
+        job_id = _remote_capture_job_id(payload)
+        remote_dir = _posix_join(str(self.config.remote_output_root), job_id)
+        remote_spec_path = _posix_join(remote_dir, "spec.json")
+        remote_output_path = _posix_join(remote_dir, "capture.csv")
+        payload["output_path"] = remote_output_path
+
+        with tempfile.TemporaryDirectory(prefix="algo-mm-remote-capture-") as tmpdir:
+            spec_path = Path(tmpdir) / "spec.json"
+            spec_path.write_text(
+                f"{json.dumps(payload, indent=2, sort_keys=True)}\n",
+                encoding="utf-8",
+            )
+            runner(self._ssh_argv(f"mkdir -p {shlex.quote(remote_dir)}"))
+            runner(self._scp_to_argv(spec_path, remote_spec_path))
+
+        runner(
+            self._ssh_argv(
+                _join_remote_commands_in_dir(
+                    str(self.config.repo_path),
+                    [
+                        self._remote_prefetch_command(
+                            instruments=instruments,
+                            start=str(start),
+                            end=str(end),
+                            channel=channel,
+                            refresh_manifest=refresh_manifest,
+                        ),
+                        self._remote_signal_dump_command(remote_spec_path),
+                    ],
+                )
+            )
+        )
+        runner(self._scp_from_argv(remote_output_path, local_output_path))
+        return subprocess.CompletedProcess(
+            args=self._ssh_argv(self._remote_signal_dump_command(remote_spec_path)),
+            returncode=0,
+            stdout=f"remote capture copied to {local_output_path}\n",
+            stderr="",
+        )
+
+    def _remote_prefetch_command(
+        self,
+        *,
+        instruments: Sequence[str],
+        start: str,
+        end: str,
+        channel: str,
+        refresh_manifest: bool,
+    ) -> str:
+        args = [
+            self.config.python_bin,
+            "scripts/historical_research.py",
+            "prefetch",
+            "--market-data-root",
+            str(self.config.market_data_root),
+            "--catalog-root",
+            str(self.config.catalog_root),
+            "--remote",
+            self.config.remote,
+            "--data-prefix",
+            self.config.data_prefix,
+            "--catalog-prefix",
+            self.config.catalog_prefix,
+            "--start",
+            start,
+            "--end",
+            end,
+            "--channel",
+            channel,
+            "--execute",
+        ]
+        if refresh_manifest:
+            args.append("--refresh-manifest")
+        for instrument in instruments:
+            args.extend(["--instrument", instrument])
+
+        prefix = (
+            f"RCLONE_CONFIG={shlex.quote(str(self.config.remote_rclone_config_path))} "
+            "PYTHONPATH=src "
+        )
+        return prefix + " ".join(shlex.quote(str(arg)) for arg in args)
+
+    def _remote_signal_dump_command(self, remote_spec_path: str) -> str:
+        return (
+            f"MARKET_DATA_ROOT={shlex.quote(str(self.config.market_data_root))} "
+            f"{self.config.signal_dump_command} --spec {shlex.quote(remote_spec_path)}"
+        )
+
+    def _ssh_argv(self, command: str) -> list[str]:
+        argv = ["ssh", *self.config.ssh_args]
+        if self.config.ssh_port != 22:
+            argv.extend(["-p", str(self.config.ssh_port)])
+        argv.extend([self.config.ssh_target, command])
+        return argv
+
+    def _scp_to_argv(self, local_path: str | Path, remote_path: str) -> list[str]:
+        argv = ["scp", *self.config.ssh_args]
+        if self.config.ssh_port != 22:
+            argv.extend(["-P", str(self.config.ssh_port)])
+        argv.extend([str(local_path), f"{self.config.ssh_target}:{remote_path}"])
+        return argv
+
+    def _scp_from_argv(self, remote_path: str, local_path: str | Path) -> list[str]:
+        argv = ["scp", *self.config.ssh_args]
+        if self.config.ssh_port != 22:
+            argv.extend(["-P", str(self.config.ssh_port)])
+        argv.extend([f"{self.config.ssh_target}:{remote_path}", str(local_path)])
+        return argv
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _arg_parser()
     args = parser.parse_args(argv)
@@ -272,6 +468,63 @@ def instruments_from_spec(spec: JsonObject) -> list[str]:
             raise ValueError("each feed must include an instrument")
         instruments.append(feed["instrument"])
     return instruments
+
+
+def _local_output_path(
+    spec: DataCaptureSpec | JsonObject,
+    payload: JsonObject,
+    output_path: str | Path | None,
+) -> Path:
+    if output_path is not None:
+        return Path(output_path)
+    payload_output_path = payload.get("output_path")
+    if isinstance(payload_output_path, str):
+        return Path(payload_output_path)
+    if isinstance(spec, DataCaptureSpec) and spec.output_path is not None:
+        return Path(spec.output_path)
+    raise ValueError("remote capture requires output_path or a spec with output_path")
+
+
+def _remote_capture_job_id(spec: JsonObject) -> str:
+    name = spec.get("name")
+    if isinstance(name, str) and name:
+        return _safe_remote_name(name)
+    digest = hashlib.sha256(
+        json.dumps(spec, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:15]
+    return digest
+
+
+def _safe_remote_name(value: str) -> str:
+    safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in value)
+    return safe.strip("._-") or _remote_capture_job_id({"name": None, "value": value})
+
+
+def _posix_join(*parts: str) -> str:
+    cleaned = [str(part) for part in parts if str(part)]
+    if not cleaned:
+        return ""
+    return posixpath.join(
+        cleaned[0].rstrip("/"),
+        *(part.strip("/") for part in cleaned[1:] if part.strip("/")),
+    )
+
+
+def _join_remote_commands(commands: Sequence[str]) -> str:
+    return " && ".join(f"({command})" for command in commands)
+
+
+def _join_remote_commands_in_dir(directory: str, commands: Sequence[str]) -> str:
+    return f"cd {shlex.quote(directory)} && {_join_remote_commands(commands)}"
+
+
+def _read_json(path: Path) -> JsonObject:
+    with path.open(encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _run_checked(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(argv, text=True, capture_output=True, check=True)
 
 
 def _date_from_ns(timestamp_ns: int) -> str:

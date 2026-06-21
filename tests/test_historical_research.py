@@ -13,6 +13,8 @@ from data_capture import BookSampler, DataCaptureSpec
 from historical_research import (
     HistoricalResearchClient,
     HistoricalResearchConfig,
+    RemoteHistoricalResearchClient,
+    RemoteHistoricalResearchConfig,
     main,
     partitions_for_range,
 )
@@ -140,6 +142,76 @@ class HistoricalResearchTests(unittest.TestCase):
             self.assertEqual(
                 output_path.read_text(encoding="utf-8"),
                 "timestamp,mid\n1,2\n",
+            )
+
+    def test_remote_capture_prefetches_on_host_and_copies_result_back(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output_path = root / "capture.csv"
+            instrument = "COINBASE.MONUSD"
+            mid = Midpoint(instrument)
+            spec = DataCaptureSpec(
+                name="coinbase_demo",
+                signals=[mid],
+                capture_signals=[mid],
+                samplers=[BookSampler(instrument, bbo_price_only=True)],
+                start_ts="2026-06-21T05:45:00Z",
+                end_ts="2026-06-21T05:49:00Z",
+            )
+            client = RemoteHistoricalResearchClient(
+                RemoteHistoricalResearchConfig(
+                    host="hetzner",
+                    user="algo",
+                    repo_path="/srv/algo-mm",
+                    market_data_root="/data/market_data",
+                    catalog_root="/data/algo-mm-catalog",
+                    remote="hetzner:algo-trading",
+                    remote_rclone_config_path="/etc/algo-mm/rclone.conf",
+                    remote_output_root="/data/historical_outputs",
+                )
+            )
+            commands: list[list[str]] = []
+            uploaded_spec: dict[str, object] | None = None
+
+            def fake_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+                nonlocal uploaded_spec
+                commands.append(argv)
+                if argv[0] == "scp" and not str(argv[-1]).startswith("algo@"):
+                    Path(argv[-1]).write_text("timestamp,mid\n1,2\n", encoding="utf-8")
+                if argv[0] == "scp" and str(argv[-1]).startswith("algo@"):
+                    uploaded_spec = json.loads(Path(argv[-2]).read_text(encoding="utf-8"))
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            result = client.capture_data(
+                spec,
+                output_path=output_path,
+                runner=fake_runner,
+            )
+
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(
+                output_path.read_text(encoding="utf-8"),
+                "timestamp,mid\n1,2\n",
+            )
+            self.assertIsNotNone(uploaded_spec)
+            assert uploaded_spec is not None
+            self.assertEqual(
+                uploaded_spec["output_path"],
+                "/data/historical_outputs/coinbase_demo/capture.csv",
+            )
+
+            ssh_commands = [command[-1] for command in commands if command[0] == "ssh"]
+            self.assertTrue(any("mkdir -p /data/historical_outputs/coinbase_demo" in command for command in ssh_commands))
+            remote_run = next(command for command in ssh_commands if "signal_dump" in command)
+            self.assertIn("scripts/historical_research.py prefetch", remote_run)
+            self.assertIn("--market-data-root /data/market_data", remote_run)
+            self.assertIn("--catalog-root /data/algo-mm-catalog", remote_run)
+            self.assertIn("--remote hetzner:algo-trading", remote_run)
+            self.assertIn("RCLONE_CONFIG=/etc/algo-mm/rclone.conf", remote_run)
+            self.assertIn("--instrument COINBASE.MONUSD", remote_run)
+            self.assertIn(
+                "MARKET_DATA_ROOT=/data/market_data target/release/signal_dump --spec /data/historical_outputs/coinbase_demo/spec.json",
+                remote_run,
             )
 
     def test_cli_partitions_prints_needed_partitions(self) -> None:
