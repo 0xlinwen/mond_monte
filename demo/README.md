@@ -5,6 +5,7 @@ Single-page web UI that pairs **Coinbase MON-USD** and **Kuru MON-USDC** on a sh
 No backend, no Rust runtime. The page opens both websockets directly from the browser. All quotes are paper — nothing is signed or submitted onchain.
 
 This directory is intentionally isolated from the rest of the workspace.
+It is local-only and is not served by the public data-dashboard Vercel project.
 
 ## Run
 
@@ -13,32 +14,6 @@ This directory is intentionally isolated from the rest of the workspace.
 python3 -m http.server 8000 --directory demo
 # then open http://localhost:8000/index.html
 ```
-
-Live deployment: <https://algo-trading-demo-zeta.vercel.app>
-
-## Data availability dashboard
-
-The Vercel project can also serve a bucket-backed market data availability page
-at `/coverage`. The page calls the serverless API route at `/api/coverage`,
-which reads `catalog/v1/.../manifest.json` from the object-store bucket. Bucket
-credentials stay in Vercel environment variables and are never sent to the
-browser.
-
-When importing this repo into Vercel, set the project root directory to `demo`.
-For Hetzner Object Storage, configure these environment variables:
-
-```bash
-MARKET_DATA_S3_ENDPOINT=https://fsn1.your-objectstorage.com
-MARKET_DATA_S3_BUCKET=your-bucket-name
-MARKET_DATA_S3_REGION=fsn1
-MARKET_DATA_S3_ACCESS_KEY_ID=...
-MARKET_DATA_S3_SECRET_ACCESS_KEY=...
-MARKET_DATA_CATALOG_PREFIX=catalog/v1
-```
-
-If `MARKET_DATA_S3_ENDPOINT` already includes the bucket hostname, for example
-`https://your-bucket-name.fsn1.your-objectstorage.com`, the same value works and
-`MARKET_DATA_S3_BUCKET` is still allowed.
 
 ## What's real vs. simulated
 
