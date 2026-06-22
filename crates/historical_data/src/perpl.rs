@@ -14,7 +14,7 @@ use num_bigint::{BigInt, BigUint, Sign};
 use num_traits::{One, ToPrimitive, Zero};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     env,
     fs::{self, File, OpenOptions},
     io::BufWriter,
@@ -27,6 +27,8 @@ const DEFAULT_INSTANCE_ADDRESS: &str = "0x34b6552d57a35a1d042ccae1951bd1c370112a
 const MINUTE_NS: i64 = 60 * 1_000_000_000;
 const THREE_HOURS_NS: i64 = 3 * 60 * 60 * 1_000_000_000;
 
+// Perpl Exchange ABI:
+// https://raw.githubusercontent.com/PerplFoundation/dex-sdk/refs/heads/main/abi/dex/Exchange.json
 const ORDER_REQUEST_TOPIC0: &str =
     "0x02d2bf39d2355aaa5486487e934403fd3ba3f88c73ab71938cee11931fddeb7b";
 const ORDER_PLACED_TOPIC0: &str =
@@ -43,6 +45,8 @@ const ORDER_CANCELLED_BY_ADMIN_TOPIC0: &str =
     "0x3669d8cc87cc659246c535cf34b73f019e2da2a48e04d14093701e877fb6eac6";
 const ORDER_CANCELLED_BY_LIQUIDATOR_TOPIC0: &str =
     "0xb52688454dfd5028443d05c10bc78a9ca263b7c7645d2e8bfef428d0e8b3b047";
+const ORDER_BATCH_COMPLETED_TOPIC0: &str =
+    "0xc2813e86d911b51775079b03b9fcab443ec450bc1634cf75dd578874a0af7add";
 const CLEARING_EXPIRED_ORDER_TOPIC0: &str =
     "0xb95e250f9f017dcb1bb1806916771df0c04a269e5f46d5db7519382a0f7bb477";
 const CLEARING_INVALID_CLOSE_ORDER_TOPIC0: &str =
@@ -59,6 +63,8 @@ const ORDER_POST_FAILED_TOPIC0: &str =
     "0x18a118a5bb122057e420b1bcf7903a57ebc749be0d1981d112c6e257e7bd5e88";
 const UNABLE_TO_CANCEL_ORDER_TOPIC0: &str =
     "0xa2f88eaf96334c482f1071c105643f009253e044dc7767b94cd01f787c7d92ad";
+const POSITION_CLOSED_TOPIC0: &str =
+    "0x599b5f439ed4daf1f28ae8638e5439d3982e8001fb26dd8f70021b38672eb26f";
 
 type Address20 = [u8; 20];
 type Hash32 = [u8; 32];
@@ -88,7 +94,7 @@ struct App {
     latest_head: u64,
     block_cache: HashMap<u64, BlockInfo>,
     current_transaction: Option<Hash32>,
-    pending_requests: VecDeque<OrderRequest>,
+    order_context: Option<PendingOrderContext>,
 }
 
 impl App {
@@ -122,7 +128,10 @@ impl App {
                     market
                         .orders
                         .iter()
-                        .map(|order| Ok((order.order_id, order.to_active_order()?)))
+                        .map(|order| {
+                            let active = order.to_active_order()?;
+                            Ok((active.key(), active))
+                        })
                         .collect::<Result<HashMap<_, _>>>()
                 })
                 .transpose()?
@@ -176,7 +185,7 @@ impl App {
             latest_head,
             block_cache: HashMap::new(),
             current_transaction: None,
-            pending_requests: VecDeque::new(),
+            order_context: None,
         };
         app.seed_snapshot_cursors(confirmed_head).await?;
         Ok(app)
@@ -275,7 +284,9 @@ impl App {
             if raw_log.removed.unwrap_or(false) {
                 continue;
             }
-            events.push(self.decode_log(raw_log).await?);
+            if let Some(event) = self.decode_log(raw_log).await? {
+                events.push(event);
+            }
         }
         events.sort_by_key(|event| (event.block_number, event.transaction_index, event.log_index));
 
@@ -289,7 +300,7 @@ impl App {
         Ok(())
     }
 
-    async fn decode_log(&mut self, raw: RpcLog) -> Result<DecodedEvent> {
+    async fn decode_log(&mut self, raw: RpcLog) -> Result<Option<DecodedEvent>> {
         let block_number = parse_hex_u64(&raw.block_number)?;
         let transaction_index = parse_hex_u64(&raw.transaction_index)?;
         let log_index = parse_hex_u64(&raw.log_index)?;
@@ -306,8 +317,10 @@ impl App {
             .map(|topic| topic.to_ascii_lowercase())
             .ok_or_else(|| anyhow!("Perpl log missing topic0"))?;
         let words = abi_words(&raw.data)?;
-        let payload = decode_payload(&topic0, &words)?;
-        Ok(DecodedEvent {
+        let Some(payload) = decode_payload(&topic0, &words)? else {
+            return Ok(None);
+        };
+        Ok(Some(DecodedEvent {
             block_number,
             transaction_index,
             log_index,
@@ -315,22 +328,41 @@ impl App {
             transaction_hash,
             block_hash,
             payload,
-        })
+        }))
     }
 
     fn apply_event(&mut self, event: DecodedEvent) -> Result<()> {
         if self.current_transaction != Some(event.transaction_hash) {
             self.current_transaction = Some(event.transaction_hash);
-            self.pending_requests.clear();
+            self.order_context = None;
+        }
+
+        match &event.payload {
+            RawPayload::OrderRequest(request) => {
+                self.order_context = Some(PendingOrderContext::new(request.clone()));
+            }
+            RawPayload::OrderBatchCompleted(_) => {
+                self.order_context = None;
+                return Ok(());
+            }
+            RawPayload::PositionClosed(_) => {
+                if let Some(context) = self.order_context.as_mut() {
+                    context.position_closed_at_log_index = Some(event.log_index);
+                }
+                return Ok(());
+            }
+            RawPayload::ClearingOrder(clearing)
+                if matches!(clearing.reason, ClearingReason::RemainingLockBeyondBalance) =>
+            {
+                if let Some(context) = self.order_context.as_mut() {
+                    context.clearing_remaining_order = true;
+                }
+                return Ok(());
+            }
+            _ => {}
         }
 
         let normalized = self.normalize_event(&event)?;
-        if let RawPayload::OrderRequest(request) = &event.payload {
-            self.pending_requests.push_back(request.clone());
-        }
-        if should_consume_request(&event.payload) {
-            self.pending_requests.pop_front();
-        }
 
         let Some(normalized) = normalized else {
             return Ok(());
@@ -349,19 +381,37 @@ impl App {
             NormalizedPayload::OrderChanged(order) => {
                 market.change_order(order, &event);
             }
-            NormalizedPayload::OrderCancelled { order_id, .. }
-            | NormalizedPayload::AuthorityCancelled { order_id, .. }
-            | NormalizedPayload::ClearingOrder { order_id, .. } => {
-                market.orders.remove(order_id);
+            NormalizedPayload::OrderCancelled {
+                account_id,
+                order_id,
+                ..
+            }
+            | NormalizedPayload::AuthorityCancelled {
+                account_id,
+                order_id,
+                ..
+            }
+            | NormalizedPayload::ClearingOrder {
+                account_id,
+                order_id,
+                ..
+            } => {
+                market.remove_order(*account_id, *order_id);
             }
             NormalizedPayload::MakerOrderFilled(fill) => {
                 market.fill_maker_order(fill, &event);
             }
+            NormalizedPayload::MakerOrderSettlementFailed {
+                account_id,
+                order_id,
+                ..
+            } => {
+                market.remove_order(*account_id, *order_id);
+            }
             NormalizedPayload::OrderRequest(_)
             | NormalizedPayload::TakerOrderFilled(_)
             | NormalizedPayload::OrderPostFailed { .. }
-            | NormalizedPayload::UnableToCancelOrder { .. }
-            | NormalizedPayload::MakerOrderSettlementFailed { .. } => {}
+            | NormalizedPayload::UnableToCancelOrder { .. } => {}
         }
 
         if should_write {
@@ -380,11 +430,12 @@ impl App {
     }
 
     fn normalize_event(&self, event: &DecodedEvent) -> Result<Option<NormalizedEvent>> {
-        let pending = self.pending_requests.front().cloned();
+        let context = self.order_context.clone();
+        let context_request = context.as_ref().map(|context| context.request.clone());
         let payload = match &event.payload {
             RawPayload::OrderRequest(request) => NormalizedPayload::OrderRequest(request.clone()),
             RawPayload::OrderPlaced(placed) => {
-                let Some(request) = pending.clone() else {
+                let Some(request) = context_request.clone() else {
                     eprintln!(
                         "Perpl OrderPlaced at {}:{} missing preceding OrderRequest",
                         event.block_number, event.log_index
@@ -408,23 +459,20 @@ impl App {
                 })
             }
             RawPayload::OrderChanged(changed) => {
-                let context = pending
-                    .clone()
-                    .or_else(|| self.context_for_order(changed.order_id));
-                let Some(context) = context else {
+                let Some(request) = context_request.clone() else {
                     eprintln!(
                         "Perpl OrderChanged for unknown order {} at {}:{}",
                         changed.order_id, event.block_number, event.log_index
                     );
                     return Ok(None);
                 };
-                let Some(side) = context.order_type.side() else {
+                let Some(side) = request.order_type.side() else {
                     return Ok(None);
                 };
                 NormalizedPayload::OrderChanged(NormalizedOrder {
                     order_id: changed.order_id,
-                    account_id: context.account_id,
-                    order_type: context.order_type,
+                    account_id: request.account_id,
+                    order_type: request.order_type,
                     side,
                     price_raw: changed.price_pns.clone(),
                     lot_raw: changed.lot_lns.clone(),
@@ -435,7 +483,7 @@ impl App {
                 })
             }
             RawPayload::OrderCancelled(cancelled) => {
-                let Some(request) = pending.clone() else {
+                let Some(request) = context_request.clone() else {
                     eprintln!(
                         "Perpl OrderCancelled at {}:{} missing preceding OrderRequest",
                         event.block_number, event.log_index
@@ -460,9 +508,17 @@ impl App {
                 let remaining = self
                     .markets
                     .get(&fill.perp_id)
-                    .and_then(|market| market.orders.get(&fill.order_id))
+                    .and_then(|market| {
+                        market
+                            .orders
+                            .get(&OrderKey::new(fill.account_id, fill.order_id))
+                    })
                     .map(|order| {
-                        if order.lot_raw > fill.lot_lns {
+                        if context.as_ref().is_some_and(|context| {
+                            context.maker_fill_forces_removal(event.log_index, order.order_type)
+                        }) {
+                            BigUint::zero()
+                        } else if order.lot_raw > fill.lot_lns {
                             &order.lot_raw - &fill.lot_lns
                         } else {
                             BigUint::zero()
@@ -481,6 +537,11 @@ impl App {
                 })
             }
             RawPayload::TakerOrderFilled(fill) => NormalizedPayload::TakerOrderFilled(fill.clone()),
+            RawPayload::ClearingOrder(clearing)
+                if matches!(clearing.reason, ClearingReason::RemainingLockBeyondBalance) =>
+            {
+                return Ok(None);
+            }
             RawPayload::ClearingOrder(clearing) => NormalizedPayload::ClearingOrder {
                 reason: clearing.reason,
                 account_id: clearing.account_id,
@@ -489,7 +550,7 @@ impl App {
                 locked_balance_cns: clearing.locked_balance_cns.clone(),
             },
             RawPayload::OrderPostFailed(failed) => {
-                let Some(request) = pending.clone() else {
+                let Some(request) = context_request.clone() else {
                     return Ok(None);
                 };
                 NormalizedPayload::OrderPostFailed {
@@ -499,7 +560,7 @@ impl App {
                 }
             }
             RawPayload::UnableToCancelOrder(unable) => {
-                let account_id = pending
+                let account_id = context_request
                     .as_ref()
                     .map(|request| request.account_id)
                     .unwrap_or(0);
@@ -518,6 +579,7 @@ impl App {
                     reason: failed.reason,
                 }
             }
+            RawPayload::OrderBatchCompleted(_) | RawPayload::PositionClosed(_) => return Ok(None),
         };
 
         let market_id = match &event.payload {
@@ -531,8 +593,10 @@ impl App {
             | RawPayload::OrderChanged(_)
             | RawPayload::OrderCancelled(_)
             | RawPayload::OrderPostFailed(_)
-            | RawPayload::TakerOrderFilled(_) => normalized_payload_market(&payload)
-                .or_else(|| pending.clone().map(|request| request.perp_id))
+            | RawPayload::TakerOrderFilled(_)
+            | RawPayload::OrderBatchCompleted(_)
+            | RawPayload::PositionClosed(_) => normalized_payload_market(&payload)
+                .or_else(|| context_request.clone().map(|request| request.perp_id))
                 .unwrap_or(0),
         };
         if !self.markets.contains_key(&market_id) {
@@ -543,37 +607,6 @@ impl App {
             return Ok(None);
         }
         Ok(Some(NormalizedEvent { market_id, payload }))
-    }
-
-    fn context_for_order(&self, order_id: u64) -> Option<OrderRequest> {
-        let mut found = None;
-        for market in self.markets.values() {
-            if let Some(order) = market.orders.get(&order_id) {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(OrderRequest {
-                    perp_id: market.config.id,
-                    account_id: order.account_id,
-                    order_desc_id: 0,
-                    order_id,
-                    order_type: order.order_type,
-                    price_pns: order.price_raw.clone(),
-                    lot_lns: order.lot_raw.clone(),
-                    expiry_block: order.expiry_block,
-                    post_only: false,
-                    fill_or_kill: false,
-                    immediate_or_cancel: false,
-                    max_matches: 0,
-                    leverage_hdths: 0,
-                    last_execution_block: None,
-                    amount_cns: BigInt::zero(),
-                    max_neg_pnl_collat_bps: 0,
-                    gas_left: 0,
-                });
-            }
-        }
-        found
     }
 
     fn emit_snapshots_through(&mut self, target_minute_ns: i64) -> Result<()> {
@@ -682,7 +715,7 @@ impl App {
 
 struct MarketRuntime {
     config: MarketConfig,
-    orders: HashMap<u64, ActiveOrder>,
+    orders: HashMap<OrderKey, ActiveOrder>,
     next_queue_sequence: u64,
     last_snapshot_minute_ns: Option<i64>,
     last_position: Option<PersistedPosition>,
@@ -706,7 +739,7 @@ impl MarketRuntime {
     fn insert_order(&mut self, order: &NormalizedOrder, event: &DecodedEvent) {
         let queue_sequence = self.allocate_queue_sequence();
         self.orders.insert(
-            order.order_id,
+            order.key(),
             ActiveOrder {
                 order_id: order.order_id,
                 account_id: order.account_id,
@@ -725,27 +758,25 @@ impl MarketRuntime {
     }
 
     fn change_order(&mut self, order: &NormalizedOrder, event: &DecodedEvent) {
-        let queue_sequence = match self.orders.get(&order.order_id) {
+        let key = order.key();
+        let queue_sequence = match self.orders.get(&key) {
             Some(active) if active.price_raw == order.price_raw => active.queue_sequence,
             _ => self.allocate_queue_sequence(),
         };
-        let active = self
-            .orders
-            .entry(order.order_id)
-            .or_insert_with(|| ActiveOrder {
-                order_id: order.order_id,
-                account_id: order.account_id,
-                order_type: order.order_type,
-                side: order.side,
-                price_raw: order.price_raw.clone(),
-                lot_raw: BigUint::zero(),
-                expiry_block: order.expiry_block,
-                queue_sequence,
-                last_block_number: event.block_number,
-                last_transaction_hash: event.transaction_hash,
-                last_log_index: event.log_index,
-                last_timestamp_ns: event.timestamp_ns,
-            });
+        let active = self.orders.entry(key).or_insert_with(|| ActiveOrder {
+            order_id: order.order_id,
+            account_id: order.account_id,
+            order_type: order.order_type,
+            side: order.side,
+            price_raw: order.price_raw.clone(),
+            lot_raw: BigUint::zero(),
+            expiry_block: order.expiry_block,
+            queue_sequence,
+            last_block_number: event.block_number,
+            last_transaction_hash: event.transaction_hash,
+            last_log_index: event.log_index,
+            last_timestamp_ns: event.timestamp_ns,
+        });
         active.queue_sequence = queue_sequence;
         active.account_id = order.account_id;
         active.order_type = order.order_type;
@@ -758,14 +789,25 @@ impl MarketRuntime {
         active.last_log_index = event.log_index;
         active.last_timestamp_ns = event.timestamp_ns;
         if active.lot_raw.is_zero() {
-            self.orders.remove(&order.order_id);
+            self.orders.remove(&key);
         }
     }
 
     fn fill_maker_order(&mut self, fill: &NormalizedMakerFill, event: &DecodedEvent) {
         let mut remove_order = false;
-        if let Some(order) = self.orders.get_mut(&fill.order_id) {
-            if fill.filled_lot_raw >= order.lot_raw {
+        let key = OrderKey::new(fill.account_id, fill.order_id);
+        if let Some(order) = self.orders.get_mut(&key) {
+            if let Some(remaining_lot) = &fill.remaining_lot_raw {
+                if remaining_lot.is_zero() {
+                    remove_order = true;
+                } else {
+                    order.lot_raw = remaining_lot.clone();
+                    order.last_block_number = event.block_number;
+                    order.last_transaction_hash = event.transaction_hash;
+                    order.last_log_index = event.log_index;
+                    order.last_timestamp_ns = event.timestamp_ns;
+                }
+            } else if fill.filled_lot_raw >= order.lot_raw {
                 remove_order = true;
             } else {
                 order.lot_raw -= &fill.filled_lot_raw;
@@ -776,8 +818,12 @@ impl MarketRuntime {
             }
         }
         if remove_order {
-            self.orders.remove(&fill.order_id);
+            self.orders.remove(&key);
         }
+    }
+
+    fn remove_order(&mut self, account_id: u64, order_id: u64) {
+        self.orders.remove(&OrderKey::new(account_id, order_id));
     }
 
     fn allocate_queue_sequence(&mut self) -> u64 {
@@ -801,6 +847,27 @@ struct ActiveOrder {
     last_transaction_hash: Hash32,
     last_log_index: u64,
     last_timestamp_ns: i64,
+}
+
+impl ActiveOrder {
+    fn key(&self) -> OrderKey {
+        OrderKey::new(self.account_id, self.order_id)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct OrderKey {
+    account_id: u64,
+    order_id: u64,
+}
+
+impl OrderKey {
+    fn new(account_id: u64, order_id: u64) -> Self {
+        Self {
+            account_id,
+            order_id,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -895,6 +962,39 @@ enum RawPayload {
     OrderPostFailed(OrderPostFailed),
     UnableToCancelOrder(UnableToCancelOrder),
     MakerOrderSettlementFailed(MakerOrderSettlementFailed),
+    OrderBatchCompleted(OrderBatchCompleted),
+    PositionClosed(PositionClosed),
+}
+
+#[derive(Clone)]
+struct PendingOrderContext {
+    request: OrderRequest,
+    clearing_remaining_order: bool,
+    position_closed_at_log_index: Option<u64>,
+}
+
+impl PendingOrderContext {
+    fn new(request: OrderRequest) -> Self {
+        Self {
+            request,
+            clearing_remaining_order: false,
+            position_closed_at_log_index: None,
+        }
+    }
+
+    fn maker_fill_forces_removal(&self, log_index: u64, order_type: OrderType) -> bool {
+        if self.clearing_remaining_order {
+            return true;
+        }
+        if !matches!(order_type, OrderType::CloseLong | OrderType::CloseShort) {
+            return false;
+        }
+        let Some(position_closed_at) = self.position_closed_at_log_index else {
+            return false;
+        };
+        log_index.checked_sub(1) == Some(position_closed_at)
+            || log_index.checked_sub(2) == Some(position_closed_at)
+    }
 }
 
 #[derive(Clone)]
@@ -1025,6 +1125,12 @@ struct MakerOrderSettlementFailed {
 }
 
 #[derive(Clone)]
+struct OrderBatchCompleted;
+
+#[derive(Clone)]
+struct PositionClosed;
+
+#[derive(Clone)]
 struct NormalizedEvent {
     market_id: u64,
     payload: NormalizedPayload,
@@ -1088,6 +1194,12 @@ struct NormalizedOrder {
     locked_balance_cns: Option<BigUint>,
     amount_cns: Option<BigInt>,
     balance_cns: Option<BigUint>,
+}
+
+impl NormalizedOrder {
+    fn key(&self) -> OrderKey {
+        OrderKey::new(self.account_id, self.order_id)
+    }
 }
 
 #[derive(Clone)]
@@ -1376,29 +1488,7 @@ impl RpcClient {
         to_block: u64,
     ) -> Result<Vec<RpcLog>> {
         self.inner
-            .logs(
-                &address_hex(&address),
-                &[
-                    ORDER_REQUEST_TOPIC0,
-                    ORDER_PLACED_TOPIC0,
-                    ORDER_CHANGED_TOPIC0,
-                    ORDER_CANCELLED_TOPIC0,
-                    MAKER_ORDER_FILLED_TOPIC0,
-                    TAKER_ORDER_FILLED_TOPIC0,
-                    ORDER_CANCELLED_BY_ADMIN_TOPIC0,
-                    ORDER_CANCELLED_BY_LIQUIDATOR_TOPIC0,
-                    CLEARING_EXPIRED_ORDER_TOPIC0,
-                    CLEARING_INVALID_CLOSE_ORDER_TOPIC0,
-                    CLEARING_SELF_MATCHING_ORDER_TOPIC0,
-                    CLEARING_FROZEN_ACCOUNT_ORDER_TOPIC0,
-                    CLEARING_REMAINING_LOCK_TOPIC0,
-                    MAKER_ORDER_SETTLEMENT_FAILED_TOPIC0,
-                    ORDER_POST_FAILED_TOPIC0,
-                    UNABLE_TO_CANCEL_ORDER_TOPIC0,
-                ],
-                from_block,
-                to_block,
-            )
+            .logs_for_address(&address_hex(&address), from_block, to_block)
             .await
     }
 
@@ -1841,11 +1931,11 @@ impl PersistedOrder {
     }
 }
 
-fn decode_payload(topic0: &str, words: &[Vec<u8>]) -> Result<RawPayload> {
+fn decode_payload(topic0: &str, words: &[Vec<u8>]) -> Result<Option<RawPayload>> {
     match topic0 {
         ORDER_REQUEST_TOPIC0 => {
             ensure_words(words, 17, "OrderRequest")?;
-            Ok(RawPayload::OrderRequest(OrderRequest {
+            Ok(Some(RawPayload::OrderRequest(OrderRequest {
                 perp_id: word_to_u64(&words[0])?,
                 account_id: word_to_u64(&words[1])?,
                 order_desc_id: word_to_u64(&words[2])?,
@@ -1860,43 +1950,43 @@ fn decode_payload(topic0: &str, words: &[Vec<u8>]) -> Result<RawPayload> {
                 max_matches: word_to_u64(&words[11])?,
                 leverage_hdths: word_to_u64(&words[12])?,
                 last_execution_block: nonzero_word_to_u64(&words[13])?,
-                amount_cns: word_to_bigint(&words[14])?,
+                amount_cns: BigInt::from_biguint(Sign::Plus, word_to_biguint(&words[14])?),
                 max_neg_pnl_collat_bps: word_to_u64(&words[15])?,
                 gas_left: word_to_u64(&words[16])?,
-            }))
+            })))
         }
         ORDER_PLACED_TOPIC0 => {
             ensure_words(words, 5, "OrderPlaced")?;
-            Ok(RawPayload::OrderPlaced(OrderPlaced {
+            Ok(Some(RawPayload::OrderPlaced(OrderPlaced {
                 order_id: word_to_u64(&words[0])?,
                 lot_lns: word_to_biguint(&words[1])?,
                 locked_balance_cns: word_to_biguint(&words[2])?,
                 amount_cns: word_to_bigint(&words[3])?,
                 balance_cns: word_to_biguint(&words[4])?,
-            }))
+            })))
         }
         ORDER_CHANGED_TOPIC0 => {
             ensure_words(words, 6, "OrderChanged")?;
-            Ok(RawPayload::OrderChanged(OrderChanged {
+            Ok(Some(RawPayload::OrderChanged(OrderChanged {
                 order_id: word_to_u64(&words[0])?,
                 price_pns: word_to_biguint(&words[1])?,
                 lot_lns: word_to_biguint(&words[2])?,
                 expiry_block: nonzero_word_to_u64(&words[3])?,
                 locked_balance_cns: word_to_biguint(&words[4])?,
                 balance_cns: word_to_biguint(&words[5])?,
-            }))
+            })))
         }
         ORDER_CANCELLED_TOPIC0 => {
             ensure_words(words, 3, "OrderCancelled")?;
-            Ok(RawPayload::OrderCancelled(OrderCancelled {
+            Ok(Some(RawPayload::OrderCancelled(OrderCancelled {
                 locked_balance_cns: word_to_biguint(&words[0])?,
                 amount_cns: word_to_bigint(&words[1])?,
                 balance_cns: word_to_biguint(&words[2])?,
-            }))
+            })))
         }
         ORDER_CANCELLED_BY_ADMIN_TOPIC0 | ORDER_CANCELLED_BY_LIQUIDATOR_TOPIC0 => {
             ensure_words(words, 4, "OrderCancelledByAuthority")?;
-            Ok(RawPayload::AuthorityCancelled(AuthorityCancelled {
+            Ok(Some(RawPayload::AuthorityCancelled(AuthorityCancelled {
                 authority: if topic0 == ORDER_CANCELLED_BY_ADMIN_TOPIC0 {
                     CancelAuthority::Admin
                 } else {
@@ -1906,11 +1996,15 @@ fn decode_payload(topic0: &str, words: &[Vec<u8>]) -> Result<RawPayload> {
                 account_id: word_to_u64(&words[1])?,
                 order_id: word_to_u64(&words[2])?,
                 locked_balance_cns: word_to_biguint(&words[3])?,
-            }))
+            })))
+        }
+        ORDER_BATCH_COMPLETED_TOPIC0 => {
+            ensure_words(words, 1, "OrderBatchCompleted")?;
+            Ok(Some(RawPayload::OrderBatchCompleted(OrderBatchCompleted)))
         }
         MAKER_ORDER_FILLED_TOPIC0 => {
             ensure_words(words, 9, "MakerOrderFilled")?;
-            Ok(RawPayload::MakerOrderFilled(MakerOrderFilled {
+            Ok(Some(RawPayload::MakerOrderFilled(MakerOrderFilled {
                 perp_id: word_to_u64(&words[0])?,
                 account_id: word_to_u64(&words[1])?,
                 order_id: word_to_u64(&words[2])?,
@@ -1920,11 +2014,11 @@ fn decode_payload(topic0: &str, words: &[Vec<u8>]) -> Result<RawPayload> {
                 locked_balance_cns: word_to_biguint(&words[6])?,
                 amount_cns: word_to_bigint(&words[7])?,
                 balance_cns: word_to_biguint(&words[8])?,
-            }))
+            })))
         }
         TAKER_ORDER_FILLED_TOPIC0 => {
             ensure_words(words, 7, "TakerOrderFilled")?;
-            Ok(RawPayload::TakerOrderFilled(TakerOrderFilled {
+            Ok(Some(RawPayload::TakerOrderFilled(TakerOrderFilled {
                 entry_price_pns: word_to_biguint(&words[0])?,
                 collateral_price_pns: word_to_biguint(&words[1])?,
                 pnl_price_pns: word_to_biguint(&words[2])?,
@@ -1932,49 +2026,49 @@ fn decode_payload(topic0: &str, words: &[Vec<u8>]) -> Result<RawPayload> {
                 fee_cns: word_to_biguint(&words[4])?,
                 amount_cns: word_to_bigint(&words[5])?,
                 balance_cns: word_to_biguint(&words[6])?,
-            }))
+            })))
         }
         CLEARING_EXPIRED_ORDER_TOPIC0
         | CLEARING_FROZEN_ACCOUNT_ORDER_TOPIC0
         | CLEARING_INVALID_CLOSE_ORDER_TOPIC0
         | CLEARING_SELF_MATCHING_ORDER_TOPIC0 => {
             ensure_words(words, 7, "ClearingOrder")?;
-            Ok(RawPayload::ClearingOrder(ClearingOrder {
+            Ok(Some(RawPayload::ClearingOrder(ClearingOrder {
                 reason: clearing_reason(topic0)?,
                 perp_id: word_to_u64(&words[0])?,
                 account_id: word_to_u64(&words[1])?,
                 order_id: word_to_u64(&words[2])?,
                 remaining_lot_lns: None,
                 locked_balance_cns: word_to_biguint(&words[3])?,
-            }))
+            })))
         }
         CLEARING_REMAINING_LOCK_TOPIC0 => {
             ensure_words(words, 10, "ClearingRemainingOrderLockBeyondBalance")?;
-            Ok(RawPayload::ClearingOrder(ClearingOrder {
+            Ok(Some(RawPayload::ClearingOrder(ClearingOrder {
                 reason: ClearingReason::RemainingLockBeyondBalance,
                 perp_id: word_to_u64(&words[0])?,
                 account_id: word_to_u64(&words[1])?,
                 order_id: word_to_u64(&words[2])?,
                 remaining_lot_lns: Some(word_to_biguint(&words[4])?),
                 locked_balance_cns: word_to_biguint(&words[5])?,
-            }))
+            })))
         }
         ORDER_POST_FAILED_TOPIC0 => {
             ensure_words(words, 1, "OrderPostFailed")?;
-            Ok(RawPayload::OrderPostFailed(OrderPostFailed {
+            Ok(Some(RawPayload::OrderPostFailed(OrderPostFailed {
                 reason: word_to_u64(&words[0])?,
-            }))
+            })))
         }
         UNABLE_TO_CANCEL_ORDER_TOPIC0 => {
             ensure_words(words, 2, "UnableToCancelOrder")?;
-            Ok(RawPayload::UnableToCancelOrder(UnableToCancelOrder {
+            Ok(Some(RawPayload::UnableToCancelOrder(UnableToCancelOrder {
                 perp_id: word_to_u64(&words[0])?,
                 order_id: word_to_u64(&words[1])?,
-            }))
+            })))
         }
         MAKER_ORDER_SETTLEMENT_FAILED_TOPIC0 => {
             ensure_words(words, 12, "MakerOrderSettlementFailed")?;
-            Ok(RawPayload::MakerOrderSettlementFailed(
+            Ok(Some(RawPayload::MakerOrderSettlementFailed(
                 MakerOrderSettlementFailed {
                     perp_id: word_to_u64(&words[0])?,
                     account_id: word_to_u64(&words[1])?,
@@ -1984,9 +2078,13 @@ fn decode_payload(topic0: &str, words: &[Vec<u8>]) -> Result<RawPayload> {
                     lot_lns: word_to_biguint(&words[5])?,
                     reason: word_to_u64(&words[7])?,
                 },
-            ))
+            )))
         }
-        other => bail!("unsupported Perpl topic0 {other}"),
+        POSITION_CLOSED_TOPIC0 => {
+            ensure_words(words, 6, "PositionClosed")?;
+            Ok(Some(RawPayload::PositionClosed(PositionClosed)))
+        }
+        _ => Ok(None),
     }
 }
 
@@ -2564,17 +2662,6 @@ fn normalized_payload_market(payload: &NormalizedPayload) -> Option<u64> {
     }
 }
 
-fn should_consume_request(payload: &RawPayload) -> bool {
-    matches!(
-        payload,
-        RawPayload::OrderPlaced(_)
-            | RawPayload::OrderChanged(_)
-            | RawPayload::OrderCancelled(_)
-            | RawPayload::OrderPostFailed(_)
-            | RawPayload::UnableToCancelOrder(_)
-    )
-}
-
 fn clearing_reason(topic0: &str) -> Result<ClearingReason> {
     match topic0 {
         CLEARING_EXPIRED_ORDER_TOPIC0 => Ok(ClearingReason::Expired),
@@ -2820,7 +2907,9 @@ mod tests {
             word(1_000),
             word(241_437),
         ];
-        let payload = decode_payload(ORDER_REQUEST_TOPIC0, &words).unwrap();
+        let payload = decode_payload(ORDER_REQUEST_TOPIC0, &words)
+            .unwrap()
+            .unwrap();
         match payload {
             RawPayload::OrderRequest(request) => {
                 assert_eq!(request.perp_id, 30);
@@ -2902,7 +2991,34 @@ mod tests {
             balance_cns: None,
         };
         runtime.insert_order(&placed, &event(RawPayload::OrderRequest(request), 1));
-        assert_eq!(runtime.orders[&14].lot_raw, BigUint::from(21_711u64));
+        assert_eq!(
+            runtime.orders[&OrderKey::new(25, 14)].lot_raw,
+            BigUint::from(21_711u64)
+        );
+
+        let other_account_same_order_id = NormalizedOrder {
+            account_id: 26,
+            lot_raw: BigUint::from(5u64),
+            ..placed.clone()
+        };
+        runtime.insert_order(
+            &other_account_same_order_id,
+            &event(
+                RawPayload::MakerOrderFilled(MakerOrderFilled {
+                    perp_id: 30,
+                    account_id: 26,
+                    order_id: 14,
+                    price_pns: BigUint::from(6_280u64),
+                    lot_lns: BigUint::from(5u64),
+                    fee_cns: BigUint::zero(),
+                    locked_balance_cns: BigUint::zero(),
+                    amount_cns: BigInt::zero(),
+                    balance_cns: BigUint::zero(),
+                }),
+                2,
+            ),
+        );
+        assert_eq!(runtime.orders.len(), 2);
 
         let fill = NormalizedMakerFill {
             account_id: 25,
@@ -2932,10 +3048,70 @@ mod tests {
                 2,
             ),
         );
-        assert_eq!(runtime.orders[&14].lot_raw, BigUint::from(20_711u64));
+        assert_eq!(
+            runtime.orders[&OrderKey::new(25, 14)].lot_raw,
+            BigUint::from(20_711u64)
+        );
+        assert_eq!(
+            runtime.orders[&OrderKey::new(26, 14)].lot_raw,
+            BigUint::from(5u64)
+        );
 
-        runtime.orders.remove(&14);
-        assert!(!runtime.orders.contains_key(&14));
+        let forced_removal_fill = NormalizedMakerFill {
+            remaining_lot_raw: Some(BigUint::zero()),
+            ..fill
+        };
+        runtime.fill_maker_order(
+            &forced_removal_fill,
+            &event(
+                RawPayload::MakerOrderFilled(MakerOrderFilled {
+                    perp_id: 30,
+                    account_id: 25,
+                    order_id: 14,
+                    price_pns: BigUint::from(6_280u64),
+                    lot_lns: BigUint::from(1u64),
+                    fee_cns: BigUint::zero(),
+                    locked_balance_cns: BigUint::zero(),
+                    amount_cns: BigInt::zero(),
+                    balance_cns: BigUint::zero(),
+                }),
+                3,
+            ),
+        );
+        assert!(!runtime.orders.contains_key(&OrderKey::new(25, 14)));
+        assert!(runtime.orders.contains_key(&OrderKey::new(26, 14)));
+    }
+
+    #[test]
+    fn pending_context_forces_close_order_removal_after_position_closed() {
+        let context = PendingOrderContext {
+            request: OrderRequest {
+                perp_id: 30,
+                account_id: 25,
+                order_desc_id: 1,
+                order_id: 14,
+                order_type: OrderType::CloseLong,
+                price_pns: BigUint::from(6_280u64),
+                lot_lns: BigUint::from(21_711u64),
+                expiry_block: None,
+                post_only: true,
+                fill_or_kill: false,
+                immediate_or_cancel: false,
+                max_matches: 0,
+                leverage_hdths: 300,
+                last_execution_block: None,
+                amount_cns: BigInt::zero(),
+                max_neg_pnl_collat_bps: 1_000,
+                gas_left: 10,
+            },
+            clearing_remaining_order: false,
+            position_closed_at_log_index: Some(10),
+        };
+
+        assert!(context.maker_fill_forces_removal(11, OrderType::CloseLong));
+        assert!(context.maker_fill_forces_removal(12, OrderType::CloseShort));
+        assert!(!context.maker_fill_forces_removal(13, OrderType::CloseLong));
+        assert!(!context.maker_fill_forces_removal(11, OrderType::OpenLong));
     }
 
     #[test]

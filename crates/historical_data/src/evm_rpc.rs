@@ -96,6 +96,23 @@ impl EvmRpcClient {
         .await
     }
 
+    pub async fn logs_for_address(
+        &self,
+        address_hex: &str,
+        from_block: u64,
+        to_block: u64,
+    ) -> Result<Vec<RpcLog>> {
+        self.rpc(
+            "eth_getLogs",
+            json!([{
+                "address": address_hex,
+                "fromBlock": to_hex_quantity(from_block),
+                "toBlock": to_hex_quantity(to_block),
+            }]),
+        )
+        .await
+    }
+
     pub async fn block_info(&self, block_number: u64) -> Result<RpcBlockInfo> {
         let block: RpcBlock = self
             .rpc(

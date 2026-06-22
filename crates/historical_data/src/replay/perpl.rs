@@ -9,6 +9,7 @@ use algo_mm_strategy::{
 };
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Reader, types::Value as AvroValue};
+use num_bigint::BigInt;
 use serde::Deserialize;
 use std::{
     collections::HashMap,
@@ -18,8 +19,8 @@ use std::{
 
 use super::{
     THREE_HOURS_NS, array_field, blockchain_attrs, canonical_market_data_config_path,
-    collect_packets, decimal_field, decimal_to_f64, long_field, record_fields, side_field,
-    union_record_field,
+    collect_packets, decimal_field, decimal_to_f64, long_field, record_fields,
+    scaled_decimal_to_f64, side_field, union_record_field,
 };
 
 pub(crate) struct PerplHistoricalSource {
@@ -38,9 +39,13 @@ impl PerplHistoricalSource {
                     let symbol = market
                         .symbol
                         .with_context(|| format!("Perpl market {id} missing symbol"))?;
+                    let size_decimals = market
+                        .size_decimals
+                        .with_context(|| format!("Perpl market {id} missing size_decimals"))?;
                     Ok(PerplMarketConfig {
                         id,
                         symbol: normalize_perpl_symbol(&symbol),
+                        size_decimals,
                     })
                 })
                 .collect::<Result<Vec<_>>>()?,
@@ -79,6 +84,7 @@ impl PerplHistoricalSource {
         read_order_events(
             market_data_root,
             market.id,
+            market.size_decimals,
             event_start_ns,
             end_ns_i64,
             &mut raw_events,
@@ -124,12 +130,15 @@ struct PerplMarketDataConfigMarket {
     id: Option<u64>,
     #[serde(default)]
     symbol: Option<String>,
+    #[serde(default)]
+    size_decimals: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
 struct PerplMarketConfig {
     id: u64,
     symbol: String,
+    size_decimals: u32,
 }
 
 impl PerplMarketConfig {
@@ -154,6 +163,7 @@ enum PerplRawEventKind {
     OrderPlaced(PerplOrder),
     OrderChanged(PerplOrder),
     OrderCancelled {
+        account_id: u64,
         order_id: u64,
     },
     MakerOrderFilled {
@@ -169,15 +179,41 @@ enum PerplRawEventKind {
 
 #[derive(Clone, Debug)]
 struct PerplOrder {
+    account_id: u64,
     order_id: u64,
     side: Side,
     price: f64,
     lot: f64,
 }
 
+impl PerplOrder {
+    fn key(&self) -> PerplOrderKey {
+        PerplOrderKey::new(self.account_id, self.order_id)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct PerplOrderKey {
+    account_id: u64,
+    order_id: u64,
+}
+
+impl PerplOrderKey {
+    fn new(account_id: u64, order_id: u64) -> Self {
+        Self {
+            account_id,
+            order_id,
+        }
+    }
+
+    fn feed_order_id(self) -> String {
+        format!("{}:{}", self.account_id, self.order_id)
+    }
+}
+
 #[derive(Default)]
 struct PerplOrderBookState {
-    orders: HashMap<u64, PerplOrder>,
+    orders: HashMap<PerplOrderKey, PerplOrder>,
 }
 
 impl PerplOrderBookState {
@@ -193,7 +229,7 @@ impl PerplOrderBookState {
                 self.orders = bids
                     .into_iter()
                     .chain(asks)
-                    .map(|order| (order.order_id, order))
+                    .map(|order| (order.key(), order))
                     .collect();
                 Ok(vec![MarketDataUpdate::book_snapshot(BookSnapshot::new(
                     timestamp,
@@ -216,8 +252,12 @@ impl PerplOrderBookState {
                 PerplSourceEventType::OrderChanged,
                 event.blockchain_attrs,
             )]),
-            PerplRawEventKind::OrderCancelled { order_id } => {
-                let Some(order) = self.orders.remove(&order_id) else {
+            PerplRawEventKind::OrderCancelled {
+                account_id,
+                order_id,
+            } => {
+                let key = PerplOrderKey::new(account_id, order_id);
+                let Some(order) = self.orders.remove(&key) else {
                     return Ok(Vec::new());
                 };
                 let qty_after = self.quantity_at(order.side, order.price);
@@ -230,7 +270,7 @@ impl PerplOrderBookState {
                         order.price,
                         qty_after + order.lot,
                         qty_after,
-                        order.order_id,
+                        order.key(),
                         0.0,
                         None,
                         event.blockchain_attrs,
@@ -246,7 +286,8 @@ impl PerplOrderBookState {
                 filled_lot,
                 remaining_lot,
             } => {
-                let Some(previous) = self.orders.get(&order_id).cloned() else {
+                let key = PerplOrderKey::new(account_id, order_id);
+                let Some(previous) = self.orders.get(&key).cloned() else {
                     return Ok(Vec::new());
                 };
                 let remaining_lot =
@@ -296,15 +337,15 @@ impl PerplOrderBookState {
         source_event_type: PerplSourceEventType,
         blockchain_attrs: Option<BlockchainAttrs>,
     ) -> MarketDataUpdate {
+        let key = order.key();
         let side = order.side;
         let price = order.price;
-        let order_id = order.order_id;
         let order_lot = order.lot;
         let qty_before = self.quantity_at(side, price);
         let replaced = if order.lot > 0.0 {
-            self.orders.insert(order.order_id, order)
+            self.orders.insert(key, order)
         } else {
-            self.orders.remove(&order.order_id)
+            self.orders.remove(&key)
         };
         let qty_after = self.quantity_at(side, price);
         let previous_location = previous_order_location(replaced.as_ref(), side, price);
@@ -317,7 +358,7 @@ impl PerplOrderBookState {
                 price,
                 qty_before,
                 qty_after,
-                order_id,
+                key,
                 order_lot,
                 previous_location,
                 blockchain_attrs,
@@ -339,11 +380,11 @@ impl PerplOrderBookState {
             if let Some(level) = levels.iter_mut().find(|level| level.price == order.price) {
                 level
                     .orders
-                    .push(BookOrder::new(order.order_id.to_string(), order.lot));
+                    .push(BookOrder::new(order.key().feed_order_id(), order.lot));
             } else {
                 levels.push(FeedBookLevel::new(
                     order.price,
-                    vec![BookOrder::new(order.order_id.to_string(), order.lot)],
+                    vec![BookOrder::new(order.key().feed_order_id(), order.lot)],
                 ));
             }
         }
@@ -381,14 +422,14 @@ fn order_book_update_with_attrs(
     price: f64,
     qty_before: f64,
     qty_after: f64,
-    order_id: u64,
+    order_key: PerplOrderKey,
     order_qty_after: f64,
     previous_order_location: Option<(Side, f64)>,
     blockchain_attrs: Option<BlockchainAttrs>,
 ) -> OrderBookUpdate {
     let mut update = OrderBookUpdate::new(
         BookUpdate::new(timestamp, side, price, qty_before, qty_after),
-        order_id.to_string(),
+        order_key.feed_order_id(),
         order_qty_after,
     );
     if let Some((previous_side, previous_price)) = previous_order_location {
@@ -452,6 +493,8 @@ fn snapshot_orders(values: &[AvroValue], side: Side) -> Result<Vec<PerplOrder>> 
         .map(|value| {
             let fields = record_fields(value)?;
             Ok(PerplOrder {
+                account_id: u64::try_from(long_field(fields, "accountId")?)
+                    .context("Perpl accountId must be non-negative")?,
                 order_id: u64::try_from(long_field(fields, "orderId")?)
                     .context("Perpl orderId must be non-negative")?,
                 side,
@@ -465,19 +508,21 @@ fn snapshot_orders(values: &[AvroValue], side: Side) -> Result<Vec<PerplOrder>> 
 fn read_order_events(
     market_data_root: &Path,
     market_id: u64,
+    size_decimals: u32,
     start_ns: i64,
     end_ns: i64,
     events: &mut Vec<PerplRawEvent>,
 ) -> Result<()> {
     let partition_root = market_data_partition_root(market_data_root, "order_events", market_id);
     for path in discover_avro_files(&partition_root, start_ns, end_ns)? {
-        read_order_event_file(&path, start_ns, end_ns, events)?;
+        read_order_event_file(&path, size_decimals, start_ns, end_ns, events)?;
     }
     Ok(())
 }
 
 fn read_order_event_file(
     path: &Path,
+    size_decimals: u32,
     start_ns: i64,
     end_ns: i64,
     events: &mut Vec<PerplRawEvent>,
@@ -491,7 +536,7 @@ fn read_order_event_file(
         if timestamp_ns < start_ns || timestamp_ns >= end_ns {
             continue;
         }
-        let Some(kind) = order_event_kind(fields)? else {
+        let Some(kind) = order_event_kind(fields, size_decimals)? else {
             continue;
         };
         events.push(PerplRawEvent {
@@ -503,14 +548,19 @@ fn read_order_event_file(
     Ok(())
 }
 
-fn order_event_kind(fields: &[(String, AvroValue)]) -> Result<Option<PerplRawEventKind>> {
+fn order_event_kind(
+    fields: &[(String, AvroValue)],
+    size_decimals: u32,
+) -> Result<Option<PerplRawEventKind>> {
     let (payload_index, payload_fields) = union_record_field(fields, "payload")?;
     match payload_index {
         1 => Ok(Some(PerplRawEventKind::OrderPlaced(order(payload_fields)?))),
         2 => Ok(Some(PerplRawEventKind::OrderChanged(order(
             payload_fields,
         )?))),
-        3 | 4 | 7 => Ok(Some(PerplRawEventKind::OrderCancelled {
+        3 | 4 | 7 | 10 => Ok(Some(PerplRawEventKind::OrderCancelled {
+            account_id: u64::try_from(long_field(payload_fields, "accountId")?)
+                .context("Perpl accountId must be non-negative")?,
             order_id: u64::try_from(long_field(payload_fields, "orderId")?)
                 .context("Perpl orderId must be non-negative")?,
         })),
@@ -523,21 +573,56 @@ fn order_event_kind(fields: &[(String, AvroValue)]) -> Result<Option<PerplRawEve
             price: decimal_to_f64(payload_fields, "price", 6)?,
             filled_lot_raw: decimal_string_field(payload_fields, "filledLotRaw")?,
             filled_lot: decimal_to_f64(payload_fields, "filledLot", 6)?,
-            remaining_lot: None,
+            remaining_lot: optional_decimal_to_f64(
+                payload_fields,
+                "remainingLotRaw",
+                i32::try_from(size_decimals).context("Perpl size_decimals exceeds i32")?,
+            )?,
         })),
-        0 | 6 | 8 | 9 | 10 => Ok(None),
+        0 | 6 | 8 | 9 => Ok(None),
         other => bail!("unsupported Perpl order event payload union index {other}"),
     }
 }
 
 fn order(fields: &[(String, AvroValue)]) -> Result<PerplOrder> {
     Ok(PerplOrder {
+        account_id: u64::try_from(long_field(fields, "accountId")?)
+            .context("Perpl accountId must be non-negative")?,
         order_id: u64::try_from(long_field(fields, "orderId")?)
             .context("Perpl orderId must be non-negative")?,
         side: side_field(fields, "side")?,
         price: decimal_to_f64(fields, "price", 6)?,
         lot: decimal_to_f64(fields, "lot", 6)?,
     })
+}
+
+fn optional_decimal_to_f64(
+    fields: &[(String, AvroValue)],
+    name: &str,
+    scale: i32,
+) -> Result<Option<f64>> {
+    let Some(value) = fields
+        .iter()
+        .find_map(|(field_name, value)| (field_name == name).then_some(value))
+    else {
+        return Ok(None);
+    };
+    match value {
+        AvroValue::Null => Ok(None),
+        AvroValue::Decimal(value) => {
+            let raw: BigInt = value.clone().into();
+            scaled_decimal_to_f64(&raw, scale).map(Some)
+        }
+        AvroValue::Union(index, value) => match (*index, value.as_ref()) {
+            (0, AvroValue::Null) => Ok(None),
+            (1, AvroValue::Decimal(value)) => {
+                let raw: BigInt = value.clone().into();
+                scaled_decimal_to_f64(&raw, scale).map(Some)
+            }
+            (_, other) => bail!("field {name} expected optional decimal, got {other:?}"),
+        },
+        other => bail!("field {name} expected optional decimal, got {other:?}"),
+    }
 }
 
 fn decimal_string_field(fields: &[(String, AvroValue)], name: &str) -> Result<String> {
@@ -569,6 +654,11 @@ fn normalize_perpl_symbol(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use apache_avro::Decimal;
+
+    fn decimal_value(value: i64) -> AvroValue {
+        AvroValue::Decimal(Decimal::from(BigInt::from(value).to_signed_bytes_be()))
+    }
 
     #[test]
     fn canonical_config_includes_perpl_context_markets() {
@@ -601,6 +691,7 @@ mod tests {
             timestamp_ns: 1,
             blockchain_attrs: Some(attrs.clone()),
             kind: PerplRawEventKind::OrderPlaced(PerplOrder {
+                account_id: 25,
                 order_id: 42,
                 side: Side::Buy,
                 price: 0.021,
@@ -611,7 +702,7 @@ mod tests {
         let order_update = updates[0]
             .as_order_book_update()
             .unwrap_or_else(|| panic!("expected order book update, got {:?}", updates[0]));
-        assert_eq!(order_update.order_id.to_string(), "42".to_string());
+        assert_eq!(order_update.order_id.to_string(), "25:42".to_string());
         assert_eq!(order_update.order_qty_after, 100.0);
         let update = updates[0]
             .as_book_update()
@@ -621,7 +712,10 @@ mod tests {
         let cancelled = PerplRawEvent {
             timestamp_ns: 2,
             blockchain_attrs: Some(attrs),
-            kind: PerplRawEventKind::OrderCancelled { order_id: 42 },
+            kind: PerplRawEventKind::OrderCancelled {
+                account_id: 25,
+                order_id: 42,
+            },
         };
         let updates = book.apply_to_updates(cancelled, instrument).unwrap();
         let order_update = updates[0]
@@ -633,5 +727,161 @@ mod tests {
             .unwrap_or_else(|| panic!("expected book update, got {:?}", updates[0]));
         assert_eq!(update.qty_before, 100.0);
         assert_eq!(update.qty_after, 0.0);
+    }
+
+    #[test]
+    fn maker_fill_with_zero_remaining_removes_order() {
+        let mut book = PerplOrderBookState::default();
+        let instrument = InstrumentId::from("PERPL.MONAUSDP");
+        book.apply_to_updates(
+            PerplRawEvent {
+                timestamp_ns: 1,
+                blockchain_attrs: None,
+                kind: PerplRawEventKind::OrderPlaced(PerplOrder {
+                    account_id: 25,
+                    order_id: 42,
+                    side: Side::Sell,
+                    price: 0.021,
+                    lot: 100.0,
+                }),
+            },
+            instrument.clone(),
+        )
+        .unwrap();
+
+        let updates = book
+            .apply_to_updates(
+                PerplRawEvent {
+                    timestamp_ns: 2,
+                    blockchain_attrs: None,
+                    kind: PerplRawEventKind::MakerOrderFilled {
+                        account_id: 25,
+                        order_id: 42,
+                        price_raw: "21000".to_string(),
+                        price: 0.021,
+                        filled_lot_raw: "1".to_string(),
+                        filled_lot: 1.0,
+                        remaining_lot: Some(0.0),
+                    },
+                },
+                instrument,
+            )
+            .unwrap();
+
+        let order_update = updates[0]
+            .as_order_book_update()
+            .unwrap_or_else(|| panic!("expected order book update, got {:?}", updates[0]));
+        assert_eq!(order_update.order_qty_after, 0.0);
+        let update = updates[0]
+            .as_book_update()
+            .unwrap_or_else(|| panic!("expected book update, got {:?}", updates[0]));
+        assert_eq!(update.qty_before, 100.0);
+        assert_eq!(update.qty_after, 0.0);
+        assert!(!book.orders.contains_key(&PerplOrderKey::new(25, 42)));
+    }
+
+    #[test]
+    fn same_raw_order_id_from_different_accounts_does_not_collide() {
+        let mut book = PerplOrderBookState::default();
+        let instrument = InstrumentId::from("PERPL.MONAUSDP");
+
+        for (account_id, side, price) in [(927, Side::Buy, 0.021437), (744, Side::Sell, 0.020890)] {
+            book.apply_to_updates(
+                PerplRawEvent {
+                    timestamp_ns: 1,
+                    blockchain_attrs: None,
+                    kind: PerplRawEventKind::OrderPlaced(PerplOrder {
+                        account_id,
+                        order_id: 69,
+                        side,
+                        price,
+                        lot: 6.0,
+                    }),
+                },
+                instrument.clone(),
+            )
+            .unwrap();
+        }
+
+        assert!(book.orders.contains_key(&PerplOrderKey::new(927, 69)));
+        assert!(book.orders.contains_key(&PerplOrderKey::new(744, 69)));
+
+        let updates = book
+            .apply_to_updates(
+                PerplRawEvent {
+                    timestamp_ns: 2,
+                    blockchain_attrs: None,
+                    kind: PerplRawEventKind::OrderCancelled {
+                        account_id: 927,
+                        order_id: 69,
+                    },
+                },
+                instrument,
+            )
+            .unwrap();
+
+        let order_update = updates[0]
+            .as_order_book_update()
+            .unwrap_or_else(|| panic!("expected order book update, got {:?}", updates[0]));
+        assert_eq!(order_update.order_id.to_string(), "927:69");
+        assert!(!book.orders.contains_key(&PerplOrderKey::new(927, 69)));
+        assert!(book.orders.contains_key(&PerplOrderKey::new(744, 69)));
+    }
+
+    #[test]
+    fn order_event_kind_reads_remaining_lot_raw_and_settlement_failures() {
+        let fill_fields = vec![
+            ("accountId".to_string(), AvroValue::Long(25)),
+            ("orderId".to_string(), AvroValue::Long(42)),
+            ("priceRaw".to_string(), decimal_value(21_000)),
+            ("price".to_string(), decimal_value(21_000)),
+            ("filledLotRaw".to_string(), decimal_value(1)),
+            ("filledLot".to_string(), decimal_value(1_000_000)),
+            (
+                "remainingLotRaw".to_string(),
+                AvroValue::Union(1, Box::new(decimal_value(12_345))),
+            ),
+        ];
+        let fill = order_event_kind(
+            &[(
+                "payload".to_string(),
+                AvroValue::Union(5, Box::new(AvroValue::Record(fill_fields))),
+            )],
+            3,
+        )
+        .unwrap()
+        .unwrap();
+        match fill {
+            PerplRawEventKind::MakerOrderFilled { remaining_lot, .. } => {
+                assert_eq!(remaining_lot, Some(12.345));
+            }
+            other => panic!("expected MakerOrderFilled, got {other:?}"),
+        }
+
+        let failed = order_event_kind(
+            &[(
+                "payload".to_string(),
+                AvroValue::Union(
+                    10,
+                    Box::new(AvroValue::Record(vec![
+                        ("accountId".to_string(), AvroValue::Long(25)),
+                        ("orderId".to_string(), AvroValue::Long(42)),
+                    ])),
+                ),
+            )],
+            3,
+        )
+        .unwrap()
+        .unwrap();
+        match failed {
+            PerplRawEventKind::OrderCancelled {
+                account_id,
+                order_id,
+            } => {
+                assert_eq!(account_id, 25);
+                assert_eq!(order_id, 42);
+            }
+            other => panic!("expected OrderCancelled, got {other:?}"),
+        }
     }
 }
