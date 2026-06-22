@@ -77,6 +77,7 @@ class DeploymentHostsTests(unittest.TestCase):
         bootstrap = plan.actions[0].argv[-1]
         self.assertIn("apt-get update", bootstrap)
         self.assertIn("apt-get install -y", bootstrap)
+        self.assertIn("postgresql-client", bootstrap)
         self.assertIn("/data/hourly-market-stats", bootstrap)
         self.assertIn("chown -R algo:algo", bootstrap)
         self.assertIn("/data/catalog", bootstrap)

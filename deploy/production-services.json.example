@@ -33,7 +33,11 @@
     },
     "sample_interval_ms": 60000,
     "output_format": "csv",
-    "signal_dump_binary": "target/release/signal_dump"
+    "signal_dump_binary": "target/release/signal_dump",
+    "database_upload": true,
+    "database_url_env": "MARKET_STATS_DATABASE_URL",
+    "database_table": "hourly_market_stats",
+    "psql_bin": "psql"
   },
   "capture_services": [
     {

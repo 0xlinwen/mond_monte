@@ -61,6 +61,12 @@ class ScriptWrapperTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Compute hourly market statistics", result.stdout)
 
+    def test_hourly_market_stats_db_wrapper_prefers_src_module(self) -> None:
+        result = self._run(["scripts/hourly_market_stats_db.py", "--help"])
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Load hourly market stats CSVs", result.stdout)
+
     def test_market_data_backfill_wrapper_prefers_src_module(self) -> None:
         result = self._run(
             [

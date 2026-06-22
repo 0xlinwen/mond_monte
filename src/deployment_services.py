@@ -20,6 +20,8 @@ DEFAULT_DATA_PREFIX = "market-data/v1"
 DEFAULT_CATALOG_PREFIX = "catalog/v1"
 DEFAULT_MARKET_STATS_OUTPUT_ROOT = "/data/hourly-market-stats"
 DEFAULT_MARKET_STATS_ON_CALENDAR = "*-*-* 01:15:00 UTC"
+DEFAULT_MARKET_STATS_DATABASE_URL_ENV = "MARKET_STATS_DATABASE_URL"
+DEFAULT_MARKET_STATS_TABLE = "hourly_market_stats"
 
 
 @dataclass(frozen=True)
@@ -48,6 +50,10 @@ class MarketStatsJob:
     refresh_manifest: bool = False
     output_format: str = "csv"
     signal_dump_binary: str = "target/release/signal_dump"
+    database_upload: bool = False
+    database_url_env: str = DEFAULT_MARKET_STATS_DATABASE_URL_ENV
+    database_table: str = DEFAULT_MARKET_STATS_TABLE
+    psql_bin: str = "psql"
 
 
 @dataclass(frozen=True)
@@ -173,6 +179,12 @@ def validate_deployment(
         job = config.market_stats_job
         if job.output_format not in {"csv", "json"}:
             errors.append("market_stats_job.output_format must be csv or json")
+        if job.database_upload and job.output_format != "csv":
+            errors.append("market_stats_job.database_upload requires output_format csv")
+        if job.database_upload and not _valid_table_name(job.database_table):
+            errors.append("market_stats_job.database_table must be TABLE or SCHEMA.TABLE")
+        if job.database_upload and not job.database_url_env:
+            errors.append("market_stats_job.database_url_env is required")
         if job.sample_interval_ms <= 0:
             errors.append("market_stats_job.sample_interval_ms must be positive")
         if job.fetch and not config.rclone_remote:
@@ -350,6 +362,16 @@ def hourly_market_stats_script(config: DeploymentConfig) -> str:
         *optional_args,
         '  --output "$OUTPUT_PATH"',
     ]
+    database_lines: list[str] = []
+    if job.database_upload:
+        database_lines = [
+            "",
+            f"{shlex.quote(config.python_bin)} scripts/hourly_market_stats_db.py upsert \\",
+            '  --csv "$OUTPUT_PATH" \\',
+            f"  --database-url-env {shlex.quote(job.database_url_env)} \\",
+            f"  --table-name {shlex.quote(job.database_table)} \\",
+            f"  --psql-bin {shlex.quote(job.psql_bin)}",
+        ]
     return "\n".join(
         [
             "#!/usr/bin/env bash",
@@ -367,6 +389,7 @@ def hourly_market_stats_script(config: DeploymentConfig) -> str:
             + '"',
             "",
             *command_lines,
+            *database_lines,
             "",
         ]
     )
@@ -416,6 +439,8 @@ def env_example(config: DeploymentConfig) -> str:
         f"AVRO_CODEC={config.avro_codec}",
         f"ALGO_MM_CATALOG_ROOT={config.catalog_root}",
         f"ALGO_MM_RCLONE_REMOTE={config.rclone_remote or 'hetzner:your-bucket-name'}",
+        "# Postgres/Neon URL used when market_stats_job.database_upload is true.",
+        f"# {DEFAULT_MARKET_STATS_DATABASE_URL_ENV}=postgresql://user:password@host/db?sslmode=require",
         "# Optional: set to YYYY-MM-DD when rerunning the daily hourly stats job.",
         "# ALGO_MM_STATS_DATE=2026-06-21",
     ]
@@ -529,7 +554,26 @@ def _market_stats_job_from_dict(data: Any) -> MarketStatsJob:
         signal_dump_binary=str(
             data.get("signal_dump_binary", "target/release/signal_dump")
         ),
+        database_upload=bool(data.get("database_upload", False)),
+        database_url_env=str(
+            data.get("database_url_env", DEFAULT_MARKET_STATS_DATABASE_URL_ENV)
+        ),
+        database_table=str(data.get("database_table", DEFAULT_MARKET_STATS_TABLE)),
+        psql_bin=str(data.get("psql_bin", "psql")),
     )
+
+
+def _valid_table_name(table_name: str) -> bool:
+    parts = table_name.split(".")
+    return len(parts) in {1, 2} and all(_valid_identifier(part) for part in parts)
+
+
+def _valid_identifier(value: str) -> bool:
+    if not value:
+        return False
+    if not (value[0].isalpha() or value[0] == "_"):
+        return False
+    return all(character.isalnum() or character == "_" for character in value)
 
 
 def _optional_str(value: Any) -> str | None:

@@ -35,6 +35,10 @@ class DeploymentServicesTests(unittest.TestCase):
                     "instrument_lot_sizes": {"PERPL.MONAUSDP": 25000},
                     "fetch": True,
                     "refresh_manifest": True,
+                    "database_upload": True,
+                    "database_url_env": "MARKET_STATS_DATABASE_URL",
+                    "database_table": "analytics.hourly_market_stats",
+                    "psql_bin": "/usr/bin/psql",
                 },
                 "capture_services": [
                     {
@@ -85,6 +89,10 @@ class DeploymentServicesTests(unittest.TestCase):
             self.assertIn("--instrument KURU.MONUSDC", stats_script)
             self.assertIn("--instrument PERPL.MONAUSDP", stats_script)
             self.assertIn("--instrument-lot-size PERPL.MONAUSDP=25000", stats_script)
+            self.assertIn("scripts/hourly_market_stats_db.py upsert", stats_script)
+            self.assertIn("--database-url-env MARKET_STATS_DATABASE_URL", stats_script)
+            self.assertIn("--table-name analytics.hourly_market_stats", stats_script)
+            self.assertIn("--psql-bin /usr/bin/psql", stats_script)
 
             stats_service = (
                 root / "systemd" / "algo-mm-hourly-market-stats.service"
@@ -103,6 +111,7 @@ class DeploymentServicesTests(unittest.TestCase):
             self.assertIn("MARKET_DATA_ROOT=/data/market_data", env)
             self.assertIn("ALGO_MM_RCLONE_REMOTE=hetzner:team-market-data", env)
             self.assertIn("RCLONE_CONFIG=/etc/algo-mm/rclone.conf", env)
+            self.assertIn("MARKET_STATS_DATABASE_URL", env)
             self.assertIn("ALGO_MM_STATS_DATE", env)
 
     def test_cli_generate_outputs_written_paths(self) -> None:
@@ -154,6 +163,8 @@ class DeploymentServicesTests(unittest.TestCase):
                     "output_format": "parquet",
                     "sample_interval_ms": 0,
                     "fetch": True,
+                    "database_upload": True,
+                    "database_table": "bad-table",
                 },
                 "capture_services": [
                     {
@@ -178,6 +189,8 @@ class DeploymentServicesTests(unittest.TestCase):
         self.assertTrue(any("missing market-data config" in error for error in errors))
         self.assertTrue(any("duplicate capture service unit" in error for error in errors))
         self.assertTrue(any("output_format" in error for error in errors))
+        self.assertTrue(any("database_upload" in error for error in errors))
+        self.assertTrue(any("database_table" in error for error in errors))
         self.assertTrue(any("sample_interval_ms" in error for error in errors))
 
     def test_cli_validate_outputs_result(self) -> None:

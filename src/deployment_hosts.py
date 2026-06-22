@@ -24,6 +24,7 @@ DEFAULT_PACKAGES = (
     "git",
     "libssl-dev",
     "pkg-config",
+    "postgresql-client",
     "python3",
     "rclone",
 )
