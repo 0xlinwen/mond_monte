@@ -11,6 +11,30 @@
   "data_prefix": "market-data/v1",
   "catalog_prefix": "catalog/v1",
   "sync_interval": "5min",
+  "market_stats_job": {
+    "enabled": true,
+    "output_root": "/data/hourly-market-stats",
+    "on_calendar": "*-*-* 01:15:00 UTC",
+    "instruments": [
+      "KURU.MONUSDC",
+      "PERPL.MONAUSDP",
+      "COINBASE.MONUSD",
+      "HYPERLIQUID.MONUSDCP",
+      "BYBIT.MONUSDT",
+      "BYBIT.MONUSDTP",
+      "OKX.MONUSDT",
+      "OKX.MONUSDTP",
+      "BINANCE.MONUSDTP"
+    ],
+    "lot_size": 10000,
+    "instrument_lot_sizes": {
+      "KURU.MONUSDC": 10000,
+      "PERPL.MONAUSDP": 10000
+    },
+    "sample_interval_ms": 60000,
+    "output_format": "csv",
+    "signal_dump_binary": "target/release/signal_dump"
+  },
   "capture_services": [
     {
       "name": "coinbase",

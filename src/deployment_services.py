@@ -18,6 +18,8 @@ DEFAULT_SYNC_INTERVAL = "5min"
 DEFAULT_AVRO_CODEC = "zstandard"
 DEFAULT_DATA_PREFIX = "market-data/v1"
 DEFAULT_CATALOG_PREFIX = "catalog/v1"
+DEFAULT_MARKET_STATS_OUTPUT_ROOT = "/data/hourly-market-stats"
+DEFAULT_MARKET_STATS_ON_CALENDAR = "*-*-* 01:15:00 UTC"
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,21 @@ class CaptureService:
     @property
     def unit_name(self) -> str:
         return f"algo-mm-capture-{self.name}.service"
+
+
+@dataclass(frozen=True)
+class MarketStatsJob:
+    enabled: bool = False
+    output_root: str = DEFAULT_MARKET_STATS_OUTPUT_ROOT
+    on_calendar: str = DEFAULT_MARKET_STATS_ON_CALENDAR
+    instruments: tuple[str, ...] = ()
+    lot_size: str = "10000"
+    instrument_lot_sizes: tuple[str, ...] = ()
+    sample_interval_ms: int = 60_000
+    fetch: bool = False
+    refresh_manifest: bool = False
+    output_format: str = "csv"
+    signal_dump_binary: str = "target/release/signal_dump"
 
 
 @dataclass(frozen=True)
@@ -50,6 +67,7 @@ class DeploymentConfig:
     python_bin: str = "python3"
     rclone_bin: str = "rclone"
     capture_services: tuple[CaptureService, ...] = ()
+    market_stats_job: MarketStatsJob = MarketStatsJob()
 
     @classmethod
     def from_file(cls, path: str | Path) -> "DeploymentConfig":
@@ -82,6 +100,7 @@ class DeploymentConfig:
                 _capture_service_from_dict(item)
                 for item in data.get("capture_services", [])
             ),
+            market_stats_job=_market_stats_job_from_dict(data.get("market_stats_job")),
         )
 
 
@@ -113,6 +132,20 @@ def generate_deployment(config: DeploymentConfig, output_dir: str | Path) -> lis
     timer_path.write_text(catalog_upload_timer(config), encoding="utf-8")
     written.append(timer_path)
 
+    if config.market_stats_job.enabled:
+        stats_script = bin_dir / "algo-mm-hourly-market-stats.sh"
+        stats_script.write_text(hourly_market_stats_script(config), encoding="utf-8")
+        stats_script.chmod(0o755)
+        written.append(stats_script)
+
+        stats_service = systemd_dir / "algo-mm-hourly-market-stats.service"
+        stats_service.write_text(hourly_market_stats_unit(config), encoding="utf-8")
+        written.append(stats_service)
+
+        stats_timer = systemd_dir / "algo-mm-hourly-market-stats.timer"
+        stats_timer.write_text(hourly_market_stats_timer(config), encoding="utf-8")
+        written.append(stats_timer)
+
     env_path = env_dir / "algo-mm.env.example"
     env_path.write_text(env_example(config), encoding="utf-8")
     written.append(env_path)
@@ -136,6 +169,14 @@ def validate_deployment(
         errors.append("rclone_remote should have shape REMOTE:BUCKET_OR_PATH")
     if config.rclone_config_path is not None and not Path(config.rclone_config_path).is_absolute():
         errors.append("rclone_config_path must be absolute when set")
+    if config.market_stats_job.enabled:
+        job = config.market_stats_job
+        if job.output_format not in {"csv", "json"}:
+            errors.append("market_stats_job.output_format must be csv or json")
+        if job.sample_interval_ms <= 0:
+            errors.append("market_stats_job.sample_interval_ms must be positive")
+        if job.fetch and not config.rclone_remote:
+            errors.append("market_stats_job.fetch requires rclone_remote")
 
     seen_units: set[str] = set()
     for service in config.capture_services:
@@ -272,12 +313,111 @@ def catalog_upload_timer(config: DeploymentConfig) -> str:
     )
 
 
+def hourly_market_stats_script(config: DeploymentConfig) -> str:
+    job = config.market_stats_job
+    remote_setup: list[str] = []
+    fetch_args: list[str] = []
+    if job.fetch:
+        if config.rclone_remote:
+            remote_setup.append(f"REMOTE={shlex.quote(config.rclone_remote)}")
+        else:
+            remote_setup.append(
+                "REMOTE=${ALGO_MM_RCLONE_REMOTE:?set ALGO_MM_RCLONE_REMOTE}"
+            )
+        fetch_args.extend(['  --remote "$REMOTE" \\', "  --fetch \\"])
+        if job.refresh_manifest:
+            fetch_args.append("  --refresh-manifest \\")
+
+    instrument_args = [
+        f"  --instrument {shlex.quote(instrument)} \\"
+        for instrument in job.instruments
+    ]
+    lot_override_args = [
+        f"  --instrument-lot-size {shlex.quote(value)} \\"
+        for value in job.instrument_lot_sizes
+    ]
+    optional_args = [*fetch_args, *instrument_args, *lot_override_args]
+
+    command_lines = [
+        f"{shlex.quote(config.python_bin)} scripts/hourly_market_stats.py \\",
+        '  --date "$DATE" \\',
+        '  --market-data-root "$MARKET_DATA_ROOT" \\',
+        '  --catalog-root "$CATALOG_ROOT" \\',
+        f"  --signal-dump-binary {shlex.quote(job.signal_dump_binary)} \\",
+        f"  --format {shlex.quote(job.output_format)} \\",
+        f"  --lot-size {shlex.quote(job.lot_size)} \\",
+        f"  --sample-interval-ms {job.sample_interval_ms} \\",
+        *optional_args,
+        '  --output "$OUTPUT_PATH"',
+    ]
+    return "\n".join(
+        [
+            "#!/usr/bin/env bash",
+            "set -euo pipefail",
+            f"cd {shlex.quote(config.repo_path)}",
+            f"export PYTHONPATH={shlex.quote(config.repo_path + '/src')}",
+            f"MARKET_DATA_ROOT={shlex.quote(config.market_data_root)}",
+            f"CATALOG_ROOT={shlex.quote(config.catalog_root)}",
+            f"OUTPUT_ROOT={shlex.quote(job.output_root)}",
+            *remote_setup,
+            'DATE="${ALGO_MM_STATS_DATE:-$(date -u -d yesterday +%F)}"',
+            'mkdir -p "$OUTPUT_ROOT"',
+            'OUTPUT_PATH="$OUTPUT_ROOT/hourly-market-stats-$DATE.'
+            + job.output_format
+            + '"',
+            "",
+            *command_lines,
+            "",
+        ]
+    )
+
+
+def hourly_market_stats_unit(config: DeploymentConfig) -> str:
+    return "\n".join(
+        [
+            "[Unit]",
+            "Description=algo-mm daily hourly market statistics",
+            "Wants=network-online.target",
+            "After=network-online.target",
+            "",
+            "[Service]",
+            "Type=oneshot",
+            f"User={config.user}",
+            f"Group={config.group}",
+            f"EnvironmentFile={config.env_file}",
+            "ExecStart=/opt/algo-mm/bin/algo-mm-hourly-market-stats.sh",
+            "TimeoutStartSec=6h",
+            "",
+        ]
+    )
+
+
+def hourly_market_stats_timer(config: DeploymentConfig) -> str:
+    return "\n".join(
+        [
+            "[Unit]",
+            "Description=run algo-mm daily hourly market statistics",
+            "",
+            "[Timer]",
+            f"OnCalendar={config.market_stats_job.on_calendar}",
+            "Persistent=true",
+            "Unit=algo-mm-hourly-market-stats.service",
+            "",
+            "[Install]",
+            "WantedBy=timers.target",
+            "",
+        ]
+    )
+
+
 def env_example(config: DeploymentConfig) -> str:
     lines = [
         f"MARKET_DATA_ROOT={config.market_data_root}",
         f"AVRO_CODEC={config.avro_codec}",
         f"ALGO_MM_CATALOG_ROOT={config.catalog_root}",
         f"ALGO_MM_RCLONE_REMOTE={config.rclone_remote or 'hetzner:your-bucket-name'}",
+        "# Optional: set to YYYY-MM-DD when rerunning the daily hourly stats job.",
+        "# ALGO_MM_STATS_DATE=2026-06-21",
     ]
     if config.rclone_config_path:
         lines.append(f"RCLONE_CONFIG={config.rclone_config_path}")
@@ -291,6 +431,12 @@ def env_example(config: DeploymentConfig) -> str:
 
 def bundle_readme(config: DeploymentConfig) -> str:
     unit_names = "\n".join(f"- `{service.unit_name}`" for service in config.capture_services)
+    stats_timer = (
+        "\nEnable `algo-mm-hourly-market-stats.timer` to compute yesterday's "
+        f"hourly statistics daily into `{config.market_stats_job.output_root}`.\n"
+        if config.market_stats_job.enabled
+        else ""
+    )
     return f"""# algo-mm Deployment Bundle
 
 Generated files for installing algo-mm capture services on a host.
@@ -308,6 +454,7 @@ sudo systemctl enable --now algo-mm-catalog-upload.timer
 
 Enable capture units after reviewing `{config.env_file}` and building release binaries in
 `{config.repo_path}/target/release`.
+{stats_timer}
 
 ## Capture Units
 
@@ -350,6 +497,38 @@ def _capture_service_from_dict(data: JsonObject) -> CaptureService:
         config_env=_optional_str(data.get("config_env")),
         config_path=_optional_str(data.get("config_path")),
         extra_env={str(key): str(value) for key, value in (extra_env or {}).items()},
+    )
+
+
+def _market_stats_job_from_dict(data: Any) -> MarketStatsJob:
+    if data is None:
+        return MarketStatsJob()
+    if not isinstance(data, dict):
+        raise ValueError("market_stats_job must be a JSON object")
+    instrument_lot_sizes = data.get("instrument_lot_sizes", [])
+    if isinstance(instrument_lot_sizes, dict):
+        instrument_lot_sizes = [
+            f"{key}={value}" for key, value in sorted(instrument_lot_sizes.items())
+        ]
+    if not isinstance(instrument_lot_sizes, list):
+        raise ValueError("market_stats_job.instrument_lot_sizes must be an array or object")
+    instruments = data.get("instruments", [])
+    if not isinstance(instruments, list):
+        raise ValueError("market_stats_job.instruments must be an array")
+    return MarketStatsJob(
+        enabled=bool(data.get("enabled", False)),
+        output_root=str(data.get("output_root", DEFAULT_MARKET_STATS_OUTPUT_ROOT)),
+        on_calendar=str(data.get("on_calendar", DEFAULT_MARKET_STATS_ON_CALENDAR)),
+        instruments=tuple(str(instrument) for instrument in instruments),
+        lot_size=str(data.get("lot_size", "10000")),
+        instrument_lot_sizes=tuple(str(value) for value in instrument_lot_sizes),
+        sample_interval_ms=int(data.get("sample_interval_ms", 60_000)),
+        fetch=bool(data.get("fetch", False)),
+        refresh_manifest=bool(data.get("refresh_manifest", False)),
+        output_format=str(data.get("output_format", "csv")),
+        signal_dump_binary=str(
+            data.get("signal_dump_binary", "target/release/signal_dump")
+        ),
     )
 
 

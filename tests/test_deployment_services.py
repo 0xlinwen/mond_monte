@@ -26,6 +26,16 @@ class DeploymentServicesTests(unittest.TestCase):
                 "catalog_root": "/data/catalog",
                 "rclone_remote": "hetzner:team-market-data",
                 "rclone_config_path": "/etc/algo-mm/rclone.conf",
+                "market_stats_job": {
+                    "enabled": True,
+                    "output_root": "/data/hourly-stats",
+                    "on_calendar": "*-*-* 02:30:00 UTC",
+                    "instruments": ["KURU.MONUSDC", "PERPL.MONAUSDP"],
+                    "lot_size": 10000,
+                    "instrument_lot_sizes": {"PERPL.MONAUSDP": 25000},
+                    "fetch": True,
+                    "refresh_manifest": True,
+                },
                 "capture_services": [
                     {
                         "name": "coinbase",
@@ -62,10 +72,38 @@ class DeploymentServicesTests(unittest.TestCase):
             )
             self.assertIn("OnUnitActiveSec=5min", timer)
 
+            stats_script = (root / "bin" / "algo-mm-hourly-market-stats.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("DATE=\"${ALGO_MM_STATS_DATE:-$(date -u -d yesterday +%F)}\"", stats_script)
+            self.assertIn("OUTPUT_ROOT=/data/hourly-stats", stats_script)
+            self.assertIn("REMOTE=hetzner:team-market-data", stats_script)
+            self.assertIn("scripts/hourly_market_stats.py", stats_script)
+            self.assertIn("--remote \"$REMOTE\"", stats_script)
+            self.assertIn("--fetch", stats_script)
+            self.assertIn("--refresh-manifest", stats_script)
+            self.assertIn("--instrument KURU.MONUSDC", stats_script)
+            self.assertIn("--instrument PERPL.MONAUSDP", stats_script)
+            self.assertIn("--instrument-lot-size PERPL.MONAUSDP=25000", stats_script)
+
+            stats_service = (
+                root / "systemd" / "algo-mm-hourly-market-stats.service"
+            ).read_text(encoding="utf-8")
+            self.assertIn(
+                "ExecStart=/opt/algo-mm/bin/algo-mm-hourly-market-stats.sh",
+                stats_service,
+            )
+            stats_timer = (
+                root / "systemd" / "algo-mm-hourly-market-stats.timer"
+            ).read_text(encoding="utf-8")
+            self.assertIn("OnCalendar=*-*-* 02:30:00 UTC", stats_timer)
+            self.assertIn("Persistent=true", stats_timer)
+
             env = (root / "etc" / "algo-mm.env.example").read_text(encoding="utf-8")
             self.assertIn("MARKET_DATA_ROOT=/data/market_data", env)
             self.assertIn("ALGO_MM_RCLONE_REMOTE=hetzner:team-market-data", env)
             self.assertIn("RCLONE_CONFIG=/etc/algo-mm/rclone.conf", env)
+            self.assertIn("ALGO_MM_STATS_DATE", env)
 
     def test_cli_generate_outputs_written_paths(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -111,6 +149,12 @@ class DeploymentServicesTests(unittest.TestCase):
                 "repo_path": "/srv/algo-mm",
                 "rclone_remote": "missing-colon",
                 "rclone_config_path": "relative-rclone.conf",
+                "market_stats_job": {
+                    "enabled": True,
+                    "output_format": "parquet",
+                    "sample_interval_ms": 0,
+                    "fetch": True,
+                },
                 "capture_services": [
                     {
                         "name": "bad",
@@ -133,6 +177,8 @@ class DeploymentServicesTests(unittest.TestCase):
         self.assertTrue(any("missing Rust writer binary source" in error for error in errors))
         self.assertTrue(any("missing market-data config" in error for error in errors))
         self.assertTrue(any("duplicate capture service unit" in error for error in errors))
+        self.assertTrue(any("output_format" in error for error in errors))
+        self.assertTrue(any("sample_interval_ms" in error for error in errors))
 
     def test_cli_validate_outputs_result(self) -> None:
         stdout = io.StringIO()
