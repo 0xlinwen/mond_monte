@@ -1,6 +1,8 @@
 use crate::avro_files::discover_avro_files;
 use algo_mm_core::{InstrumentId, Side, Timestamp};
-use algo_mm_feed::{BlockchainAttrs, BookOrder, BookUpdate, FeedBookLevel, TradeUpdate};
+use algo_mm_feed::{
+    BlockchainAttrs, BookOrder, BookUpdate, FeedBookLevel, OrderBookUpdate, TradeUpdate,
+};
 use algo_mm_strategy::{
     BookSnapshot, KuruAddOrderUpdate, KuruCancelOrderUpdate, KuruSourceEventType,
     KuruTradeOrderUpdate, MarketDataPacket, MarketDataUpdate,
@@ -300,14 +302,14 @@ impl KuruBookState {
                 let replaced = self.orders.insert(order_id, order);
                 let qty_after = self.quantity_at(side, price);
                 let previous_location = previous_order_location(replaced.as_ref(), side, price);
-                let book_update = book_update_with_attrs(
+                let order_book_update = order_book_update_with_attrs(
                     timestamp,
                     side,
                     price,
                     qty_before,
                     qty_after,
-                    Some(order_id),
-                    Some(order_size),
+                    order_id,
+                    order_size,
                     previous_location,
                     blockchain_attrs,
                 );
@@ -315,7 +317,7 @@ impl KuruBookState {
                     instrument,
                     action.source_event_type,
                     KuruAddOrderUpdate {
-                        book_update,
+                        order_book_update,
                         order_id,
                         owner: action.owner,
                         side,
@@ -334,21 +336,21 @@ impl KuruBookState {
                     return Ok(Vec::new());
                 };
                 let qty_after = self.quantity_at(order.side, order.price);
-                let book_update = book_update_with_attrs(
+                let order_book_update = order_book_update_with_attrs(
                     timestamp,
                     order.side,
                     order.price,
                     qty_after + order.size,
                     qty_after,
-                    Some(order.order_id),
-                    Some(0.0),
+                    order.order_id,
+                    0.0,
                     None,
                     blockchain_attrs,
                 );
                 Ok(vec![MarketDataUpdate::kuru_cancel_order(
                     instrument,
                     KuruCancelOrderUpdate {
-                        book_update,
+                        order_book_update,
                         order_id: action.order_id,
                         owner: action.owner,
                         side: action.side,
@@ -385,14 +387,14 @@ impl KuruBookState {
                 };
                 let qty_after = self.quantity_at(side, price);
                 let previous_location = previous_order_location(replaced.as_ref(), side, price);
-                let book_update = book_update_with_attrs(
+                let order_book_update = order_book_update_with_attrs(
                     timestamp,
                     side,
                     price,
                     qty_before,
                     qty_after,
-                    Some(order_id),
-                    Some(order_size),
+                    order_id,
+                    order_size,
                     previous_location,
                     blockchain_attrs,
                 );
@@ -405,7 +407,7 @@ impl KuruBookState {
                 Ok(vec![MarketDataUpdate::kuru_trade_order(
                     instrument,
                     KuruTradeOrderUpdate {
-                        book_update,
+                        order_book_update,
                         trade_update,
                         order_id,
                         maker: action.maker,
@@ -475,21 +477,22 @@ fn previous_order_location(
     })
 }
 
-fn book_update_with_attrs(
+fn order_book_update_with_attrs(
     timestamp: Timestamp,
     side: Side,
     price: f64,
     qty_before: f64,
     qty_after: f64,
-    order_id: Option<i64>,
-    order_qty_after: Option<f64>,
+    order_id: i64,
+    order_qty_after: f64,
     previous_order_location: Option<(Side, f64)>,
     blockchain_attrs: Option<BlockchainAttrs>,
-) -> BookUpdate {
-    let mut update = BookUpdate::new(timestamp, side, price, qty_before, qty_after);
-    if let (Some(order_id), Some(order_qty_after)) = (order_id, order_qty_after) {
-        update = update.with_order_quantity(order_id.to_string(), order_qty_after);
-    }
+) -> OrderBookUpdate {
+    let mut update = OrderBookUpdate::new(
+        BookUpdate::new(timestamp, side, price, qty_before, qty_after),
+        order_id.to_string(),
+        order_qty_after,
+    );
     if let Some((previous_side, previous_price)) = previous_order_location {
         update = update.with_previous_order_location(previous_side, previous_price);
     }
@@ -739,7 +742,8 @@ mod tests {
         assert_eq!(book_update.price, 0.021063);
         assert_eq!(book_update.qty_before, 24_976.270219);
         assert_eq!(book_update.qty_after, 19_178.5891304365);
-        assert_eq!(book_update.order_qty_after, Some(19_178.5891304365));
+        let order_book_update = updates[0].as_order_book_update().unwrap();
+        assert_eq!(order_book_update.order_qty_after, 19_178.5891304365);
 
         let trade_update = updates[0].as_trade_update().unwrap();
         assert_eq!(trade_update.side, Side::Buy);

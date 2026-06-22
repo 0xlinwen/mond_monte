@@ -410,16 +410,6 @@ fn update_to_string(update: &MarketDataUpdate) -> String {
         fields.push(("qty_before", format_quantity(update.qty_before)));
         fields.push(("qty_after", format_quantity(update.qty_after)));
         fields.push(("level", optional_display(update.level)));
-        fields.push(("order_id", optional_display(update.order_id.as_ref())));
-        fields.push(("order_qty_after", optional_quantity(update.order_qty_after)));
-        fields.push((
-            "previous_order_side",
-            optional_side(update.previous_order_side),
-        ));
-        fields.push((
-            "previous_order_price",
-            optional_quantity(update.previous_order_price),
-        ));
         if let Some(attrs) = &update.blockchain_attrs {
             fields.push(("block_number", attrs.block_number.to_string()));
             fields.push((
@@ -432,6 +422,18 @@ fn update_to_string(update: &MarketDataUpdate) -> String {
                 optional_display(attrs.transaction_hash.as_deref()),
             ));
         }
+    }
+    if let Some(update) = update.as_order_book_update() {
+        fields.push(("order_id", update.order_id.to_string()));
+        fields.push(("order_qty_after", format_quantity(update.order_qty_after)));
+        fields.push((
+            "previous_order_side",
+            optional_side(update.previous_order_side),
+        ));
+        fields.push((
+            "previous_order_price",
+            optional_quantity(update.previous_order_price),
+        ));
     }
     if let Some(update) = update.as_trade_update() {
         fields.push(("trade_side", side_label(update.side).to_owned()));
@@ -679,7 +681,8 @@ fn env_var_any(keys: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use algo_mm_feed::{BookOrder, BookUpdate, FeedBookLevel, TradeUpdate};
+    use algo_mm_feed::{BookOrder, BookUpdate, FeedBookLevel, OrderBookUpdate, TradeUpdate};
+    use algo_mm_strategy::PerplSourceEventType;
 
     fn parse_args(extra: &[&str]) -> Args {
         let mut args = vec![
@@ -792,12 +795,8 @@ mod tests {
 
     #[test]
     fn update_to_string_formats_book_update_attrs() {
-        let update = MarketDataUpdate::book_update(
-            "EX.A",
-            BookUpdate::new(1, Side::Buy, 10.0, 2.0, 3.0)
-                .with_level(0)
-                .with_order_quantity("order-1", 3.0),
-        );
+        let update =
+            MarketDataUpdate::book_update("EX.A", BookUpdate::new(1, Side::Buy, 10.0, 2.0, 3.0));
 
         let text = update_to_string(&update);
 
@@ -810,8 +809,28 @@ mod tests {
         assert!(!text.contains("timestamp_ns:"));
         assert!(!text.contains("timestamp_utc:"));
         assert!(!text.contains("source_exchange:"));
+        assert!(!text.contains("order_id:"));
+        assert!(!text.contains("order_qty_after:"));
+    }
+
+    #[test]
+    fn update_to_string_formats_order_book_update_attrs() {
+        let update = MarketDataUpdate::perpl_order_update(
+            "PERPL.A",
+            PerplSourceEventType::OrderChanged,
+            OrderBookUpdate::new(
+                BookUpdate::new(1, Side::Buy, 10.0, 2.0, 3.0),
+                "order-1",
+                3.0,
+            ),
+        );
+
+        let text = update_to_string(&update);
+
         assert!(text.contains("order_id:"));
         assert!(text.contains("order-1"));
+        assert!(text.contains("order_qty_after:"));
+        assert!(text.contains("3.000000"));
     }
 
     #[test]

@@ -1,8 +1,11 @@
 use crate::avro_files::discover_avro_files;
 use algo_mm_core::{InstrumentId, Side, Timestamp};
-use algo_mm_feed::{BlockchainAttrs, BookOrder, BookUpdate, FeedBookLevel, TradeUpdate};
+use algo_mm_feed::{
+    BlockchainAttrs, BookOrder, BookUpdate, FeedBookLevel, OrderBookUpdate, TradeUpdate,
+};
 use algo_mm_strategy::{
     BookSnapshot, MarketDataPacket, MarketDataUpdate, PerplMakerOrderFilledUpdate,
+    PerplSourceEventType,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Reader, types::Value as AvroValue};
@@ -199,24 +202,36 @@ impl PerplOrderBookState {
                     self.feed_levels(Side::Sell),
                 ))])
             }
-            PerplRawEventKind::OrderPlaced(order) | PerplRawEventKind::OrderChanged(order) => Ok(
-                vec![self.upsert_order(timestamp, instrument, order, event.blockchain_attrs)],
-            ),
+            PerplRawEventKind::OrderPlaced(order) => Ok(vec![self.upsert_order(
+                timestamp,
+                instrument,
+                order,
+                PerplSourceEventType::OrderPlaced,
+                event.blockchain_attrs,
+            )]),
+            PerplRawEventKind::OrderChanged(order) => Ok(vec![self.upsert_order(
+                timestamp,
+                instrument,
+                order,
+                PerplSourceEventType::OrderChanged,
+                event.blockchain_attrs,
+            )]),
             PerplRawEventKind::OrderCancelled { order_id } => {
                 let Some(order) = self.orders.remove(&order_id) else {
                     return Ok(Vec::new());
                 };
                 let qty_after = self.quantity_at(order.side, order.price);
-                Ok(vec![MarketDataUpdate::book_update(
+                Ok(vec![MarketDataUpdate::perpl_order_update(
                     instrument,
-                    book_update_with_attrs(
+                    PerplSourceEventType::OrderCancelled,
+                    order_book_update_with_attrs(
                         timestamp,
                         order.side,
                         order.price,
                         qty_after + order.lot,
                         qty_after,
-                        Some(order.order_id),
-                        Some(0.0),
+                        order.order_id,
+                        0.0,
                         None,
                         event.blockchain_attrs,
                     ),
@@ -245,17 +260,18 @@ impl PerplOrderBookState {
                     timestamp,
                     instrument.clone(),
                     updated,
+                    PerplSourceEventType::MakerOrderFilled,
                     event.blockchain_attrs,
                 );
-                let book_update = book_market_update
-                    .as_book_update()
+                let order_book_update = book_market_update
+                    .as_order_book_update()
                     .expect("Perpl upsert_order must return a book update")
                     .clone();
                 let trade_update = TradeUpdate::new(timestamp, previous.side, price, filled_lot);
                 Ok(vec![MarketDataUpdate::perpl_maker_order_filled(
                     instrument,
                     PerplMakerOrderFilledUpdate {
-                        book_update,
+                        order_book_update,
                         trade_update,
                         order_id,
                         account_id,
@@ -277,6 +293,7 @@ impl PerplOrderBookState {
         timestamp: Timestamp,
         instrument: InstrumentId,
         order: PerplOrder,
+        source_event_type: PerplSourceEventType,
         blockchain_attrs: Option<BlockchainAttrs>,
     ) -> MarketDataUpdate {
         let side = order.side;
@@ -291,16 +308,17 @@ impl PerplOrderBookState {
         };
         let qty_after = self.quantity_at(side, price);
         let previous_location = previous_order_location(replaced.as_ref(), side, price);
-        MarketDataUpdate::book_update(
+        MarketDataUpdate::perpl_order_update(
             instrument,
-            book_update_with_attrs(
+            source_event_type,
+            order_book_update_with_attrs(
                 timestamp,
                 side,
                 price,
                 qty_before,
                 qty_after,
-                Some(order_id),
-                Some(order_lot),
+                order_id,
+                order_lot,
                 previous_location,
                 blockchain_attrs,
             ),
@@ -357,21 +375,22 @@ fn previous_order_location(
     })
 }
 
-fn book_update_with_attrs(
+fn order_book_update_with_attrs(
     timestamp: Timestamp,
     side: Side,
     price: f64,
     qty_before: f64,
     qty_after: f64,
-    order_id: Option<u64>,
-    order_qty_after: Option<f64>,
+    order_id: u64,
+    order_qty_after: f64,
     previous_order_location: Option<(Side, f64)>,
     blockchain_attrs: Option<BlockchainAttrs>,
-) -> BookUpdate {
-    let mut update = BookUpdate::new(timestamp, side, price, qty_before, qty_after);
-    if let (Some(order_id), Some(order_qty_after)) = (order_id, order_qty_after) {
-        update = update.with_order_quantity(order_id.to_string(), order_qty_after);
-    }
+) -> OrderBookUpdate {
+    let mut update = OrderBookUpdate::new(
+        BookUpdate::new(timestamp, side, price, qty_before, qty_after),
+        order_id.to_string(),
+        order_qty_after,
+    );
     if let Some((previous_side, previous_price)) = previous_order_location {
         update = update.with_previous_order_location(previous_side, previous_price);
     }
@@ -589,14 +608,14 @@ mod tests {
             }),
         };
         let updates = book.apply_to_updates(placed, instrument.clone()).unwrap();
+        let order_update = updates[0]
+            .as_order_book_update()
+            .unwrap_or_else(|| panic!("expected order book update, got {:?}", updates[0]));
+        assert_eq!(order_update.order_id.to_string(), "42".to_string());
+        assert_eq!(order_update.order_qty_after, 100.0);
         let update = updates[0]
             .as_book_update()
             .unwrap_or_else(|| panic!("expected book update, got {:?}", updates[0]));
-        assert_eq!(
-            update.order_id.as_ref().map(ToString::to_string),
-            Some("42".to_string())
-        );
-        assert_eq!(update.order_qty_after, Some(100.0));
         assert_eq!(update.blockchain_attrs.as_ref(), Some(&attrs));
 
         let cancelled = PerplRawEvent {
@@ -605,10 +624,13 @@ mod tests {
             kind: PerplRawEventKind::OrderCancelled { order_id: 42 },
         };
         let updates = book.apply_to_updates(cancelled, instrument).unwrap();
+        let order_update = updates[0]
+            .as_order_book_update()
+            .unwrap_or_else(|| panic!("expected order book update, got {:?}", updates[0]));
+        assert_eq!(order_update.order_qty_after, 0.0);
         let update = updates[0]
             .as_book_update()
             .unwrap_or_else(|| panic!("expected book update, got {:?}", updates[0]));
-        assert_eq!(update.order_qty_after, Some(0.0));
         assert_eq!(update.qty_before, 100.0);
         assert_eq!(update.qty_after, 0.0);
     }

@@ -231,8 +231,12 @@ struct BookDeltaUpdate {
     qty_after: f64,
 
     level: Option<u32>,
-    order_id: Option<String>,
-    order_qty_after: Option<f64>,
+}
+
+struct OrderBookDeltaUpdate {
+    book_update: BookDeltaUpdate,
+    order_id: String,
+    order_qty_after: f64,
     previous_order_side: Option<Side>,
     previous_order_price: Option<f64>,
 }

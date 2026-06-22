@@ -9,7 +9,9 @@ use algo_mm_execution::{
     ExecutionError, ExecutionVenue, LiveOrder, OrderEvent, OrderManager, OrderManagerError,
     OrderRequest, OrderStatus,
 };
-use algo_mm_feed::{BookUpdate, Feed, FeedBookLevel, FeedBookUpdate, FeedTradeUpdate, TradeUpdate};
+use algo_mm_feed::{
+    BookUpdate, Feed, FeedBookLevel, FeedBookUpdate, FeedTradeUpdate, OrderBookUpdate, TradeUpdate,
+};
 use algo_mm_post_trade::{
     ActionRecord, DecisionContextRecord, FillRecord, PostTradeSink, SignalRecord,
 };
@@ -458,18 +460,18 @@ pub enum OrderUpdate {
 #[derive(Clone, Debug, PartialEq)]
 pub enum AddOrderUpdate {
     Kuru(KuruAddOrderUpdate),
-    BookUpdate(BookUpdate),
+    BookUpdate(OrderBookUpdate),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChangeOrderUpdate {
-    BookUpdate(BookUpdate),
+    BookUpdate(OrderBookUpdate),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CancelOrderUpdate {
     Kuru(KuruCancelOrderUpdate),
-    BookUpdate(BookUpdate),
+    BookUpdate(OrderBookUpdate),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -493,7 +495,7 @@ pub enum OrderLifecycleUpdate {}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct KuruAddOrderUpdate {
-    pub book_update: BookUpdate,
+    pub order_book_update: OrderBookUpdate,
     pub order_id: i64,
     pub owner: String,
     pub side: Side,
@@ -508,7 +510,7 @@ pub struct KuruAddOrderUpdate {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct KuruCancelOrderUpdate {
-    pub book_update: BookUpdate,
+    pub order_book_update: OrderBookUpdate,
     pub order_id: i64,
     pub owner: String,
     pub side: Side,
@@ -520,7 +522,7 @@ pub struct KuruCancelOrderUpdate {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct KuruTradeOrderUpdate {
-    pub book_update: BookUpdate,
+    pub order_book_update: OrderBookUpdate,
     pub trade_update: TradeUpdate,
     pub order_id: i64,
     pub maker: String,
@@ -538,7 +540,7 @@ pub struct KuruTradeOrderUpdate {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PerplMakerOrderFilledUpdate {
-    pub book_update: BookUpdate,
+    pub order_book_update: OrderBookUpdate,
     pub trade_update: TradeUpdate,
     pub order_id: u64,
     pub account_id: u64,
@@ -623,7 +625,7 @@ impl MarketDataUpdate {
     ) -> Self {
         let instrument = instrument.into();
         let header = MarketUpdateHeader::new(
-            update.book_update.timestamp,
+            update.order_book_update.book_update.timestamp,
             instrument,
             SourceEventType::Kuru(source_event_type),
         );
@@ -639,7 +641,7 @@ impl MarketDataUpdate {
     ) -> Self {
         let instrument = instrument.into();
         let header = MarketUpdateHeader::new(
-            update.book_update.timestamp,
+            update.order_book_update.book_update.timestamp,
             instrument,
             SourceEventType::Kuru(KuruSourceEventType::OrderCanceled),
         );
@@ -655,7 +657,7 @@ impl MarketDataUpdate {
     ) -> Self {
         let instrument = instrument.into();
         let header = MarketUpdateHeader::new(
-            update.book_update.timestamp,
+            update.order_book_update.book_update.timestamp,
             instrument,
             SourceEventType::Kuru(KuruSourceEventType::Trade),
         );
@@ -671,7 +673,7 @@ impl MarketDataUpdate {
     ) -> Self {
         let instrument = instrument.into();
         let header = MarketUpdateHeader::new(
-            update.book_update.timestamp,
+            update.order_book_update.book_update.timestamp,
             instrument,
             SourceEventType::Perpl(PerplSourceEventType::MakerOrderFilled),
         );
@@ -679,6 +681,33 @@ impl MarketDataUpdate {
             header,
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)),
         )
+    }
+
+    pub fn perpl_order_update(
+        instrument: impl Into<InstrumentId>,
+        source_event_type: PerplSourceEventType,
+        update: OrderBookUpdate,
+    ) -> Self {
+        let instrument = instrument.into();
+        let header = MarketUpdateHeader::new(
+            update.book_update.timestamp,
+            instrument,
+            SourceEventType::Perpl(source_event_type),
+        );
+        let payload = match source_event_type {
+            PerplSourceEventType::OrderPlaced => {
+                MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::BookUpdate(update)))
+            }
+            PerplSourceEventType::OrderCancelled
+            | PerplSourceEventType::OrderCancelledByAuthority
+            | PerplSourceEventType::ClearingOrder => MarketDataUpdatePayload::Order(
+                OrderUpdate::Cancel(CancelOrderUpdate::BookUpdate(update)),
+            ),
+            _ => MarketDataUpdatePayload::Order(OrderUpdate::Change(
+                ChangeOrderUpdate::BookUpdate(update),
+            )),
+        };
+        Self::new(header, payload)
     }
 
     pub fn timestamp(&self) -> Timestamp {
@@ -702,7 +731,34 @@ impl MarketDataUpdate {
         match &self.payload {
             MarketDataUpdatePayload::Level(LevelUpdate::BookUpdate(update)) => Some(update),
             MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::Kuru(update))) => {
-                Some(&update.book_update)
+                Some(&update.order_book_update.book_update)
+            }
+            MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::BookUpdate(
+                update,
+            ))) => Some(&update.book_update),
+            MarketDataUpdatePayload::Order(OrderUpdate::Change(ChangeOrderUpdate::BookUpdate(
+                update,
+            ))) => Some(&update.book_update),
+            MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::Kuru(
+                update,
+            ))) => Some(&update.order_book_update.book_update),
+            MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::BookUpdate(
+                update,
+            ))) => Some(&update.book_update),
+            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Kuru(update)) => {
+                Some(&update.order_book_update.book_update)
+            }
+            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)) => {
+                Some(&update.order_book_update.book_update)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn as_order_book_update(&self) -> Option<&OrderBookUpdate> {
+        match &self.payload {
+            MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::Kuru(update))) => {
+                Some(&update.order_book_update)
             }
             MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::BookUpdate(
                 update,
@@ -712,15 +768,15 @@ impl MarketDataUpdate {
             ))) => Some(update),
             MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::Kuru(
                 update,
-            ))) => Some(&update.book_update),
+            ))) => Some(&update.order_book_update),
             MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::BookUpdate(
                 update,
             ))) => Some(update),
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Kuru(update)) => {
-                Some(&update.book_update)
+                Some(&update.order_book_update)
             }
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)) => {
-                Some(&update.book_update)
+                Some(&update.order_book_update)
             }
             _ => None,
         }
@@ -931,28 +987,28 @@ impl MarketDataEngine {
                 vec![self.on_book_update(instrument, update)]
             }
             MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::Kuru(update))) => {
-                vec![self.on_book_update(instrument, update.book_update)]
+                vec![self.on_order_book_update(instrument, update.order_book_update)]
             }
             MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::BookUpdate(
                 update,
             ))) => {
-                vec![self.on_book_update(instrument, update)]
+                vec![self.on_order_book_update(instrument, update)]
             }
             MarketDataUpdatePayload::Order(OrderUpdate::Change(ChangeOrderUpdate::BookUpdate(
                 update,
-            ))) => vec![self.on_book_update(instrument, update)],
+            ))) => vec![self.on_order_book_update(instrument, update)],
             MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::Kuru(
                 update,
-            ))) => vec![self.on_book_update(instrument, update.book_update)],
+            ))) => vec![self.on_order_book_update(instrument, update.order_book_update)],
             MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::BookUpdate(
                 update,
-            ))) => vec![self.on_book_update(instrument, update)],
+            ))) => vec![self.on_order_book_update(instrument, update)],
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Kuru(update)) => vec![
-                self.on_book_update(instrument.clone(), update.book_update),
+                self.on_order_book_update(instrument.clone(), update.order_book_update),
                 self.on_trade_update(instrument, update.trade_update),
             ],
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)) => vec![
-                self.on_book_update(instrument.clone(), update.book_update),
+                self.on_order_book_update(instrument.clone(), update.order_book_update),
                 self.on_trade_update(instrument, update.trade_update),
             ],
             MarketDataUpdatePayload::PublicTrade(PublicTradeUpdate::TradeUpdate(update)) => {
@@ -996,6 +1052,26 @@ impl MarketDataEngine {
             feed.clone()
         };
         let feed_update = FeedBookUpdate::new(feed, update);
+        let signal_notifications = self.valuation.on_book_update(&feed_update);
+        MarketDataEngineCycle::Book {
+            update: feed_update,
+            signal_notifications,
+        }
+    }
+
+    pub fn on_order_book_update(
+        &mut self,
+        instrument: impl Into<InstrumentId>,
+        update: OrderBookUpdate,
+    ) -> MarketDataEngineCycle {
+        let instrument = instrument.into();
+        let book_update = update.book_update.clone();
+        let feed = {
+            let feed = self.feed_mut(instrument);
+            feed.apply_order_book_update(&update);
+            feed.clone()
+        };
+        let feed_update = FeedBookUpdate::new(feed, book_update);
         let signal_notifications = self.valuation.on_book_update(&feed_update);
         MarketDataEngineCycle::Book {
             update: feed_update,

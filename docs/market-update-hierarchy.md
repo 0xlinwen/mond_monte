@@ -150,6 +150,10 @@ Common fields:
 - `quantity_after`
 - `level?`
 
+In Rust, the shared `BookUpdate` type represents this level-only mutation. It
+must not carry order ids, per-order remaining quantity, or previous order
+location. Those fields belong to order-level updates.
+
 `TopOfBookMarketUpdate` is separate because Hyperliquid `bbo` updates publish
 only best bid and/or best ask, not arbitrary level changes.
 
@@ -176,11 +180,19 @@ Represents order-level book mutations.
 Common fields:
 
 - `order_id`
+- `book_update`: the level mutation caused by this order mutation
 - `side?`
 - `price?`
 - `quantity_after?`
+- `previous_order_side?`
+- `previous_order_price?`
 - `owner_or_account?`
 - `chain_attrs?`
+
+In Rust, the shared `OrderBookUpdate` type wraps the underlying level
+`BookUpdate` and adds `order_id`, `order_qty_after`, and previous order
+location. Kuru and Perpl leaves carry `OrderBookUpdate`; CEX aggregate
+`LevelUpdate` leaves do not.
 
 `OrderLifecycleUpdate` covers source events that matter for audit or order
 state reconstruction but do not directly mutate the public book. Initial
@@ -421,10 +433,8 @@ Leaves:
   when a normalized leaf groups several source variants, such as
   `KuruAddOrderUpdate` grouping `OrderCreated`, `FlipOrderCreated`, and
   `FlippedOrderCreated`.
-- Existing Kuru and Perpl trade-like order events currently become a book update
-  plus a `TradeUpdate` in replay. The planned hierarchy should replace that
-  split with one `TradeOrderUpdate` object that carries both maker/resting and
-  taker/aggressor information.
+- Kuru and Perpl trade-like order events should remain one `TradeOrderUpdate`
+  object that carries both maker/resting and taker/aggressor information.
 - Hyperliquid `Bbo` should remain a `TopOfBookMarketUpdate`. Replay may apply
   it by rewriting the local aggregate book, but the source type should not be
   mislabeled as a full snapshot.
@@ -539,7 +549,26 @@ pub enum TradeOrderUpdate {
     // Other trade-order leaves.
 }
 
+pub struct BookUpdate {
+    pub timestamp: Timestamp,
+    pub side: Side,
+    pub price: Price,
+    pub qty_before: Quantity,
+    pub qty_after: Quantity,
+    pub level: Option<usize>,
+    pub blockchain_attrs: Option<BlockchainAttrs>,
+}
+
+pub struct OrderBookUpdate {
+    pub book_update: BookUpdate,
+    pub order_id: OrderId,
+    pub order_qty_after: Quantity,
+    pub previous_order_side: Option<Side>,
+    pub previous_order_price: Option<Price>,
+}
+
 pub struct KuruAddOrderUpdate {
+    pub order_book_update: OrderBookUpdate,
     pub order_id: u64,
     pub owner: Address20,
     pub side: Side,
@@ -553,6 +582,8 @@ pub struct KuruAddOrderUpdate {
 }
 
 pub struct KuruTradeOrderUpdate {
+    pub order_book_update: OrderBookUpdate,
+    pub trade_update: TradeUpdate,
     pub order_id: u64,
     pub maker: Address20,
     pub taker: Address20,
@@ -593,4 +624,6 @@ impl MarketUpdate {
 
 With this shape, Kuru add/cancel/trade-order fields are concrete and typed,
 `source_event_type` preserves contract provenance, and `KuruTradeOrderUpdate`
-is one object that both book and trade consumers can view.
+is one object that both book and trade consumers can view. Plain CEX
+`LevelUpdate` leaves expose only `BookUpdate`; they do not carry placeholder
+order fields.
