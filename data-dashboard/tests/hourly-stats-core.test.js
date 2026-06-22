@@ -101,6 +101,24 @@ test("defaults to first instrument and latest date", async () => {
   assert.equal(result.row_count, 0);
 });
 
+test("returns an empty payload when the stats table does not exist yet", async () => {
+  async function query() {
+    const error = new Error('relation "hourly_market_stats" does not exist');
+    error.code = "42P01";
+    throw error;
+  }
+
+  const result = await loadHourlyStats({
+    query,
+    tableName: '"hourly_market_stats"',
+  });
+
+  assert.deepEqual(result.instruments, []);
+  assert.deepEqual(result.rows, []);
+  assert.equal(result.row_count, 0);
+  assert.deepEqual(result.warnings, ["hourly_market_stats does not exist yet"]);
+});
+
 test("normalizes nullable numeric fields", () => {
   const row = normalizeStatsRow({
     instrument: "KURU.MONUSDC",

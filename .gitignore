@@ -5,6 +5,7 @@ deploy/production-services.json
 deploy/rclone.conf
 .venv/
 .venv311/
+node_modules/
 
 # Python cache
 __pycache__/

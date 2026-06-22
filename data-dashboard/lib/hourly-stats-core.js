@@ -73,9 +73,20 @@ async function loadHourlyStats({
   requestedInstrument = "",
   requestedDate = "",
 }) {
-  const instruments = (
-    await query(`SELECT DISTINCT instrument FROM ${tableName} ORDER BY instrument`)
-  ).map((row) => String(row.instrument));
+  let instruments;
+  try {
+    instruments = (
+      await query(`SELECT DISTINCT instrument FROM ${tableName} ORDER BY instrument`)
+    ).map((row) => String(row.instrument));
+  } catch (error) {
+    if (!isMissingTableError(error)) {
+      throw error;
+    }
+    return emptyHourlyStatsPayload({
+      tableName,
+      warning: `${tableName.replace(/"/g, "")} does not exist yet`,
+    });
+  }
   const selectedInstrument = instruments.includes(requestedInstrument)
     ? requestedInstrument
     : instruments[0] || "";
@@ -129,6 +140,24 @@ async function loadHourlyStats({
     row_count: rows.length,
     rows,
   };
+}
+
+function emptyHourlyStatsPayload({ tableName, warning }) {
+  return {
+    generated_at: new Date().toISOString().replace(".000Z", "Z"),
+    table: tableName.replace(/"/g, ""),
+    instruments: [],
+    dates: [],
+    selected_instrument: "",
+    selected_date: "",
+    row_count: 0,
+    rows: [],
+    warnings: warning ? [warning] : [],
+  };
+}
+
+function isMissingTableError(error) {
+  return error && (error.code === "42P01" || /relation .* does not exist/i.test(error.message || ""));
 }
 
 function normalizeStatsRow(row) {
