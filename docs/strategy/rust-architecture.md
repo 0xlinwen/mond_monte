@@ -688,7 +688,7 @@ Samplers decide when to write a row:
 
 - `BookSampler` fires on book updates for an instrument. With `bbo_price_only = true`, it fires only when the best bid or ask price changes. With `bbo_price_only = false` and `bbo_quantity_only = true`, it fires when the best bid or ask price or quantity changes. With both flags false, it fires on any book update.
 - `TradeSampler` fires on trades for an instrument, optionally filtered by `min_quantity`.
-- `ClockSampler` fires every `interval_ms`.
+- `ClockSampler` fires on the first market-data packet observed in each absolute `interval_ms` bucket; it does not synthesize rows when no packet arrives.
 
 Samplers are Feed subscribers. The DataCapture process is a terminal subscriber that depends on the configured Signals and receives the `MarketDataEngineCycle` after the Signal graph has completed its topological walk. This keeps DataCapture at the end of the update order: it sees the final Signal values for the packet, not intermediate values from the Feed callback phase.
 

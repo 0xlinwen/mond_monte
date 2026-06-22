@@ -484,6 +484,62 @@ mod tests {
         );
     }
 
+    #[test]
+    fn clock_sampler_fires_once_per_absolute_interval() {
+        let json = r#"{
+          "samplers": [
+            {
+              "id": "ClockSampler:1s",
+              "type": "ClockSampler",
+              "interval_ms": 1000
+            }
+          ],
+          "signals": [],
+          "capture_signals": [],
+          "feeds": [{ "instrument": "KURU.MONUSDC" }],
+          "start_ts": 0,
+          "end_ts": 3000000000,
+          "output_format": "csv"
+        }"#;
+        let config = DataCaptureConfig::from_json(json).unwrap();
+        let mut market_data = MarketDataEngine::from_signal_configs(
+            &config.signals,
+            BTreeSet::from([InstrumentId::from("KURU.MONUSDC")]),
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+        let mut data_capture = DataCaptureProcess::new(&config, 0, 3_000_000_000).unwrap();
+
+        apply_trade_packet(&mut market_data, &mut data_capture, 100, Side::Buy, 1.0);
+        apply_trade_packet(&mut market_data, &mut data_capture, 500, Side::Buy, 1.0);
+        apply_trade_packet(
+            &mut market_data,
+            &mut data_capture,
+            1_000_000_000,
+            Side::Buy,
+            1.0,
+        );
+        apply_trade_packet(
+            &mut market_data,
+            &mut data_capture,
+            1_500_000_000,
+            Side::Buy,
+            1.0,
+        );
+        apply_trade_packet(
+            &mut market_data,
+            &mut data_capture,
+            2_000_000_000,
+            Side::Buy,
+            1.0,
+        );
+
+        assert_eq!(
+            data_capture.to_csv(),
+            "timestamp,ClockSampler:1s\n100,1\n1000000000,1\n2000000000,1\n"
+        );
+    }
+
     fn eop_capture(mode: &str, sampler_id: &str) -> (MarketDataEngine, DataCaptureProcess) {
         let json = format!(
             r#"{{

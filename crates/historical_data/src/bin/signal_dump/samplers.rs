@@ -12,6 +12,7 @@ pub(crate) struct SamplerNode {
 enum SamplerState {
     Book(BookSamplerState),
     Trade(TradeSamplerState),
+    Clock(ClockSamplerState),
     EopSignal(EopSignalSamplerState),
 }
 
@@ -28,12 +29,13 @@ impl SamplerNode {
         let state = match sampler_type {
             "BookSampler" => SamplerState::Book(BookSamplerState::from_config(config)?),
             "TradeSampler" => SamplerState::Trade(TradeSamplerState::from_config(config)?),
+            "ClockSampler" => SamplerState::Clock(ClockSamplerState::from_config(config)?),
             "EOPSignalSampler" => {
                 SamplerState::EopSignal(EopSignalSamplerState::from_config(config)?)
             }
             other => {
                 bail!(
-                    "SignalDump currently supports BookSampler, TradeSampler, and EOPSignalSampler, got {other}"
+                    "SignalDump currently supports BookSampler, TradeSampler, ClockSampler, and EOPSignalSampler, got {other}"
                 )
             }
         };
@@ -44,13 +46,14 @@ impl SamplerNode {
         match &mut self.state {
             SamplerState::Book(sampler) => sampler.on_market_data_cycle(cycle),
             SamplerState::Trade(sampler) => sampler.on_market_data_cycle(cycle),
+            SamplerState::Clock(sampler) => sampler.on_market_data_cycle(cycle),
             SamplerState::EopSignal(_) => false,
         }
     }
 
     pub(crate) fn on_end_of_packet(&mut self, engine: &MarketDataEngine) -> bool {
         match &mut self.state {
-            SamplerState::Book(_) | SamplerState::Trade(_) => false,
+            SamplerState::Book(_) | SamplerState::Trade(_) | SamplerState::Clock(_) => false,
             SamplerState::EopSignal(sampler) => sampler.on_end_of_packet(engine),
         }
     }
@@ -194,6 +197,43 @@ impl TradeSamplerState {
             return false;
         };
         update.feed.instrument() == &self.instrument && update.update.size >= self.min_quantity
+    }
+}
+
+#[derive(Clone)]
+struct ClockSamplerState {
+    interval_ns: u64,
+    last_bucket: Option<u64>,
+}
+
+impl ClockSamplerState {
+    fn from_config(config: &SamplerConfig) -> Result<Self> {
+        let interval_ms = config
+            .params
+            .get("interval_ms")
+            .and_then(JsonValue::as_u64)
+            .ok_or_else(|| anyhow!("ClockSampler.interval_ms must be a positive integer"))?;
+        if interval_ms == 0 {
+            bail!("ClockSampler.interval_ms must be positive");
+        }
+        let interval_ns = interval_ms
+            .checked_mul(1_000_000)
+            .ok_or_else(|| anyhow!("ClockSampler.interval_ms is too large"))?;
+
+        Ok(Self {
+            interval_ns,
+            last_bucket: None,
+        })
+    }
+
+    fn on_market_data_cycle(&mut self, cycle: &MarketDataEngineCycle) -> bool {
+        let bucket = cycle.timestamp() / self.interval_ns;
+        let should_sample = self
+            .last_bucket
+            .map(|last_bucket| last_bucket != bucket)
+            .unwrap_or(true);
+        self.last_bucket = Some(bucket);
+        should_sample
     }
 }
 
