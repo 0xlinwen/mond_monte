@@ -66,15 +66,30 @@ class Signal:
 
 @dataclass(frozen=True)
 class PriceForSize(Signal):
-    def __init__(self, instrument: str, target_qty: int | float) -> None:
+    def __init__(
+        self,
+        instrument: str,
+        target_qty: int | float,
+        metric: str = "mean",
+    ) -> None:
+        if metric not in {"bid", "ask", "mean"}:
+            raise ValueError("metric must be 'bid', 'ask', or 'mean'")
         super().__init__(
             name="PriceForSize",
-            params={"instrument": instrument, "target_qty": target_qty},
+            params={
+                "instrument": instrument,
+                "target_qty": target_qty,
+                "metric": metric,
+            },
         )
 
     @property
     def instrument(self) -> str:
         return str(self.params["instrument"])
+
+    @property
+    def metric(self) -> str:
+        return str(self.params["metric"])
 
     @property
     def required_instruments(self) -> set[str]:

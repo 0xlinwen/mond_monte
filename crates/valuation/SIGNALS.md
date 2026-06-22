@@ -19,7 +19,7 @@ the hash and when serializing the Rust config.
 | Type | Parameters | Valid values | Behavior |
 | --- | --- | --- | --- |
 | `Midpoint` | `instrument` | | Subscribes to book updates for `instrument` and emits `(best_bid_price + best_ask_price) / 2`. Invalid if either side is missing or the book is crossed. |
-| `PriceForSize` | `instrument`, `target_qty` | `target_qty` must be positive | Subscribes to book updates for `instrument`, walks aggregate bid and ask books to `target_qty`, and emits the average of the two depth prices. Invalid if either side lacks enough displayed quantity. |
+| `PriceForSize` | `instrument`, `target_qty`, `metric` | `target_qty` must be positive; `metric`: `bid`, `ask`, `mean`; defaults to `mean` | Subscribes to book updates for `instrument`. `bid` walks aggregate bid depth and emits the price to sell `target_qty`; `ask` walks aggregate ask depth and emits the price to buy `target_qty`; `mean` emits the average of those two depth prices. Invalid when the required side lacks enough displayed quantity. |
 
 ## Attribute Signals
 

@@ -47,7 +47,15 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(payload["type"], "PriceForSize")
         self.assertEqual(payload["instrument"], "COINBASE.MONUSD")
         self.assertEqual(payload["target_qty"], 1000)
+        self.assertEqual(payload["metric"], "mean")
         self.assertEqual(signal.required_instruments, {"COINBASE.MONUSD"})
+
+    def test_price_for_size_metric_is_validated(self) -> None:
+        self.assertEqual(PriceForSize("COINBASE.MONUSD", 1000, metric="bid").metric, "bid")
+        self.assertEqual(PriceForSize("COINBASE.MONUSD", 1000, metric="ask").metric, "ask")
+        self.assertEqual(PriceForSize("COINBASE.MONUSD", 1000).metric, "mean")
+        with self.assertRaisesRegex(ValueError, "metric"):
+            PriceForSize("COINBASE.MONUSD", 1000, metric="mid")
 
     def test_signal_id_is_deterministic_for_same_params(self) -> None:
         first = Signal(
@@ -238,18 +246,21 @@ class DataCaptureSpecTests(unittest.TestCase):
                         "type": "PriceForSize",
                         "instrument": "COINBASE.MONUSD",
                         "target_qty": 1000,
+                        "metric": "mean",
                     },
                     {
                         "id": signals[1].id,
                         "type": "PriceForSize",
                         "instrument": "COINBASE.MONUSD",
                         "target_qty": 5000,
+                        "metric": "mean",
                     },
                     {
                         "id": signals[2].id,
                         "type": "PriceForSize",
                         "instrument": "COINBASE.MONUSD",
                         "target_qty": 10000,
+                        "metric": "mean",
                     },
                 ],
                 "capture_signals": [
