@@ -43,6 +43,18 @@ class ScriptWrapperTests(unittest.TestCase):
             ["COINBASE/MONUSD/default/2026-06-20"],
         )
 
+    def test_hourly_volume_wrapper_prefers_src_module(self) -> None:
+        result = self._run(["scripts/hourly_volume.py", "--help"])
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Compute hourly trade volume", result.stdout)
+
+    def test_hourly_spread_wrapper_prefers_src_module(self) -> None:
+        result = self._run(["scripts/hourly_spread.py", "--help"])
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Compute hourly average lot-size spread", result.stdout)
+
     def test_market_data_backfill_wrapper_prefers_src_module(self) -> None:
         result = self._run(
             [
