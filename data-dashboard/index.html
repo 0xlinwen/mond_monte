@@ -451,10 +451,10 @@
       return `<div class="metric"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div><div class="sub">${esc(sub)}</div></div>`;
     }
 
-    function renderExchange(exchange, index) {
+    function renderExchange(exchange) {
       const rows = (exchange.instruments || []).map(renderInstrument).join("");
       return `
-        <details class="exchange" ${index === 0 ? "open" : ""}>
+        <details class="exchange">
           <summary>
             <div class="exchange-name"><span class="caret"></span>${esc(exchange.name)}</div>
             <span class="pill ${coverageClass(exchange.coverage_pct)}">${pct.format(exchange.coverage_pct)}%</span>
