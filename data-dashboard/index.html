@@ -67,6 +67,26 @@
       font-variant-numeric: tabular-nums;
     }
 
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .nav-link {
+      height: 36px;
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--line-strong);
+      border-radius: 6px;
+      padding: 0 12px;
+      color: var(--ink);
+      background: #fff;
+      text-decoration: none;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+
     .toolbar {
       display: grid;
       grid-template-columns: repeat(2, minmax(210px, 1fr)) auto auto;
@@ -305,6 +325,11 @@
         text-align: left;
       }
 
+      .header-actions {
+        align-items: flex-start;
+        justify-content: space-between;
+      }
+
       .summary {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
@@ -331,7 +356,10 @@
         <h1>Market Data Availability</h1>
         <div class="source" id="source">source pending</div>
       </div>
-      <div class="status" id="status">idle</div>
+      <div class="header-actions">
+        <a class="nav-link" href="/stats">Stats</a>
+        <div class="status" id="status">idle</div>
+      </div>
     </header>
 
     <form class="toolbar" id="rangeForm">

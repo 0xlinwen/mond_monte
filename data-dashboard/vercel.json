@@ -2,12 +2,16 @@
   "buildCommand": null,
   "outputDirectory": ".",
   "framework": null,
-  "installCommand": null,
+  "installCommand": "npm install",
   "cleanUrls": true,
   "rewrites": [
     {
       "source": "/coverage",
       "destination": "/index.html"
+    },
+    {
+      "source": "/stats",
+      "destination": "/stats.html"
     }
   ]
 }
