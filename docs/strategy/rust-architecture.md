@@ -705,6 +705,7 @@ Example Signals include:
 - `BookField` Signals expose `price` or `quantity` for a zero-indexed bid or ask book level.
 - `BlockchainAttr` Signals expose Kuru blockchain metadata such as `BlockNumber`, `TransactionIndex`, and `LogIndex` for an instrument.
 - `TradeAttrImpulse` Signals expose the most recent trade event's `side`, `price`, `quantity`, or `signed_quantity` for an instrument. The signal updates on trade packets and acts as an impulse-style value for samplers that fire on trades.
+- `MarketDataCounter` Signals expose cumulative integer packet or update counts for an instrument. `mode = "packets"` increments once per packet containing a subscribed book/trade callback, while `mode = "updates"` increments on every subscribed callback.
 
 Current SignalDump output:
 

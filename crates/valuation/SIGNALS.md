@@ -29,6 +29,12 @@ the hash and when serializing the Rust config.
 | `BlockchainAttr` | `instrument`, `attr` | `attr`: `BlockNumber`, `TransactionIndex`, `LogIndex`, `TransactionHash` | Subscribes to book updates for `instrument` and emits the selected blockchain attribute carried by the feed. `TransactionHash` emits text; the other attributes emit integers. Invalid if the feed does not currently have that attribute. `LogIndex` is the index of the log within the block. |
 | `TradeAttrImpulse` | `instrument`, `attr` | `attr`: `side`, `price`, `quantity`, `signed_quantity` | Subscribes to trade updates for `instrument`. `side` emits `+1` for buys and `-1` for sells; `signed_quantity` emits side sign times trade size. Starts valid at `0.0`, then resets to `0.0` at end of packet after downstream consumers can observe the trade value. |
 
+## Counter Signals
+
+| Type | Parameters | Valid values | Behavior |
+| --- | --- | --- | --- |
+| `MarketDataCounter` | `instrument`, `mode` | `mode`: `packets`, `updates` | Subscribes to book and trade updates for `instrument` and emits a cumulative integer count. `updates` increments on every subscribed book or trade callback. `packets` increments once per market-data packet that contains at least one subscribed book or trade callback; this uses end-of-packet cleanup to reset its per-packet flag. Starts valid at `0`. |
+
 ## Building Blocks
 
 | Type | Parameters | Valid values | Behavior |
@@ -60,8 +66,8 @@ when its input is `0.0`, otherwise `0.0`.
 Signals that read directly from market data explicitly subscribe to a feed:
 
 - book-update subscribers: `PriceForSize`, `Midpoint`, `BookField`,
-  `BlockchainAttr`
-- trade-update subscribers: `TradeAttrImpulse`
+  `BlockchainAttr`, `MarketDataCounter`
+- trade-update subscribers: `TradeAttrImpulse`, `MarketDataCounter`
 
 Signals that depend on other signals declare signal dependencies:
 

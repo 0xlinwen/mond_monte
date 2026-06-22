@@ -27,6 +27,7 @@ from signals import (
     EMA,
     Expression,
     LinearCombination,
+    MarketDataCounter,
     Midpoint,
     PriceForSize,
     Signal,
@@ -56,6 +57,21 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(PriceForSize("COINBASE.MONUSD", 1000).metric, "mean")
         with self.assertRaisesRegex(ValueError, "metric"):
             PriceForSize("COINBASE.MONUSD", 1000, metric="mid")
+
+    def test_market_data_counter_serializes_mode_and_instrument(self) -> None:
+        signal = MarketDataCounter("KURU.MONUSDC", "packets")
+
+        payload = signal.to_json()
+
+        self.assertEqual(payload["id"], signal.id)
+        self.assertTrue(payload["id"].startswith("MarketDataCounter:"))
+        self.assertEqual(payload["type"], "MarketDataCounter")
+        self.assertEqual(payload["instrument"], "KURU.MONUSDC")
+        self.assertEqual(payload["mode"], "packets")
+        self.assertEqual(signal.required_instruments, {"KURU.MONUSDC"})
+        self.assertEqual(MarketDataCounter("KURU.MONUSDC", "updates").mode, "updates")
+        with self.assertRaisesRegex(ValueError, "mode"):
+            MarketDataCounter("KURU.MONUSDC", "events")
 
     def test_signal_id_is_deterministic_for_same_params(self) -> None:
         first = Signal(

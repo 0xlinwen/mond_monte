@@ -201,6 +201,29 @@ class TradeAttrImpulse(Signal):
 
 
 @dataclass(frozen=True)
+class MarketDataCounter(Signal):
+    def __init__(self, instrument: str, mode: str) -> None:
+        if mode not in {"packets", "updates"}:
+            raise ValueError("mode must be 'packets' or 'updates'")
+        super().__init__(
+            name="MarketDataCounter",
+            params={"instrument": instrument, "mode": mode},
+        )
+
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def mode(self) -> str:
+        return str(self.params["mode"])
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return {self.instrument}
+
+
+@dataclass(frozen=True)
 class Constant(Signal):
     def __init__(self, value: int | float) -> None:
         super().__init__(name="Constant", params={"value": value})

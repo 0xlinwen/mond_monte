@@ -632,6 +632,7 @@ Signals include:
   - `level`: zero-indexed book level
 - `BlockchainAttr` Signals expose Kuru blockchain metadata for an instrument. Supported `attr` values are `BlockNumber`, `TransactionIndex`, and `LogIndex`.
 - `TradeAttrImpulse` Signals expose trade-event attributes for an instrument. Supported `attr` values are `side`, `price`, `quantity`, and `signed_quantity`.
+- `MarketDataCounter` Signals expose cumulative integer counters for an instrument. `mode="updates"` counts subscribed book/trade callbacks, while `mode="packets"` counts market-data packets that contain at least one subscribed update. Hourly packet/update statistics can be computed by differencing the first and last captured values in each hour.
 
 
 ## 12. Languages

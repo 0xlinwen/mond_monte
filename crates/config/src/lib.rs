@@ -339,6 +339,7 @@ impl Default for ValidationRegistry {
                 "BookField",
                 "BlockchainAttr",
                 "TradeAttrImpulse",
+                "MarketDataCounter",
             ],
             ["Quoter", "Aggressor"],
             [

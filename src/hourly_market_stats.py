@@ -1,0 +1,799 @@
+from __future__ import annotations
+
+import argparse
+import csv
+from dataclasses import dataclass
+from datetime import date
+import json
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+from typing import Any, Mapping, Sequence
+
+from data_capture import BookSampler, ClockSampler, DataCaptureSpec, TradeSampler
+from historical_research import HistoricalResearchClient, HistoricalResearchConfig
+from hourly_spread import normalized_lot_size, number_to_text
+from hourly_volume import (
+    DAY_HOURS,
+    DEFAULT_CHANNEL,
+    HOUR_NS,
+    Runner,
+    day_start_ns,
+    default_catalog_root,
+    default_market_data_root,
+    discover_instruments,
+    float_to_text,
+    normalize_instrument,
+    parse_date_arg,
+    safe_name,
+)
+from signals import (
+    BookField,
+    Expression,
+    MarketDataCounter,
+    PriceForSize,
+    Signal,
+    TradeAttrImpulse,
+)
+
+JsonObject = dict[str, Any]
+DEFAULT_LOT_SIZE = 10_000
+DEFAULT_SAMPLE_INTERVAL_MS = 60_000
+SPREAD_EXPRESSION = "(s1-s0)/((s1+s0)/2)"
+TRADE_QUANTITY_COLUMN = "trade_quantity"
+TRADE_PRICE_COLUMN = "trade_price"
+
+
+@dataclass(frozen=True)
+class HourlyMarketStatsRow:
+    instrument: str
+    date: date
+    hour: int
+    trade_count: int
+    base_volume: float
+    notional: float
+    avg_spread_bbo: float | None
+    x: int | float
+    avg_spread_bps_x: float | None
+    min_trade_price: float | None
+    max_trade_price: float | None
+    packet_count: int
+    update_count: int
+
+    def to_dict(
+        self,
+        *,
+        volume_decimals: int | None = None,
+        spread_decimals: int | None = None,
+        bps_decimals: int | None = None,
+        price_decimals: int | None = None,
+    ) -> JsonObject:
+        return {
+            "instrument": self.instrument,
+            "date": self.date.isoformat(),
+            "hour": self.hour,
+            "trade_count": self.trade_count,
+            "base_volume": rounded_optional(self.base_volume, volume_decimals),
+            "notional": rounded_optional(self.notional, volume_decimals),
+            "avg_spread_bbo": rounded_optional(self.avg_spread_bbo, spread_decimals),
+            "X": self.x,
+            "avg_spread_bps_X": rounded_optional(self.avg_spread_bps_x, bps_decimals),
+            "min_trade_price": rounded_optional(self.min_trade_price, price_decimals),
+            "max_trade_price": rounded_optional(self.max_trade_price, price_decimals),
+            "packet_count": self.packet_count,
+            "update_count": self.update_count,
+        }
+
+
+@dataclass(frozen=True)
+class DailyHourlyMarketStatsResult:
+    date: date
+    start_ns: int
+    end_ns: int
+    instruments: tuple[str, ...]
+    rows: tuple[HourlyMarketStatsRow, ...]
+
+    def to_dict(
+        self,
+        *,
+        volume_decimals: int | None = None,
+        spread_decimals: int | None = None,
+        bps_decimals: int | None = None,
+        price_decimals: int | None = None,
+    ) -> JsonObject:
+        return {
+            "date": self.date.isoformat(),
+            "start_ns": self.start_ns,
+            "end_ns": self.end_ns,
+            "instrument_count": len(self.instruments),
+            "instruments": list(self.instruments),
+            "hourly": [
+                row.to_dict(
+                    volume_decimals=volume_decimals,
+                    spread_decimals=spread_decimals,
+                    bps_decimals=bps_decimals,
+                    price_decimals=price_decimals,
+                )
+                for row in self.rows
+            ],
+        }
+
+
+@dataclass(frozen=True)
+class MarketStatsSignals:
+    trade_quantity: TradeAttrImpulse
+    trade_price: TradeAttrImpulse
+    bbo_bid: BookField
+    bbo_ask: BookField
+    bbo_spread: Expression
+    lot_bid: PriceForSize
+    lot_ask: PriceForSize
+    lot_spread: Expression
+    packet_counter: MarketDataCounter
+    update_counter: MarketDataCounter
+
+    @property
+    def all_signals(self) -> list[Signal]:
+        return [
+            self.trade_quantity,
+            self.trade_price,
+            self.bbo_bid,
+            self.bbo_ask,
+            self.bbo_spread,
+            self.lot_bid,
+            self.lot_ask,
+            self.lot_spread,
+            self.packet_counter,
+            self.update_counter,
+        ]
+
+    @property
+    def capture_signals(self) -> list[Signal]:
+        return [
+            self.trade_quantity,
+            self.trade_price,
+            self.bbo_spread,
+            self.lot_spread,
+            self.packet_counter,
+            self.update_counter,
+        ]
+
+
+@dataclass(frozen=True)
+class MarketStatsSamplers:
+    book: BookSampler
+    trade: TradeSampler
+    clock: ClockSampler
+
+    @property
+    def all_samplers(self) -> list[object]:
+        return [self.book, self.trade, self.clock]
+
+
+@dataclass(frozen=True)
+class MarketStatsColumns:
+    trade_sampler: str
+    clock_sampler: str
+    bbo_spread: str
+    lot_spread: str
+    packet_counter: str
+    update_counter: str
+
+
+def compute_daily_hourly_market_stats(
+    *,
+    day: date,
+    instruments: Sequence[str] | None = None,
+    market_data_root: str | Path,
+    catalog_root: str | Path | None = None,
+    remote: str | None = None,
+    data_prefix: str = "market-data/v1",
+    catalog_prefix: str = "catalog/v1",
+    market_data_config_path: str | Path | None = None,
+    signal_dump_binary_path: str | Path | Sequence[str | Path] | None = None,
+    fetch: bool = False,
+    refresh_manifest: bool = False,
+    fetch_runner: Runner | None = None,
+    default_lot_size: int | float = DEFAULT_LOT_SIZE,
+    instrument_lot_sizes: Mapping[str, int | float] | None = None,
+    sample_interval_ms: int = DEFAULT_SAMPLE_INTERVAL_MS,
+) -> DailyHourlyMarketStatsResult:
+    if sample_interval_ms <= 0:
+        raise ValueError("sample_interval_ms must be positive")
+    default_lot_size = normalized_lot_size(default_lot_size)
+    lot_sizes = {
+        normalize_instrument(instrument): normalized_lot_size(lot_size)
+        for instrument, lot_size in (instrument_lot_sizes or {}).items()
+    }
+    market_data_root = Path(market_data_root)
+    catalog_root_path = Path(catalog_root) if catalog_root is not None else None
+    selected_instruments = tuple(
+        normalize_instrument(instrument)
+        for instrument in (
+            instruments
+            if instruments
+            else discover_instruments(catalog_root_path, day, channel=DEFAULT_CHANNEL)
+        )
+    )
+    if not selected_instruments:
+        raise ValueError(
+            "no instruments provided or discovered; pass --instrument or --catalog-root"
+        )
+
+    start_ns = day_start_ns(day)
+    end_ns = start_ns + DAY_HOURS * HOUR_NS
+    client = HistoricalResearchClient(
+        HistoricalResearchConfig(
+            market_data_root=market_data_root,
+            catalog_root=catalog_root_path or market_data_root.parent / "algo-mm-catalog",
+            remote=remote,
+            data_prefix=data_prefix,
+            catalog_prefix=catalog_prefix,
+            market_data_config_path=market_data_config_path,
+            signal_dump_binary_path=signal_dump_binary_path,
+        )
+    )
+
+    rows: list[HourlyMarketStatsRow] = []
+    with tempfile.TemporaryDirectory(prefix="algo-mm-hourly-market-stats-") as tmpdir:
+        tmpdir_path = Path(tmpdir)
+        for instrument in selected_instruments:
+            lot_size = lot_sizes.get(instrument, default_lot_size)
+            output_path = tmpdir_path / f"{safe_name(instrument)}.csv"
+            signals = market_stats_signals(instrument=instrument, lot_size=lot_size)
+            samplers = MarketStatsSamplers(
+                book=BookSampler(instrument),
+                trade=TradeSampler(instrument),
+                clock=ClockSampler(sample_interval_ms),
+            )
+            spec = market_stats_signal_dump_spec(
+                start_ns=start_ns,
+                end_ns=end_ns,
+                output_path=output_path,
+                signals=signals,
+                samplers=samplers,
+            )
+            client.signal_dump(
+                spec,
+                output_path=output_path,
+                fetch=fetch,
+                refresh_manifest=refresh_manifest,
+                fetch_runner=fetch_runner,
+            )
+            rows.extend(
+                aggregate_capture_csv(
+                    output_path,
+                    instrument=instrument,
+                    day=day,
+                    start_ns=start_ns,
+                    lot_size=lot_size,
+                    columns=market_stats_columns(signals=signals, samplers=samplers),
+                )
+            )
+
+    return DailyHourlyMarketStatsResult(
+        date=day,
+        start_ns=start_ns,
+        end_ns=end_ns,
+        instruments=selected_instruments,
+        rows=tuple(rows),
+    )
+
+
+def market_stats_signals(*, instrument: str, lot_size: int | float) -> MarketStatsSignals:
+    trade_quantity = TradeAttrImpulse(instrument, "quantity")
+    trade_price = TradeAttrImpulse(instrument, "price")
+    bbo_bid = BookField(instrument, "bid", "price", 0)
+    bbo_ask = BookField(instrument, "ask", "price", 0)
+    bbo_spread = Expression(SPREAD_EXPRESSION, [bbo_bid, bbo_ask])
+    lot_bid = PriceForSize(instrument=instrument, target_qty=lot_size, metric="bid")
+    lot_ask = PriceForSize(instrument=instrument, target_qty=lot_size, metric="ask")
+    lot_spread = Expression(SPREAD_EXPRESSION, [lot_bid, lot_ask])
+    packet_counter = MarketDataCounter(instrument, "packets")
+    update_counter = MarketDataCounter(instrument, "updates")
+    return MarketStatsSignals(
+        trade_quantity=trade_quantity,
+        trade_price=trade_price,
+        bbo_bid=bbo_bid,
+        bbo_ask=bbo_ask,
+        bbo_spread=bbo_spread,
+        lot_bid=lot_bid,
+        lot_ask=lot_ask,
+        lot_spread=lot_spread,
+        packet_counter=packet_counter,
+        update_counter=update_counter,
+    )
+
+
+def market_stats_signal_dump_spec(
+    *,
+    start_ns: int,
+    end_ns: int,
+    output_path: str | Path,
+    signals: MarketStatsSignals,
+    samplers: MarketStatsSamplers,
+) -> DataCaptureSpec:
+    return DataCaptureSpec(
+        signals=signals.all_signals,
+        capture_signals=signals.capture_signals,
+        samplers=samplers.all_samplers,
+        init_ts=start_ns,
+        start_ts=start_ns,
+        end_ts=end_ns,
+        output_path=output_path,
+        output_format="csv",
+    )
+
+
+def market_stats_columns(
+    *,
+    signals: MarketStatsSignals,
+    samplers: MarketStatsSamplers,
+) -> MarketStatsColumns:
+    return MarketStatsColumns(
+        trade_sampler=samplers.trade.id,
+        clock_sampler=samplers.clock.id,
+        bbo_spread=signals.bbo_spread.id,
+        lot_spread=signals.lot_spread.id,
+        packet_counter=signals.packet_counter.id,
+        update_counter=signals.update_counter.id,
+    )
+
+
+def aggregate_capture_csv(
+    path: str | Path,
+    *,
+    instrument: str,
+    day: date,
+    start_ns: int,
+    lot_size: int | float,
+    columns: MarketStatsColumns,
+) -> list[HourlyMarketStatsRow]:
+    buckets = [
+        {
+            "trade_count": 0,
+            "base_volume": 0.0,
+            "notional": 0.0,
+            "min_trade_price": None,
+            "max_trade_price": None,
+            "bbo_spread_sum": 0.0,
+            "bbo_spread_count": 0,
+            "lot_spread_sum": 0.0,
+            "lot_spread_count": 0,
+            "last_packet_counter": None,
+            "last_update_counter": None,
+        }
+        for _ in range(DAY_HOURS)
+    ]
+
+    with Path(path).open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        for row in reader:
+            timestamp_raw = row.get("timestamp")
+            if not timestamp_raw:
+                continue
+            timestamp_ns = int(timestamp_raw)
+            bucket_index = (timestamp_ns - start_ns) // HOUR_NS
+            if bucket_index < 0 or bucket_index >= DAY_HOURS:
+                continue
+            bucket = buckets[int(bucket_index)]
+
+            if is_sampler_fired(row.get(columns.trade_sampler)):
+                add_trade(bucket, row)
+
+            if is_sampler_fired(row.get(columns.clock_sampler)):
+                add_average_sample(bucket, "bbo_spread", row.get(columns.bbo_spread))
+                add_average_sample(bucket, "lot_spread", row.get(columns.lot_spread))
+
+            packet_counter = integer_or_none(row.get(columns.packet_counter))
+            update_counter = integer_or_none(row.get(columns.update_counter))
+            if packet_counter is not None:
+                bucket["last_packet_counter"] = packet_counter
+            if update_counter is not None:
+                bucket["last_update_counter"] = update_counter
+
+    rows: list[HourlyMarketStatsRow] = []
+    previous_packet_counter = 0
+    previous_update_counter = 0
+    for hour, bucket in enumerate(buckets):
+        last_packet_counter = (
+            int(bucket["last_packet_counter"])
+            if bucket["last_packet_counter"] is not None
+            else previous_packet_counter
+        )
+        last_update_counter = (
+            int(bucket["last_update_counter"])
+            if bucket["last_update_counter"] is not None
+            else previous_update_counter
+        )
+        avg_bbo = average_or_none(bucket["bbo_spread_sum"], bucket["bbo_spread_count"])
+        avg_lot = average_or_none(bucket["lot_spread_sum"], bucket["lot_spread_count"])
+        rows.append(
+            HourlyMarketStatsRow(
+                instrument=instrument,
+                date=day,
+                hour=hour,
+                trade_count=int(bucket["trade_count"]),
+                base_volume=float(bucket["base_volume"]),
+                notional=float(bucket["notional"]),
+                avg_spread_bbo=avg_bbo,
+                x=lot_size,
+                avg_spread_bps_x=avg_lot * 10_000 if avg_lot is not None else None,
+                min_trade_price=optional_float(bucket["min_trade_price"]),
+                max_trade_price=optional_float(bucket["max_trade_price"]),
+                packet_count=last_packet_counter - previous_packet_counter,
+                update_count=last_update_counter - previous_update_counter,
+            )
+        )
+        previous_packet_counter = last_packet_counter
+        previous_update_counter = last_update_counter
+    return rows
+
+
+def add_trade(bucket: dict[str, object], row: Mapping[str, str]) -> None:
+    quantity_raw = row.get(TRADE_QUANTITY_COLUMN)
+    price_raw = row.get(TRADE_PRICE_COLUMN)
+    if not quantity_raw:
+        return
+    quantity = float(quantity_raw)
+    price = float(price_raw) if price_raw else 0.0
+    bucket["trade_count"] = int(bucket["trade_count"]) + 1
+    bucket["base_volume"] = float(bucket["base_volume"]) + quantity
+    bucket["notional"] = float(bucket["notional"]) + quantity * price
+    if price_raw:
+        bucket["min_trade_price"] = min_optional(bucket["min_trade_price"], price)
+        bucket["max_trade_price"] = max_optional(bucket["max_trade_price"], price)
+
+
+def add_average_sample(bucket: dict[str, object], prefix: str, raw: str | None) -> None:
+    if not raw:
+        return
+    bucket[f"{prefix}_sum"] = float(bucket[f"{prefix}_sum"]) + float(raw)
+    bucket[f"{prefix}_count"] = int(bucket[f"{prefix}_count"]) + 1
+
+
+def average_or_none(total: object, count: object) -> float | None:
+    count_int = int(count)
+    if count_int == 0:
+        return None
+    return float(total) / count_int
+
+
+def min_optional(current: object, candidate: float) -> float:
+    return candidate if current is None else min(float(current), candidate)
+
+
+def max_optional(current: object, candidate: float) -> float:
+    return candidate if current is None else max(float(current), candidate)
+
+
+def optional_float(value: object) -> float | None:
+    return None if value is None else float(value)
+
+
+def integer_or_none(value: str | None) -> int | None:
+    if not value:
+        return None
+    return int(float(value))
+
+
+def is_sampler_fired(value: str | None) -> bool:
+    return value == "1"
+
+
+def render_csv(
+    result: DailyHourlyMarketStatsResult,
+    *,
+    volume_decimals: int | None,
+    spread_decimals: int | None,
+    bps_decimals: int | None,
+    price_decimals: int | None,
+) -> str:
+    lines = [
+        "instrument,date,hour,trade_count,base_volume,notional,avg_spread_bbo,X,avg_spread_bps_X,min_trade_price,max_trade_price,packet_count,update_count"
+    ]
+    for row in result.rows:
+        lines.append(
+            ",".join(
+                [
+                    row.instrument,
+                    row.date.isoformat(),
+                    str(row.hour),
+                    str(row.trade_count),
+                    float_to_text(row.base_volume, volume_decimals=volume_decimals),
+                    float_to_text(row.notional, volume_decimals=volume_decimals),
+                    optional_number_to_text(
+                        row.avg_spread_bbo,
+                        decimals=spread_decimals,
+                    ),
+                    number_to_text(row.x),
+                    optional_number_to_text(
+                        row.avg_spread_bps_x,
+                        decimals=bps_decimals,
+                    ),
+                    optional_number_to_text(
+                        row.min_trade_price,
+                        decimals=price_decimals,
+                    ),
+                    optional_number_to_text(
+                        row.max_trade_price,
+                        decimals=price_decimals,
+                    ),
+                    str(row.packet_count),
+                    str(row.update_count),
+                ]
+            )
+        )
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = arg_parser().parse_args(argv)
+    day = parse_date_arg(args.date)
+    if args.remote_host:
+        return run_remote(args, day)
+
+    result = compute_daily_hourly_market_stats(
+        day=day,
+        instruments=args.instrument,
+        market_data_root=args.market_data_root,
+        catalog_root=args.catalog_root,
+        remote=args.remote,
+        data_prefix=args.data_prefix,
+        catalog_prefix=args.catalog_prefix,
+        market_data_config_path=args.market_data_config,
+        signal_dump_binary_path=args.signal_dump_binary,
+        fetch=args.fetch,
+        refresh_manifest=args.refresh_manifest,
+        default_lot_size=args.lot_size,
+        instrument_lot_sizes=parse_lot_size_overrides(args.instrument_lot_size),
+        sample_interval_ms=args.sample_interval_ms,
+    )
+    output = (
+        render_csv(
+            result,
+            volume_decimals=args.volume_decimals,
+            spread_decimals=args.spread_decimals,
+            bps_decimals=args.bps_decimals,
+            price_decimals=args.price_decimals,
+        )
+        if args.format == "csv"
+        else f"{json.dumps(result.to_dict(volume_decimals=args.volume_decimals, spread_decimals=args.spread_decimals, bps_decimals=args.bps_decimals, price_decimals=args.price_decimals), indent=2, sort_keys=True)}\n"
+    )
+    if args.output:
+        Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.output).write_text(output, encoding="utf-8")
+    else:
+        print(output, end="")
+    return 0
+
+
+def arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="hourly-market-stats",
+        description=(
+            "Compute hourly market statistics by running one SignalDump per "
+            "instrument over trades, spreads, and market-data counters."
+        ),
+    )
+    parser.add_argument(
+        "--date",
+        help="UTC date to compute, YYYY-MM-DD. Defaults to yesterday UTC.",
+    )
+    parser.add_argument(
+        "--instrument",
+        action="append",
+        help=(
+            "instrument to compute, e.g. KURU.MONUSDC. Repeat for multiple; "
+            "if omitted, instruments are discovered from catalog manifests."
+        ),
+    )
+    parser.add_argument(
+        "--lot-size",
+        type=float,
+        default=DEFAULT_LOT_SIZE,
+        help="default X quantity for avg_spread_bps_X; defaults to 10000",
+    )
+    parser.add_argument(
+        "--instrument-lot-size",
+        action="append",
+        default=[],
+        metavar="INSTRUMENT=SIZE",
+        help="override X for a specific instrument; may be repeated",
+    )
+    parser.add_argument(
+        "--sample-interval-ms",
+        type=int,
+        default=DEFAULT_SAMPLE_INTERVAL_MS,
+        help="ClockSampler interval for spread samples; defaults to 60000",
+    )
+    parser.add_argument(
+        "--market-data-root",
+        default=default_market_data_root(),
+        help="local market data root used by signal_dump",
+    )
+    parser.add_argument(
+        "--catalog-root",
+        default=default_catalog_root(),
+        help="catalog root used for instrument discovery and optional prefetch",
+    )
+    parser.add_argument("--remote", help="rclone remote, e.g. hetzner:algo-trading")
+    parser.add_argument("--data-prefix", default="market-data/v1")
+    parser.add_argument("--catalog-prefix", default="catalog/v1")
+    parser.add_argument(
+        "--market-data-config",
+        help="optional market data config path passed through to signal_dump",
+    )
+    parser.add_argument(
+        "--signal-dump-binary",
+        help="optional signal_dump binary path; defaults to the repo build path",
+    )
+    parser.add_argument(
+        "--fetch",
+        action="store_true",
+        help="prefetch required market-data partitions before running signal_dump",
+    )
+    parser.add_argument(
+        "--refresh-manifest",
+        action="store_true",
+        help="refresh object-store manifests during prefetch",
+    )
+    parser.add_argument("--output", help="write results to this file instead of stdout")
+    parser.add_argument("--format", choices=["json", "csv"], default="json")
+    parser.add_argument("--volume-decimals", type=int, default=0)
+    parser.add_argument("--spread-decimals", type=int, default=8)
+    parser.add_argument("--bps-decimals", type=int, default=2)
+    parser.add_argument("--price-decimals", type=int, default=8)
+    parser.add_argument(
+        "--remote-host",
+        help="SSH host on which to run the stats job, e.g. hetzner",
+    )
+    parser.add_argument(
+        "--remote-user",
+        help="optional SSH user. Omit this when --remote-host is an SSH alias.",
+    )
+    parser.add_argument(
+        "--remote-repo-path",
+        default="/srv/algo-mm",
+        help="repo path on the remote host",
+    )
+    parser.add_argument(
+        "--remote-python-bin",
+        default="python3",
+        help="Python executable to use on the remote host",
+    )
+    parser.add_argument(
+        "--remote-signal-dump-binary",
+        default="target/release/signal_dump",
+        help="signal_dump command/path to use on the remote host",
+    )
+    parser.add_argument(
+        "--remote-market-data-root",
+        help="remote market data root. Defaults to --market-data-root.",
+    )
+    parser.add_argument(
+        "--remote-catalog-root",
+        help="remote catalog root. Defaults to --catalog-root.",
+    )
+    parser.add_argument(
+        "--ssh-arg",
+        action="append",
+        default=[],
+        help="extra argument passed to ssh; may be repeated",
+    )
+    return parser
+
+
+def run_remote(args: argparse.Namespace, day: date) -> int:
+    command = remote_hourly_market_stats_command(args, day)
+    result = subprocess.run(command, text=True, capture_output=True, check=False)
+    if result.returncode != 0:
+        if result.stdout:
+            print(result.stdout, end="")
+        if result.stderr:
+            import sys
+
+            print(result.stderr, end="", file=sys.stderr)
+        return result.returncode
+    if args.output:
+        Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.output).write_text(result.stdout, encoding="utf-8")
+    else:
+        print(result.stdout, end="")
+    return 0
+
+
+def remote_hourly_market_stats_command(args: argparse.Namespace, day: date) -> list[str]:
+    target = str(args.remote_host)
+    if args.remote_user:
+        target = f"{args.remote_user}@{target}"
+    remote_args = [
+        str(args.remote_python_bin),
+        "scripts/hourly_market_stats.py",
+        "--date",
+        day.isoformat(),
+        "--market-data-root",
+        str(args.remote_market_data_root or args.market_data_root),
+        "--catalog-root",
+        str(args.remote_catalog_root or args.catalog_root),
+        "--signal-dump-binary",
+        str(args.remote_signal_dump_binary),
+        "--format",
+        str(args.format),
+        "--lot-size",
+        number_to_text(args.lot_size),
+        "--sample-interval-ms",
+        str(args.sample_interval_ms),
+        "--volume-decimals",
+        str(args.volume_decimals),
+        "--spread-decimals",
+        str(args.spread_decimals),
+        "--bps-decimals",
+        str(args.bps_decimals),
+        "--price-decimals",
+        str(args.price_decimals),
+    ]
+    for instrument in args.instrument or []:
+        remote_args.extend(["--instrument", instrument])
+    for override in args.instrument_lot_size or []:
+        remote_args.extend(["--instrument-lot-size", override])
+    if args.remote:
+        remote_args.extend(["--remote", args.remote])
+    if args.data_prefix != "market-data/v1":
+        remote_args.extend(["--data-prefix", args.data_prefix])
+    if args.catalog_prefix != "catalog/v1":
+        remote_args.extend(["--catalog-prefix", args.catalog_prefix])
+    if args.market_data_config:
+        remote_args.extend(["--market-data-config", args.market_data_config])
+    if args.fetch:
+        remote_args.append("--fetch")
+    if args.refresh_manifest:
+        remote_args.append("--refresh-manifest")
+
+    remote_command = " ".join(
+        [
+            "cd",
+            shlex.quote(str(args.remote_repo_path)),
+            "&&",
+            "PYTHONPATH=src",
+            *[shlex.quote(str(part)) for part in remote_args],
+        ]
+    )
+    return ["ssh", *args.ssh_arg, target, remote_command]
+
+
+def parse_lot_size_overrides(values: Sequence[str]) -> dict[str, int | float]:
+    overrides: dict[str, int | float] = {}
+    for raw in values:
+        if "=" not in raw:
+            raise ValueError("--instrument-lot-size must have the form INSTRUMENT=SIZE")
+        instrument, value = raw.split("=", 1)
+        overrides[normalize_instrument(instrument)] = normalized_lot_size(float(value))
+    return overrides
+
+
+def rounded_optional(value: float | None, decimals: int | None) -> float | int | None:
+    if value is None:
+        return None
+    if decimals is None or decimals < 0:
+        return value
+    rounded = round(value, decimals)
+    if decimals == 0:
+        return int(rounded)
+    return rounded
+
+
+def optional_number_to_text(value: float | None, *, decimals: int | None) -> str:
+    if value is None:
+        return ""
+    rounded = rounded_optional(value, decimals)
+    if isinstance(rounded, int):
+        return str(rounded)
+    if decimals is not None and decimals >= 0:
+        return f"{rounded:.{decimals}f}"
+    return f"{rounded:.12g}"
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
