@@ -6,12 +6,14 @@ The only command-line parameters are:
     backpopulate_missing_kuru_data.py <start_date> <start_time>
 
 `start_date` and `start_time` are interpreted as UTC. Runtime settings such as
-RPC_URL, MARKET_DATA_ROOT, MARKET_DATA_CONFIG, CONFIRMATIONS, and AVRO_CODEC are
-read from the environment or from the repo .env file, matching the Rust writer.
+CLICKHOUSE_URL, RPC_URL, MARKET_DATA_ROOT, MARKET_DATA_CONFIG, CONFIRMATIONS,
+and AVRO_CODEC are read from the environment or from the repo .env file,
+matching the Rust writer.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -20,6 +22,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import date, datetime, time as datetime_time, timezone
@@ -59,11 +62,61 @@ class MissingPartition:
     path: Path
 
 
-class RpcClient:
+class ChainHistoryClient:
+    def __init__(self) -> None:
+        self._block_timestamps: dict[int, int] = {}
+
+    def block_number(self) -> int:
+        raise NotImplementedError
+
+    def fetch_block_timestamp_ns(self, block_number: int) -> int:
+        raise NotImplementedError
+
+    def has_kuru_logs(self, address: str, from_block: int, to_block: int) -> bool:
+        raise NotImplementedError
+
+    def block_timestamp_ns(self, block_number: int) -> int:
+        cached = self._block_timestamps.get(block_number)
+        if cached is not None:
+            return cached
+
+        timestamp_ns = self.fetch_block_timestamp_ns(block_number)
+        self._block_timestamps[block_number] = timestamp_ns
+        return timestamp_ns
+
+    def first_block_at_or_after(
+        self, target_ns: int, confirmed_head: int
+    ) -> int:
+        if self.block_timestamp_ns(confirmed_head) < target_ns:
+            return confirmed_head
+
+        lo = 0
+        hi = confirmed_head
+        answer = confirmed_head
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            if self.block_timestamp_ns(mid) >= target_ns:
+                answer = mid
+                hi = mid - 1
+            else:
+                lo = mid + 1
+        return answer
+
+    def last_block_before(self, target_ns: int, confirmed_head: int) -> int | None:
+        if self.block_timestamp_ns(confirmed_head) < target_ns:
+            return confirmed_head
+
+        first = self.first_block_at_or_after(target_ns, confirmed_head)
+        if first == 0:
+            return None
+        return first - 1
+
+
+class RpcHistoryClient(ChainHistoryClient):
     def __init__(self, url: str, timeout_secs: int) -> None:
+        super().__init__()
         self.url = url
         self.timeout_secs = timeout_secs
-        self._block_timestamps: dict[int, int] = {}
 
     def call(self, method: str, params: list[Any]) -> Any:
         payload = json.dumps(
@@ -107,46 +160,13 @@ class RpcClient:
     def block_number(self) -> int:
         return parse_hex_quantity(self.call("eth_blockNumber", []))
 
-    def block_timestamp_ns(self, block_number: int) -> int:
-        cached = self._block_timestamps.get(block_number)
-        if cached is not None:
-            return cached
-
+    def fetch_block_timestamp_ns(self, block_number: int) -> int:
         block = self.call(
             "eth_getBlockByNumber", [hex_quantity(block_number), False]
         )
         if block is None:
             raise RuntimeError(f"rpc returned no block for {block_number}")
-        timestamp_ns = parse_hex_quantity(block["timestamp"]) * SECOND_NS
-        self._block_timestamps[block_number] = timestamp_ns
-        return timestamp_ns
-
-    def first_block_at_or_after(
-        self, target_ns: int, confirmed_head: int
-    ) -> int:
-        if self.block_timestamp_ns(confirmed_head) < target_ns:
-            return confirmed_head
-
-        lo = 0
-        hi = confirmed_head
-        answer = confirmed_head
-        while lo <= hi:
-            mid = (lo + hi) // 2
-            if self.block_timestamp_ns(mid) >= target_ns:
-                answer = mid
-                hi = mid - 1
-            else:
-                lo = mid + 1
-        return answer
-
-    def last_block_before(self, target_ns: int, confirmed_head: int) -> int | None:
-        if self.block_timestamp_ns(confirmed_head) < target_ns:
-            return confirmed_head
-
-        first = self.first_block_at_or_after(target_ns, confirmed_head)
-        if first == 0:
-            return None
-        return first - 1
+        return parse_hex_quantity(block["timestamp"]) * SECOND_NS
 
     def has_kuru_logs(self, address: str, from_block: int, to_block: int) -> bool:
         block = from_block
@@ -169,6 +189,106 @@ class RpcClient:
         return False
 
 
+class ClickHouseHistoryClient(ChainHistoryClient):
+    def __init__(self, raw_url: str, timeout_secs: int) -> None:
+        super().__init__()
+        parsed = urllib.parse.urlparse(raw_url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise SystemExit("CLICKHOUSE_URL must be an http(s) URL")
+        self.timeout_secs = timeout_secs
+        self.username = urllib.parse.unquote(parsed.username) if parsed.username else None
+        self.password = urllib.parse.unquote(parsed.password) if parsed.password else None
+        self.database = parsed.path.strip("/").split("/", 1)[0] or None
+        netloc = parsed.hostname or ""
+        if parsed.port is not None:
+            netloc = f"{netloc}:{parsed.port}"
+        self.endpoint = urllib.parse.urlunparse(
+            (parsed.scheme, netloc, "/", "", "", "")
+        )
+
+    def query(self, sql: str) -> list[dict[str, Any]]:
+        body = f"{sql}\nFORMAT JSONEachRow\n".encode("utf-8")
+        endpoint = self.endpoint
+        if self.database:
+            endpoint = f"{endpoint}?{urllib.parse.urlencode({'database': self.database})}"
+        request = urllib.request.Request(
+            endpoint,
+            data=body,
+            headers={
+                "Content-Type": "text/plain",
+                "Accept": "application/json",
+                "User-Agent": "curl/8.7.1",
+            },
+            method="POST",
+        )
+        if self.username is not None:
+            password = self.password or ""
+            token = base64.b64encode(f"{self.username}:{password}".encode()).decode()
+            request.add_header("Authorization", f"Basic {token}")
+
+        try:
+            with urllib.request.urlopen(
+                request, timeout=self.timeout_secs
+            ) as response:
+                text = response.read().decode("utf-8")
+        except urllib.error.HTTPError as error:
+            text = error.read().decode("utf-8", errors="replace")
+            raise RuntimeError(
+                f"ClickHouse query failed with HTTP {error.code}: {text}"
+            ) from error
+        except urllib.error.URLError as error:
+            raise RuntimeError(f"ClickHouse query failed: {error}") from error
+
+        return [
+            json.loads(line)
+            for line in text.splitlines()
+            if line.strip()
+        ]
+
+    def block_number(self) -> int:
+        rows = self.query(
+            """
+SELECT toUInt64(max(number)) AS number
+FROM blocks
+WHERE is_deleted = 0
+"""
+        )
+        if not rows:
+            raise RuntimeError("ClickHouse returned no block head")
+        return int(rows[0]["number"])
+
+    def fetch_block_timestamp_ns(self, block_number: int) -> int:
+        rows = self.query(
+            f"""
+SELECT toUInt64(toUnixTimestamp(timestamp)) AS timestamp_s
+FROM blocks
+WHERE number = {block_number}
+  AND is_deleted = 0
+ORDER BY insert_time DESC
+LIMIT 1
+"""
+        )
+        if not rows:
+            raise RuntimeError(f"ClickHouse missing block {block_number}")
+        return int(rows[0]["timestamp_s"]) * SECOND_NS
+
+    def has_kuru_logs(self, address: str, from_block: int, to_block: int) -> bool:
+        topic_values = ", ".join(sql_string(topic) for topic in KURU_LOG_TOPICS)
+        rows = self.query(
+            f"""
+SELECT 1 AS has_logs
+FROM logs_by_address
+WHERE address = {sql_string(normalize_address(address))}
+  AND block_number >= {from_block}
+  AND block_number <= {to_block}
+  AND is_deleted = 0
+  AND topics_array[1] IN ({topic_values})
+LIMIT 1
+"""
+        )
+        return bool(rows)
+
+
 def main() -> int:
     load_dotenv(PROJECT_ROOT / ".env")
 
@@ -187,14 +307,11 @@ def main() -> int:
     if not markets:
         raise SystemExit("no Kuru markets configured")
 
-    rpc = RpcClient(
-        env_any("RPC_URL", "HTTP_RPC_URL", "http_rpc_url") or DEFAULT_RPC_URL,
-        parse_int_env("RPC_TIMEOUT_SECS", 30),
-    )
+    history = build_history_client(parse_int_env("RPC_TIMEOUT_SECS", 30))
     confirmations = parse_int_env("CONFIRMATIONS", 3)
-    latest_head = rpc.block_number()
+    latest_head = history.block_number()
     confirmed_head = max(0, latest_head - confirmations)
-    confirmed_ts_ns = rpc.block_timestamp_ns(confirmed_head)
+    confirmed_ts_ns = history.block_timestamp_ns(confirmed_head)
     if confirmed_ts_ns < start_ns:
         print("No confirmed blocks are available at or after the requested start time.")
         return 0
@@ -209,7 +326,7 @@ def main() -> int:
     print(f"Confirmed head: {confirmed_head} at {format_ns(confirmed_ts_ns)} UTC")
 
     missing = find_missing_partitions(
-        market_data_root, markets, start_ns, now_ns, rpc, confirmed_head
+        market_data_root, markets, start_ns, now_ns, history, confirmed_head
     )
     if not missing:
         print("No missing Kuru partitions found.")
@@ -218,8 +335,8 @@ def main() -> int:
     windows = sorted({partition.window_start_ns for partition in missing})
     write_start_ns = max(windows[0], start_ns)
     write_end_ns = min(windows[-1] + WINDOW_NS, now_ns)
-    start_block = rpc.first_block_at_or_after(start_ns, confirmed_head)
-    end_block = writer_end_block(rpc, write_end_ns, confirmed_head)
+    start_block = history.first_block_at_or_after(start_ns, confirmed_head)
+    end_block = writer_end_block(history, write_end_ns, confirmed_head)
     if end_block < start_block:
         print("No confirmed block range overlaps the missing partitions yet.")
         return 0
@@ -248,12 +365,23 @@ def main() -> int:
     return 0
 
 
+def build_history_client(timeout_secs: int) -> ChainHistoryClient:
+    clickhouse_url = os.environ.get("CLICKHOUSE_URL")
+    if clickhouse_url:
+        print("Using ClickHouse for Kuru backpopulation history queries.")
+        return ClickHouseHistoryClient(clickhouse_url, timeout_secs)
+    return RpcHistoryClient(
+        env_any("RPC_URL", "HTTP_RPC_URL", "http_rpc_url") or DEFAULT_RPC_URL,
+        timeout_secs,
+    )
+
+
 def find_missing_partitions(
     market_data_root: Path,
     markets: list[Market],
     start_ns: int,
     now_ns: int,
-    rpc: RpcClient,
+    history: ChainHistoryClient,
     confirmed_head: int,
 ) -> list[MissingPartition]:
     missing: list[MissingPartition] = []
@@ -300,11 +428,11 @@ def find_missing_partitions(
     for candidate in incremental_candidates:
         query_start_ns = max(candidate.window_start_ns, start_ns)
         query_end_ns = min(candidate.window_start_ns + WINDOW_NS, now_ns)
-        from_block = rpc.first_block_at_or_after(query_start_ns, confirmed_head)
-        to_block = rpc.last_block_before(query_end_ns, confirmed_head)
+        from_block = history.first_block_at_or_after(query_start_ns, confirmed_head)
+        to_block = history.last_block_before(query_end_ns, confirmed_head)
         if to_block is None or to_block < from_block:
             continue
-        if rpc.has_kuru_logs(candidate.market.address, from_block, to_block):
+        if history.has_kuru_logs(candidate.market.address, from_block, to_block):
             missing.append(candidate)
 
     return sorted(
@@ -476,10 +604,12 @@ def partition_exists(
     return bool(partition_files(market_data_root, dataset, address, window_start_ns))
 
 
-def writer_end_block(rpc: RpcClient, write_end_ns: int, confirmed_head: int) -> int:
-    if rpc.block_timestamp_ns(confirmed_head) < write_end_ns:
+def writer_end_block(
+    history: ChainHistoryClient, write_end_ns: int, confirmed_head: int
+) -> int:
+    if history.block_timestamp_ns(confirmed_head) < write_end_ns:
         return confirmed_head
-    return rpc.first_block_at_or_after(write_end_ns, confirmed_head)
+    return history.first_block_at_or_after(write_end_ns, confirmed_head)
 
 
 def iter_windows(start_ns: int, end_ns: int) -> Iterable[int]:
@@ -593,6 +723,10 @@ def normalize_address(value: str) -> str:
     except ValueError as error:
         raise SystemExit(f"invalid market address: {value}") from error
     return address
+
+
+def sql_string(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
 
 
 def print_usage() -> None:

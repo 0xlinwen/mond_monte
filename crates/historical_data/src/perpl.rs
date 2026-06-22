@@ -1,6 +1,7 @@
 use crate::avro_files::{
     finalize_avro_file, find_avro_file_by_start, live_segment_end_for, live_segment_start_for,
 };
+use crate::clickhouse::ClickHouseClient;
 use crate::evm_rpc::{
     EvmRpcClient, RpcBlockInfo as BlockInfo, RpcLog, hex_seconds_to_ns, parse_hex_u64,
     parse_new_head_message,
@@ -63,6 +64,24 @@ const ORDER_POST_FAILED_TOPIC0: &str =
     "0x18a118a5bb122057e420b1bcf7903a57ebc749be0d1981d112c6e257e7bd5e88";
 const UNABLE_TO_CANCEL_ORDER_TOPIC0: &str =
     "0xa2f88eaf96334c482f1071c105643f009253e044dc7767b94cd01f787c7d92ad";
+const ORDER_EVENT_TOPIC0S: &[&str] = &[
+    ORDER_REQUEST_TOPIC0,
+    ORDER_PLACED_TOPIC0,
+    ORDER_CHANGED_TOPIC0,
+    ORDER_CANCELLED_TOPIC0,
+    MAKER_ORDER_FILLED_TOPIC0,
+    TAKER_ORDER_FILLED_TOPIC0,
+    ORDER_CANCELLED_BY_ADMIN_TOPIC0,
+    ORDER_CANCELLED_BY_LIQUIDATOR_TOPIC0,
+    CLEARING_EXPIRED_ORDER_TOPIC0,
+    CLEARING_INVALID_CLOSE_ORDER_TOPIC0,
+    CLEARING_SELF_MATCHING_ORDER_TOPIC0,
+    CLEARING_FROZEN_ACCOUNT_ORDER_TOPIC0,
+    CLEARING_REMAINING_LOCK_TOPIC0,
+    MAKER_ORDER_SETTLEMENT_FAILED_TOPIC0,
+    ORDER_POST_FAILED_TOPIC0,
+    UNABLE_TO_CANCEL_ORDER_TOPIC0,
+];
 const POSITION_CLOSED_TOPIC0: &str =
     "0x599b5f439ed4daf1f28ae8638e5439d3982e8001fb26dd8f70021b38672eb26f";
 
@@ -88,6 +107,7 @@ pub async fn run_from_env() -> Result<()> {
 struct App {
     config: Config,
     rpc: RpcClient,
+    clickhouse: Option<ClickHouseClient>,
     markets: HashMap<u64, MarketRuntime>,
     checkpoint: CheckpointFile,
     next_block: u64,
@@ -111,8 +131,23 @@ impl App {
             config.ws_rpc_url.clone(),
             config.rpc_timeout_secs,
         )?;
-        let latest_head = rpc.block_number().await?;
-        let confirmed_head = latest_head.saturating_sub(config.confirmations);
+        let clickhouse = match (config.end_block, config.clickhouse_url.as_deref()) {
+            (Some(_), Some(url)) => Some(ClickHouseClient::new(url, config.rpc_timeout_secs)?),
+            _ => None,
+        };
+        if clickhouse.is_some() {
+            eprintln!("using ClickHouse as the Perpl historical log source");
+        }
+        let latest_head = if let (Some(end_block), Some(_)) = (config.end_block, &clickhouse) {
+            end_block
+        } else {
+            rpc.block_number().await?
+        };
+        let confirmed_head = if let (Some(end_block), Some(_)) = (config.end_block, &clickhouse) {
+            end_block
+        } else {
+            latest_head.saturating_sub(config.confirmations)
+        };
         let checkpoint = CheckpointFile::load(&config.checkpoint_path)?;
         let next_block = checkpoint.next_block.unwrap_or_else(|| {
             config
@@ -179,6 +214,7 @@ impl App {
         let mut app = Self {
             config,
             rpc,
+            clickhouse,
             markets,
             checkpoint,
             next_block,
@@ -245,12 +281,18 @@ impl App {
     }
 
     async fn catch_up_to_confirmed(&mut self) -> Result<()> {
-        let latest_head = self.rpc.block_number().await?;
-        if latest_head > self.latest_head {
-            self.latest_head = latest_head;
+        if !self.uses_clickhouse_history() {
+            let latest_head = self.rpc.block_number().await?;
+            if latest_head > self.latest_head {
+                self.latest_head = latest_head;
+            }
         }
 
-        let confirmed_head = self.latest_head.saturating_sub(self.config.confirmations);
+        let confirmed_head = if self.uses_clickhouse_history() {
+            self.config.end_block.unwrap_or(self.latest_head)
+        } else {
+            self.latest_head.saturating_sub(self.config.confirmations)
+        };
         let upper_bound = self
             .config
             .end_block
@@ -272,13 +314,7 @@ impl App {
     }
 
     async fn process_range(&mut self, from_block: u64, to_block: u64) -> Result<()> {
-        let raw_logs = self
-            .rpc
-            .logs(self.config.instance_address, from_block, to_block)
-            .await
-            .with_context(|| {
-                format!("failed to fetch Perpl logs in blocks {from_block}..{to_block}")
-            })?;
+        let raw_logs = self.logs_for_range(from_block, to_block).await?;
         let mut events = Vec::new();
         for raw_log in raw_logs {
             if raw_log.removed.unwrap_or(false) {
@@ -703,26 +739,65 @@ impl App {
         if let Some(info) = self.block_cache.get(&block_number) {
             return Ok(info.clone());
         }
-        let info = self.rpc.block_info(block_number).await?;
+        let info = if let Some(clickhouse) = &self.clickhouse {
+            clickhouse.block_info(block_number).await
+        } else {
+            self.rpc.block_info(block_number).await
+        }?;
         self.block_cache.insert(block_number, info.clone());
         Ok(info)
     }
 
     async fn seed_snapshot_cursors(&mut self, confirmed_head: u64) -> Result<()> {
+        if self
+            .markets
+            .values()
+            .all(|market| market.last_snapshot_minute_ns.is_some())
+        {
+            return Ok(());
+        }
+        let seed_ts = if self.next_block <= confirmed_head {
+            self.block_info(self.next_block).await?.timestamp_ns
+        } else {
+            Utc::now()
+                .timestamp_nanos_opt()
+                .context("system clock returned no nanos")?
+        };
         for market in self.markets.values_mut() {
             if market.last_snapshot_minute_ns.is_some() {
                 continue;
             }
-            let seed_ts = if self.next_block <= confirmed_head {
-                self.rpc.block_info(self.next_block).await?.timestamp_ns
-            } else {
-                Utc::now()
-                    .timestamp_nanos_opt()
-                    .context("system clock returned no nanos")?
-            };
             market.last_snapshot_minute_ns = Some(floor_to_minute(seed_ts) - MINUTE_NS);
         }
         Ok(())
+    }
+
+    async fn logs_for_range(&self, from_block: u64, to_block: u64) -> Result<Vec<RpcLog>> {
+        if let Some(clickhouse) = &self.clickhouse {
+            return clickhouse
+                .logs_by_address(
+                    &address_hex(&self.config.instance_address),
+                    ORDER_EVENT_TOPIC0S,
+                    from_block,
+                    to_block,
+                )
+                .await
+                .with_context(|| {
+                    format!(
+                        "failed to fetch Perpl ClickHouse logs in blocks {from_block}..{to_block}"
+                    )
+                });
+        }
+        self.rpc
+            .logs(self.config.instance_address, from_block, to_block)
+            .await
+            .with_context(|| {
+                format!("failed to fetch Perpl RPC logs in blocks {from_block}..{to_block}")
+            })
+    }
+
+    fn uses_clickhouse_history(&self) -> bool {
+        self.clickhouse.is_some() && self.config.end_block.is_some()
     }
 
     fn should_write_timestamp(&self, timestamp_ns: i64) -> bool {
@@ -1304,6 +1379,7 @@ struct NormalizedMakerFill {
 struct Config {
     http_rpc_url: String,
     ws_rpc_url: String,
+    clickhouse_url: Option<String>,
     data_dir: PathBuf,
     checkpoint_path: PathBuf,
     instance_address: Address20,
@@ -1326,6 +1402,7 @@ impl Config {
             .unwrap_or_else(|| "https://rpc.monad.xyz".to_string());
         let ws_rpc_url = env_var_any(&["RPC_WEBSOCKET_URL", "WS_RPC_URL", "ws_rpc_url"])
             .unwrap_or_else(|| "wss://rpc.monad.xyz".to_string());
+        let clickhouse_url = env::var("CLICKHOUSE_URL").ok();
         let market_data_root = env_var_any(&["MARKET_DATA_ROOT", "DATA_DIR"])
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("data"));
@@ -1387,6 +1464,7 @@ impl Config {
         let config = Self {
             http_rpc_url,
             ws_rpc_url,
+            clickhouse_url,
             data_dir,
             checkpoint_path,
             instance_address: parse_address(&instance_address)?,
@@ -1573,7 +1651,12 @@ impl RpcClient {
         to_block: u64,
     ) -> Result<Vec<RpcLog>> {
         self.inner
-            .logs_for_address(&address_hex(&address), from_block, to_block)
+            .logs(
+                &address_hex(&address),
+                ORDER_EVENT_TOPIC0S,
+                from_block,
+                to_block,
+            )
             .await
     }
 

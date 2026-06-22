@@ -1,6 +1,7 @@
 use crate::avro_files::{
     finalize_avro_file, find_avro_file_by_start, live_segment_end_for, live_segment_start_for,
 };
+use crate::clickhouse::ClickHouseClient;
 use crate::evm_rpc::{
     EvmRpcClient, RpcBlockInfo as BlockInfo, RpcLog, hex_seconds_to_ns, parse_hex_u64,
     parse_new_head_message,
@@ -38,6 +39,13 @@ const FLIP_ORDER_CREATED_TOPIC0: &str =
     "0xf81d3fdea8a7ee9c5c09179882e1bce1c513a741146e453167d9e8912c8eb3aa";
 const FLIPPED_ORDER_CREATED_TOPIC0: &str =
     "0x49496a41b922bdba3ff7f57bb0992ab1a1a3ee95b5ae5bd7271c67861f018352";
+const KURU_MARKET_EVENT_TOPIC0S: &[&str] = &[
+    TRADE_TOPIC0,
+    ORDER_CREATED_TOPIC0,
+    ORDER_CANCELED_TOPIC0,
+    FLIP_ORDER_CREATED_TOPIC0,
+    FLIPPED_ORDER_CREATED_TOPIC0,
+];
 
 type Address20 = [u8; 20];
 type Hash32 = [u8; 32];
@@ -62,6 +70,7 @@ pub async fn run_from_env() -> Result<()> {
 struct App {
     config: Config,
     rpc: RpcClient,
+    clickhouse: Option<ClickHouseClient>,
     markets: HashMap<String, MarketRuntime>,
     checkpoint: CheckpointFile,
     next_block: u64,
@@ -83,8 +92,23 @@ impl App {
             config.ws_rpc_url.clone(),
             config.rpc_timeout_secs,
         )?;
-        let latest_head = rpc.block_number().await?;
-        let confirmed_head = latest_head.saturating_sub(config.confirmations);
+        let clickhouse = match (config.end_block, config.clickhouse_url.as_deref()) {
+            (Some(_), Some(url)) => Some(ClickHouseClient::new(url, config.rpc_timeout_secs)?),
+            _ => None,
+        };
+        if clickhouse.is_some() {
+            eprintln!("using ClickHouse as the Kuru historical log source");
+        }
+        let latest_head = if let (Some(end_block), Some(_)) = (config.end_block, &clickhouse) {
+            end_block
+        } else {
+            rpc.block_number().await?
+        };
+        let confirmed_head = if let (Some(end_block), Some(_)) = (config.end_block, &clickhouse) {
+            end_block
+        } else {
+            latest_head.saturating_sub(config.confirmations)
+        };
         let checkpoint = CheckpointFile::load(&config.checkpoint_path)?;
         let next_block = checkpoint.next_block.unwrap_or_else(|| {
             config
@@ -148,6 +172,7 @@ impl App {
         let mut app = Self {
             config,
             rpc,
+            clickhouse,
             markets,
             checkpoint,
             next_block,
@@ -213,12 +238,18 @@ impl App {
     }
 
     async fn catch_up_to_confirmed(&mut self) -> Result<()> {
-        let latest_head = self.rpc.block_number().await?;
-        if latest_head > self.latest_head {
-            self.latest_head = latest_head;
+        if !self.uses_clickhouse_history() {
+            let latest_head = self.rpc.block_number().await?;
+            if latest_head > self.latest_head {
+                self.latest_head = latest_head;
+            }
         }
 
-        let confirmed_head = self.latest_head.saturating_sub(self.config.confirmations);
+        let confirmed_head = if self.uses_clickhouse_history() {
+            self.config.end_block.unwrap_or(self.latest_head)
+        } else {
+            self.latest_head.saturating_sub(self.config.confirmations)
+        };
         let upper_bound = self
             .config
             .end_block
@@ -248,15 +279,8 @@ impl App {
             .collect::<Vec<_>>();
         for (market_address, market_symbol) in market_fetches {
             let raw_logs = self
-                .rpc
-                .logs(market_address, from_block, to_block)
-                .await
-                .with_context(|| {
-                    format!(
-                        "failed to fetch logs for {} in blocks {}..{}",
-                        market_symbol, from_block, to_block
-                    )
-                })?;
+                .logs_for_market(market_address, &market_symbol, from_block, to_block)
+                .await?;
 
             for raw_log in raw_logs {
                 if raw_log.removed.unwrap_or(false) {
@@ -506,9 +530,49 @@ impl App {
             return Ok(info.clone());
         }
 
-        let info = self.rpc.block_info(block_number).await?;
+        let info = if let Some(clickhouse) = &self.clickhouse {
+            clickhouse.block_info(block_number).await
+        } else {
+            self.rpc.block_info(block_number).await
+        }?;
         self.block_cache.insert(block_number, info.clone());
         Ok(info)
+    }
+
+    async fn logs_for_market(
+        &self,
+        market_address: Address20,
+        market_symbol: &str,
+        from_block: u64,
+        to_block: u64,
+    ) -> Result<Vec<RpcLog>> {
+        if let Some(clickhouse) = &self.clickhouse {
+            return clickhouse
+                .logs_by_address(
+                    &address_hex(&market_address),
+                    KURU_MARKET_EVENT_TOPIC0S,
+                    from_block,
+                    to_block,
+                )
+                .await
+                .with_context(|| {
+                    format!(
+                        "failed to fetch Kuru ClickHouse logs for {market_symbol} in blocks {from_block}..{to_block}"
+                    )
+                });
+        }
+        self.rpc
+            .logs(market_address, from_block, to_block)
+            .await
+            .with_context(|| {
+                format!(
+                    "failed to fetch Kuru RPC logs for {market_symbol} in blocks {from_block}..{to_block}"
+                )
+            })
+    }
+
+    fn uses_clickhouse_history(&self) -> bool {
+        self.clickhouse.is_some() && self.config.end_block.is_some()
     }
 
     async fn seed_snapshot_cursors(&mut self, confirmed_head: u64) -> Result<()> {
@@ -664,6 +728,7 @@ struct DecodedEvent {
 struct Config {
     http_rpc_url: String,
     ws_rpc_url: String,
+    clickhouse_url: Option<String>,
     data_dir: PathBuf,
     checkpoint_path: PathBuf,
     confirmations: u64,
@@ -684,6 +749,7 @@ impl Config {
             .unwrap_or_else(|| "https://rpc.monad.xyz".to_string());
         let ws_rpc_url = env_var_any(&["RPC_WEBSOCKET_URL", "WS_RPC_URL", "ws_rpc_url"])
             .unwrap_or_else(|| "wss://rpc.monad.xyz".to_string());
+        let clickhouse_url = env::var("CLICKHOUSE_URL").ok();
         let market_data_root = env_var_any(&["MARKET_DATA_ROOT", "DATA_DIR"])
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("data"));
@@ -736,6 +802,7 @@ impl Config {
         let config = Self {
             http_rpc_url,
             ws_rpc_url,
+            clickhouse_url,
             data_dir,
             checkpoint_path,
             confirmations,
@@ -853,13 +920,7 @@ impl RpcClient {
         self.inner
             .logs(
                 &address_hex(&address),
-                &[
-                    TRADE_TOPIC0,
-                    ORDER_CREATED_TOPIC0,
-                    ORDER_CANCELED_TOPIC0,
-                    FLIP_ORDER_CREATED_TOPIC0,
-                    FLIPPED_ORDER_CREATED_TOPIC0,
-                ],
+                KURU_MARKET_EVENT_TOPIC0S,
                 from_block,
                 to_block,
             )

@@ -1,0 +1,198 @@
+use crate::evm_rpc::{RpcBlockInfo, RpcLog, to_hex_quantity};
+use anyhow::{Context, Result, anyhow, bail};
+use reqwest::{Client as HttpClient, Url};
+use serde::{Deserialize, de::DeserializeOwned};
+use tokio::time::Duration;
+
+pub struct ClickHouseClient {
+    http: HttpClient,
+    endpoint: Url,
+    username: Option<String>,
+    password: Option<String>,
+    database: Option<String>,
+}
+
+impl ClickHouseClient {
+    pub fn new(raw_url: &str, timeout_secs: u64) -> Result<Self> {
+        let mut endpoint =
+            Url::parse(raw_url).context("failed to parse CLICKHOUSE_URL as a URL")?;
+        let username = (!endpoint.username().is_empty()).then(|| endpoint.username().to_string());
+        let password = endpoint.password().map(str::to_string);
+        let database = endpoint
+            .path()
+            .trim_matches('/')
+            .split('/')
+            .next()
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        endpoint
+            .set_username("")
+            .map_err(|_| anyhow!("failed to clear username from CLICKHOUSE_URL endpoint"))?;
+        endpoint
+            .set_password(None)
+            .map_err(|_| anyhow!("failed to clear password from CLICKHOUSE_URL endpoint"))?;
+        endpoint.set_path("/");
+        endpoint.set_query(None);
+        endpoint.set_fragment(None);
+
+        let http = HttpClient::builder()
+            .timeout(Duration::from_secs(timeout_secs))
+            .build()
+            .context("failed to build ClickHouse HTTP client")?;
+
+        Ok(Self {
+            http,
+            endpoint,
+            username,
+            password,
+            database,
+        })
+    }
+
+    pub async fn logs_by_address(
+        &self,
+        address_hex: &str,
+        topic0s: &[&str],
+        from_block: u64,
+        to_block: u64,
+    ) -> Result<Vec<RpcLog>> {
+        let topic_filter = if topic0s.is_empty() {
+            String::new()
+        } else {
+            let topic_values = topic0s
+                .iter()
+                .map(|topic| sql_string(topic))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("  AND topics_array[1] IN ({topic_values})\n")
+        };
+        let sql = format!(
+            r#"
+SELECT
+    address,
+    topics_array AS topics,
+    data,
+    block_number,
+    transaction_index,
+    log_index,
+    transaction_hash,
+    block_hash,
+    toUInt64(toUnixTimestamp(block_timestamp)) AS block_timestamp_s
+FROM logs_by_address
+WHERE address = {address}
+  AND block_number >= {from_block}
+  AND block_number <= {to_block}
+  AND is_deleted = 0
+{topic_filter}ORDER BY block_number, transaction_index, log_index
+"#,
+            address = sql_string(address_hex),
+        );
+        self.query::<ClickHouseLogRow>(&sql)
+            .await?
+            .into_iter()
+            .map(ClickHouseLogRow::into_rpc_log)
+            .collect()
+    }
+
+    pub async fn block_info(&self, block_number: u64) -> Result<RpcBlockInfo> {
+        let sql = format!(
+            r#"
+SELECT toUInt64(toUnixTimestamp(timestamp)) AS timestamp_s
+FROM blocks
+WHERE number = {block_number}
+  AND is_deleted = 0
+ORDER BY insert_time DESC
+LIMIT 1
+"#
+        );
+        let mut rows = self.query::<ClickHouseBlockRow>(&sql).await?;
+        let row = rows
+            .pop()
+            .with_context(|| format!("ClickHouse missing block {block_number}"))?;
+        Ok(RpcBlockInfo {
+            timestamp_ns: row.timestamp_s_to_ns()?,
+        })
+    }
+
+    async fn query<T: DeserializeOwned>(&self, sql: &str) -> Result<Vec<T>> {
+        let mut request = self
+            .http
+            .post(self.endpoint.clone())
+            .body(format!("{sql}\nFORMAT JSONEachRow\n"));
+        if let Some(database) = &self.database {
+            request = request.query(&[("database", database.as_str())]);
+        }
+        if let Some(username) = &self.username {
+            request = request.basic_auth(username, self.password.as_deref());
+        }
+
+        let response = request
+            .send()
+            .await
+            .context("failed to send ClickHouse query")?;
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .context("failed to read ClickHouse response body")?;
+        if !status.is_success() {
+            bail!("ClickHouse query failed with HTTP {status}: {body}");
+        }
+
+        body.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                serde_json::from_str(line)
+                    .with_context(|| format!("failed to decode ClickHouse JSONEachRow: {line}"))
+            })
+            .collect()
+    }
+}
+
+#[derive(Deserialize)]
+struct ClickHouseLogRow {
+    address: String,
+    topics: Vec<String>,
+    data: String,
+    block_number: u64,
+    transaction_index: u64,
+    log_index: u64,
+    transaction_hash: String,
+    block_hash: String,
+    block_timestamp_s: u64,
+}
+
+impl ClickHouseLogRow {
+    fn into_rpc_log(self) -> Result<RpcLog> {
+        Ok(RpcLog {
+            address: Some(self.address),
+            topics: self.topics,
+            data: self.data,
+            block_number: to_hex_quantity(self.block_number),
+            transaction_index: to_hex_quantity(self.transaction_index),
+            log_index: to_hex_quantity(self.log_index),
+            transaction_hash: self.transaction_hash,
+            block_hash: Some(self.block_hash),
+            block_timestamp: Some(to_hex_quantity(self.block_timestamp_s)),
+            removed: Some(false),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct ClickHouseBlockRow {
+    timestamp_s: u64,
+}
+
+impl ClickHouseBlockRow {
+    fn timestamp_s_to_ns(&self) -> Result<i64> {
+        self.timestamp_s
+            .checked_mul(1_000_000_000)
+            .and_then(|value| i64::try_from(value).ok())
+            .ok_or_else(|| anyhow!("timestamp seconds overflow: {}", self.timestamp_s))
+    }
+}
+
+fn sql_string(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
