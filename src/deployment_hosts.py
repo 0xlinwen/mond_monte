@@ -278,13 +278,13 @@ def _bootstrap_command(
     package_list = " ".join(shlex.quote(package) for package in host_config.package_names)
     dirs = " ".join(
         shlex.quote(path)
-        for path in {
-            "/etc/algo-mm",
-            "/opt/algo-mm/bin",
-            services_config.market_data_root,
-            services_config.catalog_root,
-            repo_path,
-        }
+        for path in _bootstrap_dirs(
+            services_config=services_config,
+            repo_path=repo_path,
+        )
+    )
+    writable_dirs = " ".join(
+        shlex.quote(path) for path in _service_writable_dirs(services_config)
     )
     commands = [
         f"{become}apt-get update",
@@ -300,8 +300,7 @@ def _bootstrap_command(
         (
             f"{become}chown -R "
             f"{shlex.quote(services_config.user)}:{shlex.quote(services_config.group)} "
-            f"{shlex.quote(services_config.market_data_root)} "
-            f"{shlex.quote(services_config.catalog_root)}"
+            f"{writable_dirs}"
         ),
         _repo_owner_command(host_config, services_config, repo_path),
         _rustup_command(host_config.rust_toolchain),
@@ -390,6 +389,13 @@ def _install_services_command(
         f"PYTHONPATH=src python3 scripts/deployment_services.py generate --config {config_path} --output-dir {bundle_dir}",
         f"{become}install -d -m 0755 /opt/algo-mm/bin /etc/algo-mm /etc/systemd/system",
         f"{become}install -m 0755 {bundle_dir}/bin/algo-mm-catalog-upload.sh /opt/algo-mm/bin/algo-mm-catalog-upload.sh",
+        *(
+            [
+                f"{become}install -m 0755 {bundle_dir}/bin/algo-mm-hourly-market-stats.sh /opt/algo-mm/bin/algo-mm-hourly-market-stats.sh"
+            ]
+            if services_config.market_stats_job.enabled
+            else []
+        ),
         (
             f"test -f {shlex.quote(services_config.env_file)} || "
             f"{become}install -m 0640 -o root -g {shlex.quote(services_config.group)} "
@@ -399,9 +405,41 @@ def _install_services_command(
         f"{become}install -m 0644 {bundle_dir}/systemd/*.timer /etc/systemd/system/",
         f"{become}systemctl daemon-reload",
         f"{become}systemctl enable --now algo-mm-catalog-upload.timer",
+        *(
+            [f"{become}systemctl enable --now algo-mm-hourly-market-stats.timer"]
+            if services_config.market_stats_job.enabled
+            else []
+        ),
         enable_capture,
     ]
     return _join_remote_commands_in_dir(repo_path_q, commands)
+
+
+def _bootstrap_dirs(
+    *,
+    services_config: DeploymentConfig,
+    repo_path: str,
+) -> set[str]:
+    dirs = {
+        "/etc/algo-mm",
+        "/opt/algo-mm/bin",
+        services_config.market_data_root,
+        services_config.catalog_root,
+        repo_path,
+    }
+    if services_config.market_stats_job.enabled:
+        dirs.add(services_config.market_stats_job.output_root)
+    return dirs
+
+
+def _service_writable_dirs(services_config: DeploymentConfig) -> set[str]:
+    dirs = {
+        services_config.market_data_root,
+        services_config.catalog_root,
+    }
+    if services_config.market_stats_job.enabled:
+        dirs.add(services_config.market_stats_job.output_root)
+    return dirs
 
 
 def _install_file_command(
