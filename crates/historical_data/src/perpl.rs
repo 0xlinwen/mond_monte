@@ -337,31 +337,6 @@ impl App {
             self.order_context = None;
         }
 
-        match &event.payload {
-            RawPayload::OrderRequest(request) => {
-                self.order_context = Some(PendingOrderContext::new(request.clone()));
-            }
-            RawPayload::OrderBatchCompleted(_) => {
-                self.order_context = None;
-                return Ok(());
-            }
-            RawPayload::PositionClosed(_) => {
-                if let Some(context) = self.order_context.as_mut() {
-                    context.position_closed_at_log_index = Some(event.log_index);
-                }
-                return Ok(());
-            }
-            RawPayload::ClearingOrder(clearing)
-                if matches!(clearing.reason, ClearingReason::RemainingLockBeyondBalance) =>
-            {
-                if let Some(context) = self.order_context.as_mut() {
-                    context.clearing_remaining_order = true;
-                }
-                return Ok(());
-            }
-            _ => {}
-        }
-
         let normalized = self.normalize_event(&event)?;
 
         let Some(normalized) = normalized else {
@@ -390,12 +365,15 @@ impl App {
                 account_id,
                 order_id,
                 ..
+            } => {
+                market.remove_order(*account_id, *order_id);
             }
-            | NormalizedPayload::ClearingOrder {
+            NormalizedPayload::ClearingOrder {
+                reason,
                 account_id,
                 order_id,
                 ..
-            } => {
+            } if *reason != ClearingReason::RemainingLockBeyondBalance => {
                 market.remove_order(*account_id, *order_id);
             }
             NormalizedPayload::MakerOrderFilled(fill) => {
@@ -410,8 +388,11 @@ impl App {
             }
             NormalizedPayload::OrderRequest(_)
             | NormalizedPayload::TakerOrderFilled(_)
+            | NormalizedPayload::ClearingOrder { .. }
             | NormalizedPayload::OrderPostFailed { .. }
-            | NormalizedPayload::UnableToCancelOrder { .. } => {}
+            | NormalizedPayload::UnableToCancelOrder { .. }
+            | NormalizedPayload::OrderBatchCompleted(_)
+            | NormalizedPayload::PositionClosed(_) => {}
         }
 
         if should_write {
@@ -426,7 +407,32 @@ impl App {
                     )
                 })?;
         }
+        self.update_order_context(&event);
         Ok(())
+    }
+
+    fn update_order_context(&mut self, event: &DecodedEvent) {
+        match &event.payload {
+            RawPayload::OrderRequest(request) => {
+                self.order_context = Some(PendingOrderContext::new(request.clone()));
+            }
+            RawPayload::OrderBatchCompleted(_) => {
+                self.order_context = None;
+            }
+            RawPayload::PositionClosed(_) => {
+                if let Some(context) = self.order_context.as_mut() {
+                    context.position_closed_at_log_index = Some(event.log_index);
+                }
+            }
+            RawPayload::ClearingOrder(clearing)
+                if matches!(clearing.reason, ClearingReason::RemainingLockBeyondBalance) =>
+            {
+                if let Some(context) = self.order_context.as_mut() {
+                    context.clearing_remaining_order = true;
+                }
+            }
+            _ => {}
+        }
     }
 
     fn normalize_event(&self, event: &DecodedEvent) -> Result<Option<NormalizedEvent>> {
@@ -466,13 +472,15 @@ impl App {
                     );
                     return Ok(None);
                 };
-                let Some(side) = request.order_type.side() else {
+                let Some((order_type, side)) =
+                    self.order_change_book_attrs(&request, changed.order_id)
+                else {
                     return Ok(None);
                 };
                 NormalizedPayload::OrderChanged(NormalizedOrder {
                     order_id: changed.order_id,
                     account_id: request.account_id,
-                    order_type: request.order_type,
+                    order_type,
                     side,
                     price_raw: changed.price_pns.clone(),
                     lot_raw: changed.lot_lns.clone(),
@@ -537,17 +545,17 @@ impl App {
                 })
             }
             RawPayload::TakerOrderFilled(fill) => NormalizedPayload::TakerOrderFilled(fill.clone()),
-            RawPayload::ClearingOrder(clearing)
-                if matches!(clearing.reason, ClearingReason::RemainingLockBeyondBalance) =>
-            {
-                return Ok(None);
-            }
             RawPayload::ClearingOrder(clearing) => NormalizedPayload::ClearingOrder {
                 reason: clearing.reason,
                 account_id: clearing.account_id,
                 order_id: clearing.order_id,
+                price_raw: clearing.price_pns.clone(),
                 remaining_lot_raw: clearing.remaining_lot_lns.clone(),
                 locked_balance_cns: clearing.locked_balance_cns.clone(),
+                excessive_locked_balance_cns: clearing.excessive_locked_balance_cns.clone(),
+                recycler_account_id: clearing.recycler_account_id,
+                recycler_amount_cns: clearing.recycler_amount_cns.clone(),
+                recycler_balance_cns: clearing.recycler_balance_cns.clone(),
             },
             RawPayload::OrderPostFailed(failed) => {
                 let Some(request) = context_request.clone() else {
@@ -579,7 +587,12 @@ impl App {
                     reason: failed.reason,
                 }
             }
-            RawPayload::OrderBatchCompleted(_) | RawPayload::PositionClosed(_) => return Ok(None),
+            RawPayload::OrderBatchCompleted(completed) => {
+                NormalizedPayload::OrderBatchCompleted(completed.clone())
+            }
+            RawPayload::PositionClosed(position) => {
+                NormalizedPayload::PositionClosed(position.clone())
+            }
         };
 
         let market_id = match &event.payload {
@@ -607,6 +620,14 @@ impl App {
             return Ok(None);
         }
         Ok(Some(NormalizedEvent { market_id, payload }))
+    }
+
+    fn order_change_book_attrs(
+        &self,
+        request: &OrderRequest,
+        order_id: u64,
+    ) -> Option<(OrderType, BookSide)> {
+        order_change_book_attrs(&self.markets, request, order_id)
     }
 
     fn emit_snapshots_through(&mut self, target_minute_ns: i64) -> Result<()> {
@@ -711,6 +732,24 @@ impl App {
             self.config.write_end_ns,
         )
     }
+}
+
+fn order_change_book_attrs(
+    markets: &HashMap<u64, MarketRuntime>,
+    request: &OrderRequest,
+    order_id: u64,
+) -> Option<(OrderType, BookSide)> {
+    if let Some(side) = request.order_type.side() {
+        return Some((request.order_type, side));
+    }
+    if request.order_type != OrderType::Change {
+        return None;
+    }
+    markets
+        .get(&request.perp_id)?
+        .orders
+        .get(&OrderKey::new(request.account_id, order_id))
+        .map(|order| (order.order_type, order.side))
 }
 
 struct MarketRuntime {
@@ -892,6 +931,8 @@ enum OrderType {
     CloseLong,
     CloseShort,
     Cancel,
+    IncreasePositionCollateral,
+    Change,
     Unknown(u64),
 }
 
@@ -903,6 +944,8 @@ impl OrderType {
             2 => Self::CloseLong,
             3 => Self::CloseShort,
             4 => Self::Cancel,
+            5 => Self::IncreasePositionCollateral,
+            6 => Self::Change,
             other => Self::Unknown(other),
         }
     }
@@ -911,18 +954,37 @@ impl OrderType {
         match self {
             Self::OpenLong | Self::CloseShort => Some(BookSide::Buy),
             Self::OpenShort | Self::CloseLong => Some(BookSide::Sell),
-            Self::Cancel | Self::Unknown(_) => None,
+            Self::Cancel | Self::IncreasePositionCollateral | Self::Change | Self::Unknown(_) => {
+                None
+            }
         }
     }
 
-    fn avro_enum(self) -> Value {
+    fn request_avro_enum(self) -> Value {
         match self {
             Self::OpenLong => Value::Enum(0, "OpenLong".to_string()),
             Self::OpenShort => Value::Enum(1, "OpenShort".to_string()),
             Self::CloseLong => Value::Enum(2, "CloseLong".to_string()),
             Self::CloseShort => Value::Enum(3, "CloseShort".to_string()),
             Self::Cancel => Value::Enum(4, "Cancel".to_string()),
-            Self::Unknown(_) => Value::Enum(5, "Unknown".to_string()),
+            Self::IncreasePositionCollateral => {
+                Value::Enum(5, "IncreasePositionCollateral".to_string())
+            }
+            Self::Change => Value::Enum(6, "Change".to_string()),
+            Self::Unknown(_) => Value::Enum(7, "Unknown".to_string()),
+        }
+    }
+
+    fn book_order_avro_enum(self) -> Value {
+        match self {
+            Self::OpenLong => Value::Enum(0, "OpenLong".to_string()),
+            Self::OpenShort => Value::Enum(1, "OpenShort".to_string()),
+            Self::CloseLong => Value::Enum(2, "CloseLong".to_string()),
+            Self::CloseShort => Value::Enum(3, "CloseShort".to_string()),
+            Self::Cancel => Value::Enum(4, "Cancel".to_string()),
+            Self::IncreasePositionCollateral | Self::Change | Self::Unknown(_) => {
+                Value::Enum(5, "Unknown".to_string())
+            }
         }
     }
 
@@ -933,6 +995,8 @@ impl OrderType {
             Self::CloseLong => "CloseLong",
             Self::CloseShort => "CloseShort",
             Self::Cancel => "Cancel",
+            Self::IncreasePositionCollateral => "IncreasePositionCollateral",
+            Self::Change => "Change",
             Self::Unknown(_) => "Unknown",
         }
     }
@@ -1083,7 +1147,7 @@ struct TakerOrderFilled {
     balance_cns: BigUint,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ClearingReason {
     Expired,
     FrozenAccount,
@@ -1098,8 +1162,13 @@ struct ClearingOrder {
     perp_id: u64,
     account_id: u64,
     order_id: u64,
+    price_pns: Option<BigUint>,
     remaining_lot_lns: Option<BigUint>,
     locked_balance_cns: BigUint,
+    excessive_locked_balance_cns: Option<BigUint>,
+    recycler_account_id: Option<u64>,
+    recycler_amount_cns: Option<BigInt>,
+    recycler_balance_cns: Option<BigUint>,
 }
 
 #[derive(Clone)]
@@ -1125,10 +1194,19 @@ struct MakerOrderSettlementFailed {
 }
 
 #[derive(Clone)]
-struct OrderBatchCompleted;
+struct OrderBatchCompleted {
+    gas_left: u64,
+}
 
 #[derive(Clone)]
-struct PositionClosed;
+struct PositionClosed {
+    perp_id: u64,
+    account_id: u64,
+    position_type: u64,
+    price_pns: BigUint,
+    delta_pnl_cns: BigInt,
+    funding_cns: BigInt,
+}
 
 #[derive(Clone)]
 struct NormalizedEvent {
@@ -1160,8 +1238,13 @@ enum NormalizedPayload {
         reason: ClearingReason,
         account_id: u64,
         order_id: u64,
+        price_raw: Option<BigUint>,
         remaining_lot_raw: Option<BigUint>,
         locked_balance_cns: BigUint,
+        excessive_locked_balance_cns: Option<BigUint>,
+        recycler_account_id: Option<u64>,
+        recycler_amount_cns: Option<BigInt>,
+        recycler_balance_cns: Option<BigUint>,
     },
     OrderPostFailed {
         reason: u64,
@@ -1180,6 +1263,8 @@ enum NormalizedPayload {
         lot_raw: BigUint,
         reason: u64,
     },
+    OrderBatchCompleted(OrderBatchCompleted),
+    PositionClosed(PositionClosed),
 }
 
 #[derive(Clone)]
@@ -2000,7 +2085,9 @@ fn decode_payload(topic0: &str, words: &[Vec<u8>]) -> Result<Option<RawPayload>>
         }
         ORDER_BATCH_COMPLETED_TOPIC0 => {
             ensure_words(words, 1, "OrderBatchCompleted")?;
-            Ok(Some(RawPayload::OrderBatchCompleted(OrderBatchCompleted)))
+            Ok(Some(RawPayload::OrderBatchCompleted(OrderBatchCompleted {
+                gas_left: word_to_u64(&words[0])?,
+            })))
         }
         MAKER_ORDER_FILLED_TOPIC0 => {
             ensure_words(words, 9, "MakerOrderFilled")?;
@@ -2038,8 +2125,13 @@ fn decode_payload(topic0: &str, words: &[Vec<u8>]) -> Result<Option<RawPayload>>
                 perp_id: word_to_u64(&words[0])?,
                 account_id: word_to_u64(&words[1])?,
                 order_id: word_to_u64(&words[2])?,
+                price_pns: None,
                 remaining_lot_lns: None,
                 locked_balance_cns: word_to_biguint(&words[3])?,
+                excessive_locked_balance_cns: None,
+                recycler_account_id: None,
+                recycler_amount_cns: None,
+                recycler_balance_cns: None,
             })))
         }
         CLEARING_REMAINING_LOCK_TOPIC0 => {
@@ -2049,8 +2141,13 @@ fn decode_payload(topic0: &str, words: &[Vec<u8>]) -> Result<Option<RawPayload>>
                 perp_id: word_to_u64(&words[0])?,
                 account_id: word_to_u64(&words[1])?,
                 order_id: word_to_u64(&words[2])?,
+                price_pns: Some(word_to_biguint(&words[3])?),
                 remaining_lot_lns: Some(word_to_biguint(&words[4])?),
                 locked_balance_cns: word_to_biguint(&words[5])?,
+                excessive_locked_balance_cns: Some(word_to_biguint(&words[6])?),
+                recycler_account_id: Some(word_to_u64(&words[7])?),
+                recycler_amount_cns: Some(word_to_bigint(&words[8])?),
+                recycler_balance_cns: Some(word_to_biguint(&words[9])?),
             })))
         }
         ORDER_POST_FAILED_TOPIC0 => {
@@ -2082,7 +2179,14 @@ fn decode_payload(topic0: &str, words: &[Vec<u8>]) -> Result<Option<RawPayload>>
         }
         POSITION_CLOSED_TOPIC0 => {
             ensure_words(words, 6, "PositionClosed")?;
-            Ok(Some(RawPayload::PositionClosed(PositionClosed)))
+            Ok(Some(RawPayload::PositionClosed(PositionClosed {
+                perp_id: word_to_u64(&words[0])?,
+                account_id: word_to_u64(&words[1])?,
+                position_type: word_to_u64(&words[2])?,
+                price_pns: word_to_biguint(&words[3])?,
+                delta_pnl_cns: word_to_bigint(&words[4])?,
+                funding_cns: word_to_bigint(&words[5])?,
+            })))
         }
         _ => Ok(None),
     }
@@ -2140,6 +2244,10 @@ fn event_type_avro(payload: &NormalizedPayload) -> Value {
         NormalizedPayload::MakerOrderSettlementFailed { .. } => {
             Value::Enum(11, "MakerOrderSettlementFailed".to_string())
         }
+        NormalizedPayload::OrderBatchCompleted(_) => {
+            Value::Enum(12, "OrderBatchCompleted".to_string())
+        }
+        NormalizedPayload::PositionClosed(_) => Value::Enum(13, "PositionClosed".to_string()),
     }
 }
 
@@ -2156,7 +2264,10 @@ fn payload_avro(payload: &NormalizedPayload, market: &MarketConfig) -> Result<Va
                     Value::Long(request.order_desc_id as i64),
                 ),
                 ("orderId".to_string(), Value::Long(request.order_id as i64)),
-                ("orderType".to_string(), request.order_type.avro_enum()),
+                (
+                    "orderType".to_string(),
+                    request.order_type.request_avro_enum(),
+                ),
                 (
                     "side".to_string(),
                     request
@@ -2352,8 +2463,13 @@ fn payload_avro(payload: &NormalizedPayload, market: &MarketConfig) -> Result<Va
             reason,
             account_id,
             order_id,
+            price_raw,
             remaining_lot_raw,
             locked_balance_cns,
+            excessive_locked_balance_cns,
+            recycler_account_id,
+            recycler_amount_cns,
+            recycler_balance_cns,
         } => Ok(Value::Union(
             7,
             Box::new(Value::Record(vec![
@@ -2363,6 +2479,7 @@ fn payload_avro(payload: &NormalizedPayload, market: &MarketConfig) -> Result<Va
                 ),
                 ("accountId".to_string(), Value::Long(*account_id as i64)),
                 ("orderId".to_string(), Value::Long(*order_id as i64)),
+                ("priceRaw".to_string(), optional_biguint_decimal(price_raw)),
                 (
                     "remainingLotRaw".to_string(),
                     optional_biguint_decimal(remaining_lot_raw),
@@ -2370,6 +2487,19 @@ fn payload_avro(payload: &NormalizedPayload, market: &MarketConfig) -> Result<Va
                 (
                     "lockedBalanceCNSRaw".to_string(),
                     decimal_value_from_biguint(locked_balance_cns),
+                ),
+                (
+                    "excessiveLockedBalanceCNSRaw".to_string(),
+                    optional_biguint_decimal(excessive_locked_balance_cns),
+                ),
+                optional_u64_field("recyclerAccountId", *recycler_account_id),
+                (
+                    "recyclerAmountCNSRaw".to_string(),
+                    optional_bigint_decimal(recycler_amount_cns),
+                ),
+                (
+                    "recyclerBalanceCNSRaw".to_string(),
+                    optional_biguint_decimal(recycler_balance_cns),
                 ),
             ])),
         )),
@@ -2414,6 +2544,39 @@ fn payload_avro(payload: &NormalizedPayload, market: &MarketConfig) -> Result<Va
                 ),
                 ("lotRaw".to_string(), decimal_value_from_biguint(lot_raw)),
                 ("reason".to_string(), Value::Long(*reason as i64)),
+            ])),
+        )),
+        NormalizedPayload::OrderBatchCompleted(completed) => Ok(Value::Union(
+            11,
+            Box::new(Value::Record(vec![(
+                "gasLeft".to_string(),
+                Value::Long(completed.gas_left as i64),
+            )])),
+        )),
+        NormalizedPayload::PositionClosed(position) => Ok(Value::Union(
+            12,
+            Box::new(Value::Record(vec![
+                ("perpId".to_string(), Value::Long(position.perp_id as i64)),
+                (
+                    "accountId".to_string(),
+                    Value::Long(position.account_id as i64),
+                ),
+                (
+                    "positionType".to_string(),
+                    Value::Long(position.position_type as i64),
+                ),
+                (
+                    "priceRaw".to_string(),
+                    decimal_value_from_biguint(&position.price_pns),
+                ),
+                (
+                    "deltaPnlCNSRaw".to_string(),
+                    decimal_value_from_bigint(&position.delta_pnl_cns),
+                ),
+                (
+                    "fundingCNSRaw".to_string(),
+                    decimal_value_from_bigint(&position.funding_cns),
+                ),
             ])),
         )),
     }
@@ -2572,7 +2735,10 @@ fn snapshot_order_value(order: &ActiveOrder, market: &MarketConfig) -> Result<Va
             "accountId".to_string(),
             Value::Long(order.account_id as i64),
         ),
-        ("orderType".to_string(), order.order_type.avro_enum()),
+        (
+            "orderType".to_string(),
+            order.order_type.book_order_avro_enum(),
+        ),
     ];
     push_raw_scaled(
         &mut fields,
@@ -2634,6 +2800,13 @@ fn optional_biguint_decimal(value: &Option<BigUint>) -> Value {
     value
         .as_ref()
         .map(|value| Value::Union(1, Box::new(decimal_value_from_biguint(value))))
+        .unwrap_or_else(|| Value::Union(0, Box::new(Value::Null)))
+}
+
+fn optional_bigint_decimal(value: &Option<BigInt>) -> Value {
+    value
+        .as_ref()
+        .map(|value| Value::Union(1, Box::new(decimal_value_from_bigint(value))))
         .unwrap_or_else(|| Value::Union(0, Box::new(Value::Null)))
 }
 
@@ -2877,6 +3050,40 @@ mod tests {
         }
     }
 
+    fn test_runtime(market: MarketConfig) -> MarketRuntime {
+        MarketRuntime {
+            config: market.clone(),
+            orders: HashMap::new(),
+            next_queue_sequence: 1,
+            last_snapshot_minute_ns: None,
+            last_position: None,
+            event_writer: RotatingAvroWriter::new(
+                DatasetKind::OrderEvent,
+                Box::leak(Box::new(
+                    Schema::parse_str(include_str!("../schemas/perpl_order_event.avsc")).unwrap(),
+                )),
+                Codec::Null,
+                PathBuf::from("/tmp"),
+                &market,
+                [0; 20],
+                None,
+                None,
+            ),
+            snapshot_writer: RotatingAvroWriter::new(
+                DatasetKind::OrderBookSnapshot,
+                Box::leak(Box::new(
+                    Schema::parse_str(include_str!("../schemas/perpl_snapshot.avsc")).unwrap(),
+                )),
+                Codec::Null,
+                PathBuf::from("/tmp"),
+                &market,
+                [0; 20],
+                None,
+                None,
+            ),
+        }
+    }
+
     #[test]
     fn order_type_maps_to_book_side() {
         assert_eq!(OrderType::OpenLong.side(), Some(BookSide::Buy));
@@ -2884,6 +3091,10 @@ mod tests {
         assert_eq!(OrderType::OpenShort.side(), Some(BookSide::Sell));
         assert_eq!(OrderType::CloseLong.side(), Some(BookSide::Sell));
         assert_eq!(OrderType::Cancel.side(), None);
+        assert_eq!(OrderType::IncreasePositionCollateral.side(), None);
+        assert_eq!(OrderType::Change.side(), None);
+        assert_eq!(OrderType::parse(5), OrderType::IncreasePositionCollateral);
+        assert_eq!(OrderType::parse(6), OrderType::Change);
     }
 
     #[test]
@@ -2922,6 +3133,127 @@ mod tests {
             }
             _ => panic!("expected OrderRequest"),
         }
+    }
+
+    #[test]
+    fn decodes_perpl_context_events_for_avro() {
+        let completed = decode_payload(ORDER_BATCH_COMPLETED_TOPIC0, &[word(91_234)])
+            .unwrap()
+            .unwrap();
+        match completed {
+            RawPayload::OrderBatchCompleted(completed) => {
+                assert_eq!(completed.gas_left, 91_234);
+            }
+            _ => panic!("expected OrderBatchCompleted"),
+        }
+
+        let remaining_lock_words = vec![
+            word(30),
+            word(25),
+            word(14),
+            word(6_280),
+            word(21_711),
+            word(1_000),
+            word(250),
+            word(99),
+            word(125),
+            word(875),
+        ];
+        let clearing = decode_payload(CLEARING_REMAINING_LOCK_TOPIC0, &remaining_lock_words)
+            .unwrap()
+            .unwrap();
+        match clearing {
+            RawPayload::ClearingOrder(clearing) => {
+                assert_eq!(clearing.reason, ClearingReason::RemainingLockBeyondBalance);
+                assert_eq!(clearing.perp_id, 30);
+                assert_eq!(clearing.price_pns, Some(BigUint::from(6_280u64)));
+                assert_eq!(clearing.remaining_lot_lns, Some(BigUint::from(21_711u64)));
+                assert_eq!(
+                    clearing.excessive_locked_balance_cns,
+                    Some(BigUint::from(250u64))
+                );
+                assert_eq!(clearing.recycler_account_id, Some(99));
+                assert_eq!(clearing.recycler_amount_cns, Some(BigInt::from(125)));
+                assert_eq!(clearing.recycler_balance_cns, Some(BigUint::from(875u64)));
+            }
+            _ => panic!("expected ClearingOrder"),
+        }
+
+        let position = decode_payload(
+            POSITION_CLOSED_TOPIC0,
+            &[word(30), word(25), word(1), word(6_280), word(125), word(5)],
+        )
+        .unwrap()
+        .unwrap();
+        match position {
+            RawPayload::PositionClosed(position) => {
+                assert_eq!(position.perp_id, 30);
+                assert_eq!(position.account_id, 25);
+                assert_eq!(position.position_type, 1);
+                assert_eq!(position.price_pns, BigUint::from(6_280u64));
+                assert_eq!(position.delta_pnl_cns, BigInt::from(125));
+                assert_eq!(position.funding_cns, BigInt::from(5));
+            }
+            _ => panic!("expected PositionClosed"),
+        }
+    }
+
+    #[test]
+    fn change_request_uses_existing_order_side() {
+        let market = test_market();
+        let mut runtime = test_runtime(market.clone());
+        let placed = NormalizedOrder {
+            order_id: 14,
+            account_id: 25,
+            order_type: OrderType::OpenLong,
+            side: BookSide::Buy,
+            price_raw: BigUint::from(6_280u64),
+            lot_raw: BigUint::from(21_711u64),
+            expiry_block: None,
+            locked_balance_cns: None,
+            amount_cns: None,
+            balance_cns: None,
+        };
+        runtime.insert_order(
+            &placed,
+            &event(
+                RawPayload::OrderPlaced(OrderPlaced {
+                    order_id: 14,
+                    lot_lns: BigUint::from(21_711u64),
+                    locked_balance_cns: BigUint::zero(),
+                    amount_cns: BigInt::zero(),
+                    balance_cns: BigUint::zero(),
+                }),
+                1,
+            ),
+        );
+
+        let request = OrderRequest {
+            perp_id: market.id,
+            account_id: 25,
+            order_desc_id: 1,
+            order_id: 14,
+            order_type: OrderType::Change,
+            price_pns: BigUint::from(6_300u64),
+            lot_lns: BigUint::from(20_000u64),
+            expiry_block: None,
+            post_only: true,
+            fill_or_kill: false,
+            immediate_or_cancel: false,
+            max_matches: 0,
+            leverage_hdths: 300,
+            last_execution_block: None,
+            amount_cns: BigInt::zero(),
+            max_neg_pnl_collat_bps: 1_000,
+            gas_left: 10,
+        };
+        let mut markets = HashMap::new();
+        markets.insert(market.id, runtime);
+
+        assert_eq!(
+            order_change_book_attrs(&markets, &request, 14),
+            Some((OrderType::OpenLong, BookSide::Buy))
+        );
     }
 
     #[test]

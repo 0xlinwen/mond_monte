@@ -293,7 +293,7 @@ impl PerplOrderBookState {
                 let remaining_lot =
                     remaining_lot.unwrap_or_else(|| (previous.lot - filled_lot).max(0.0));
                 let updated = PerplOrder {
-                    price,
+                    price: previous.price,
                     lot: remaining_lot,
                     ..previous
                 };
@@ -558,7 +558,14 @@ fn order_event_kind(
         2 => Ok(Some(PerplRawEventKind::OrderChanged(order(
             payload_fields,
         )?))),
-        3 | 4 | 7 | 10 => Ok(Some(PerplRawEventKind::OrderCancelled {
+        3 | 4 | 10 => Ok(Some(PerplRawEventKind::OrderCancelled {
+            account_id: u64::try_from(long_field(payload_fields, "accountId")?)
+                .context("Perpl accountId must be non-negative")?,
+            order_id: u64::try_from(long_field(payload_fields, "orderId")?)
+                .context("Perpl orderId must be non-negative")?,
+        })),
+        7 if string_field(payload_fields, "reason")? == "RemainingLockBeyondBalance" => Ok(None),
+        7 => Ok(Some(PerplRawEventKind::OrderCancelled {
             account_id: u64::try_from(long_field(payload_fields, "accountId")?)
                 .context("Perpl accountId must be non-negative")?,
             order_id: u64::try_from(long_field(payload_fields, "orderId")?)
@@ -579,7 +586,7 @@ fn order_event_kind(
                 i32::try_from(size_decimals).context("Perpl size_decimals exceeds i32")?,
             )?,
         })),
-        0 | 6 | 8 | 9 => Ok(None),
+        0 | 6 | 8 | 9 | 11 | 12 => Ok(None),
         other => bail!("unsupported Perpl order event payload union index {other}"),
     }
 }
@@ -627,6 +634,17 @@ fn optional_decimal_to_f64(
 
 fn decimal_string_field(fields: &[(String, AvroValue)], name: &str) -> Result<String> {
     Ok(decimal_field(fields, name)?.to_str_radix(10))
+}
+
+fn string_field(fields: &[(String, AvroValue)], name: &str) -> Result<String> {
+    match fields
+        .iter()
+        .find_map(|(field_name, value)| (field_name == name).then_some(value))
+    {
+        Some(AvroValue::String(value)) => Ok(value.clone()),
+        Some(other) => bail!("field {name} expected string, got {other:?}"),
+        None => bail!("missing field {name}"),
+    }
 }
 
 fn opposite_side(side: Side) -> Side {
@@ -781,6 +799,58 @@ mod tests {
     }
 
     #[test]
+    fn maker_fill_preserves_resting_order_price() {
+        let mut book = PerplOrderBookState::default();
+        let instrument = InstrumentId::from("PERPL.MONAUSDP");
+        book.apply_to_updates(
+            PerplRawEvent {
+                timestamp_ns: 1,
+                blockchain_attrs: None,
+                kind: PerplRawEventKind::OrderPlaced(PerplOrder {
+                    account_id: 900,
+                    order_id: 12,
+                    side: Side::Buy,
+                    price: 0.021098,
+                    lot: 97_998.0,
+                }),
+            },
+            instrument.clone(),
+        )
+        .unwrap();
+
+        let updates = book
+            .apply_to_updates(
+                PerplRawEvent {
+                    timestamp_ns: 2,
+                    blockchain_attrs: None,
+                    kind: PerplRawEventKind::MakerOrderFilled {
+                        account_id: 900,
+                        order_id: 12,
+                        price_raw: "21000".to_string(),
+                        price: 0.021000,
+                        filled_lot_raw: "117".to_string(),
+                        filled_lot: 117.0,
+                        remaining_lot: Some(97_881.0),
+                    },
+                },
+                instrument,
+            )
+            .unwrap();
+
+        let update = updates[0]
+            .as_book_update()
+            .unwrap_or_else(|| panic!("expected book update, got {:?}", updates[0]));
+        assert_eq!(update.price, 0.021098);
+        assert_eq!(update.qty_after, 97_881.0);
+        assert_eq!(book.orders[&PerplOrderKey::new(900, 12)].price, 0.021098);
+
+        match updates[0].as_trade_update() {
+            Some(trade) => assert_eq!(trade.price, 0.021000),
+            None => panic!("expected trade update"),
+        }
+    }
+
+    #[test]
     fn same_raw_order_id_from_different_accounts_does_not_collide() {
         let mut book = PerplOrderBookState::default();
         let instrument = InstrumentId::from("PERPL.MONAUSDP");
@@ -857,6 +927,26 @@ mod tests {
             }
             other => panic!("expected MakerOrderFilled, got {other:?}"),
         }
+
+        let remaining_lock = order_event_kind(
+            &[(
+                "payload".to_string(),
+                AvroValue::Union(
+                    7,
+                    Box::new(AvroValue::Record(vec![
+                        (
+                            "reason".to_string(),
+                            AvroValue::String("RemainingLockBeyondBalance".to_string()),
+                        ),
+                        ("accountId".to_string(), AvroValue::Long(25)),
+                        ("orderId".to_string(), AvroValue::Long(42)),
+                    ])),
+                ),
+            )],
+            3,
+        )
+        .unwrap();
+        assert!(remaining_lock.is_none());
 
         let failed = order_event_kind(
             &[(

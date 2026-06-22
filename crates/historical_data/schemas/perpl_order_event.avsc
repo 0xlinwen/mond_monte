@@ -21,7 +21,9 @@
           "ClearingOrder",
           "OrderPostFailed",
           "UnableToCancelOrder",
-          "MakerOrderSettlementFailed"
+          "MakerOrderSettlementFailed",
+          "OrderBatchCompleted",
+          "PositionClosed"
         ]
       }
     },
@@ -58,7 +60,16 @@
               "type": {
                 "type": "enum",
                 "name": "OrderRequestType",
-                "symbols": ["OpenLong", "OpenShort", "CloseLong", "CloseShort", "Cancel", "Unknown"]
+                "symbols": [
+                  "OpenLong",
+                  "OpenShort",
+                  "CloseLong",
+                  "CloseShort",
+                  "Cancel",
+                  "IncreasePositionCollateral",
+                  "Change",
+                  "Unknown"
+                ]
               }
             },
             {
@@ -320,6 +331,11 @@
             { "name": "accountId", "type": "long" },
             { "name": "orderId", "type": "long" },
             {
+              "name": "priceRaw",
+              "type": ["null", { "type": "bytes", "logicalType": "decimal", "precision": 78, "scale": 0 }],
+              "default": null
+            },
+            {
               "name": "remainingLotRaw",
               "type": ["null", { "type": "bytes", "logicalType": "decimal", "precision": 78, "scale": 0 }],
               "default": null
@@ -327,6 +343,26 @@
             {
               "name": "lockedBalanceCNSRaw",
               "type": { "type": "bytes", "logicalType": "decimal", "precision": 78, "scale": 0 }
+            },
+            {
+              "name": "excessiveLockedBalanceCNSRaw",
+              "type": ["null", { "type": "bytes", "logicalType": "decimal", "precision": 78, "scale": 0 }],
+              "default": null
+            },
+            {
+              "name": "recyclerAccountId",
+              "type": ["null", "long"],
+              "default": null
+            },
+            {
+              "name": "recyclerAmountCNSRaw",
+              "type": ["null", { "type": "bytes", "logicalType": "decimal", "precision": 78, "scale": 0 }],
+              "default": null
+            },
+            {
+              "name": "recyclerBalanceCNSRaw",
+              "type": ["null", { "type": "bytes", "logicalType": "decimal", "precision": 78, "scale": 0 }],
+              "default": null
             }
           ]
         },
@@ -363,6 +399,32 @@
               "type": { "type": "bytes", "logicalType": "decimal", "precision": 78, "scale": 0 }
             },
             { "name": "reason", "type": "long" }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "OrderBatchCompletedPayload",
+          "fields": [{ "name": "gasLeft", "type": "long" }]
+        },
+        {
+          "type": "record",
+          "name": "PositionClosedPayload",
+          "fields": [
+            { "name": "perpId", "type": "long" },
+            { "name": "accountId", "type": "long" },
+            { "name": "positionType", "type": "long" },
+            {
+              "name": "priceRaw",
+              "type": { "type": "bytes", "logicalType": "decimal", "precision": 78, "scale": 0 }
+            },
+            {
+              "name": "deltaPnlCNSRaw",
+              "type": { "type": "bytes", "logicalType": "decimal", "precision": 78, "scale": 0 }
+            },
+            {
+              "name": "fundingCNSRaw",
+              "type": { "type": "bytes", "logicalType": "decimal", "precision": 78, "scale": 0 }
+            }
           ]
         }
       ]
