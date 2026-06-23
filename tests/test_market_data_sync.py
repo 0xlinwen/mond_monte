@@ -11,8 +11,10 @@ import unittest
 
 from market_data_sync import (
     ObjectStore,
+    UploadState,
     build_fetch_partition_plan,
     build_upload_plan,
+    execute_upload_plan,
     execute_fetch_plan,
     main,
 )
@@ -82,6 +84,119 @@ class MarketDataSyncTests(unittest.TestCase):
 
             self.assertEqual(plan.skipped_active_segments, 0)
             self.assertEqual(plan.manifest_payloads["COINBASE/MONUSD/default/2026-06-20"]["active_segment_count"], 1)
+
+    def test_upload_plan_skips_segments_already_recorded_in_state(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            closed = self._write_file(
+                market_data_root / "coinbase" / "events" / "MON-USD" / "2026" / "06" / "20" / "100_200.avro",
+                b"closed",
+            )
+            manifest = catalog_root / "COINBASE" / "MONUSD" / "default" / "2026-06-20" / "manifest.json"
+            self._write_manifest(
+                manifest,
+                [self._segment(market_data_root, closed, 100, 200, True)],
+            )
+            state_path = root / "upload-state.json"
+            state = UploadState()
+            first_plan = build_upload_plan(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+                store=ObjectStore("hetzner:team-bucket"),
+                upload_state=state,
+            )
+            state.mark_uploaded(first_plan.actions[0], uploaded_at_ns=123)
+            state.write(state_path)
+
+            plan = build_upload_plan(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+                store=ObjectStore("hetzner:team-bucket"),
+                upload_state=UploadState.load(state_path),
+            )
+
+            self.assertEqual(plan.skipped_uploaded_segments, 1)
+            self.assertEqual([action.kind for action in plan.actions], ["upload_manifest"])
+            self.assertEqual(plan.manifest_payloads["COINBASE/MONUSD/default/2026-06-20"]["segment_count"], 1)
+
+    def test_upload_plan_reuploads_segment_when_state_hash_differs(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            closed = self._write_file(
+                market_data_root / "coinbase" / "events" / "MON-USD" / "2026" / "06" / "20" / "100_200.avro",
+                b"closed",
+            )
+            manifest = catalog_root / "COINBASE" / "MONUSD" / "default" / "2026-06-20" / "manifest.json"
+            self._write_manifest(
+                manifest,
+                [self._segment(market_data_root, closed, 100, 200, True)],
+            )
+            state = UploadState()
+            state.mark_uploaded(
+                build_upload_plan(
+                    market_data_root=market_data_root,
+                    catalog_root=catalog_root,
+                    store=ObjectStore("hetzner:team-bucket"),
+                ).actions[0],
+                uploaded_at_ns=123,
+            )
+            self._write_file(closed, b"changed")
+            self._write_manifest(
+                manifest,
+                [self._segment(market_data_root, closed, 100, 200, True)],
+            )
+
+            plan = build_upload_plan(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+                store=ObjectStore("hetzner:team-bucket"),
+                upload_state=state,
+            )
+
+            self.assertEqual(plan.skipped_uploaded_segments, 0)
+            self.assertEqual(plan.actions[0].kind, "upload_segment")
+
+    def test_execute_upload_plan_writes_upload_state_after_segment_success(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            state_path = root / "upload-state.json"
+            closed = self._write_file(
+                market_data_root / "coinbase" / "events" / "MON-USD" / "2026" / "06" / "20" / "100_200.avro",
+                b"closed",
+            )
+            self._write_manifest(
+                catalog_root / "COINBASE" / "MONUSD" / "default" / "2026-06-20" / "manifest.json",
+                [self._segment(market_data_root, closed, 100, 200, True)],
+            )
+            state = UploadState()
+            plan = build_upload_plan(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+                store=ObjectStore("hetzner:team-bucket"),
+                upload_state=state,
+            )
+            calls: list[list[str]] = []
+
+            def fake_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+                calls.append(argv)
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            execute_upload_plan(
+                plan,
+                runner=fake_runner,
+                upload_state=state,
+                upload_state_path=state_path,
+            )
+
+            self.assertEqual([call[1] for call in calls], ["copyto", "copyto"])
+            reloaded = UploadState.load(state_path)
+            self.assertTrue(reloaded.has_uploaded(plan.actions[0]))
 
     def test_fetch_partition_plan_uses_local_manifest_and_missing_segments(self) -> None:
         with TemporaryDirectory() as tmp:

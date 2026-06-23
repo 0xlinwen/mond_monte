@@ -478,6 +478,14 @@ By default, active `STARTNS.avro` segments are not uploaded and manifests are
 rewritten in-flight to include only uploaded segments. Use `--include-active`
 only for development or explicit active-file replication.
 
+Upload keeps a local segment state file at
+`CATALOG_ROOT/upload-state.json` by default. After a segment has been uploaded,
+later runs skip that segment before invoking `rclone` when the remote path, byte
+size, and sha256 still match. This keeps the frequent live upload timer focused
+on newly closed segments. Manifest files are still rebuilt and uploaded each run
+so the dashboard sees fresh coverage for today. Use `--state-path` to place the
+state file elsewhere, or `--no-upload-state` for a full reconciliation pass.
+
 Fetch a partition onto a historical server:
 
 ```sh

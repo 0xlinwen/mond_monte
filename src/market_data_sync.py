@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any, Callable
 
 JsonObject = dict[str, Any]
@@ -61,15 +62,131 @@ class SyncAction:
 
 
 @dataclass(frozen=True)
+class UploadedSegment:
+    remote_path: str
+    source_path: str | None
+    byte_size: int
+    sha256: str
+    uploaded_at_ns: int
+
+    @classmethod
+    def from_dict(cls, remote_path: str, payload: JsonObject) -> "UploadedSegment":
+        byte_size = payload.get("byte_size")
+        uploaded_at_ns = payload.get("uploaded_at_ns")
+        sha256 = payload.get("sha256")
+        if not isinstance(byte_size, int):
+            raise ValueError(f"upload state record for {remote_path} is missing byte_size")
+        if not isinstance(uploaded_at_ns, int):
+            raise ValueError(f"upload state record for {remote_path} is missing uploaded_at_ns")
+        if not isinstance(sha256, str) or not sha256:
+            raise ValueError(f"upload state record for {remote_path} is missing sha256")
+        source_path = payload.get("source_path")
+        if source_path is not None and not isinstance(source_path, str):
+            raise ValueError(f"upload state record for {remote_path} has invalid source_path")
+        return cls(
+            remote_path=remote_path,
+            source_path=source_path,
+            byte_size=byte_size,
+            sha256=sha256,
+            uploaded_at_ns=uploaded_at_ns,
+        )
+
+    def to_dict(self) -> JsonObject:
+        payload: JsonObject = {
+            "byte_size": self.byte_size,
+            "sha256": self.sha256,
+            "uploaded_at_ns": self.uploaded_at_ns,
+        }
+        if self.source_path is not None:
+            payload["source_path"] = self.source_path
+        return payload
+
+
+class UploadState:
+    schema_version = 1
+
+    def __init__(self, segments: dict[str, UploadedSegment] | None = None) -> None:
+        self.segments = segments or {}
+
+    @classmethod
+    def load(cls, path: str | Path) -> "UploadState":
+        path = Path(path)
+        if not path.exists():
+            return cls()
+        payload = _read_json(path)
+        if payload.get("schema_version") != cls.schema_version:
+            raise ValueError(f"unsupported upload state schema_version in {path}")
+        raw_segments = payload.get("segments", {})
+        if not isinstance(raw_segments, dict):
+            raise ValueError(f"upload state segments must be an object in {path}")
+        segments: dict[str, UploadedSegment] = {}
+        for remote_path, record in raw_segments.items():
+            if not isinstance(remote_path, str) or not isinstance(record, dict):
+                raise ValueError(f"invalid upload state record in {path}")
+            segments[remote_path] = UploadedSegment.from_dict(remote_path, record)
+        return cls(segments)
+
+    def has_uploaded(self, action: SyncAction) -> bool:
+        if action.kind != "upload_segment":
+            return False
+        if action.byte_size is None or action.sha256 is None:
+            return False
+        segment = self.segments.get(action.remote_path)
+        return (
+            segment is not None
+            and segment.byte_size == action.byte_size
+            and segment.sha256 == action.sha256
+        )
+
+    def mark_uploaded(self, action: SyncAction, *, uploaded_at_ns: int | None = None) -> None:
+        if action.kind != "upload_segment":
+            return
+        if action.byte_size is None or action.sha256 is None:
+            return
+        self.segments[action.remote_path] = UploadedSegment(
+            remote_path=action.remote_path,
+            source_path=action.source_path,
+            byte_size=action.byte_size,
+            sha256=action.sha256,
+            uploaded_at_ns=uploaded_at_ns or time.time_ns(),
+        )
+
+    def write(self, path: str | Path) -> None:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schema_version": self.schema_version,
+            "segments": {
+                remote_path: segment.to_dict()
+                for remote_path, segment in sorted(self.segments.items())
+            },
+        }
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+            tmp_path = Path(handle.name)
+        tmp_path.replace(path)
+
+
+@dataclass(frozen=True)
 class UploadPlan:
     actions: tuple[SyncAction, ...]
     manifest_payloads: dict[str, JsonObject]
     skipped_active_segments: int
+    skipped_uploaded_segments: int = 0
 
     def to_dict(self) -> JsonObject:
         return {
             "actions": [action.to_dict() for action in self.actions],
             "skipped_active_segments": self.skipped_active_segments,
+            "skipped_uploaded_segments": self.skipped_uploaded_segments,
         }
 
 
@@ -94,12 +211,14 @@ def build_upload_plan(
     catalog_root: str | Path,
     store: ObjectStore,
     include_active: bool = False,
+    upload_state: UploadState | None = None,
 ) -> UploadPlan:
     market_data_root = Path(market_data_root)
     catalog_root = Path(catalog_root)
     actions: list[SyncAction] = []
     manifest_payloads: dict[str, JsonObject] = {}
     skipped_active_segments = 0
+    skipped_uploaded_segments = 0
 
     for manifest_path in sorted(catalog_root.rglob("manifest.json")):
         partition = manifest_path.parent.relative_to(catalog_root).as_posix()
@@ -116,17 +235,19 @@ def build_upload_plan(
             local_path = market_data_root / relative_path
             if not local_path.exists():
                 raise FileNotFoundError(f"missing segment file {local_path}")
-            actions.append(
-                SyncAction(
-                    kind="upload_segment",
-                    local_path=str(local_path),
-                    remote_path=store.data_path(relative_path),
-                    byte_size=local_path.stat().st_size,
-                    sha256=str(segment.get("sha256") or file_sha256(local_path)),
-                    partition=partition,
-                    source_path=relative_path,
-                )
+            action = SyncAction(
+                kind="upload_segment",
+                local_path=str(local_path),
+                remote_path=store.data_path(relative_path),
+                byte_size=local_path.stat().st_size,
+                sha256=str(segment.get("sha256") or file_sha256(local_path)),
+                partition=partition,
+                source_path=relative_path,
             )
+            if upload_state is not None and upload_state.has_uploaded(action):
+                skipped_uploaded_segments += 1
+            else:
+                actions.append(action)
             closed_segments.append(segment)
 
         payload = {
@@ -151,6 +272,7 @@ def build_upload_plan(
         actions=tuple(actions),
         manifest_payloads=manifest_payloads,
         skipped_active_segments=skipped_active_segments,
+        skipped_uploaded_segments=skipped_uploaded_segments,
     )
 
 
@@ -159,9 +281,12 @@ def execute_upload_plan(
     *,
     rclone_bin: str = "rclone",
     runner: Runner | None = None,
+    upload_state: UploadState | None = None,
+    upload_state_path: str | Path | None = None,
 ) -> list[subprocess.CompletedProcess[str]]:
     runner = runner or _run_checked
     results: list[subprocess.CompletedProcess[str]] = []
+    state_dirty = False
     with tempfile.TemporaryDirectory(prefix="algo-mm-upload-manifests-") as tmpdir:
         tmp_root = Path(tmpdir)
         for action in plan.actions:
@@ -169,6 +294,9 @@ def execute_upload_plan(
                 results.append(
                     runner([rclone_bin, "copyto", action.local_path, action.remote_path])
                 )
+                if upload_state is not None:
+                    upload_state.mark_uploaded(action)
+                    state_dirty = True
             elif action.kind == "upload_manifest":
                 if action.partition is None:
                     raise ValueError("manifest action missing partition")
@@ -180,6 +308,8 @@ def execute_upload_plan(
                 )
             else:
                 raise ValueError(f"unsupported upload action {action.kind}")
+    if state_dirty and upload_state is not None and upload_state_path is not None:
+        upload_state.write(upload_state_path)
     return results
 
 
@@ -272,15 +402,39 @@ def main(argv: list[str] | None = None) -> int:
         catalog_prefix=args.catalog_prefix,
     )
     if args.command == "upload":
+        upload_state_path = None
+        upload_state = None
+        if not args.no_upload_state:
+            upload_state_path = (
+                Path(args.state_path)
+                if args.state_path
+                else Path(args.catalog_root) / "upload-state.json"
+            )
+            upload_state = UploadState.load(upload_state_path)
         plan = build_upload_plan(
             market_data_root=args.market_data_root,
             catalog_root=args.catalog_root,
             store=store,
             include_active=args.include_active,
+            upload_state=upload_state,
         )
         if args.execute:
-            execute_upload_plan(plan, rclone_bin=args.rclone_bin)
-            print(json.dumps({"completed_actions": len(plan.actions)}, indent=2))
+            execute_upload_plan(
+                plan,
+                rclone_bin=args.rclone_bin,
+                upload_state=upload_state,
+                upload_state_path=upload_state_path,
+            )
+            print(
+                json.dumps(
+                    {
+                        "completed_actions": len(plan.actions),
+                        "skipped_active_segments": plan.skipped_active_segments,
+                        "skipped_uploaded_segments": plan.skipped_uploaded_segments,
+                    },
+                    indent=2,
+                )
+            )
         else:
             print(json.dumps(plan.to_dict(), indent=2))
         return 0
@@ -316,6 +470,15 @@ def _arg_parser() -> argparse.ArgumentParser:
     upload.add_argument("--market-data-root", required=True)
     upload.add_argument("--catalog-root", required=True)
     upload.add_argument("--include-active", action="store_true")
+    upload.add_argument(
+        "--state-path",
+        help="upload state JSON path; defaults to CATALOG_ROOT/upload-state.json",
+    )
+    upload.add_argument(
+        "--no-upload-state",
+        action="store_true",
+        help="disable segment upload-state filtering",
+    )
     upload.add_argument("--execute", action="store_true")
 
     fetch = subparsers.add_parser(
