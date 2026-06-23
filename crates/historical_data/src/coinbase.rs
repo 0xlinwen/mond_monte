@@ -262,6 +262,9 @@ impl App {
                     product_id,
                     source_sequence: envelope.sequence_num,
                     payload: CoinbasePayload::Trade {
+                        // Coinbase market_trades.side is the maker/resting side.
+                        // The historical replay layer inverts it when producing
+                        // normalized TradeUpdate values.
                         side: side_from_coinbase_code(&trade.side)?,
                         price: parse_decimal_f64(&trade.price, "market trade price")?,
                         size: parse_decimal_f64(&trade.size, "market trade size")?,

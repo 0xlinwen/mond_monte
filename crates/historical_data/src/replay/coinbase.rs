@@ -151,7 +151,7 @@ enum CoinbaseRawEventKind {
         changes: Vec<CoinbaseLevelChange>,
     },
     Trade {
-        side: Side,
+        maker_side: Side,
         price: f64,
         size: f64,
     },
@@ -231,12 +231,19 @@ impl CoinbaseBookState {
                 }
                 Ok(updates)
             }
-            CoinbaseRawEventKind::Trade { side, price, size } => {
-                Ok(vec![MarketDataUpdate::trade_update(
-                    instrument,
-                    TradeUpdate::new(timestamp, side, price, size),
-                )])
-            }
+            CoinbaseRawEventKind::Trade {
+                maker_side,
+                price,
+                size,
+            } => Ok(vec![MarketDataUpdate::trade_update(
+                instrument,
+                TradeUpdate::new(
+                    timestamp,
+                    aggressor_side_from_maker_side(maker_side),
+                    price,
+                    size,
+                ),
+            )]),
         }
     }
 
@@ -346,7 +353,7 @@ fn event_kind(fields: &[(String, AvroValue)]) -> Result<CoinbaseRawEventKind> {
             changes: level_changes(array_field(payload_fields, "changes")?)?,
         }),
         2 => Ok(CoinbaseRawEventKind::Trade {
-            side: side_field(payload_fields, "side")?,
+            maker_side: side_field(payload_fields, "side")?,
             price: double_field(payload_fields, "price")?,
             size: double_field(payload_fields, "size")?,
         }),
@@ -381,6 +388,13 @@ fn level_change(fields: &[(String, AvroValue)]) -> Result<CoinbaseLevelChange> {
         price: double_field(fields, "price")?,
         size: double_field(fields, "size")?,
     })
+}
+
+fn aggressor_side_from_maker_side(maker_side: Side) -> Side {
+    match maker_side {
+        Side::Buy => Side::Sell,
+        Side::Sell => Side::Buy,
+    }
 }
 
 fn market_data_partition_root(market_data_root: &Path, product_id: &str) -> PathBuf {
@@ -442,6 +456,18 @@ mod tests {
                 update
                     .as_book_update()
                     .unwrap_or_else(|| panic!("expected BookUpdate, got {update:?}"))
+                    .clone()
+            })
+            .collect()
+    }
+
+    fn trade_update_updates(updates: Vec<MarketDataUpdate>) -> Vec<TradeUpdate> {
+        updates
+            .into_iter()
+            .map(|update| {
+                update
+                    .as_trade_update()
+                    .unwrap_or_else(|| panic!("expected TradeUpdate, got {update:?}"))
                     .clone()
             })
             .collect()
@@ -535,5 +561,45 @@ mod tests {
             .apply_to_updates(event, InstrumentId::from("COINBASE.MONUSD"))
             .unwrap();
         assert!(updates.is_empty());
+    }
+
+    #[test]
+    fn trade_converts_coinbase_maker_side_to_normalized_aggressor_side() {
+        let mut book = CoinbaseBookState::default();
+        let instrument = InstrumentId::from("COINBASE.MONUSD");
+
+        let sell_maker_trade = CoinbaseRawEvent {
+            timestamp_ns: 7,
+            kind: CoinbaseRawEventKind::Trade {
+                maker_side: Side::Sell,
+                price: 101.0,
+                size: 3.0,
+            },
+        };
+        let trades = trade_update_updates(
+            book.apply_to_updates(sell_maker_trade, instrument.clone())
+                .unwrap(),
+        );
+        assert_eq!(trades.len(), 1);
+        assert_eq!(trades[0].timestamp, 7);
+        assert_eq!(trades[0].side, Side::Buy);
+        assert_eq!(trades[0].price, 101.0);
+        assert_eq!(trades[0].size, 3.0);
+
+        let buy_maker_trade = CoinbaseRawEvent {
+            timestamp_ns: 8,
+            kind: CoinbaseRawEventKind::Trade {
+                maker_side: Side::Buy,
+                price: 100.0,
+                size: 2.0,
+            },
+        };
+        let trades =
+            trade_update_updates(book.apply_to_updates(buy_maker_trade, instrument).unwrap());
+        assert_eq!(trades.len(), 1);
+        assert_eq!(trades[0].timestamp, 8);
+        assert_eq!(trades[0].side, Side::Sell);
+        assert_eq!(trades[0].price, 100.0);
+        assert_eq!(trades[0].size, 2.0);
     }
 }
