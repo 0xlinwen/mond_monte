@@ -32,9 +32,9 @@
     }
 
     main {
-      width: min(1320px, calc(100vw - 32px));
-      margin: 0 auto;
-      padding: 24px 0 36px;
+      width: 100%;
+      margin: 0;
+      padding: 24px 16px 36px;
     }
 
     .top-tabs {
@@ -43,12 +43,13 @@
     }
 
     .top-tabs-inner {
-      width: min(1320px, calc(100vw - 32px));
+      width: 100%;
       height: 50px;
       display: flex;
       align-items: flex-end;
       gap: 4px;
-      margin: 0 auto;
+      margin: 0;
+      padding: 0 16px;
     }
 
     .top-tab {
@@ -487,8 +488,7 @@
     });
     els.instrument.addEventListener("change", () => {
       state.instrument = els.instrument.value;
-      state.date = "";
-      loadStats({ instrument: state.instrument, date: "" });
+      loadStats({ instrument: state.instrument, date: state.date });
     });
     els.date.addEventListener("change", () => {
       state.date = els.date.value;
