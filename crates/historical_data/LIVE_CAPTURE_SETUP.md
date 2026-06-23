@@ -27,9 +27,9 @@ Each live writer:
 - Creates active files as `STARTNS.avro`.
 - Starts the first CEX websocket file at the capture start timestamp.
 - Rotates at even `SEGMENT_SECONDS` boundaries when configured, falling back to
-  UTC day boundaries otherwise. For example, `SEGMENT_SECONDS=300` rotates at
-  `:00`, `:05`, `:10`, and so on, so the first file after process start can be
-  shorter than 5 minutes.
+  UTC day boundaries otherwise. For example, `SEGMENT_SECONDS=900` rotates at
+  `:00`, `:15`, `:30`, and `:45`, so the first file after process start can be
+  shorter than 15 minutes.
 - Finalizes closed files as `STARTNS_STOPNS.avro`, where `STOPNS` is the last
   event timestamp in the file.
 
@@ -52,7 +52,7 @@ AVRO_CODEC=zstandard
 Optional shared controls:
 
 ```sh
-SEGMENT_SECONDS=300
+SEGMENT_SECONDS=900
 RUN_SECONDS=60
 CAPTURE_SECONDS=60
 INITIAL_LOOKBACK_SECONDS=5
@@ -62,7 +62,7 @@ Notes:
 
 - Set `SEGMENT_SECONDS` for persistent captures that should publish closed files
   frequently without reconnecting. Production capture services use
-  `SEGMENT_SECONDS=300`, aligned to even 5-minute UTC boundaries.
+  `SEGMENT_SECONDS=900`, aligned to even 15-minute UTC boundaries.
 - Omit `RUN_SECONDS` and `CAPTURE_SECONDS` for persistent captures.
 - `RUN_SECONDS`/`CAPTURE_SECONDS` are useful for smoke tests.
 - `AVRO_CODEC` defaults to `zstandard`. Supported values are `zstandard`,
@@ -376,7 +376,7 @@ For each live-only exchange:
 3. Configure a persistent process with:
    - `MARKET_DATA_ROOT`
    - `AVRO_CODEC`
-   - `SEGMENT_SECONDS=300`
+   - `SEGMENT_SECONDS=900`
    - the exchange-specific config env var
    - any exchange-specific websocket/depth overrides
 4. Send stdout/stderr to durable logs.

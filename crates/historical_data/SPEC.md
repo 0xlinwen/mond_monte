@@ -30,7 +30,7 @@ The authoritative schema is
 Live websocket capture opens the first file with `<segment_start_ns>` equal to
 the capture start timestamp. When `SEGMENT_SECONDS` is configured, the writer
 cuts over at even interval boundaries measured from the Unix epoch, such as
-`:00`, `:05`, `:10` for `SEGMENT_SECONDS=300`, while keeping the websocket
+`:00`, `:15`, `:30` for `SEGMENT_SECONDS=900`, while keeping the websocket
 connection open. The first file after process start can therefore be shorter
 than the configured interval. Without `SEGMENT_SECONDS`, it cuts over at UTC day
 boundaries. Files are created as `<segment_start_ns>.avro`; when a file is

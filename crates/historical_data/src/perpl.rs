@@ -1834,38 +1834,40 @@ impl RotatingAvroWriter {
                 .with_context(|| format!("failed to create {}", parent.display()))?;
         }
         if let Some(existing_path) = find_avro_file_by_start(&path, window_start_ns)? {
-            let marker = self
-                .known_markers
-                .get(&window_start_ns)
-                .copied()
-                .ok_or_else(|| {
-                    anyhow!(
-                        "refusing to append to {} without a known Avro marker",
-                        path.display()
-                    )
-                })?;
-            if existing_path != path {
-                fs::rename(&existing_path, &path).with_context(|| {
-                    format!(
-                        "failed to rename {} -> {} for Avro append",
-                        existing_path.display(),
-                        path.display()
-                    )
-                })?;
+            if let Some(marker) = self.known_markers.get(&window_start_ns).copied() {
+                if existing_path != path {
+                    fs::rename(&existing_path, &path).with_context(|| {
+                        format!(
+                            "failed to rename {} -> {} for Avro append",
+                            existing_path.display(),
+                            path.display()
+                        )
+                    })?;
+                }
+                let file = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                    .with_context(|| format!("failed to open {}", path.display()))?;
+                let writer = Writer::append_to_with_codec(
+                    self.schema,
+                    BufWriter::new(file),
+                    self.codec,
+                    marker,
+                );
+                return Ok(OpenAvroFile {
+                    window_start_ns,
+                    marker,
+                    path,
+                    writer,
+                });
             }
-            let file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-                .with_context(|| format!("failed to open {}", path.display()))?;
-            let writer =
-                Writer::append_to_with_codec(self.schema, BufWriter::new(file), self.codec, marker);
-            return Ok(OpenAvroFile {
-                window_start_ns,
-                marker,
-                path,
-                writer,
-            });
+            if existing_path == path {
+                bail!(
+                    "refusing to append to {} without a known Avro marker",
+                    path.display()
+                );
+            }
         }
         let marker: [u8; 16] = rand::random();
         self.known_markers.insert(window_start_ns, marker);
