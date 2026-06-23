@@ -1,0 +1,103 @@
+# Quant Workflow
+
+Audience: quant researchers and strategy engineers.
+
+Status: current intended workflow, with links to current implementation docs.
+
+This system is built around one idea: research, replay, data capture, and live
+trading should share the same market-data and signal path. A signal that works
+in SignalDump should be the same signal a live actor reads.
+
+## 1. Have A Signal Idea
+
+Start with a hypothesis about market state.
+
+Examples:
+
+- short-term momentum from an `EMA` over trades.
+- cross-venue fair value from external midpoint prices.
+- depth imbalance from `PriceForNotional` bid and ask prices.
+- spread or liquidity regime from fixed-notional depth.
+
+Keep the idea parameterized. A parameterized signal can be fitted, swept, and
+reused.
+
+## 2. Write Signals
+
+Signals are deterministic functions over market data and other signals. Some
+subscribe directly to feed events, such as book or trade updates. Others compose
+existing signals.
+
+See [Signals](concepts/signals.md) for the available signal types and
+[Valuation Signals](../crates/valuation/SIGNALS.md) for the Rust-facing
+reference.
+
+## 3. Sample At Reasonable Moments
+
+A model matrix needs rows. Rows are produced by samplers:
+
+- `BookSampler`: sample on book changes.
+- `TradeSampler`: sample on trades.
+- `ClockSampler`: sample on absolute time intervals.
+- `EOPSignalSampler`: sample at packet end when a signal crosses a threshold.
+
+See [Sampling And Capture](concepts/sampling-and-capture.md).
+
+## 4. Build A Matrix
+
+SignalDump replays normalized market data and writes sampled signal values to a
+CSV. This is the feature matrix for research.
+
+The important point is that SignalDump uses `MarketDataEngine`, feeds, and
+signals from the same path used by strategy replay and live trading.
+
+See [Build A SignalDump](guides/build-a-signal-dump.md).
+
+## 5. Define A Target
+
+A target is usually a future price move from the sampling point, for example:
+
+```text
+future_midpoint_bps = (future_midpoint - current_midpoint) / current_midpoint * 10000
+```
+
+Targets are research-side labels. They are not live signals unless you explicitly
+turn them into a model output.
+
+## 6. Fit A Model
+
+Start simple:
+
+- inspect missing values and invalid signals.
+- fit a linear regression.
+- validate out of sample.
+- compare against simple baselines.
+
+The fitted model produces fair value or edge.
+
+## 7. Plug Fair Value Into Actors
+
+Actors consume fair value and market state:
+
+- `Quoter` places passive orders around fair value.
+- `Aggressor` sends IOC orders when the market is sufficiently mispriced.
+
+See [Fair Value And Actors](concepts/fair-value-and-actors.md) and
+[Build A Strategy](guides/build-a-strategy.md).
+
+## 8. Replay, Simulate, Then Run Live
+
+Use replay and simulation before live trading. The goal is to keep the
+production path boring: the live system should run the same signal graph and
+actor logic that research exercised.
+
+See [Replay Vs Live](concepts/replay-vs-live.md).
+
+## 9. Measure And Iterate
+
+Operational stats and post-trade data close the loop:
+
+- [Market Stats](guides/market-stats.md) summarizes volume, spreads, and update
+  counts by hour.
+- [Profiling](guides/profiling.md) shows where engine and signal time is spent.
+- Post-trade records capture action and fill context for later analysis.

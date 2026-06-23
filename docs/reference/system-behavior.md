@@ -1,5 +1,10 @@
 # System Behavior
 
+Audience: strategy engineers and Rust contributors.
+
+Status: behavior reference; some sections describe intended behavior beyond the
+current implementation.
+
 This document describes how the system for defining strategies and their subcomponents should work. It covers the JSON-facing abstractions used to define Strategies, Actors, Signals, Feeds, DataCapture specs, and post-trade analysis records.
 
 A Strategy trades one base asset, also called the risk asset, against one quote asset, usually USDC.

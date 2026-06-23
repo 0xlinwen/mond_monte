@@ -1,6 +1,12 @@
 # Rust System Architecture
 
-This document describes the target Rust architecture for running Strategies and DataCapture jobs defined by the JSON formats described in [system-behavior.md](system-behavior.md).
+Audience: Rust contributors and strategy engineers changing runtime internals.
+
+Status: mixed current implementation and target architecture.
+
+This document describes the target Rust architecture for running Strategies and
+DataCapture jobs defined by the JSON formats described in
+[System Behavior](../reference/system-behavior.md).
 
 The Rust system is the execution and validation layer. The Python library is a convenience layer for generating JSON specs; Rust must not rely on Python objects or Python-side validation being correct.
 
