@@ -26,16 +26,6 @@
       "OKX.MONUSDTP",
       "BINANCE.MONUSDTP"
     ],
-    "lot_size": 10000,
-    "instrument_lot_sizes": {
-      "KURU.MONUSDC": 10000,
-      "PERPL.MONAUSDP": 10000
-    },
-    "y_lot_size": 100000,
-    "instrument_y_lot_sizes": {
-      "KURU.MONUSDC": 100000,
-      "PERPL.MONAUSDP": 100000
-    },
     "sample_interval_ms": 60000,
     "output_format": "csv",
     "signal_dump_binary": "target/release/signal_dump",

@@ -318,10 +318,10 @@
             <th>Buy Notional</th>
             <th>Sell Notional</th>
             <th>BBO Spread bps</th>
-            <th>X</th>
-            <th>X Spread bps</th>
-            <th>Y</th>
-            <th>Y Spread bps</th>
+            <th>$100 Spread bps</th>
+            <th>$1k Spread bps</th>
+            <th>$10k Spread bps</th>
+            <th>$100k Spread bps</th>
             <th>Start Price</th>
             <th>Min Price</th>
             <th>Max Price</th>
@@ -415,14 +415,14 @@
       const packetCount = sum(rows, "packet_count");
       const updateCount = sum(rows, "update_count");
       const avgBboSpread = average(rows, "avg_bbo_spread_bps");
-      const avgXSpread = average(rows, "avg_spread_bps_x");
-      const avgYSpread = average(rows, "avg_spread_bps_y");
+      const avg100Spread = average(rows, "spread_bps_100");
+      const avg100kSpread = average(rows, "spread_bps_100000");
       return [
         metric("Trades", whole.format(tradeCount), `${rows.length} hourly rows`),
         metric("Base", fmt(baseVolume), data.selected_instrument || ""),
         metric("Notional", fmt(notional), data.selected_date || ""),
         metric("BBO Spread", nullable(avgBboSpread, compact), "bps average"),
-        metric("X/Y Spread", `${nullable(avgXSpread, compact)} / ${nullable(avgYSpread, compact)}`, "bps average"),
+        metric("$100 / $100k", `${nullable(avg100Spread, compact)} / ${nullable(avg100kSpread, compact)}`, "bps average"),
         metric("Packets", whole.format(packetCount), `${whole.format(updateCount)} updates`),
       ].join("");
     }
@@ -437,10 +437,10 @@
           <td>${fmt(row.buy_notional)}</td>
           <td>${fmt(row.sell_notional)}</td>
           <td>${nullable(row.avg_bbo_spread_bps, compact)}</td>
-          <td>${fmt(row.x)}</td>
-          <td>${nullable(row.avg_spread_bps_x, compact)}</td>
-          <td>${fmt(row.y)}</td>
-          <td>${nullable(row.avg_spread_bps_y, compact)}</td>
+          <td>${nullable(row.spread_bps_100, compact)}</td>
+          <td>${nullable(row.spread_bps_1000, compact)}</td>
+          <td>${nullable(row.spread_bps_10000, compact)}</td>
+          <td>${nullable(row.spread_bps_100000, compact)}</td>
           <td>${nullable(row.start_price, precise)}</td>
           <td>${nullable(row.min_trade_price, precise)}</td>
           <td>${nullable(row.max_trade_price, precise)}</td>

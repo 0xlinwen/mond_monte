@@ -20,10 +20,10 @@ EXPECTED_COLUMNS = [
     "buy_notional",
     "sell_notional",
     "avg_bbo_spread_bps",
-    "X",
-    "avg_spread_bps_X",
-    "Y",
-    "avg_spread_bps_Y",
+    "spread_bps_100",
+    "spread_bps_1000",
+    "spread_bps_10000",
+    "spread_bps_100000",
     "start_price",
     "min_trade_price",
     "max_trade_price",
@@ -85,8 +85,9 @@ def build_upsert_script(
     copy_path = psql_copy_path(csv_path)
     columns = (
         "instrument, date, hour, trade_count, base_volume, notional, "
-        "buy_notional, sell_notional, avg_bbo_spread_bps, x, avg_spread_bps_x, "
-        "y, avg_spread_bps_y, start_price, min_trade_price, max_trade_price, "
+        "buy_notional, sell_notional, avg_bbo_spread_bps, spread_bps_100, "
+        "spread_bps_1000, spread_bps_10000, spread_bps_100000, start_price, "
+        "min_trade_price, max_trade_price, "
         "packet_count, update_count"
     )
     update_assignments = ",\n        ".join(
@@ -98,10 +99,10 @@ def build_upsert_script(
             "buy_notional",
             "sell_notional",
             "avg_bbo_spread_bps",
-            "x",
-            "avg_spread_bps_x",
-            "y",
-            "avg_spread_bps_y",
+            "spread_bps_100",
+            "spread_bps_1000",
+            "spread_bps_10000",
+            "spread_bps_100000",
             "start_price",
             "min_trade_price",
             "max_trade_price",
@@ -123,10 +124,10 @@ CREATE TABLE IF NOT EXISTS {table} (
     buy_notional DOUBLE PRECISION NOT NULL,
     sell_notional DOUBLE PRECISION NOT NULL,
     avg_bbo_spread_bps DOUBLE PRECISION,
-    x DOUBLE PRECISION NOT NULL,
-    avg_spread_bps_x DOUBLE PRECISION,
-    y DOUBLE PRECISION NOT NULL,
-    avg_spread_bps_y DOUBLE PRECISION,
+    spread_bps_100 DOUBLE PRECISION,
+    spread_bps_1000 DOUBLE PRECISION,
+    spread_bps_10000 DOUBLE PRECISION,
+    spread_bps_100000 DOUBLE PRECISION,
     start_price DOUBLE PRECISION,
     min_trade_price DOUBLE PRECISION,
     max_trade_price DOUBLE PRECISION,
@@ -146,10 +147,10 @@ CREATE TEMP TABLE hourly_market_stats_stage (
     buy_notional DOUBLE PRECISION NOT NULL,
     sell_notional DOUBLE PRECISION NOT NULL,
     avg_bbo_spread_bps DOUBLE PRECISION,
-    x DOUBLE PRECISION NOT NULL,
-    avg_spread_bps_x DOUBLE PRECISION,
-    y DOUBLE PRECISION NOT NULL,
-    avg_spread_bps_y DOUBLE PRECISION,
+    spread_bps_100 DOUBLE PRECISION,
+    spread_bps_1000 DOUBLE PRECISION,
+    spread_bps_10000 DOUBLE PRECISION,
+    spread_bps_100000 DOUBLE PRECISION,
     start_price DOUBLE PRECISION,
     min_trade_price DOUBLE PRECISION,
     max_trade_price DOUBLE PRECISION,

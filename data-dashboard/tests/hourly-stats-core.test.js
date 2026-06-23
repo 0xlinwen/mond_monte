@@ -51,10 +51,10 @@ test("loads instruments, dates, and selected hourly rows", async () => {
           buy_notional: "1.25",
           sell_notional: "1",
           avg_bbo_spread_bps: "10",
-          x: "10000",
-          avg_spread_bps_x: "12.3",
-          y: "100000",
-          avg_spread_bps_y: "23.4",
+          spread_bps_100: "11.1",
+          spread_bps_1000: "12.2",
+          spread_bps_10000: "13.3",
+          spread_bps_100000: "14.4",
           start_price: "0.021",
           min_trade_price: "0.02",
           max_trade_price: "0.03",
@@ -80,8 +80,10 @@ test("loads instruments, dates, and selected hourly rows", async () => {
   assert.equal(result.rows.length, 1);
   assert.equal(result.rows[0].trade_count, 12);
   assert.equal(result.rows[0].avg_bbo_spread_bps, 10);
-  assert.equal(result.rows[0].avg_spread_bps_x, 12.3);
-  assert.equal(result.rows[0].avg_spread_bps_y, 23.4);
+  assert.equal(result.rows[0].spread_bps_100, 11.1);
+  assert.equal(result.rows[0].spread_bps_1000, 12.2);
+  assert.equal(result.rows[0].spread_bps_10000, 13.3);
+  assert.equal(result.rows[0].spread_bps_100000, 14.4);
   assert.equal(calls.length, 3);
 });
 
@@ -137,10 +139,10 @@ test("normalizes nullable numeric fields", () => {
     buy_notional: "4",
     sell_notional: "2.5",
     avg_bbo_spread_bps: null,
-    x: "10000",
-    avg_spread_bps_x: "",
-    y: "100000",
-    avg_spread_bps_y: "",
+    spread_bps_100: "",
+    spread_bps_1000: "",
+    spread_bps_10000: "",
+    spread_bps_100000: "",
     start_price: "",
     min_trade_price: "0.02",
     max_trade_price: "0.03",
@@ -151,8 +153,10 @@ test("normalizes nullable numeric fields", () => {
   assert.equal(row.date, "2026-06-21");
   assert.equal(row.hour, 3);
   assert.equal(row.avg_bbo_spread_bps, null);
-  assert.equal(row.avg_spread_bps_x, null);
-  assert.equal(row.avg_spread_bps_y, null);
+  assert.equal(row.spread_bps_100, null);
+  assert.equal(row.spread_bps_1000, null);
+  assert.equal(row.spread_bps_10000, null);
+  assert.equal(row.spread_bps_100000, null);
   assert.equal(row.start_price, null);
   assert.equal(row.packet_count, 7);
 });
