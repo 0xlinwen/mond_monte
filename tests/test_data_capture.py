@@ -29,6 +29,7 @@ from signals import (
     LinearCombination,
     MarketDataCounter,
     Midpoint,
+    PriceForNotional,
     PriceForSize,
     Signal,
     TradeAttrImpulse,
@@ -57,6 +58,26 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(PriceForSize("COINBASE.MONUSD", 1000).metric, "mean")
         with self.assertRaisesRegex(ValueError, "metric"):
             PriceForSize("COINBASE.MONUSD", 1000, metric="mid")
+
+    def test_price_for_notional_serializes_metric_and_target_notional(self) -> None:
+        signal = PriceForNotional(
+            instrument="COINBASE.MONUSD",
+            target_notional=1000,
+            metric="bid",
+        )
+
+        payload = signal.to_json()
+
+        self.assertEqual(payload["id"], signal.id)
+        self.assertTrue(payload["id"].startswith("PriceForNotional:"))
+        self.assertEqual(payload["type"], "PriceForNotional")
+        self.assertEqual(payload["instrument"], "COINBASE.MONUSD")
+        self.assertEqual(payload["target_notional"], 1000)
+        self.assertEqual(payload["metric"], "bid")
+        self.assertEqual(signal.required_instruments, {"COINBASE.MONUSD"})
+        self.assertEqual(PriceForNotional("COINBASE.MONUSD", 1000).metric, "mean")
+        with self.assertRaisesRegex(ValueError, "metric"):
+            PriceForNotional("COINBASE.MONUSD", 1000, metric="mid")
 
     def test_market_data_counter_serializes_mode_and_instrument(self) -> None:
         signal = MarketDataCounter("KURU.MONUSDC", "packets")

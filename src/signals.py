@@ -97,6 +97,38 @@ class PriceForSize(Signal):
 
 
 @dataclass(frozen=True)
+class PriceForNotional(Signal):
+    def __init__(
+        self,
+        instrument: str,
+        target_notional: int | float,
+        metric: str = "mean",
+    ) -> None:
+        if metric not in {"bid", "ask", "mean"}:
+            raise ValueError("metric must be 'bid', 'ask', or 'mean'")
+        super().__init__(
+            name="PriceForNotional",
+            params={
+                "instrument": instrument,
+                "target_notional": target_notional,
+                "metric": metric,
+            },
+        )
+
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def metric(self) -> str:
+        return str(self.params["metric"])
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return {self.instrument}
+
+
+@dataclass(frozen=True)
 class Midpoint(Signal):
     def __init__(self, instrument: str) -> None:
         super().__init__(name="Midpoint", params={"instrument": instrument})

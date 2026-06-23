@@ -330,6 +330,7 @@ impl Default for ValidationRegistry {
         Self::new(
             [
                 "PriceForSize",
+                "PriceForNotional",
                 "Midpoint",
                 "LinearCombination",
                 "Constant",

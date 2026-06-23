@@ -20,6 +20,7 @@ the hash and when serializing the Rust config.
 | --- | --- | --- | --- |
 | `Midpoint` | `instrument` | | Subscribes to book updates for `instrument` and emits `(best_bid_price + best_ask_price) / 2`. Invalid if either side is missing or the book is crossed. |
 | `PriceForSize` | `instrument`, `target_qty`, `metric` | `target_qty` must be positive; `metric`: `bid`, `ask`, `mean`; defaults to `mean` | Subscribes to book updates for `instrument`. `bid` walks aggregate bid depth and emits the price to sell `target_qty`; `ask` walks aggregate ask depth and emits the price to buy `target_qty`; `mean` emits the average of those two depth prices. Invalid when the required side lacks enough displayed quantity. |
+| `PriceForNotional` | `instrument`, `target_notional`, `metric` | `target_notional` must be positive; `metric`: `bid`, `ask`, `mean`; defaults to `mean` | Subscribes to book updates for `instrument`. `bid` walks aggregate bid depth by cumulative `price * quantity` and emits the price to sell until receiving `target_notional`; `ask` walks aggregate ask depth and emits the price to buy until spending `target_notional`; `mean` emits the average of those two depth prices. Invalid when the required side lacks enough displayed notional. |
 
 ## Attribute Signals
 
@@ -65,8 +66,8 @@ when its input is `0.0`, otherwise `0.0`.
 
 Signals that read directly from market data explicitly subscribe to a feed:
 
-- book-update subscribers: `PriceForSize`, `Midpoint`, `BookField`,
-  `BlockchainAttr`, `MarketDataCounter`
+- book-update subscribers: `PriceForSize`, `PriceForNotional`, `Midpoint`,
+  `BookField`, `BlockchainAttr`, `MarketDataCounter`
 - trade-update subscribers: `TradeAttrImpulse`, `MarketDataCounter`
 
 Signals that depend on other signals declare signal dependencies:

@@ -1,0 +1,158 @@
+//! `PriceForNotional` signal.
+//!
+//! Parameters:
+//! - `instrument`: feed instrument to observe.
+//! - `target_notional`: positive quote-asset notional to walk through aggregate
+//!   book depth.
+//! - `metric`: `mean`, `bid`, or `ask`. Defaults to `mean` when omitted.
+//!
+//! Behavior:
+//! - Subscribes to book updates for `instrument`.
+//! - `mean` walks bid depth to price a sale receiving `target_notional`, walks
+//!   ask depth to price a purchase spending `target_notional`, and emits the
+//!   average of those two depth prices. It is invalid unless both sides have
+//!   enough displayed notional.
+//! - `bid` walks only bid depth and emits the price to sell until receiving
+//!   `target_notional`.
+//! - `ask` walks only ask depth and emits the price to buy until spending
+//!   `target_notional`.
+
+use algo_mm_config::SignalConfig;
+use algo_mm_core::{BookLevel, InstrumentId, SignalId};
+use algo_mm_feed::FeedBookUpdate;
+
+use crate::{
+    BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue,
+    required_f64_param, required_id, required_string_param,
+};
+
+#[derive(Clone, Debug)]
+struct PriceForNotionalSignal {
+    id: SignalId,
+    book_update_subscriptions: Vec<InstrumentId>,
+    target_notional: f64,
+    metric: PriceForNotionalMetric,
+    value: SignalValue,
+    is_valid: bool,
+    dependencies: Vec<SignalId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PriceForNotionalMetric {
+    Bid,
+    Ask,
+    Mean,
+}
+
+impl Signal for PriceForNotionalSignal {
+    fn id(&self) -> &SignalId {
+        &self.id
+    }
+
+    fn dependencies(&self) -> &[SignalId] {
+        &self.dependencies
+    }
+
+    fn book_update_subscriptions(&self) -> &[InstrumentId] {
+        &self.book_update_subscriptions
+    }
+
+    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
+        let bid_price = || {
+            price_for_notional(
+                &event.feed.buy_book().aggregate_levels(),
+                self.target_notional,
+            )
+        };
+        let ask_price = || {
+            price_for_notional(
+                &event.feed.sell_book().aggregate_levels(),
+                self.target_notional,
+            )
+        };
+        self.set_number_and_validity(match self.metric {
+            PriceForNotionalMetric::Bid => bid_price(),
+            PriceForNotionalMetric::Ask => ask_price(),
+            PriceForNotionalMetric::Mean => match (bid_price(), ask_price()) {
+                (Some(bid), Some(ask)) => Some((bid + ask) / 2.0),
+                _ => None,
+            },
+        })
+    }
+
+    fn value(&self) -> SignalValue {
+        self.value.clone()
+    }
+
+    fn is_valid(&self) -> bool {
+        self.is_valid
+    }
+}
+
+impl MutableSignalState for PriceForNotionalSignal {
+    fn value_mut(&mut self) -> &mut SignalValue {
+        &mut self.value
+    }
+
+    fn valid_mut(&mut self) -> &mut bool {
+        &mut self.is_valid
+    }
+}
+
+pub(crate) fn build_price_for_notional_signal(
+    config: &SignalConfig,
+) -> Result<Box<dyn Signal>, BuildError> {
+    let target_notional = required_f64_param(config, "target_notional")?;
+    if target_notional <= 0.0 {
+        return Err(BuildError::InvalidField {
+            signal: config.id.clone(),
+            field: "target_notional".to_owned(),
+            message: "must be positive".to_owned(),
+        });
+    }
+    let metric = price_for_notional_metric(config)?;
+
+    Ok(Box::new(PriceForNotionalSignal {
+        id: required_id(config)?,
+        book_update_subscriptions: vec![required_string_param(config, "instrument")?.into()],
+        target_notional,
+        metric,
+        value: SignalValue::default(),
+        is_valid: false,
+        dependencies: Vec::new(),
+    }))
+}
+
+fn price_for_notional_metric(config: &SignalConfig) -> Result<PriceForNotionalMetric, BuildError> {
+    let Some(value) = config.params.get("metric") else {
+        return Ok(PriceForNotionalMetric::Mean);
+    };
+    let Some(metric) = value.as_str() else {
+        return Err(BuildError::InvalidField {
+            signal: config.id.clone(),
+            field: "metric".to_owned(),
+            message: "must be a string".to_owned(),
+        });
+    };
+    match metric {
+        "bid" => Ok(PriceForNotionalMetric::Bid),
+        "ask" => Ok(PriceForNotionalMetric::Ask),
+        "mean" => Ok(PriceForNotionalMetric::Mean),
+        _ => Err(BuildError::InvalidField {
+            signal: config.id.clone(),
+            field: "metric".to_owned(),
+            message: "must be 'bid', 'ask', or 'mean'".to_owned(),
+        }),
+    }
+}
+
+fn price_for_notional(levels: &[BookLevel], target_notional: f64) -> Option<f64> {
+    let mut remaining = target_notional;
+    for level in levels {
+        remaining -= level.price * level.quantity;
+        if remaining <= 0.0 {
+            return Some(level.price);
+        }
+    }
+    None
+}
