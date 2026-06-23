@@ -12,12 +12,12 @@
 //! - Subscribes to book updates for `instrument`.
 //! - `mean` walks bid depth to price a sale receiving `target_notional`, walks
 //!   ask depth to price a purchase spending `target_notional`, and emits the
-//!   average of those two depth prices. It is invalid unless both sides have
+//!   average of those two VWAP prices. It is invalid unless both sides have
 //!   enough displayed notional.
-//! - `bid` walks only bid depth and emits the price to sell until receiving
-//!   `target_notional`.
-//! - `ask` walks only ask depth and emits the price to buy until spending
-//!   `target_notional`.
+//! - `bid` walks only bid depth and emits the average fill price for a sale
+//!   receiving `target_notional`.
+//! - `ask` walks only ask depth and emits the average fill price for a purchase
+//!   spending `target_notional`.
 //! - When `invalid_if_out_of_size` is `false`, the outermost available level on
 //!   a non-empty side is treated as having all remaining notional.
 
@@ -161,17 +161,21 @@ fn price_for_notional(
     invalid_if_out_of_size: bool,
 ) -> Option<f64> {
     let mut remaining = target_notional;
+    let mut filled_qty = 0.0;
     let mut outermost_price = None;
     for level in levels {
         outermost_price = Some(level.price);
-        remaining -= level.price * level.quantity;
+        let level_notional = level.price * level.quantity;
+        let filled_notional = remaining.min(level_notional);
+        filled_qty += filled_notional / level.price;
+        remaining -= filled_notional;
         if remaining <= 0.0 {
-            return Some(level.price);
+            return Some(target_notional / filled_qty);
         }
     }
     if invalid_if_out_of_size {
         None
     } else {
-        outermost_price
+        outermost_price.map(|price| target_notional / (filled_qty + remaining / price))
     }
 }

@@ -10,10 +10,12 @@
 //! Behavior:
 //! - Subscribes to book updates for `instrument`.
 //! - `mean` walks bid depth to price a sale of `target_qty`, walks ask depth to
-//!   price a purchase of `target_qty`, and emits the average of those two depth
+//!   price a purchase of `target_qty`, and emits the average of those two VWAP
 //!   prices. It is invalid unless both sides have enough displayed quantity.
-//! - `bid` walks only bid depth and emits the price to sell `target_qty`.
-//! - `ask` walks only ask depth and emits the price to buy `target_qty`.
+//! - `bid` walks only bid depth and emits the average fill price to sell
+//!   `target_qty`.
+//! - `ask` walks only ask depth and emits the average fill price to buy
+//!   `target_qty`.
 //! - When `invalid_if_out_of_size` is `false`, the outermost available level on
 //!   a non-empty side is treated as having all remaining size.
 
@@ -157,17 +159,20 @@ fn price_for_size(
     invalid_if_out_of_size: bool,
 ) -> Option<f64> {
     let mut remaining = target_qty;
+    let mut notional = 0.0;
     let mut outermost_price = None;
     for level in levels {
         outermost_price = Some(level.price);
-        remaining -= level.quantity;
+        let filled_qty = remaining.min(level.quantity);
+        notional += filled_qty * level.price;
+        remaining -= filled_qty;
         if remaining <= 0.0 {
-            return Some(level.price);
+            return Some(notional / target_qty);
         }
     }
     if invalid_if_out_of_size {
         None
     } else {
-        outermost_price
+        outermost_price.map(|price| (notional + remaining * price) / target_qty)
     }
 }

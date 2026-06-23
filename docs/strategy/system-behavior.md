@@ -358,7 +358,7 @@ Humans write code for new Signal types and add those definitions to this repo. E
 
 Each Signal takes a JSON parameter set that controls its behavior. Example Signal parameters include `instrument`, `num_levels`, and `ema_length`. When a Signal initializes, it reads its JSON parameter set and makes the appropriate Feed or Signal subscriptions.
 
-`PriceForSize` is a Signal that estimates the price available for a particular base size. For a given `target_qty`, `metric="bid"` walks bid depth until that size can be sold, `metric="ask"` walks ask depth until that size can be bought, and `metric="mean"` returns the average of those two prices. `mean` is the default and matches the original behavior. It is valid only when the selected metric has enough displayed depth to satisfy `target_qty`.
+`PriceForSize` is a Signal that estimates the average fill price available for a particular base size. For a given `target_qty`, `metric="bid"` walks bid depth and returns the VWAP for selling that size, `metric="ask"` walks ask depth and returns the VWAP for buying that size, and `metric="mean"` returns the average of those two VWAP prices. `mean` is the default. It is valid only when the selected metric has enough displayed depth to satisfy `target_qty`.
 
 Every Signal has an `id` specified in JSON. The ID takes this form:
 

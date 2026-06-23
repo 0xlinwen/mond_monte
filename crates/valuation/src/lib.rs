@@ -1454,7 +1454,7 @@ mod tests {
     }
 
     #[test]
-    fn price_for_size_averages_bid_and_ask_depth_prices() {
+    fn price_for_size_averages_bid_and_ask_fill_prices() {
         let mut runtime = ValuationRuntime::from_configs(
             &[signal_config(
                 "PriceForSize:depth",
@@ -1472,18 +1472,15 @@ mod tests {
             &mut runtime,
             "EX.A",
             vec![(9.0, 5.0), (8.0, 2.0)],
-            vec![(10.0, 5.0), (11.0, 2.0)],
+            vec![(10.0, 2.0), (12.0, 5.0)],
         );
 
-        assert_eq!(
-            runtime.signal_value(&SignalId::from("PriceForSize:depth")),
-            Some(SignalValue::Number(9.5))
-        );
+        assert_signal_number_close(&runtime, "PriceForSize:depth", 141.0 / 14.0);
         assert!(runtime.is_valid(&SignalId::from("PriceForSize:depth")));
     }
 
     #[test]
-    fn price_for_size_metric_selects_bid_ask_or_mean_depth_price() {
+    fn price_for_size_metric_selects_bid_ask_or_mean_fill_price() {
         let mut runtime = ValuationRuntime::from_configs(
             &[
                 signal_config(
@@ -1525,18 +1522,9 @@ mod tests {
             vec![(10.0, 5.0), (11.0, 2.0)],
         );
 
-        assert_eq!(
-            runtime.signal_value(&SignalId::from("PriceForSize:bid")),
-            Some(SignalValue::Number(8.0))
-        );
-        assert_eq!(
-            runtime.signal_value(&SignalId::from("PriceForSize:ask")),
-            Some(SignalValue::Number(11.0))
-        );
-        assert_eq!(
-            runtime.signal_value(&SignalId::from("PriceForSize:mean")),
-            Some(SignalValue::Number(9.5))
-        );
+        assert_signal_number_close(&runtime, "PriceForSize:bid", 61.0 / 7.0);
+        assert_signal_number_close(&runtime, "PriceForSize:ask", 72.0 / 7.0);
+        assert_signal_number_close(&runtime, "PriceForSize:mean", 133.0 / 14.0);
     }
 
     #[test]
@@ -1631,18 +1619,9 @@ mod tests {
             vec![(10.0, 1.0)],
         );
 
-        assert_eq!(
-            runtime.signal_value(&SignalId::from("PriceForSize:bid")),
-            Some(SignalValue::Number(8.0))
-        );
-        assert_eq!(
-            runtime.signal_value(&SignalId::from("PriceForSize:ask")),
-            Some(SignalValue::Number(10.0))
-        );
-        assert_eq!(
-            runtime.signal_value(&SignalId::from("PriceForSize:mean")),
-            Some(SignalValue::Number(9.0))
-        );
+        assert_signal_number_close(&runtime, "PriceForSize:bid", 8.05);
+        assert_signal_number_close(&runtime, "PriceForSize:ask", 10.0);
+        assert_signal_number_close(&runtime, "PriceForSize:mean", 9.025);
         assert!(runtime.is_valid(&SignalId::from("PriceForSize:bid")));
         assert!(runtime.is_valid(&SignalId::from("PriceForSize:ask")));
         assert!(runtime.is_valid(&SignalId::from("PriceForSize:mean")));
@@ -1701,7 +1680,7 @@ mod tests {
     }
 
     #[test]
-    fn price_for_notional_averages_bid_and_ask_depth_prices() {
+    fn price_for_notional_averages_bid_and_ask_fill_prices() {
         let mut runtime = ValuationRuntime::from_configs(
             &[signal_config(
                 "PriceForNotional:depth",
@@ -1722,15 +1701,12 @@ mod tests {
             vec![(10.0, 5.0), (11.0, 2.0)],
         );
 
-        assert_eq!(
-            runtime.signal_value(&SignalId::from("PriceForNotional:depth")),
-            Some(SignalValue::Number(9.5))
-        );
+        assert_signal_number_close(&runtime, "PriceForNotional:depth", 1350.0 / 143.0);
         assert!(runtime.is_valid(&SignalId::from("PriceForNotional:depth")));
     }
 
     #[test]
-    fn price_for_notional_metric_selects_bid_ask_or_mean_depth_price() {
+    fn price_for_notional_metric_selects_bid_ask_or_mean_fill_price() {
         let mut runtime = ValuationRuntime::from_configs(
             &[
                 signal_config(
@@ -1772,18 +1748,9 @@ mod tests {
             vec![(10.0, 5.0), (11.0, 2.0)],
         );
 
-        assert_eq!(
-            runtime.signal_value(&SignalId::from("PriceForNotional:bid")),
-            Some(SignalValue::Number(8.0))
-        );
-        assert_eq!(
-            runtime.signal_value(&SignalId::from("PriceForNotional:ask")),
-            Some(SignalValue::Number(11.0))
-        );
-        assert_eq!(
-            runtime.signal_value(&SignalId::from("PriceForNotional:mean")),
-            Some(SignalValue::Number(9.5))
-        );
+        assert_signal_number_close(&runtime, "PriceForNotional:bid", 96.0 / 11.0);
+        assert_signal_number_close(&runtime, "PriceForNotional:ask", 132.0 / 13.0);
+        assert_signal_number_close(&runtime, "PriceForNotional:mean", 1350.0 / 143.0);
     }
 
     #[test]
@@ -1878,18 +1845,9 @@ mod tests {
             vec![(10.0, 1.0)],
         );
 
-        assert_eq!(
-            runtime.signal_value(&SignalId::from("PriceForNotional:bid")),
-            Some(SignalValue::Number(8.0))
-        );
-        assert_eq!(
-            runtime.signal_value(&SignalId::from("PriceForNotional:ask")),
-            Some(SignalValue::Number(10.0))
-        );
-        assert_eq!(
-            runtime.signal_value(&SignalId::from("PriceForNotional:mean")),
-            Some(SignalValue::Number(9.0))
-        );
+        assert_signal_number_close(&runtime, "PriceForNotional:bid", 1600.0 / 199.0);
+        assert_signal_number_close(&runtime, "PriceForNotional:ask", 10.0);
+        assert_signal_number_close(&runtime, "PriceForNotional:mean", 1795.0 / 199.0);
         assert!(runtime.is_valid(&SignalId::from("PriceForNotional:bid")));
         assert!(runtime.is_valid(&SignalId::from("PriceForNotional:ask")));
         assert!(runtime.is_valid(&SignalId::from("PriceForNotional:mean")));
@@ -2727,6 +2685,17 @@ mod tests {
                         }
             }),
             "missing notification {id} value_changed={value_changed} validity_changed={validity_changed}; got {notifications:?}"
+        );
+    }
+
+    fn assert_signal_number_close(runtime: &ValuationRuntime, id: &str, expected: f64) {
+        let actual = match runtime.signal_value(&SignalId::from(id)) {
+            Some(SignalValue::Number(value)) => value,
+            value => panic!("expected numeric signal value for {id}, got {value:?}"),
+        };
+        assert!(
+            (actual - expected).abs() < 1e-12,
+            "expected {id} to be {expected}, got {actual}"
         );
     }
 
