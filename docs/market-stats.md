@@ -1,0 +1,188 @@
+# Market Stats
+
+The market stats job computes one row per instrument per UTC hour from replayed
+market data. It is intended for daily operational reporting and the dashboard
+stats view.
+
+The main entry points are:
+
+- `scripts/hourly_market_stats.py`: compute hourly stats from market-data files.
+- `scripts/hourly_market_stats_db.py`: load the generated CSV into Postgres or
+  Neon.
+- `market_stats_job` in `deploy/production-services.json.example`: configure the
+  generated systemd job and timer.
+- `data-dashboard/stats.html`: dashboard view backed by the stats table.
+
+## What It Measures
+
+For each selected instrument and each hour of the requested UTC date, the job
+emits:
+
+- `trade_count`: number of trade samples in the hour.
+- `base_volume`: sum of trade quantities.
+- `notional`: sum of `trade_quantity * trade_price`.
+- `buy_notional`: notional from buy-side aggressor trades.
+- `sell_notional`: notional from sell-side aggressor trades.
+- `avg_bbo_spread_bps`: average best-bid/best-ask spread in basis points,
+  sampled by `ClockSampler`.
+- `spread_bps_100`, `spread_bps_1000`, `spread_bps_10000`,
+  `spread_bps_100000`: average fixed-notional depth spread in basis points for
+  those quote-notional sizes.
+- `start_price`: first sampled BBO midpoint in the hour.
+- `min_trade_price` and `max_trade_price`: trade price range in the hour.
+- `packet_count`: market-data packet count in the hour.
+- `update_count`: market-data update count in the hour.
+
+The output schema is:
+
+```text
+instrument,date,hour,trade_count,base_volume,notional,buy_notional,sell_notional,avg_bbo_spread_bps,spread_bps_100,spread_bps_1000,spread_bps_10000,spread_bps_100000,start_price,min_trade_price,max_trade_price,packet_count,update_count
+```
+
+## How It Works
+
+For each instrument, `hourly_market_stats.py` builds a SignalDump spec with:
+
+- trade impulse signals for side, quantity, and price.
+- book-field signals for best bid and best ask.
+- expression signals for BBO midpoint and spread.
+- `PriceForNotional` bid/ask pairs for target notionals `100`, `1000`,
+  `10000`, and `100000`.
+- `MarketDataCounter` signals for packet and update counts.
+- a `BookSampler`, `TradeSampler`, and `ClockSampler`.
+
+SignalDump writes a temporary capture CSV for the full day. The Python job then
+aggregates that capture into 24 hourly rows.
+
+The default spread sampling interval is 60 seconds. Change it with
+`--sample-interval-ms`.
+
+## Local Usage
+
+Compute one UTC date for one or more instruments:
+
+```sh
+PYTHONPATH=src python3 scripts/hourly_market_stats.py \
+  --date 2026-06-22 \
+  --instrument KURU.MONUSDC \
+  --instrument BINANCE.MONUSDTP \
+  --market-data-root /data/market_data \
+  --format csv \
+  --output /tmp/hourly-market-stats-2026-06-22.csv
+```
+
+If no `--instrument` is provided, the job discovers instruments from catalog
+manifests under `--catalog-root`.
+
+To prefetch required files from object storage before computing stats:
+
+```sh
+PYTHONPATH=src python3 scripts/hourly_market_stats.py \
+  --date 2026-06-22 \
+  --remote hetzner:team-market-data \
+  --market-data-root /data/market_data \
+  --catalog-root /data/algo-mm-catalog \
+  --fetch \
+  --refresh-manifest \
+  --format csv \
+  --output /tmp/hourly-market-stats-2026-06-22.csv
+```
+
+## Remote Usage
+
+The command can also SSH to a host and run the stats job there. This is useful
+when the host has local market data on disk.
+
+```sh
+PYTHONPATH=src python3 scripts/hourly_market_stats.py \
+  --date 2026-06-22 \
+  --instrument KURU.MONUSDC \
+  --remote-host hetzner \
+  --remote-repo-path /srv/algo-mm \
+  --remote-market-data-root /data/market_data \
+  --remote-catalog-root /data/algo-mm-catalog \
+  --remote-signal-dump-binary target/release/signal_dump \
+  --format csv \
+  --output /tmp/hourly-market-stats-2026-06-22.csv
+```
+
+## Database Load
+
+Load a generated CSV into Postgres or Neon:
+
+```sh
+MARKET_STATS_DATABASE_URL=postgresql://... \
+PYTHONPATH=src python3 scripts/hourly_market_stats_db.py upsert \
+  --csv /tmp/hourly-market-stats-2026-06-22.csv \
+  --table-name hourly_market_stats
+```
+
+The loader creates the target table if it does not exist and upserts by primary
+key `(instrument, date, hour)`. The database URL is passed to `psql` through the
+environment, not as a command-line argument.
+
+For intentional schema resets:
+
+```sh
+MARKET_STATS_DATABASE_URL=postgresql://... \
+PYTHONPATH=src python3 scripts/hourly_market_stats_db.py upsert \
+  --csv /tmp/hourly-market-stats-2026-06-22.csv \
+  --table-name hourly_market_stats \
+  --replace-table
+```
+
+## Deployment
+
+The generated production service bundle can include a daily market stats job.
+Configure `market_stats_job` in `deploy/production-services.json`:
+
+```json
+{
+  "market_stats_job": {
+    "enabled": true,
+    "output_root": "/data/hourly-market-stats",
+    "on_calendar": "*-*-* 01:15:00 UTC",
+    "instruments": ["KURU.MONUSDC", "BINANCE.MONUSDTP"],
+    "sample_interval_ms": 60000,
+    "output_format": "csv",
+    "signal_dump_binary": "target/release/signal_dump",
+    "database_upload": true,
+    "database_url_env": "MARKET_STATS_DATABASE_URL",
+    "database_table": "hourly_market_stats",
+    "psql_bin": "psql"
+  }
+}
+```
+
+Generate service files:
+
+```sh
+PYTHONPATH=src python3 scripts/deployment_services.py generate \
+  --config deploy/production-services.json \
+  --output-dir /tmp/algo-mm-production-services
+```
+
+When enabled, the generated `algo-mm-hourly-market-stats.timer` runs yesterday's
+UTC date by default. Set `ALGO_MM_STATS_DATE=YYYY-MM-DD` in the service
+environment for a manual one-day rerun.
+
+## Dashboard
+
+The data dashboard reads the stats table through `/api/hourly-stats` and serves
+the page at `/stats`. Configure the dashboard environment with:
+
+```text
+MARKET_STATS_DATABASE_URL=postgresql://...
+MARKET_STATS_TABLE=hourly_market_stats
+```
+
+## Troubleshooting
+
+- If the job finds no instruments, pass `--instrument` explicitly or ensure the
+  catalog manifests exist under `--catalog-root`.
+- If SignalDump cannot find data, prefetch with `--fetch --refresh-manifest` or
+  run on a host with local market data.
+- If database upload fails, rerun `hourly_market_stats_db.py upsert` against the
+  CSV left in the configured `output_root`.
+- If the dashboard is empty, confirm the target table exists and contains rows
+  for the requested date and instrument.

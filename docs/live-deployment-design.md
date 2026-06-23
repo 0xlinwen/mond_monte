@@ -800,6 +800,8 @@ When `market_stats_job.enabled` is true, also enable
 default and writes `hourly-market-stats-YYYY-MM-DD.csv` or `.json` under the
 configured `output_root`. Set `ALGO_MM_STATS_DATE=YYYY-MM-DD` on the service
 environment for a manual one-day rerun.
+See `docs/market-stats.md` for metric definitions, local and remote commands,
+database loading, and dashboard configuration.
 When `market_stats_job.database_upload` is true, the same job upserts the CSV
 into Postgres/Neon after writing it locally. Store the connection URI in
 `MARKET_STATS_DATABASE_URL` or the configured `database_url_env` inside
