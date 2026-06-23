@@ -350,7 +350,7 @@
       rows: document.getElementById("rows"),
     };
 
-    const state = { instrument: "", date: "" };
+    const state = readUrlSelection();
     const whole = new Intl.NumberFormat();
     const compact = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
     const precise = new Intl.NumberFormat(undefined, { maximumFractionDigits: 8 });
@@ -360,19 +360,18 @@
       els.status.textContent = loading ? "loading" : `updated ${new Date().toISOString().slice(11, 19)}Z`;
     }
 
-    async function loadStats(next = {}) {
+    async function loadStats(next = {}, options = {}) {
       setLoading(true);
       try {
-        const params = new URLSearchParams();
-        if (next.instrument || state.instrument) params.set("instrument", next.instrument || state.instrument);
-        if (next.date || state.date) params.set("date", next.date || state.date);
-        const suffix = params.toString() ? `?${params.toString()}` : "";
+        const selection = requestedSelection(next);
+        const query = statsQueryString(selection);
+        const suffix = query ? `?${query}` : "";
         const response = await fetch(`/api/hourly-stats${suffix}`);
         const payload = await response.json();
         if (!response.ok) {
           throw new Error(payload.error || `HTTP ${response.status}`);
         }
-        render(payload);
+        render(payload, { urlMode: options.urlMode || "replace" });
       } catch (error) {
         els.status.textContent = "error";
         els.source.textContent = "database error";
@@ -386,9 +385,52 @@
       }
     }
 
-    function render(data) {
+    function readUrlSelection() {
+      const params = new URLSearchParams(window.location.search);
+      return {
+        instrument: params.get("instrument") || "",
+        date: params.get("date") || "",
+      };
+    }
+
+    function requestedSelection(next = {}) {
+      return {
+        instrument: next.instrument ?? state.instrument,
+        date: next.date ?? state.date,
+      };
+    }
+
+    function statsQueryString(selection) {
+      const params = new URLSearchParams();
+      if (selection.instrument) params.set("instrument", selection.instrument);
+      if (selection.date) params.set("date", selection.date);
+      return params.toString();
+    }
+
+    function syncUrlSelection(mode = "replace") {
+      const params = new URLSearchParams(window.location.search);
+      if (state.instrument) {
+        params.set("instrument", state.instrument);
+      } else {
+        params.delete("instrument");
+      }
+      if (state.date) {
+        params.set("date", state.date);
+      } else {
+        params.delete("date");
+      }
+      const query = params.toString();
+      const nextUrl = `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`;
+      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (nextUrl === currentUrl) return;
+      const method = mode === "push" ? "pushState" : "replaceState";
+      window.history[method]({ instrument: state.instrument, date: state.date }, "", nextUrl);
+    }
+
+    function render(data, options = {}) {
       state.instrument = data.selected_instrument || "";
       state.date = data.selected_date || "";
+      syncUrlSelection(options.urlMode || "replace");
       els.source.textContent = data.table ? `table ${data.table}` : "hourly_market_stats";
       els.error.style.display = "none";
       setOptions(els.instrument, data.instruments || [], state.instrument);
@@ -484,18 +526,24 @@
 
     els.form.addEventListener("submit", (event) => {
       event.preventDefault();
-      loadStats();
+      loadStats({}, { urlMode: "replace" });
     });
     els.instrument.addEventListener("change", () => {
       state.instrument = els.instrument.value;
-      loadStats({ instrument: state.instrument, date: state.date });
+      loadStats({ instrument: state.instrument, date: state.date }, { urlMode: "push" });
     });
     els.date.addEventListener("change", () => {
       state.date = els.date.value;
-      loadStats({ instrument: state.instrument, date: state.date });
+      loadStats({ instrument: state.instrument, date: state.date }, { urlMode: "push" });
+    });
+    window.addEventListener("popstate", () => {
+      const selection = readUrlSelection();
+      state.instrument = selection.instrument;
+      state.date = selection.date;
+      loadStats({}, { urlMode: "replace" });
     });
 
-    loadStats();
+    loadStats({}, { urlMode: "replace" });
   </script>
 </body>
 </html>
