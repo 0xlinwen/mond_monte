@@ -176,3 +176,239 @@ fn price_for_size(
         outermost_price.map(|price| (notional + remaining * price) / target_qty)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        SignalRegistry, ValuationRuntime,
+        test_support::{apply_book_from_levels, assert_signal_number_close, signal_config},
+    };
+    use serde_json::Value;
+
+    #[test]
+    fn price_for_size_averages_bid_and_ask_fill_prices() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[signal_config(
+                "PriceForSize:depth",
+                "PriceForSize",
+                vec![
+                    ("instrument", Value::String("EX.A".to_owned())),
+                    ("target_qty", Value::from(7)),
+                ],
+            )],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        apply_book_from_levels(
+            &mut runtime,
+            "EX.A",
+            vec![(9.0, 5.0), (8.0, 2.0)],
+            vec![(10.0, 2.0), (12.0, 5.0)],
+        );
+
+        assert_signal_number_close(&runtime, "PriceForSize:depth", 141.0 / 14.0);
+        assert!(runtime.is_valid(&SignalId::from("PriceForSize:depth")));
+    }
+
+    #[test]
+    fn price_for_size_metric_selects_bid_ask_or_mean_fill_price() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "PriceForSize:bid",
+                    "PriceForSize",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_qty", Value::from(7)),
+                        ("metric", Value::String("bid".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "PriceForSize:ask",
+                    "PriceForSize",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_qty", Value::from(7)),
+                        ("metric", Value::String("ask".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "PriceForSize:mean",
+                    "PriceForSize",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_qty", Value::from(7)),
+                        ("metric", Value::String("mean".to_owned())),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        apply_book_from_levels(
+            &mut runtime,
+            "EX.A",
+            vec![(9.0, 5.0), (8.0, 2.0)],
+            vec![(10.0, 5.0), (11.0, 2.0)],
+        );
+
+        assert_signal_number_close(&runtime, "PriceForSize:bid", 61.0 / 7.0);
+        assert_signal_number_close(&runtime, "PriceForSize:ask", 72.0 / 7.0);
+        assert_signal_number_close(&runtime, "PriceForSize:mean", 133.0 / 14.0);
+    }
+
+    #[test]
+    fn price_for_size_single_side_metrics_only_require_the_selected_side() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "PriceForSize:bid",
+                    "PriceForSize",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_qty", Value::from(7)),
+                        ("metric", Value::String("bid".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "PriceForSize:ask",
+                    "PriceForSize",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_qty", Value::from(7)),
+                        ("metric", Value::String("ask".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "PriceForSize:mean",
+                    "PriceForSize",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_qty", Value::from(7)),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        apply_book_from_levels(
+            &mut runtime,
+            "EX.A",
+            vec![(9.0, 5.0), (8.0, 2.0)],
+            vec![(10.0, 1.0)],
+        );
+
+        assert!(runtime.is_valid(&SignalId::from("PriceForSize:bid")));
+        assert!(!runtime.is_valid(&SignalId::from("PriceForSize:ask")));
+        assert!(!runtime.is_valid(&SignalId::from("PriceForSize:mean")));
+    }
+
+    #[test]
+    fn price_for_size_can_use_outermost_price_when_out_of_size_is_allowed() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "PriceForSize:bid",
+                    "PriceForSize",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_qty", Value::from(100)),
+                        ("metric", Value::String("bid".to_owned())),
+                        ("invalid_if_out_of_size", Value::Bool(false)),
+                    ],
+                ),
+                signal_config(
+                    "PriceForSize:ask",
+                    "PriceForSize",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_qty", Value::from(100)),
+                        ("metric", Value::String("ask".to_owned())),
+                        ("invalid_if_out_of_size", Value::Bool(false)),
+                    ],
+                ),
+                signal_config(
+                    "PriceForSize:mean",
+                    "PriceForSize",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_qty", Value::from(100)),
+                        ("invalid_if_out_of_size", Value::Bool(false)),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        apply_book_from_levels(
+            &mut runtime,
+            "EX.A",
+            vec![(9.0, 5.0), (8.0, 2.0)],
+            vec![(10.0, 1.0)],
+        );
+
+        assert_signal_number_close(&runtime, "PriceForSize:bid", 8.05);
+        assert_signal_number_close(&runtime, "PriceForSize:ask", 10.0);
+        assert_signal_number_close(&runtime, "PriceForSize:mean", 9.025);
+        assert!(runtime.is_valid(&SignalId::from("PriceForSize:bid")));
+        assert!(runtime.is_valid(&SignalId::from("PriceForSize:ask")));
+        assert!(runtime.is_valid(&SignalId::from("PriceForSize:mean")));
+    }
+
+    #[test]
+    fn price_for_size_rejects_unknown_metric() {
+        let error = ValuationRuntime::from_configs(
+            &[signal_config(
+                "PriceForSize:depth",
+                "PriceForSize",
+                vec![
+                    ("instrument", Value::String("EX.A".to_owned())),
+                    ("target_qty", Value::from(7)),
+                    ("metric", Value::String("mid".to_owned())),
+                ],
+            )],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            error,
+            BuildError::InvalidField {
+                signal: Some(SignalId::from("PriceForSize:depth")),
+                field: "metric".to_owned(),
+                message: "must be 'bid', 'ask', or 'mean'".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn price_for_size_rejects_non_bool_out_of_size_param() {
+        let error = ValuationRuntime::from_configs(
+            &[signal_config(
+                "PriceForSize:depth",
+                "PriceForSize",
+                vec![
+                    ("instrument", Value::String("EX.A".to_owned())),
+                    ("target_qty", Value::from(7)),
+                    ("invalid_if_out_of_size", Value::String("false".to_owned())),
+                ],
+            )],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            error,
+            BuildError::InvalidField {
+                signal: Some(SignalId::from("PriceForSize:depth")),
+                field: "invalid_if_out_of_size".to_owned(),
+                message: "must be a boolean".to_owned(),
+            }
+        );
+    }
+}

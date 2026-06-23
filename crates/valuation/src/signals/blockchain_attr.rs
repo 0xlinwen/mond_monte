@@ -122,3 +122,90 @@ pub(crate) fn build_blockchain_attr_signal(
         dependencies: Vec::new(),
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        SignalRegistry, ValuationRuntime,
+        test_support::{assert_notification, signal_config},
+    };
+    use algo_mm_core::Side;
+    use algo_mm_feed::{BlockchainAttrs, BookUpdate, Feed, FeedBookLevel, FeedBookUpdate};
+    use serde_json::Value;
+
+    #[test]
+    fn blockchain_attr_reads_latest_feed_attrs() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "BlockchainAttr:block",
+                    "BlockchainAttr",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("BlockNumber".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "BlockchainAttr:tx",
+                    "BlockchainAttr",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("TransactionIndex".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "BlockchainAttr:log",
+                    "BlockchainAttr",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("LogIndex".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "BlockchainAttr:hash",
+                    "BlockchainAttr",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("TransactionHash".to_owned())),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        let mut feed = Feed::from_levels(
+            "EX.A",
+            vec![FeedBookLevel::aggregate(9.0, 5.0)],
+            vec![FeedBookLevel::aggregate(10.0, 7.0)],
+        );
+        let update = BookUpdate::new(1, Side::Buy, 9.0, 5.0, 6.0).with_blockchain_attrs(
+            BlockchainAttrs::new(77_013_785, 12, 34).with_transaction_hash("0xabcdef"),
+        );
+        feed.apply_book_update(&update);
+        runtime.apply_feed_subscriptions(&mut feed);
+        let updates = runtime.on_book_update(&FeedBookUpdate::new(feed, update));
+
+        assert_notification(&updates, "BlockchainAttr:block", true, true);
+        assert_notification(&updates, "BlockchainAttr:tx", true, true);
+        assert_notification(&updates, "BlockchainAttr:log", true, true);
+        assert_notification(&updates, "BlockchainAttr:hash", true, true);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("BlockchainAttr:block")),
+            Some(SignalValue::Integer(77_013_785))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("BlockchainAttr:tx")),
+            Some(SignalValue::Integer(12))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("BlockchainAttr:log")),
+            Some(SignalValue::Integer(34))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("BlockchainAttr:hash")),
+            Some(SignalValue::Text("0xabcdef".to_owned()))
+        );
+    }
+}

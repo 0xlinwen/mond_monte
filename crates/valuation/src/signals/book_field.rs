@@ -127,3 +127,84 @@ pub(crate) fn build_book_field_signal(
         dependencies: Vec::new(),
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        SignalRegistry, ValuationRuntime,
+        test_support::{apply_book_from_levels, assert_notification, signal_config},
+    };
+    use serde_json::Value;
+
+    #[test]
+    fn book_field_reads_requested_book_level() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "BookField:bid_price",
+                    "BookField",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("side", Value::String("bid".to_owned())),
+                        ("field", Value::String("price".to_owned())),
+                        ("level", Value::from(1)),
+                    ],
+                ),
+                signal_config(
+                    "BookField:ask_quantity",
+                    "BookField",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("side", Value::String("ask".to_owned())),
+                        ("field", Value::String("quantity".to_owned())),
+                        ("level", Value::from(0)),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        let updates = apply_book_from_levels(
+            &mut runtime,
+            "EX.A",
+            vec![(9.0, 5.0), (8.0, 2.0)],
+            vec![(10.0, 7.0), (11.0, 3.0)],
+        );
+
+        assert_notification(&updates, "BookField:bid_price", true, true);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("BookField:bid_price")),
+            Some(SignalValue::Number(8.0))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("BookField:ask_quantity")),
+            Some(SignalValue::Number(7.0))
+        );
+    }
+
+    #[test]
+    fn book_field_is_invalid_when_level_is_missing() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[signal_config(
+                "BookField:missing",
+                "BookField",
+                vec![
+                    ("instrument", Value::String("EX.A".to_owned())),
+                    ("side", Value::String("bid".to_owned())),
+                    ("field", Value::String("quantity".to_owned())),
+                    ("level", Value::from(2)),
+                ],
+            )],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        let updates =
+            apply_book_from_levels(&mut runtime, "EX.A", vec![(9.0, 5.0)], vec![(10.0, 7.0)]);
+
+        assert!(updates.is_empty());
+        assert!(!runtime.is_valid(&SignalId::from("BookField:missing")));
+    }
+}

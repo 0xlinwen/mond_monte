@@ -141,3 +141,143 @@ pub(crate) fn build_market_data_counter_signal(
         dependencies: Vec::new(),
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        SignalRegistry, ValuationRuntime,
+        test_support::{apply_book, assert_notification, signal_config},
+    };
+    use algo_mm_core::Side;
+    use algo_mm_feed::{Feed, FeedTradeUpdate, TradeUpdate};
+    use serde_json::Value;
+
+    #[test]
+    fn market_data_counter_counts_updates_and_packets() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "MarketDataCounter:packets",
+                    "MarketDataCounter",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("mode", Value::String("packets".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "MarketDataCounter:updates",
+                    "MarketDataCounter",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("mode", Value::String("updates".to_owned())),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        for id in ["MarketDataCounter:packets", "MarketDataCounter:updates"] {
+            assert!(runtime.is_valid(&SignalId::from(id)));
+            assert_eq!(
+                runtime.signal_value(&SignalId::from(id)),
+                Some(SignalValue::Integer(0))
+            );
+        }
+
+        let updates = apply_book(&mut runtime, "EX.A", 10.0, 12.0);
+        assert_notification(&updates, "MarketDataCounter:packets", true, false);
+        assert_notification(&updates, "MarketDataCounter:updates", true, false);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("MarketDataCounter:packets")),
+            Some(SignalValue::Integer(1))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("MarketDataCounter:updates")),
+            Some(SignalValue::Integer(1))
+        );
+
+        let mut feed = Feed::new("EX.A");
+        runtime.apply_feed_subscriptions(&mut feed);
+        let updates = runtime.on_trade_update(&FeedTradeUpdate::new(
+            feed,
+            TradeUpdate::new(1, Side::Buy, 10.25, 7.5),
+        ));
+        assert!(
+            updates
+                .iter()
+                .all(|notification| notification.id != SignalId::from("MarketDataCounter:packets"))
+        );
+        assert_notification(&updates, "MarketDataCounter:updates", true, false);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("MarketDataCounter:packets")),
+            Some(SignalValue::Integer(1))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("MarketDataCounter:updates")),
+            Some(SignalValue::Integer(2))
+        );
+
+        assert!(runtime.on_end_of_packet().is_empty());
+        let updates = apply_book(&mut runtime, "EX.A", 10.0, 12.0);
+        assert_notification(&updates, "MarketDataCounter:packets", true, false);
+        assert_notification(&updates, "MarketDataCounter:updates", true, false);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("MarketDataCounter:packets")),
+            Some(SignalValue::Integer(2))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("MarketDataCounter:updates")),
+            Some(SignalValue::Integer(3))
+        );
+    }
+
+    #[test]
+    fn market_data_counter_ignores_other_instruments() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[signal_config(
+                "MarketDataCounter:updates",
+                "MarketDataCounter",
+                vec![
+                    ("instrument", Value::String("EX.A".to_owned())),
+                    ("mode", Value::String("updates".to_owned())),
+                ],
+            )],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        apply_book(&mut runtime, "EX.B", 10.0, 12.0);
+
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("MarketDataCounter:updates")),
+            Some(SignalValue::Integer(0))
+        );
+    }
+
+    #[test]
+    fn market_data_counter_rejects_unknown_mode() {
+        let error = ValuationRuntime::from_configs(
+            &[signal_config(
+                "MarketDataCounter:bad",
+                "MarketDataCounter",
+                vec![
+                    ("instrument", Value::String("EX.A".to_owned())),
+                    ("mode", Value::String("events".to_owned())),
+                ],
+            )],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            error,
+            BuildError::InvalidField {
+                signal: Some(SignalId::from("MarketDataCounter:bad")),
+                field: "mode".to_owned(),
+                message: "must be packets or updates, got events".to_owned(),
+            }
+        );
+    }
+}

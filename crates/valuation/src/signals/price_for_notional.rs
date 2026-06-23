@@ -179,3 +179,238 @@ fn price_for_notional(
         outermost_price.map(|price| target_notional / (filled_qty + remaining / price))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        SignalRegistry, ValuationRuntime,
+        test_support::{apply_book_from_levels, assert_signal_number_close, signal_config},
+    };
+    use serde_json::Value;
+
+    #[test]
+    fn price_for_notional_averages_bid_and_ask_fill_prices() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[signal_config(
+                "PriceForNotional:depth",
+                "PriceForNotional",
+                vec![
+                    ("instrument", Value::String("EX.A".to_owned())),
+                    ("target_notional", Value::from(60)),
+                ],
+            )],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        apply_book_from_levels(
+            &mut runtime,
+            "EX.A",
+            vec![(9.0, 5.0), (8.0, 2.0)],
+            vec![(10.0, 5.0), (11.0, 2.0)],
+        );
+
+        assert_signal_number_close(&runtime, "PriceForNotional:depth", 1350.0 / 143.0);
+        assert!(runtime.is_valid(&SignalId::from("PriceForNotional:depth")));
+    }
+
+    #[test]
+    fn price_for_notional_metric_selects_bid_ask_or_mean_fill_price() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "PriceForNotional:bid",
+                    "PriceForNotional",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_notional", Value::from(60)),
+                        ("metric", Value::String("bid".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "PriceForNotional:ask",
+                    "PriceForNotional",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_notional", Value::from(60)),
+                        ("metric", Value::String("ask".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "PriceForNotional:mean",
+                    "PriceForNotional",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_notional", Value::from(60)),
+                        ("metric", Value::String("mean".to_owned())),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        apply_book_from_levels(
+            &mut runtime,
+            "EX.A",
+            vec![(9.0, 5.0), (8.0, 2.0)],
+            vec![(10.0, 5.0), (11.0, 2.0)],
+        );
+
+        assert_signal_number_close(&runtime, "PriceForNotional:bid", 96.0 / 11.0);
+        assert_signal_number_close(&runtime, "PriceForNotional:ask", 132.0 / 13.0);
+        assert_signal_number_close(&runtime, "PriceForNotional:mean", 1350.0 / 143.0);
+    }
+
+    #[test]
+    fn price_for_notional_single_side_metrics_only_require_the_selected_side() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "PriceForNotional:bid",
+                    "PriceForNotional",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_notional", Value::from(60)),
+                        ("metric", Value::String("bid".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "PriceForNotional:ask",
+                    "PriceForNotional",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_notional", Value::from(60)),
+                        ("metric", Value::String("ask".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "PriceForNotional:mean",
+                    "PriceForNotional",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_notional", Value::from(60)),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        apply_book_from_levels(
+            &mut runtime,
+            "EX.A",
+            vec![(9.0, 5.0), (8.0, 2.0)],
+            vec![(10.0, 1.0)],
+        );
+
+        assert!(runtime.is_valid(&SignalId::from("PriceForNotional:bid")));
+        assert!(!runtime.is_valid(&SignalId::from("PriceForNotional:ask")));
+        assert!(!runtime.is_valid(&SignalId::from("PriceForNotional:mean")));
+    }
+
+    #[test]
+    fn price_for_notional_can_use_outermost_price_when_out_of_size_is_allowed() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "PriceForNotional:bid",
+                    "PriceForNotional",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_notional", Value::from(1000)),
+                        ("metric", Value::String("bid".to_owned())),
+                        ("invalid_if_out_of_size", Value::Bool(false)),
+                    ],
+                ),
+                signal_config(
+                    "PriceForNotional:ask",
+                    "PriceForNotional",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_notional", Value::from(1000)),
+                        ("metric", Value::String("ask".to_owned())),
+                        ("invalid_if_out_of_size", Value::Bool(false)),
+                    ],
+                ),
+                signal_config(
+                    "PriceForNotional:mean",
+                    "PriceForNotional",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("target_notional", Value::from(1000)),
+                        ("invalid_if_out_of_size", Value::Bool(false)),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        apply_book_from_levels(
+            &mut runtime,
+            "EX.A",
+            vec![(9.0, 5.0), (8.0, 2.0)],
+            vec![(10.0, 1.0)],
+        );
+
+        assert_signal_number_close(&runtime, "PriceForNotional:bid", 1600.0 / 199.0);
+        assert_signal_number_close(&runtime, "PriceForNotional:ask", 10.0);
+        assert_signal_number_close(&runtime, "PriceForNotional:mean", 1795.0 / 199.0);
+        assert!(runtime.is_valid(&SignalId::from("PriceForNotional:bid")));
+        assert!(runtime.is_valid(&SignalId::from("PriceForNotional:ask")));
+        assert!(runtime.is_valid(&SignalId::from("PriceForNotional:mean")));
+    }
+
+    #[test]
+    fn price_for_notional_rejects_unknown_metric() {
+        let error = ValuationRuntime::from_configs(
+            &[signal_config(
+                "PriceForNotional:depth",
+                "PriceForNotional",
+                vec![
+                    ("instrument", Value::String("EX.A".to_owned())),
+                    ("target_notional", Value::from(60)),
+                    ("metric", Value::String("mid".to_owned())),
+                ],
+            )],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            error,
+            BuildError::InvalidField {
+                signal: Some(SignalId::from("PriceForNotional:depth")),
+                field: "metric".to_owned(),
+                message: "must be 'bid', 'ask', or 'mean'".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn price_for_notional_rejects_non_positive_target() {
+        let error = ValuationRuntime::from_configs(
+            &[signal_config(
+                "PriceForNotional:depth",
+                "PriceForNotional",
+                vec![
+                    ("instrument", Value::String("EX.A".to_owned())),
+                    ("target_notional", Value::from(0)),
+                ],
+            )],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            error,
+            BuildError::InvalidField {
+                signal: Some(SignalId::from("PriceForNotional:depth")),
+                field: "target_notional".to_owned(),
+                message: "must be positive".to_owned(),
+            }
+        );
+    }
+}

@@ -113,3 +113,85 @@ pub(crate) fn build_cond_signal(config: &SignalConfig) -> Result<Box<dyn Signal>
         is_valid: false,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        SignalRegistry, ValuationRuntime,
+        test_support::{assert_notification, signal_config},
+    };
+    use algo_mm_core::Side;
+    use algo_mm_feed::{Feed, FeedTradeUpdate, TradeUpdate};
+    use serde_json::Value;
+
+    #[test]
+    fn cond_selects_branch_from_nonzero_condition() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "TradeAttrImpulse:signed_quantity",
+                    "TradeAttrImpulse",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("signed_quantity".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "Constant:true",
+                    "Constant",
+                    vec![("value", Value::from(1.0))],
+                ),
+                signal_config(
+                    "Constant:false",
+                    "Constant",
+                    vec![("value", Value::from(0.0))],
+                ),
+                signal_config(
+                    "Cond:is_trade",
+                    "Cond",
+                    vec![
+                        (
+                            "condition",
+                            Value::String("TradeAttrImpulse:signed_quantity".to_owned()),
+                        ),
+                        ("signal_if_true", Value::String("Constant:true".to_owned())),
+                        (
+                            "signal_if_false",
+                            Value::String("Constant:false".to_owned()),
+                        ),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        assert!(runtime.is_valid(&SignalId::from("Cond:is_trade")));
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("Cond:is_trade")),
+            Some(SignalValue::Number(0.0))
+        );
+
+        let mut feed = Feed::new("EX.A");
+        runtime.apply_feed_subscriptions(&mut feed);
+        let updates = runtime.on_trade_update(&FeedTradeUpdate::new(
+            feed,
+            TradeUpdate::new(1, Side::Buy, 10.25, 7.5),
+        ));
+
+        assert_notification(&updates, "Cond:is_trade", true, false);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("Cond:is_trade")),
+            Some(SignalValue::Number(1.0))
+        );
+
+        let updates = runtime.on_end_of_packet();
+
+        assert_notification(&updates, "Cond:is_trade", true, false);
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("Cond:is_trade")),
+            Some(SignalValue::Number(0.0))
+        );
+    }
+}
