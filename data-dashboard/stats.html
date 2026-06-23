@@ -37,6 +37,48 @@
       padding: 24px 0 36px;
     }
 
+    .top-tabs {
+      background: var(--panel);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .top-tabs-inner {
+      width: min(1320px, calc(100vw - 32px));
+      height: 50px;
+      display: flex;
+      align-items: flex-end;
+      gap: 4px;
+      margin: 0 auto;
+    }
+
+    .top-tab {
+      min-width: 128px;
+      height: 42px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid transparent;
+      border-bottom: 0;
+      border-radius: 8px 8px 0 0;
+      padding: 0 16px;
+      color: var(--muted);
+      text-decoration: none;
+      font-weight: 720;
+      white-space: nowrap;
+    }
+
+    .top-tab:hover {
+      color: var(--ink);
+      background: #fafbfc;
+    }
+
+    .top-tab[aria-current="page"] {
+      color: var(--accent);
+      background: var(--bg);
+      border-color: var(--line);
+      box-shadow: inset 0 3px 0 var(--accent);
+    }
+
     header {
       display: flex;
       align-items: flex-end;
@@ -64,20 +106,6 @@
       gap: 12px;
       color: var(--muted);
       font-variant-numeric: tabular-nums;
-    }
-
-    .nav-link {
-      height: 36px;
-      display: inline-flex;
-      align-items: center;
-      border: 1px solid var(--line-strong);
-      border-radius: 6px;
-      padding: 0 12px;
-      color: var(--ink);
-      background: #fff;
-      text-decoration: none;
-      font-weight: 650;
-      white-space: nowrap;
     }
 
     .toolbar {
@@ -132,7 +160,7 @@
 
     .summary {
       display: grid;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
+      grid-template-columns: repeat(6, minmax(0, 1fr));
       gap: 10px;
       margin-bottom: 16px;
     }
@@ -171,7 +199,8 @@
       background: var(--panel);
       border: 1px solid var(--line);
       border-radius: 8px;
-      overflow: hidden;
+      overflow-x: auto;
+      overflow-y: hidden;
     }
 
     table {
@@ -246,6 +275,12 @@
   </style>
 </head>
 <body>
+  <nav class="top-tabs" aria-label="Dashboard views">
+    <div class="top-tabs-inner">
+      <a class="top-tab" href="/">Availability</a>
+      <a class="top-tab" href="/stats" aria-current="page">Stats</a>
+    </div>
+  </nav>
   <main>
     <header>
       <div>
@@ -253,7 +288,6 @@
         <div class="source" id="source">database pending</div>
       </div>
       <div class="header-actions">
-        <a class="nav-link" href="/">Availability</a>
         <div id="status">idle</div>
       </div>
     </header>
@@ -281,9 +315,14 @@
             <th>Trades</th>
             <th>Base</th>
             <th>Notional</th>
-            <th>BBO Spread</th>
+            <th>Buy Notional</th>
+            <th>Sell Notional</th>
+            <th>BBO Spread bps</th>
             <th>X</th>
             <th>X Spread bps</th>
+            <th>Y</th>
+            <th>Y Spread bps</th>
+            <th>Start Price</th>
             <th>Min Price</th>
             <th>Max Price</th>
             <th>Packets</th>
@@ -375,12 +414,15 @@
       const notional = sum(rows, "notional");
       const packetCount = sum(rows, "packet_count");
       const updateCount = sum(rows, "update_count");
-      const avgSpread = average(rows, "avg_spread_bps_x");
+      const avgBboSpread = average(rows, "avg_bbo_spread_bps");
+      const avgXSpread = average(rows, "avg_spread_bps_x");
+      const avgYSpread = average(rows, "avg_spread_bps_y");
       return [
         metric("Trades", whole.format(tradeCount), `${rows.length} hourly rows`),
         metric("Base", fmt(baseVolume), data.selected_instrument || ""),
         metric("Notional", fmt(notional), data.selected_date || ""),
-        metric("X Spread", nullable(avgSpread, compact), "bps average"),
+        metric("BBO Spread", nullable(avgBboSpread, compact), "bps average"),
+        metric("X/Y Spread", `${nullable(avgXSpread, compact)} / ${nullable(avgYSpread, compact)}`, "bps average"),
         metric("Packets", whole.format(packetCount), `${whole.format(updateCount)} updates`),
       ].join("");
     }
@@ -392,9 +434,14 @@
           <td>${whole.format(row.trade_count)}</td>
           <td>${fmt(row.base_volume)}</td>
           <td>${fmt(row.notional)}</td>
-          <td>${nullable(row.avg_spread_bbo, precise)}</td>
+          <td>${fmt(row.buy_notional)}</td>
+          <td>${fmt(row.sell_notional)}</td>
+          <td>${nullable(row.avg_bbo_spread_bps, compact)}</td>
           <td>${fmt(row.x)}</td>
           <td>${nullable(row.avg_spread_bps_x, compact)}</td>
+          <td>${fmt(row.y)}</td>
+          <td>${nullable(row.avg_spread_bps_y, compact)}</td>
+          <td>${nullable(row.start_price, precise)}</td>
           <td>${nullable(row.min_trade_price, precise)}</td>
           <td>${nullable(row.max_trade_price, precise)}</td>
           <td>${whole.format(row.packet_count)}</td>

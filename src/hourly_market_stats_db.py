@@ -17,9 +17,14 @@ EXPECTED_COLUMNS = [
     "trade_count",
     "base_volume",
     "notional",
-    "avg_spread_bbo",
+    "buy_notional",
+    "sell_notional",
+    "avg_bbo_spread_bps",
     "X",
     "avg_spread_bps_X",
+    "Y",
+    "avg_spread_bps_Y",
+    "start_price",
     "min_trade_price",
     "max_trade_price",
     "packet_count",
@@ -37,11 +42,16 @@ def upsert_hourly_market_stats_csv(
     database_url: str,
     table_name: str = DEFAULT_TABLE_NAME,
     psql_bin: str = "psql",
+    replace_table: bool = False,
     runner: Runner | None = None,
 ) -> subprocess.CompletedProcess[str]:
     csv_path = Path(csv_path)
     validate_csv_header(csv_path)
-    script = build_upsert_script(csv_path=csv_path, table_name=table_name)
+    script = build_upsert_script(
+        csv_path=csv_path,
+        table_name=table_name,
+        replace_table=replace_table,
+    )
     runner = runner or _run_checked
     env = os.environ.copy()
     # Keep the connection URL out of argv/process listings. libpq accepts a
@@ -65,13 +75,19 @@ def upsert_hourly_market_stats_csv(
         script_path.unlink(missing_ok=True)
 
 
-def build_upsert_script(*, csv_path: str | Path, table_name: str) -> str:
+def build_upsert_script(
+    *,
+    csv_path: str | Path,
+    table_name: str,
+    replace_table: bool = False,
+) -> str:
     table = quote_table_name(table_name)
     copy_path = psql_copy_path(csv_path)
     columns = (
         "instrument, date, hour, trade_count, base_volume, notional, "
-        "avg_spread_bbo, x, avg_spread_bps_x, min_trade_price, "
-        "max_trade_price, packet_count, update_count"
+        "buy_notional, sell_notional, avg_bbo_spread_bps, x, avg_spread_bps_x, "
+        "y, avg_spread_bps_y, start_price, min_trade_price, max_trade_price, "
+        "packet_count, update_count"
     )
     update_assignments = ",\n        ".join(
         f"{column} = EXCLUDED.{column}"
@@ -79,17 +95,24 @@ def build_upsert_script(*, csv_path: str | Path, table_name: str) -> str:
             "trade_count",
             "base_volume",
             "notional",
-            "avg_spread_bbo",
+            "buy_notional",
+            "sell_notional",
+            "avg_bbo_spread_bps",
             "x",
             "avg_spread_bps_x",
+            "y",
+            "avg_spread_bps_y",
+            "start_price",
             "min_trade_price",
             "max_trade_price",
             "packet_count",
             "update_count",
         ]
     )
+    drop = f"DROP TABLE IF EXISTS {table};\n\n" if replace_table else ""
     return f"""BEGIN;
 
+{drop}\
 CREATE TABLE IF NOT EXISTS {table} (
     instrument TEXT NOT NULL,
     date DATE NOT NULL,
@@ -97,9 +120,14 @@ CREATE TABLE IF NOT EXISTS {table} (
     trade_count BIGINT NOT NULL,
     base_volume DOUBLE PRECISION NOT NULL,
     notional DOUBLE PRECISION NOT NULL,
-    avg_spread_bbo DOUBLE PRECISION,
+    buy_notional DOUBLE PRECISION NOT NULL,
+    sell_notional DOUBLE PRECISION NOT NULL,
+    avg_bbo_spread_bps DOUBLE PRECISION,
     x DOUBLE PRECISION NOT NULL,
     avg_spread_bps_x DOUBLE PRECISION,
+    y DOUBLE PRECISION NOT NULL,
+    avg_spread_bps_y DOUBLE PRECISION,
+    start_price DOUBLE PRECISION,
     min_trade_price DOUBLE PRECISION,
     max_trade_price DOUBLE PRECISION,
     packet_count BIGINT NOT NULL,
@@ -115,9 +143,14 @@ CREATE TEMP TABLE hourly_market_stats_stage (
     trade_count BIGINT NOT NULL,
     base_volume DOUBLE PRECISION NOT NULL,
     notional DOUBLE PRECISION NOT NULL,
-    avg_spread_bbo DOUBLE PRECISION,
+    buy_notional DOUBLE PRECISION NOT NULL,
+    sell_notional DOUBLE PRECISION NOT NULL,
+    avg_bbo_spread_bps DOUBLE PRECISION,
     x DOUBLE PRECISION NOT NULL,
     avg_spread_bps_x DOUBLE PRECISION,
+    y DOUBLE PRECISION NOT NULL,
+    avg_spread_bps_y DOUBLE PRECISION,
+    start_price DOUBLE PRECISION,
     min_trade_price DOUBLE PRECISION,
     max_trade_price DOUBLE PRECISION,
     packet_count BIGINT NOT NULL,
@@ -177,6 +210,7 @@ def main(argv: list[str] | None = None) -> int:
             database_url=database_url,
             table_name=args.table_name,
             psql_bin=args.psql_bin,
+            replace_table=args.replace_table,
         )
         print(
             json.dumps(
@@ -209,6 +243,11 @@ def arg_parser() -> argparse.ArgumentParser:
     )
     upsert.add_argument("--table-name", default=DEFAULT_TABLE_NAME)
     upsert.add_argument("--psql-bin", default="psql")
+    upsert.add_argument(
+        "--replace-table",
+        action="store_true",
+        help="drop and recreate the target table before loading this CSV",
+    )
     return parser
 
 

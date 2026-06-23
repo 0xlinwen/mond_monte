@@ -10,6 +10,10 @@ the browser.
 
 The hourly stats API reads aggregate rows from Postgres/Neon. The database URL
 also stays in Vercel environment variables and is never sent to the browser.
+The expected table is keyed by `(instrument, date, hour)` and includes trade
+counts, base/notional volume, aggressor-side buy/sell notional,
+`avg_bbo_spread_bps`, X/Y depth-spread bps, start/min/max trade price, and
+packet/update counts.
 
 ## Vercel
 

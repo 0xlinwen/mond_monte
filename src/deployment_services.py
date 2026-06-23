@@ -45,6 +45,8 @@ class MarketStatsJob:
     instruments: tuple[str, ...] = ()
     lot_size: str = "10000"
     instrument_lot_sizes: tuple[str, ...] = ()
+    y_lot_size: str = "100000"
+    instrument_y_lot_sizes: tuple[str, ...] = ()
     sample_interval_ms: int = 60_000
     fetch: bool = False
     refresh_manifest: bool = False
@@ -348,7 +350,16 @@ def hourly_market_stats_script(config: DeploymentConfig) -> str:
         f"  --instrument-lot-size {shlex.quote(value)} \\"
         for value in job.instrument_lot_sizes
     ]
-    optional_args = [*fetch_args, *instrument_args, *lot_override_args]
+    y_lot_override_args = [
+        f"  --instrument-y-lot-size {shlex.quote(value)} \\"
+        for value in job.instrument_y_lot_sizes
+    ]
+    optional_args = [
+        *fetch_args,
+        *instrument_args,
+        *lot_override_args,
+        *y_lot_override_args,
+    ]
 
     command_lines = [
         f"{shlex.quote(config.python_bin)} scripts/hourly_market_stats.py \\",
@@ -358,6 +369,7 @@ def hourly_market_stats_script(config: DeploymentConfig) -> str:
         f"  --signal-dump-binary {shlex.quote(job.signal_dump_binary)} \\",
         f"  --format {shlex.quote(job.output_format)} \\",
         f"  --lot-size {shlex.quote(job.lot_size)} \\",
+        f"  --y-lot-size {shlex.quote(job.y_lot_size)} \\",
         f"  --sample-interval-ms {job.sample_interval_ms} \\",
         *optional_args,
         '  --output "$OUTPUT_PATH"',
@@ -537,6 +549,15 @@ def _market_stats_job_from_dict(data: Any) -> MarketStatsJob:
         ]
     if not isinstance(instrument_lot_sizes, list):
         raise ValueError("market_stats_job.instrument_lot_sizes must be an array or object")
+    instrument_y_lot_sizes = data.get("instrument_y_lot_sizes", [])
+    if isinstance(instrument_y_lot_sizes, dict):
+        instrument_y_lot_sizes = [
+            f"{key}={value}" for key, value in sorted(instrument_y_lot_sizes.items())
+        ]
+    if not isinstance(instrument_y_lot_sizes, list):
+        raise ValueError(
+            "market_stats_job.instrument_y_lot_sizes must be an array or object"
+        )
     instruments = data.get("instruments", [])
     if not isinstance(instruments, list):
         raise ValueError("market_stats_job.instruments must be an array")
@@ -547,6 +568,8 @@ def _market_stats_job_from_dict(data: Any) -> MarketStatsJob:
         instruments=tuple(str(instrument) for instrument in instruments),
         lot_size=str(data.get("lot_size", "10000")),
         instrument_lot_sizes=tuple(str(value) for value in instrument_lot_sizes),
+        y_lot_size=str(data.get("y_lot_size", "100000")),
+        instrument_y_lot_sizes=tuple(str(value) for value in instrument_y_lot_sizes),
         sample_interval_ms=int(data.get("sample_interval_ms", 60_000)),
         fetch=bool(data.get("fetch", False)),
         refresh_manifest=bool(data.get("refresh_manifest", False)),

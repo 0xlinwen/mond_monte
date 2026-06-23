@@ -33,6 +33,8 @@ class DeploymentServicesTests(unittest.TestCase):
                     "instruments": ["KURU.MONUSDC", "PERPL.MONAUSDP"],
                     "lot_size": 10000,
                     "instrument_lot_sizes": {"PERPL.MONAUSDP": 25000},
+                    "y_lot_size": 100000,
+                    "instrument_y_lot_sizes": {"PERPL.MONAUSDP": 250000},
                     "fetch": True,
                     "refresh_manifest": True,
                     "database_upload": True,
@@ -89,6 +91,8 @@ class DeploymentServicesTests(unittest.TestCase):
             self.assertIn("--instrument KURU.MONUSDC", stats_script)
             self.assertIn("--instrument PERPL.MONAUSDP", stats_script)
             self.assertIn("--instrument-lot-size PERPL.MONAUSDP=25000", stats_script)
+            self.assertIn("--y-lot-size 100000", stats_script)
+            self.assertIn("--instrument-y-lot-size PERPL.MONAUSDP=250000", stats_script)
             self.assertIn("scripts/hourly_market_stats_db.py upsert", stats_script)
             self.assertIn("--database-url-env MARKET_STATS_DATABASE_URL", stats_script)
             self.assertIn("--table-name analytics.hourly_market_stats", stats_script)

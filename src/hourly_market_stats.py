@@ -39,8 +39,11 @@ from signals import (
 
 JsonObject = dict[str, Any]
 DEFAULT_LOT_SIZE = 10_000
+DEFAULT_Y_LOT_SIZE = 100_000
 DEFAULT_SAMPLE_INTERVAL_MS = 60_000
 SPREAD_EXPRESSION = "(s1-s0)/((s1+s0)/2)"
+MIDPOINT_EXPRESSION = "(s0+s1)/2"
+TRADE_SIDE_COLUMN = "trade_side"
 TRADE_QUANTITY_COLUMN = "trade_quantity"
 TRADE_PRICE_COLUMN = "trade_price"
 
@@ -53,9 +56,14 @@ class HourlyMarketStatsRow:
     trade_count: int
     base_volume: float
     notional: float
-    avg_spread_bbo: float | None
+    buy_notional: float
+    sell_notional: float
+    avg_bbo_spread_bps: float | None
     x: int | float
     avg_spread_bps_x: float | None
+    y: int | float
+    avg_spread_bps_y: float | None
+    start_price: float | None
     min_trade_price: float | None
     max_trade_price: float | None
     packet_count: int
@@ -76,9 +84,16 @@ class HourlyMarketStatsRow:
             "trade_count": self.trade_count,
             "base_volume": rounded_optional(self.base_volume, volume_decimals),
             "notional": rounded_optional(self.notional, volume_decimals),
-            "avg_spread_bbo": rounded_optional(self.avg_spread_bbo, spread_decimals),
+            "buy_notional": rounded_optional(self.buy_notional, volume_decimals),
+            "sell_notional": rounded_optional(self.sell_notional, volume_decimals),
+            "avg_bbo_spread_bps": rounded_optional(
+                self.avg_bbo_spread_bps, bps_decimals
+            ),
             "X": self.x,
             "avg_spread_bps_X": rounded_optional(self.avg_spread_bps_x, bps_decimals),
+            "Y": self.y,
+            "avg_spread_bps_Y": rounded_optional(self.avg_spread_bps_y, bps_decimals),
+            "start_price": rounded_optional(self.start_price, price_decimals),
             "min_trade_price": rounded_optional(self.min_trade_price, price_decimals),
             "max_trade_price": rounded_optional(self.max_trade_price, price_decimals),
             "packet_count": self.packet_count,
@@ -122,28 +137,38 @@ class DailyHourlyMarketStatsResult:
 
 @dataclass(frozen=True)
 class MarketStatsSignals:
+    trade_side: TradeAttrImpulse
     trade_quantity: TradeAttrImpulse
     trade_price: TradeAttrImpulse
     bbo_bid: BookField
     bbo_ask: BookField
+    bbo_midpoint: Expression
     bbo_spread: Expression
-    lot_bid: PriceForSize
-    lot_ask: PriceForSize
-    lot_spread: Expression
+    x_lot_bid: PriceForSize
+    x_lot_ask: PriceForSize
+    x_lot_spread: Expression
+    y_lot_bid: PriceForSize
+    y_lot_ask: PriceForSize
+    y_lot_spread: Expression
     packet_counter: MarketDataCounter
     update_counter: MarketDataCounter
 
     @property
     def all_signals(self) -> list[Signal]:
         return [
+            self.trade_side,
             self.trade_quantity,
             self.trade_price,
             self.bbo_bid,
             self.bbo_ask,
+            self.bbo_midpoint,
             self.bbo_spread,
-            self.lot_bid,
-            self.lot_ask,
-            self.lot_spread,
+            self.x_lot_bid,
+            self.x_lot_ask,
+            self.x_lot_spread,
+            self.y_lot_bid,
+            self.y_lot_ask,
+            self.y_lot_spread,
             self.packet_counter,
             self.update_counter,
         ]
@@ -151,10 +176,13 @@ class MarketStatsSignals:
     @property
     def capture_signals(self) -> list[Signal]:
         return [
+            self.trade_side,
             self.trade_quantity,
             self.trade_price,
+            self.bbo_midpoint,
             self.bbo_spread,
-            self.lot_spread,
+            self.x_lot_spread,
+            self.y_lot_spread,
             self.packet_counter,
             self.update_counter,
         ]
@@ -175,8 +203,10 @@ class MarketStatsSamplers:
 class MarketStatsColumns:
     trade_sampler: str
     clock_sampler: str
+    bbo_midpoint: str
     bbo_spread: str
-    lot_spread: str
+    x_lot_spread: str
+    y_lot_spread: str
     packet_counter: str
     update_counter: str
 
@@ -197,14 +227,21 @@ def compute_daily_hourly_market_stats(
     fetch_runner: Runner | None = None,
     default_lot_size: int | float = DEFAULT_LOT_SIZE,
     instrument_lot_sizes: Mapping[str, int | float] | None = None,
+    default_y_lot_size: int | float = DEFAULT_Y_LOT_SIZE,
+    instrument_y_lot_sizes: Mapping[str, int | float] | None = None,
     sample_interval_ms: int = DEFAULT_SAMPLE_INTERVAL_MS,
 ) -> DailyHourlyMarketStatsResult:
     if sample_interval_ms <= 0:
         raise ValueError("sample_interval_ms must be positive")
     default_lot_size = normalized_lot_size(default_lot_size)
+    default_y_lot_size = normalized_lot_size(default_y_lot_size)
     lot_sizes = {
         normalize_instrument(instrument): normalized_lot_size(lot_size)
         for instrument, lot_size in (instrument_lot_sizes or {}).items()
+    }
+    y_lot_sizes = {
+        normalize_instrument(instrument): normalized_lot_size(lot_size)
+        for instrument, lot_size in (instrument_y_lot_sizes or {}).items()
     }
     market_data_root = Path(market_data_root)
     catalog_root_path = Path(catalog_root) if catalog_root is not None else None
@@ -240,8 +277,13 @@ def compute_daily_hourly_market_stats(
         tmpdir_path = Path(tmpdir)
         for instrument in selected_instruments:
             lot_size = lot_sizes.get(instrument, default_lot_size)
+            y_lot_size = y_lot_sizes.get(instrument, default_y_lot_size)
             output_path = tmpdir_path / f"{safe_name(instrument)}.csv"
-            signals = market_stats_signals(instrument=instrument, lot_size=lot_size)
+            signals = market_stats_signals(
+                instrument=instrument,
+                lot_size=lot_size,
+                y_lot_size=y_lot_size,
+            )
             samplers = MarketStatsSamplers(
                 book=BookSampler(instrument),
                 trade=TradeSampler(instrument),
@@ -268,6 +310,7 @@ def compute_daily_hourly_market_stats(
                     day=day,
                     start_ns=start_ns,
                     lot_size=lot_size,
+                    y_lot_size=y_lot_size,
                     columns=market_stats_columns(signals=signals, samplers=samplers),
                 )
             )
@@ -281,26 +324,41 @@ def compute_daily_hourly_market_stats(
     )
 
 
-def market_stats_signals(*, instrument: str, lot_size: int | float) -> MarketStatsSignals:
+def market_stats_signals(
+    *,
+    instrument: str,
+    lot_size: int | float,
+    y_lot_size: int | float = DEFAULT_Y_LOT_SIZE,
+) -> MarketStatsSignals:
+    trade_side = TradeAttrImpulse(instrument, "side")
     trade_quantity = TradeAttrImpulse(instrument, "quantity")
     trade_price = TradeAttrImpulse(instrument, "price")
     bbo_bid = BookField(instrument, "bid", "price", 0)
     bbo_ask = BookField(instrument, "ask", "price", 0)
+    bbo_midpoint = Expression(MIDPOINT_EXPRESSION, [bbo_bid, bbo_ask])
     bbo_spread = Expression(SPREAD_EXPRESSION, [bbo_bid, bbo_ask])
-    lot_bid = PriceForSize(instrument=instrument, target_qty=lot_size, metric="bid")
-    lot_ask = PriceForSize(instrument=instrument, target_qty=lot_size, metric="ask")
-    lot_spread = Expression(SPREAD_EXPRESSION, [lot_bid, lot_ask])
+    x_lot_bid = PriceForSize(instrument=instrument, target_qty=lot_size, metric="bid")
+    x_lot_ask = PriceForSize(instrument=instrument, target_qty=lot_size, metric="ask")
+    x_lot_spread = Expression(SPREAD_EXPRESSION, [x_lot_bid, x_lot_ask])
+    y_lot_bid = PriceForSize(instrument=instrument, target_qty=y_lot_size, metric="bid")
+    y_lot_ask = PriceForSize(instrument=instrument, target_qty=y_lot_size, metric="ask")
+    y_lot_spread = Expression(SPREAD_EXPRESSION, [y_lot_bid, y_lot_ask])
     packet_counter = MarketDataCounter(instrument, "packets")
     update_counter = MarketDataCounter(instrument, "updates")
     return MarketStatsSignals(
+        trade_side=trade_side,
         trade_quantity=trade_quantity,
         trade_price=trade_price,
         bbo_bid=bbo_bid,
         bbo_ask=bbo_ask,
+        bbo_midpoint=bbo_midpoint,
         bbo_spread=bbo_spread,
-        lot_bid=lot_bid,
-        lot_ask=lot_ask,
-        lot_spread=lot_spread,
+        x_lot_bid=x_lot_bid,
+        x_lot_ask=x_lot_ask,
+        x_lot_spread=x_lot_spread,
+        y_lot_bid=y_lot_bid,
+        y_lot_ask=y_lot_ask,
+        y_lot_spread=y_lot_spread,
         packet_counter=packet_counter,
         update_counter=update_counter,
     )
@@ -334,8 +392,10 @@ def market_stats_columns(
     return MarketStatsColumns(
         trade_sampler=samplers.trade.id,
         clock_sampler=samplers.clock.id,
+        bbo_midpoint=signals.bbo_midpoint.id,
         bbo_spread=signals.bbo_spread.id,
-        lot_spread=signals.lot_spread.id,
+        x_lot_spread=signals.x_lot_spread.id,
+        y_lot_spread=signals.y_lot_spread.id,
         packet_counter=signals.packet_counter.id,
         update_counter=signals.update_counter.id,
     )
@@ -348,6 +408,7 @@ def aggregate_capture_csv(
     day: date,
     start_ns: int,
     lot_size: int | float,
+    y_lot_size: int | float,
     columns: MarketStatsColumns,
 ) -> list[HourlyMarketStatsRow]:
     buckets = [
@@ -355,12 +416,17 @@ def aggregate_capture_csv(
             "trade_count": 0,
             "base_volume": 0.0,
             "notional": 0.0,
+            "buy_notional": 0.0,
+            "sell_notional": 0.0,
+            "start_price": None,
             "min_trade_price": None,
             "max_trade_price": None,
             "bbo_spread_sum": 0.0,
             "bbo_spread_count": 0,
-            "lot_spread_sum": 0.0,
-            "lot_spread_count": 0,
+            "x_lot_spread_sum": 0.0,
+            "x_lot_spread_count": 0,
+            "y_lot_spread_sum": 0.0,
+            "y_lot_spread_count": 0,
             "last_packet_counter": None,
             "last_update_counter": None,
         }
@@ -383,8 +449,14 @@ def aggregate_capture_csv(
                 add_trade(bucket, row)
 
             if is_sampler_fired(row.get(columns.clock_sampler)):
+                add_start_price(bucket, row.get(columns.bbo_midpoint))
                 add_average_sample(bucket, "bbo_spread", row.get(columns.bbo_spread))
-                add_average_sample(bucket, "lot_spread", row.get(columns.lot_spread))
+                add_average_sample(
+                    bucket, "x_lot_spread", row.get(columns.x_lot_spread)
+                )
+                add_average_sample(
+                    bucket, "y_lot_spread", row.get(columns.y_lot_spread)
+                )
 
             packet_counter = integer_or_none(row.get(columns.packet_counter))
             update_counter = integer_or_none(row.get(columns.update_counter))
@@ -408,7 +480,12 @@ def aggregate_capture_csv(
             else previous_update_counter
         )
         avg_bbo = average_or_none(bucket["bbo_spread_sum"], bucket["bbo_spread_count"])
-        avg_lot = average_or_none(bucket["lot_spread_sum"], bucket["lot_spread_count"])
+        avg_x_lot = average_or_none(
+            bucket["x_lot_spread_sum"], bucket["x_lot_spread_count"]
+        )
+        avg_y_lot = average_or_none(
+            bucket["y_lot_spread_sum"], bucket["y_lot_spread_count"]
+        )
         rows.append(
             HourlyMarketStatsRow(
                 instrument=instrument,
@@ -417,9 +494,14 @@ def aggregate_capture_csv(
                 trade_count=int(bucket["trade_count"]),
                 base_volume=float(bucket["base_volume"]),
                 notional=float(bucket["notional"]),
-                avg_spread_bbo=avg_bbo,
+                buy_notional=float(bucket["buy_notional"]),
+                sell_notional=float(bucket["sell_notional"]),
+                avg_bbo_spread_bps=avg_bbo * 10_000 if avg_bbo is not None else None,
                 x=lot_size,
-                avg_spread_bps_x=avg_lot * 10_000 if avg_lot is not None else None,
+                avg_spread_bps_x=avg_x_lot * 10_000 if avg_x_lot is not None else None,
+                y=y_lot_size,
+                avg_spread_bps_y=avg_y_lot * 10_000 if avg_y_lot is not None else None,
+                start_price=optional_float(bucket["start_price"]),
                 min_trade_price=optional_float(bucket["min_trade_price"]),
                 max_trade_price=optional_float(bucket["max_trade_price"]),
                 packet_count=last_packet_counter - previous_packet_counter,
@@ -432,18 +514,31 @@ def aggregate_capture_csv(
 
 
 def add_trade(bucket: dict[str, object], row: Mapping[str, str]) -> None:
+    side_raw = row.get(TRADE_SIDE_COLUMN)
     quantity_raw = row.get(TRADE_QUANTITY_COLUMN)
     price_raw = row.get(TRADE_PRICE_COLUMN)
     if not quantity_raw:
         return
     quantity = float(quantity_raw)
     price = float(price_raw) if price_raw else 0.0
+    notional = quantity * price
     bucket["trade_count"] = int(bucket["trade_count"]) + 1
     bucket["base_volume"] = float(bucket["base_volume"]) + quantity
-    bucket["notional"] = float(bucket["notional"]) + quantity * price
+    bucket["notional"] = float(bucket["notional"]) + notional
+    side = float(side_raw) if side_raw else 0.0
+    if side > 0:
+        bucket["buy_notional"] = float(bucket["buy_notional"]) + notional
+    elif side < 0:
+        bucket["sell_notional"] = float(bucket["sell_notional"]) + notional
     if price_raw:
         bucket["min_trade_price"] = min_optional(bucket["min_trade_price"], price)
         bucket["max_trade_price"] = max_optional(bucket["max_trade_price"], price)
+
+
+def add_start_price(bucket: dict[str, object], raw: str | None) -> None:
+    if bucket["start_price"] is not None or not raw:
+        return
+    bucket["start_price"] = float(raw)
 
 
 def add_average_sample(bucket: dict[str, object], prefix: str, raw: str | None) -> None:
@@ -491,7 +586,7 @@ def render_csv(
     price_decimals: int | None,
 ) -> str:
     lines = [
-        "instrument,date,hour,trade_count,base_volume,notional,avg_spread_bbo,X,avg_spread_bps_X,min_trade_price,max_trade_price,packet_count,update_count"
+        "instrument,date,hour,trade_count,base_volume,notional,buy_notional,sell_notional,avg_bbo_spread_bps,X,avg_spread_bps_X,Y,avg_spread_bps_Y,start_price,min_trade_price,max_trade_price,packet_count,update_count"
     ]
     for row in result.rows:
         lines.append(
@@ -503,14 +598,25 @@ def render_csv(
                     str(row.trade_count),
                     float_to_text(row.base_volume, volume_decimals=volume_decimals),
                     float_to_text(row.notional, volume_decimals=volume_decimals),
+                    float_to_text(row.buy_notional, volume_decimals=volume_decimals),
+                    float_to_text(row.sell_notional, volume_decimals=volume_decimals),
                     optional_number_to_text(
-                        row.avg_spread_bbo,
-                        decimals=spread_decimals,
+                        row.avg_bbo_spread_bps,
+                        decimals=bps_decimals,
                     ),
                     number_to_text(row.x),
                     optional_number_to_text(
                         row.avg_spread_bps_x,
                         decimals=bps_decimals,
+                    ),
+                    number_to_text(row.y),
+                    optional_number_to_text(
+                        row.avg_spread_bps_y,
+                        decimals=bps_decimals,
+                    ),
+                    optional_number_to_text(
+                        row.start_price,
+                        decimals=price_decimals,
                     ),
                     optional_number_to_text(
                         row.min_trade_price,
@@ -548,6 +654,8 @@ def main(argv: list[str] | None = None) -> int:
         refresh_manifest=args.refresh_manifest,
         default_lot_size=args.lot_size,
         instrument_lot_sizes=parse_lot_size_overrides(args.instrument_lot_size),
+        default_y_lot_size=args.y_lot_size,
+        instrument_y_lot_sizes=parse_lot_size_overrides(args.instrument_y_lot_size),
         sample_interval_ms=args.sample_interval_ms,
     )
     output = (
@@ -596,11 +704,24 @@ def arg_parser() -> argparse.ArgumentParser:
         help="default X quantity for avg_spread_bps_X; defaults to 10000",
     )
     parser.add_argument(
+        "--y-lot-size",
+        type=float,
+        default=DEFAULT_Y_LOT_SIZE,
+        help="default Y quantity for avg_spread_bps_Y; defaults to 100000",
+    )
+    parser.add_argument(
         "--instrument-lot-size",
         action="append",
         default=[],
         metavar="INSTRUMENT=SIZE",
         help="override X for a specific instrument; may be repeated",
+    )
+    parser.add_argument(
+        "--instrument-y-lot-size",
+        action="append",
+        default=[],
+        metavar="INSTRUMENT=SIZE",
+        help="override Y for a specific instrument; may be repeated",
     )
     parser.add_argument(
         "--sample-interval-ms",
@@ -723,6 +844,8 @@ def remote_hourly_market_stats_command(args: argparse.Namespace, day: date) -> l
         str(args.format),
         "--lot-size",
         number_to_text(args.lot_size),
+        "--y-lot-size",
+        number_to_text(args.y_lot_size),
         "--sample-interval-ms",
         str(args.sample_interval_ms),
         "--volume-decimals",
@@ -738,6 +861,8 @@ def remote_hourly_market_stats_command(args: argparse.Namespace, day: date) -> l
         remote_args.extend(["--instrument", instrument])
     for override in args.instrument_lot_size or []:
         remote_args.extend(["--instrument-lot-size", override])
+    for override in args.instrument_y_lot_size or []:
+        remote_args.extend(["--instrument-y-lot-size", override])
     if args.remote:
         remote_args.extend(["--remote", args.remote])
     if args.data_prefix != "market-data/v1":

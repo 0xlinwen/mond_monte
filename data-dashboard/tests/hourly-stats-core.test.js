@@ -48,9 +48,14 @@ test("loads instruments, dates, and selected hourly rows", async () => {
           trade_count: "12",
           base_volume: "100.5",
           notional: "2.25",
-          avg_spread_bbo: "0.001",
+          buy_notional: "1.25",
+          sell_notional: "1",
+          avg_bbo_spread_bps: "10",
           x: "10000",
           avg_spread_bps_x: "12.3",
+          y: "100000",
+          avg_spread_bps_y: "23.4",
+          start_price: "0.021",
           min_trade_price: "0.02",
           max_trade_price: "0.03",
           packet_count: "400",
@@ -74,7 +79,9 @@ test("loads instruments, dates, and selected hourly rows", async () => {
   assert.equal(result.selected_date, "2026-06-20");
   assert.equal(result.rows.length, 1);
   assert.equal(result.rows[0].trade_count, 12);
+  assert.equal(result.rows[0].avg_bbo_spread_bps, 10);
   assert.equal(result.rows[0].avg_spread_bps_x, 12.3);
+  assert.equal(result.rows[0].avg_spread_bps_y, 23.4);
   assert.equal(calls.length, 3);
 });
 
@@ -127,9 +134,14 @@ test("normalizes nullable numeric fields", () => {
     trade_count: "4",
     base_volume: "5.5",
     notional: "6.5",
-    avg_spread_bbo: null,
+    buy_notional: "4",
+    sell_notional: "2.5",
+    avg_bbo_spread_bps: null,
     x: "10000",
     avg_spread_bps_x: "",
+    y: "100000",
+    avg_spread_bps_y: "",
+    start_price: "",
     min_trade_price: "0.02",
     max_trade_price: "0.03",
     packet_count: "7",
@@ -138,7 +150,9 @@ test("normalizes nullable numeric fields", () => {
 
   assert.equal(row.date, "2026-06-21");
   assert.equal(row.hour, 3);
-  assert.equal(row.avg_spread_bbo, null);
+  assert.equal(row.avg_bbo_spread_bps, null);
   assert.equal(row.avg_spread_bps_x, null);
+  assert.equal(row.avg_spread_bps_y, null);
+  assert.equal(row.start_price, null);
   assert.equal(row.packet_count, 7);
 });

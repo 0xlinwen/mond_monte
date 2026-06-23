@@ -28,6 +28,14 @@ class HourlyMarketStatsDbTests(unittest.TestCase):
         self.assertIn('INSERT INTO "analytics"."hourly_market_stats"', sql)
         self.assertIn("ON CONFLICT (instrument, date, hour) DO UPDATE SET", sql)
         self.assertIn("updated_at = now()", sql)
+        self.assertNotIn("DROP TABLE", sql)
+
+        replace_sql = build_upsert_script(
+            csv_path="/tmp/hourly-market-stats-2026-06-21.csv",
+            table_name="analytics.hourly_market_stats",
+            replace_table=True,
+        )
+        self.assertIn('DROP TABLE IF EXISTS "analytics"."hourly_market_stats"', replace_sql)
 
     def test_quote_table_name_rejects_unsafe_identifiers(self) -> None:
         self.assertEqual(quote_table_name("hourly_market_stats"), '"hourly_market_stats"')
@@ -57,7 +65,7 @@ class HourlyMarketStatsDbTests(unittest.TestCase):
             path.write_text(
                 ",".join(EXPECTED_COLUMNS)
                 + "\n"
-                + "KURU.MONUSDC,2026-06-21,0,1,2,3,0.001,10000,10,0.02,0.03,4,5\n",
+                + "KURU.MONUSDC,2026-06-21,0,1,2,3,3,0,10,10000,20,100000,30,0.021,0.02,0.03,4,5\n",
                 encoding="utf-8",
             )
             calls: list[tuple[list[str], dict[str, str]]] = []
