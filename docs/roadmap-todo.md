@@ -30,10 +30,25 @@ simulation, strategy logic, and post-trade analysis.
   - Order-based exchanges are easier to simulate because we do not have to
     guess the queue position of the simulated order.
 
+## Cloud Research
+
+- [ ] Get to a more mature cloud research setup.
+  - Decide whether the deployment should use multiple cloud machines.
+  - Decide whether research workloads should run on separate machines from the
+    machines capturing live data.
+  - Support multiple users, including non-MF quants, accessing the data with
+    appropriate permissions and read-only access to data files.
+  - Decide whether different machines should store different dates of data
+    locally.
+  - Build a scheduler that assigns jobs to machines based on data locality and
+    queue state.
+
 ## Signals And Strategy
 
 - [ ] Implement more missing building block signals, such as `Hold()`.
 - [ ] Implement an actual strategy for quoting on Kuru.
+- [ ] Actually run a strategy in the live config.
+  - Decide how many live feed publishers are needed.
 - [ ] Switch `Quoter` to use separate `BidValuation` and `AskValuation`.
   - Each side should still start from a normal fair value.
   - The bid and ask valuations should be `min()`ed or `max()`ed against other
