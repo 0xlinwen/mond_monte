@@ -15,6 +15,8 @@ use algo_mm_feed::{Feed, FeedBookUpdate, FeedSubscriptions, FeedTradeUpdate};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+#[cfg(feature = "profiling")]
+use std::time::{Duration, Instant};
 
 mod signals;
 
@@ -189,10 +191,116 @@ pub struct SignalNotification {
     pub update: SignalUpdate,
 }
 
+#[cfg(feature = "profiling")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimedCounter {
+    pub count: u64,
+    pub total: Duration,
+}
+
+#[cfg(feature = "profiling")]
+impl TimedCounter {
+    pub fn record(&mut self, elapsed: Duration) {
+        self.count += 1;
+        self.total += elapsed;
+    }
+
+    pub fn average_ns(&self) -> Option<u128> {
+        if self.count == 0 {
+            None
+        } else {
+            Some(self.total.as_nanos() / u128::from(self.count))
+        }
+    }
+}
+
+#[cfg(feature = "profiling")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SignalProfile {
+    pub feed_callbacks: TimedCounter,
+    pub signal_updates: TimedCounter,
+    pub signal_valid_updates: TimedCounter,
+    pub end_of_packet_callbacks: TimedCounter,
+    pub end_of_packet_signal_changes: TimedCounter,
+}
+
+#[cfg(feature = "profiling")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ValuationProfile {
+    enabled: bool,
+    pub book_updates: TimedCounter,
+    pub trade_updates: TimedCounter,
+    pub end_of_packets: TimedCounter,
+    pub feed_callbacks: TimedCounter,
+    pub signal_updates: TimedCounter,
+    pub signal_valid_updates: TimedCounter,
+    pub end_of_packet_callbacks: TimedCounter,
+    pub end_of_packet_signal_changes: TimedCounter,
+    pub signals: BTreeMap<SignalId, SignalProfile>,
+}
+
+#[cfg(feature = "profiling")]
+impl ValuationProfile {
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    fn record_book_update(&mut self, elapsed: Duration) {
+        self.book_updates.record(elapsed);
+    }
+
+    fn record_trade_update(&mut self, elapsed: Duration) {
+        self.trade_updates.record(elapsed);
+    }
+
+    fn record_end_of_packet(&mut self, elapsed: Duration) {
+        self.end_of_packets.record(elapsed);
+    }
+
+    fn record_feed_callback(&mut self, id: &SignalId, elapsed: Duration) {
+        self.feed_callbacks.record(elapsed);
+        self.signal_profile(id).feed_callbacks.record(elapsed);
+    }
+
+    fn record_signal_update(&mut self, id: &SignalId, elapsed: Duration) {
+        self.signal_updates.record(elapsed);
+        self.signal_profile(id).signal_updates.record(elapsed);
+    }
+
+    fn record_signal_valid_update(&mut self, id: &SignalId, elapsed: Duration) {
+        self.signal_valid_updates.record(elapsed);
+        self.signal_profile(id).signal_valid_updates.record(elapsed);
+    }
+
+    fn record_end_of_packet_callback(&mut self, id: &SignalId, elapsed: Duration) {
+        self.end_of_packet_callbacks.record(elapsed);
+        self.signal_profile(id)
+            .end_of_packet_callbacks
+            .record(elapsed);
+    }
+
+    fn record_end_of_packet_signal_change(&mut self, id: &SignalId, elapsed: Duration) {
+        self.end_of_packet_signal_changes.record(elapsed);
+        self.signal_profile(id)
+            .end_of_packet_signal_changes
+            .record(elapsed);
+    }
+
+    fn signal_profile(&mut self, id: &SignalId) -> &mut SignalProfile {
+        self.signals.entry(id.clone()).or_default()
+    }
+}
+
 pub struct ValuationRuntime {
     signals: BTreeMap<SignalId, Box<dyn Signal>>,
     order: Vec<SignalId>,
     feed_subscriptions: BTreeMap<InstrumentId, FeedSubscriptions>,
+    #[cfg(feature = "profiling")]
+    profile: ValuationProfile,
 }
 
 impl fmt::Debug for ValuationRuntime {
@@ -241,9 +349,28 @@ impl ValuationRuntime {
             signals,
             order,
             feed_subscriptions,
+            #[cfg(feature = "profiling")]
+            profile: ValuationProfile::default(),
         };
         runtime.initialize_dependency_signals();
         Ok(runtime)
+    }
+
+    #[cfg(feature = "profiling")]
+    pub fn set_profiling_enabled(&mut self, enabled: bool) {
+        self.profile.set_enabled(enabled);
+    }
+
+    #[cfg(feature = "profiling")]
+    pub fn profile(&self) -> &ValuationProfile {
+        &self.profile
+    }
+
+    #[cfg(feature = "profiling")]
+    pub fn reset_profile(&mut self) {
+        let enabled = self.profile.enabled();
+        self.profile = ValuationProfile::default();
+        self.profile.set_enabled(enabled);
     }
 
     pub fn signal_snapshot(&self, id: &SignalId) -> Option<SignalSnapshot> {
@@ -280,28 +407,44 @@ impl ValuationRuntime {
     }
 
     pub fn on_book_update(&mut self, event: &FeedBookUpdate) -> Vec<SignalNotification> {
+        #[cfg(feature = "profiling")]
+        let start = self.profile.enabled().then(Instant::now);
         let subscribers = event
             .feed
             .subscriptions()
             .book_update_subscribers()
             .to_vec();
-        self.process_event_for(&subscribers, |signal, ctx| {
+        let notifications = self.process_event_for(&subscribers, |signal, ctx| {
             signal.on_book_update(ctx, event)
-        })
+        });
+        #[cfg(feature = "profiling")]
+        if let Some(start) = start {
+            self.profile.record_book_update(start.elapsed());
+        }
+        notifications
     }
 
     pub fn on_trade_update(&mut self, event: &FeedTradeUpdate) -> Vec<SignalNotification> {
+        #[cfg(feature = "profiling")]
+        let start = self.profile.enabled().then(Instant::now);
         let subscribers = event
             .feed
             .subscriptions()
             .trade_update_subscribers()
             .to_vec();
-        self.process_event_for(&subscribers, |signal, ctx| {
+        let notifications = self.process_event_for(&subscribers, |signal, ctx| {
             signal.on_trade_update(ctx, event)
-        })
+        });
+        #[cfg(feature = "profiling")]
+        if let Some(start) = start {
+            self.profile.record_trade_update(start.elapsed());
+        }
+        notifications
     }
 
     pub fn on_end_of_packet(&mut self) -> Vec<SignalNotification> {
+        #[cfg(feature = "profiling")]
+        let start = self.profile.enabled().then(Instant::now);
         let mut value_dirty = BTreeSet::new();
         let mut validity_dirty = BTreeSet::new();
         let mut notifications = Vec::new();
@@ -316,7 +459,14 @@ impl ValuationRuntime {
 
             let ctx = self.context();
             let signal = self.signals.get_mut(&id).expect("topological id exists");
+            #[cfg(feature = "profiling")]
+            let callback_start = self.profile.enabled().then(Instant::now);
             let update = signal.on_end_of_packet(&ctx);
+            #[cfg(feature = "profiling")]
+            if let Some(callback_start) = callback_start {
+                self.profile
+                    .record_end_of_packet_callback(&id, callback_start.elapsed());
+            }
             Self::record_update(
                 &mut value_dirty,
                 &mut validity_dirty,
@@ -331,6 +481,10 @@ impl ValuationRuntime {
             &mut validity_dirty,
             &mut notifications,
         );
+        #[cfg(feature = "profiling")]
+        if let Some(start) = start {
+            self.profile.record_end_of_packet(start.elapsed());
+        }
         notifications
     }
 
@@ -353,7 +507,14 @@ impl ValuationRuntime {
             let Some(signal) = self.signals.get_mut(&id) else {
                 continue;
             };
+            #[cfg(feature = "profiling")]
+            let callback_start = self.profile.enabled().then(Instant::now);
             let update = callback(signal.as_mut(), &ctx);
+            #[cfg(feature = "profiling")]
+            if let Some(callback_start) = callback_start {
+                self.profile
+                    .record_feed_callback(&id, callback_start.elapsed());
+            }
             Self::record_update(
                 &mut value_dirty,
                 &mut validity_dirty,
@@ -424,7 +585,14 @@ impl ValuationRuntime {
             if dependency_value_changed {
                 let ctx = self.context();
                 let signal = self.signals.get_mut(&id).expect("topological id exists");
+                #[cfg(feature = "profiling")]
+                let callback_start = self.profile.enabled().then(Instant::now);
                 let update = signal.on_signal_update(&ctx);
+                #[cfg(feature = "profiling")]
+                if let Some(callback_start) = callback_start {
+                    self.profile
+                        .record_signal_update(&id, callback_start.elapsed());
+                }
                 Self::record_update(
                     value_dirty,
                     validity_dirty,
@@ -437,7 +605,14 @@ impl ValuationRuntime {
             if dependency_validity_changed {
                 let ctx = self.context();
                 let signal = self.signals.get_mut(&id).expect("topological id exists");
+                #[cfg(feature = "profiling")]
+                let callback_start = self.profile.enabled().then(Instant::now);
                 let update = signal.on_signal_valid_update(&ctx);
+                #[cfg(feature = "profiling")]
+                if let Some(callback_start) = callback_start {
+                    self.profile
+                        .record_signal_valid_update(&id, callback_start.elapsed());
+                }
                 Self::record_update(value_dirty, validity_dirty, notifications, id, update);
             }
         }
@@ -469,7 +644,14 @@ impl ValuationRuntime {
 
             let ctx = self.context();
             let signal = self.signals.get_mut(&id).expect("topological id exists");
+            #[cfg(feature = "profiling")]
+            let callback_start = self.profile.enabled().then(Instant::now);
             let update = signal.on_end_of_packet_signal_changed(&ctx);
+            #[cfg(feature = "profiling")]
+            if let Some(callback_start) = callback_start {
+                self.profile
+                    .record_end_of_packet_signal_change(&id, callback_start.elapsed());
+            }
             Self::record_update(value_dirty, validity_dirty, notifications, id, update);
         }
     }

@@ -9,6 +9,9 @@ license.workspace = true
 name = "algo_mm_valuation"
 path = "src/lib.rs"
 
+[features]
+profiling = []
+
 [dependencies]
 algo-mm-config.workspace = true
 algo-mm-core.workspace = true

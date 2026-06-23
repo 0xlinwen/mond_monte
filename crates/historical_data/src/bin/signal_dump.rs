@@ -29,6 +29,10 @@ fn main() -> Result<()> {
     let mut run =
         HistoricalSignalDumpRun::new(config, args.market_data_root, args.market_data_config)?;
     let csv = run.run_csv()?;
+    #[cfg(feature = "profiling")]
+    if let Some(summary) = run.profiling_summary() {
+        eprintln!("{summary}");
+    }
     create_output_parent(&output_path)?;
     fs::write(&output_path, csv)
         .with_context(|| format!("failed to write {}", output_path.display()))?;
@@ -191,6 +195,12 @@ impl HistoricalSignalDumpRun {
         let instruments = feed_instruments_from_config(&config)?;
         let market_data =
             MarketDataEngine::from_signal_configs(&config.signals, instruments.clone(), &registry)?;
+        #[cfg(feature = "profiling")]
+        let market_data = {
+            let mut market_data = market_data;
+            market_data.set_profiling_enabled(profiling_enabled_from_env());
+            market_data
+        };
         let data_capture = DataCaptureProcess::new(&config, start_ns, end_ns)?;
         let replay = HistoricalReplayRun::new(
             HistoricalMarketDataReader::new(market_data_root, market_data_config)?,
@@ -220,6 +230,25 @@ impl HistoricalSignalDumpRun {
 
         Ok(self.data_capture.to_csv())
     }
+
+    #[cfg(feature = "profiling")]
+    fn profiling_summary(&self) -> Option<String> {
+        self.market_data
+            .profiling_enabled()
+            .then(|| self.market_data.profiling_summary())
+    }
+}
+
+#[cfg(feature = "profiling")]
+fn profiling_enabled_from_env() -> bool {
+    let Some(value) = env::var_os("ALGO_MM_PROFILE") else {
+        return false;
+    };
+    let value = value.to_string_lossy();
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "0" | "false" | "off" | "no"
+    )
 }
 
 fn feed_instruments_from_config(

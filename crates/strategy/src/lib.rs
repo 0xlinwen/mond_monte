@@ -19,9 +19,15 @@ use algo_mm_valuation::{
     BuildError as ValuationBuildError, SignalNotification, SignalRegistry, SignalSnapshot,
     ValuationRuntime,
 };
+#[cfg(feature = "profiling")]
+use algo_mm_valuation::{TimedCounter, ValuationProfile};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+#[cfg(feature = "profiling")]
+use std::fmt::Write as _;
+#[cfg(feature = "profiling")]
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DrawdownParams {
@@ -910,6 +916,159 @@ impl MarketDataEngineCycle {
     }
 }
 
+#[cfg(feature = "profiling")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MarketDataEngineProfile {
+    enabled: bool,
+    pub packets: TimedCounter,
+    pub packet_updates: u64,
+    pub book_snapshots: TimedCounter,
+    pub book_updates: TimedCounter,
+    pub order_book_updates: TimedCounter,
+    pub trade_updates: TimedCounter,
+    pub end_of_packets: TimedCounter,
+    pub feed_apply: TimedCounter,
+    pub valuation_book: TimedCounter,
+    pub valuation_trade: TimedCounter,
+    pub valuation_end_of_packet: TimedCounter,
+}
+
+#[cfg(feature = "profiling")]
+impl MarketDataEngineProfile {
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    fn record_packet(&mut self, update_count: usize, elapsed: Duration) {
+        self.packets.record(elapsed);
+        self.packet_updates += update_count as u64;
+    }
+
+    pub fn summary(&self, valuation: &ValuationProfile) -> String {
+        let mut output = String::new();
+        writeln!(&mut output, "profile:").expect("write to string");
+        write_counter_line(&mut output, "packets", &self.packets);
+        writeln!(&mut output, "  packet_updates: {}", self.packet_updates)
+            .expect("write to string");
+        write_counter_line(&mut output, "book_snapshots", &self.book_snapshots);
+        write_counter_line(&mut output, "book_updates", &self.book_updates);
+        write_counter_line(&mut output, "order_book_updates", &self.order_book_updates);
+        write_counter_line(&mut output, "trade_updates", &self.trade_updates);
+        write_counter_line(&mut output, "end_of_packets", &self.end_of_packets);
+        write_counter_line(&mut output, "feed_apply", &self.feed_apply);
+        write_counter_line(&mut output, "valuation_book", &self.valuation_book);
+        write_counter_line(&mut output, "valuation_trade", &self.valuation_trade);
+        write_counter_line(
+            &mut output,
+            "valuation_end_of_packet",
+            &self.valuation_end_of_packet,
+        );
+        writeln!(&mut output, "valuation:").expect("write to string");
+        write_counter_line(&mut output, "book_updates", &valuation.book_updates);
+        write_counter_line(&mut output, "trade_updates", &valuation.trade_updates);
+        write_counter_line(&mut output, "end_of_packets", &valuation.end_of_packets);
+        write_counter_line(&mut output, "feed_callbacks", &valuation.feed_callbacks);
+        write_counter_line(&mut output, "signal_updates", &valuation.signal_updates);
+        write_counter_line(
+            &mut output,
+            "signal_valid_updates",
+            &valuation.signal_valid_updates,
+        );
+        write_counter_line(
+            &mut output,
+            "end_of_packet_callbacks",
+            &valuation.end_of_packet_callbacks,
+        );
+        write_counter_line(
+            &mut output,
+            "end_of_packet_signal_changes",
+            &valuation.end_of_packet_signal_changes,
+        );
+
+        let mut signal_rows = valuation
+            .signals
+            .iter()
+            .filter_map(|(id, profile)| {
+                let count = profile.feed_callbacks.count
+                    + profile.signal_updates.count
+                    + profile.signal_valid_updates.count
+                    + profile.end_of_packet_callbacks.count
+                    + profile.end_of_packet_signal_changes.count;
+                let total = profile.feed_callbacks.total
+                    + profile.signal_updates.total
+                    + profile.signal_valid_updates.total
+                    + profile.end_of_packet_callbacks.total
+                    + profile.end_of_packet_signal_changes.total;
+                (count > 0).then_some((id, count, total))
+            })
+            .collect::<Vec<_>>();
+        signal_rows.sort_by(|left, right| {
+            right
+                .2
+                .cmp(&left.2)
+                .then_with(|| left.0.as_str().cmp(right.0.as_str()))
+        });
+
+        if !signal_rows.is_empty() {
+            writeln!(&mut output, "signals:").expect("write to string");
+            for (id, count, total) in signal_rows.into_iter().take(20) {
+                writeln!(
+                    &mut output,
+                    "  {id}: count={count} total={} avg={}",
+                    format_duration(total),
+                    format_average(total, count),
+                )
+                .expect("write to string");
+            }
+        }
+        output
+    }
+}
+
+#[cfg(feature = "profiling")]
+fn write_counter_line(output: &mut String, label: &str, counter: &TimedCounter) {
+    writeln!(
+        output,
+        "  {label}: count={} total={} avg={}",
+        counter.count,
+        format_duration(counter.total),
+        counter
+            .average_ns()
+            .map(format_ns)
+            .unwrap_or_else(|| "n/a".to_owned())
+    )
+    .expect("write to string");
+}
+
+#[cfg(feature = "profiling")]
+fn format_duration(duration: Duration) -> String {
+    format!("{:.3}ms", duration.as_secs_f64() * 1_000.0)
+}
+
+#[cfg(feature = "profiling")]
+fn format_average(total: Duration, count: u64) -> String {
+    if count == 0 {
+        "n/a".to_owned()
+    } else {
+        format_ns(total.as_nanos() / u128::from(count))
+    }
+}
+
+#[cfg(feature = "profiling")]
+fn format_ns(ns: u128) -> String {
+    if ns >= 1_000_000 {
+        format!("{:.3}ms", ns as f64 / 1_000_000.0)
+    } else if ns >= 1_000 {
+        format!("{:.3}us", ns as f64 / 1_000.0)
+    } else {
+        format!("{ns}ns")
+    }
+}
+
 /// Owns feed state and valuation signal state for normalized market-data packets.
 ///
 /// Historical and live readers sit outside this type. They parse exchange-specific input and emit
@@ -919,6 +1078,8 @@ impl MarketDataEngineCycle {
 pub struct MarketDataEngine {
     pub valuation: ValuationRuntime,
     pub feeds: BTreeMap<InstrumentId, Feed>,
+    #[cfg(feature = "profiling")]
+    profile: MarketDataEngineProfile,
 }
 
 impl MarketDataEngine {
@@ -929,11 +1090,42 @@ impl MarketDataEngine {
         let mut engine = Self {
             valuation,
             feeds: BTreeMap::new(),
+            #[cfg(feature = "profiling")]
+            profile: MarketDataEngineProfile::default(),
         };
         for instrument in feed_instruments {
             engine.insert_empty_feed(instrument);
         }
         engine
+    }
+
+    #[cfg(feature = "profiling")]
+    pub fn set_profiling_enabled(&mut self, enabled: bool) {
+        self.profile.set_enabled(enabled);
+        self.valuation.set_profiling_enabled(enabled);
+    }
+
+    #[cfg(feature = "profiling")]
+    pub fn profiling_enabled(&self) -> bool {
+        self.profile.enabled()
+    }
+
+    #[cfg(feature = "profiling")]
+    pub fn reset_profile(&mut self) {
+        let enabled = self.profile.enabled();
+        self.profile = MarketDataEngineProfile::default();
+        self.profile.set_enabled(enabled);
+        self.valuation.reset_profile();
+    }
+
+    #[cfg(feature = "profiling")]
+    pub fn profile(&self) -> &MarketDataEngineProfile {
+        &self.profile
+    }
+
+    #[cfg(feature = "profiling")]
+    pub fn profiling_summary(&self) -> String {
+        self.profile.summary(self.valuation.profile())
     }
 
     pub fn from_signal_configs(
@@ -970,11 +1162,20 @@ impl MarketDataEngine {
     /// The caller is responsible for invoking [`Self::on_end_of_packet`] after the returned
     /// cycles have been consumed.
     pub fn on_packet(&mut self, packet: MarketDataPacket) -> Vec<MarketDataEngineCycle> {
-        packet
-            .into_updates()
+        #[cfg(feature = "profiling")]
+        let start = self.profile.enabled().then(Instant::now);
+        let updates = packet.into_updates();
+        #[cfg(feature = "profiling")]
+        let update_count = updates.len();
+        let cycles = updates
             .into_iter()
             .flat_map(|update| self.on_update(update))
-            .collect()
+            .collect();
+        #[cfg(feature = "profiling")]
+        if let Some(start) = start {
+            self.profile.record_packet(update_count, start.elapsed());
+        }
+        cycles
     }
 
     pub fn on_update(&mut self, update: MarketDataUpdate) -> Vec<MarketDataEngineCycle> {
@@ -1022,6 +1223,10 @@ impl MarketDataEngine {
     }
 
     pub fn on_book_snapshot(&mut self, snapshot: BookSnapshot) -> MarketDataEngineCycle {
+        #[cfg(feature = "profiling")]
+        let update_start = self.profile.enabled().then(Instant::now);
+        #[cfg(feature = "profiling")]
+        let feed_start = self.profile.enabled().then(Instant::now);
         let timestamp = snapshot.timestamp;
         let instrument = snapshot.instrument.clone();
         assert!(
@@ -1033,7 +1238,24 @@ impl MarketDataEngine {
         let update = BookUpdate::new(timestamp, Side::Buy, 0.0, 0.0, 0.0);
         let feed_update = FeedBookUpdate::new(feed.clone(), update);
         self.feeds.insert(feed.instrument().clone(), feed);
+        #[cfg(feature = "profiling")]
+        if let Some(feed_start) = feed_start {
+            let elapsed = feed_start.elapsed();
+            self.profile.feed_apply.record(elapsed);
+        }
+        #[cfg(feature = "profiling")]
+        let valuation_start = self.profile.enabled().then(Instant::now);
         let signal_notifications = self.valuation.on_book_update(&feed_update);
+        #[cfg(feature = "profiling")]
+        if let Some(valuation_start) = valuation_start {
+            self.profile
+                .valuation_book
+                .record(valuation_start.elapsed());
+        }
+        #[cfg(feature = "profiling")]
+        if let Some(update_start) = update_start {
+            self.profile.book_snapshots.record(update_start.elapsed());
+        }
         MarketDataEngineCycle::Book {
             update: feed_update,
             signal_notifications,
@@ -1046,13 +1268,34 @@ impl MarketDataEngine {
         update: BookUpdate,
     ) -> MarketDataEngineCycle {
         let instrument = instrument.into();
+        #[cfg(feature = "profiling")]
+        let update_start = self.profile.enabled().then(Instant::now);
+        #[cfg(feature = "profiling")]
+        let feed_start = self.profile.enabled().then(Instant::now);
         let feed = {
             let feed = self.feed_mut(instrument);
             feed.apply_book_update(&update);
             feed.clone()
         };
+        #[cfg(feature = "profiling")]
+        if let Some(feed_start) = feed_start {
+            let elapsed = feed_start.elapsed();
+            self.profile.feed_apply.record(elapsed);
+        }
         let feed_update = FeedBookUpdate::new(feed, update);
+        #[cfg(feature = "profiling")]
+        let valuation_start = self.profile.enabled().then(Instant::now);
         let signal_notifications = self.valuation.on_book_update(&feed_update);
+        #[cfg(feature = "profiling")]
+        if let Some(valuation_start) = valuation_start {
+            self.profile
+                .valuation_book
+                .record(valuation_start.elapsed());
+        }
+        #[cfg(feature = "profiling")]
+        if let Some(update_start) = update_start {
+            self.profile.book_updates.record(update_start.elapsed());
+        }
         MarketDataEngineCycle::Book {
             update: feed_update,
             signal_notifications,
@@ -1066,13 +1309,36 @@ impl MarketDataEngine {
     ) -> MarketDataEngineCycle {
         let instrument = instrument.into();
         let book_update = update.book_update.clone();
+        #[cfg(feature = "profiling")]
+        let update_start = self.profile.enabled().then(Instant::now);
+        #[cfg(feature = "profiling")]
+        let feed_start = self.profile.enabled().then(Instant::now);
         let feed = {
             let feed = self.feed_mut(instrument);
             feed.apply_order_book_update(&update);
             feed.clone()
         };
+        #[cfg(feature = "profiling")]
+        if let Some(feed_start) = feed_start {
+            let elapsed = feed_start.elapsed();
+            self.profile.feed_apply.record(elapsed);
+        }
         let feed_update = FeedBookUpdate::new(feed, book_update);
+        #[cfg(feature = "profiling")]
+        let valuation_start = self.profile.enabled().then(Instant::now);
         let signal_notifications = self.valuation.on_book_update(&feed_update);
+        #[cfg(feature = "profiling")]
+        if let Some(valuation_start) = valuation_start {
+            self.profile
+                .valuation_book
+                .record(valuation_start.elapsed());
+        }
+        #[cfg(feature = "profiling")]
+        if let Some(update_start) = update_start {
+            self.profile
+                .order_book_updates
+                .record(update_start.elapsed());
+        }
         MarketDataEngineCycle::Book {
             update: feed_update,
             signal_notifications,
@@ -1084,9 +1350,23 @@ impl MarketDataEngine {
         instrument: impl Into<InstrumentId>,
         update: TradeUpdate,
     ) -> MarketDataEngineCycle {
+        #[cfg(feature = "profiling")]
+        let update_start = self.profile.enabled().then(Instant::now);
         let feed = self.feed_mut(instrument.into()).clone();
         let feed_update = FeedTradeUpdate::new(feed, update);
+        #[cfg(feature = "profiling")]
+        let valuation_start = self.profile.enabled().then(Instant::now);
         let signal_notifications = self.valuation.on_trade_update(&feed_update);
+        #[cfg(feature = "profiling")]
+        if let Some(valuation_start) = valuation_start {
+            self.profile
+                .valuation_trade
+                .record(valuation_start.elapsed());
+        }
+        #[cfg(feature = "profiling")]
+        if let Some(update_start) = update_start {
+            self.profile.trade_updates.record(update_start.elapsed());
+        }
         MarketDataEngineCycle::Trade {
             update: feed_update,
             signal_notifications,
@@ -1094,7 +1374,16 @@ impl MarketDataEngine {
     }
 
     pub fn on_end_of_packet(&mut self) -> Vec<SignalNotification> {
-        self.valuation.on_end_of_packet()
+        #[cfg(feature = "profiling")]
+        let start = self.profile.enabled().then(Instant::now);
+        let notifications = self.valuation.on_end_of_packet();
+        #[cfg(feature = "profiling")]
+        if let Some(start) = start {
+            let elapsed = start.elapsed();
+            self.profile.end_of_packets.record(elapsed);
+            self.profile.valuation_end_of_packet.record(elapsed);
+        }
+        notifications
     }
 
     pub fn signal_snapshot(&self, id: &SignalId) -> Option<SignalSnapshot> {
