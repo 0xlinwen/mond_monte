@@ -50,14 +50,29 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(payload["instrument"], "COINBASE.MONUSD")
         self.assertEqual(payload["target_qty"], 1000)
         self.assertEqual(payload["metric"], "mean")
+        self.assertEqual(payload["invalid_if_out_of_size"], True)
         self.assertEqual(signal.required_instruments, {"COINBASE.MONUSD"})
 
     def test_price_for_size_metric_is_validated(self) -> None:
         self.assertEqual(PriceForSize("COINBASE.MONUSD", 1000, metric="bid").metric, "bid")
         self.assertEqual(PriceForSize("COINBASE.MONUSD", 1000, metric="ask").metric, "ask")
         self.assertEqual(PriceForSize("COINBASE.MONUSD", 1000).metric, "mean")
+        self.assertTrue(PriceForSize("COINBASE.MONUSD", 1000).invalid_if_out_of_size)
+        self.assertFalse(
+            PriceForSize(
+                "COINBASE.MONUSD",
+                1000,
+                invalid_if_out_of_size=False,
+            ).invalid_if_out_of_size
+        )
         with self.assertRaisesRegex(ValueError, "metric"):
             PriceForSize("COINBASE.MONUSD", 1000, metric="mid")
+        with self.assertRaisesRegex(ValueError, "invalid_if_out_of_size"):
+            PriceForSize(  # type: ignore[arg-type]
+                "COINBASE.MONUSD",
+                1000,
+                invalid_if_out_of_size="false",
+            )
 
     def test_price_for_notional_serializes_metric_and_target_notional(self) -> None:
         signal = PriceForNotional(
@@ -74,10 +89,24 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(payload["instrument"], "COINBASE.MONUSD")
         self.assertEqual(payload["target_notional"], 1000)
         self.assertEqual(payload["metric"], "bid")
+        self.assertEqual(payload["invalid_if_out_of_size"], True)
         self.assertEqual(signal.required_instruments, {"COINBASE.MONUSD"})
         self.assertEqual(PriceForNotional("COINBASE.MONUSD", 1000).metric, "mean")
+        self.assertFalse(
+            PriceForNotional(
+                "COINBASE.MONUSD",
+                1000,
+                invalid_if_out_of_size=False,
+            ).invalid_if_out_of_size
+        )
         with self.assertRaisesRegex(ValueError, "metric"):
             PriceForNotional("COINBASE.MONUSD", 1000, metric="mid")
+        with self.assertRaisesRegex(ValueError, "invalid_if_out_of_size"):
+            PriceForNotional(  # type: ignore[arg-type]
+                "COINBASE.MONUSD",
+                1000,
+                invalid_if_out_of_size="false",
+            )
 
     def test_market_data_counter_serializes_mode_and_instrument(self) -> None:
         signal = MarketDataCounter("KURU.MONUSDC", "packets")
@@ -284,6 +313,7 @@ class DataCaptureSpecTests(unittest.TestCase):
                         "instrument": "COINBASE.MONUSD",
                         "target_qty": 1000,
                         "metric": "mean",
+                        "invalid_if_out_of_size": True,
                     },
                     {
                         "id": signals[1].id,
@@ -291,6 +321,7 @@ class DataCaptureSpecTests(unittest.TestCase):
                         "instrument": "COINBASE.MONUSD",
                         "target_qty": 5000,
                         "metric": "mean",
+                        "invalid_if_out_of_size": True,
                     },
                     {
                         "id": signals[2].id,
@@ -298,6 +329,7 @@ class DataCaptureSpecTests(unittest.TestCase):
                         "instrument": "COINBASE.MONUSD",
                         "target_qty": 10000,
                         "metric": "mean",
+                        "invalid_if_out_of_size": True,
                     },
                 ],
                 "capture_signals": [

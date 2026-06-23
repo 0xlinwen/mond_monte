@@ -5,6 +5,8 @@
 //! - `target_notional`: positive quote-asset notional to walk through aggregate
 //!   book depth.
 //! - `metric`: `mean`, `bid`, or `ask`. Defaults to `mean` when omitted.
+//! - `invalid_if_out_of_size`: if `true`, insufficient displayed depth makes
+//!   the signal invalid. Defaults to `true`.
 //!
 //! Behavior:
 //! - Subscribes to book updates for `instrument`.
@@ -16,6 +18,8 @@
 //!   `target_notional`.
 //! - `ask` walks only ask depth and emits the price to buy until spending
 //!   `target_notional`.
+//! - When `invalid_if_out_of_size` is `false`, the outermost available level on
+//!   a non-empty side is treated as having all remaining notional.
 
 use algo_mm_config::SignalConfig;
 use algo_mm_core::{BookLevel, InstrumentId, SignalId};
@@ -23,7 +27,7 @@ use algo_mm_feed::FeedBookUpdate;
 
 use crate::{
     BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue,
-    required_f64_param, required_id, required_string_param,
+    optional_bool_param, required_f64_param, required_id, required_string_param,
 };
 
 #[derive(Clone, Debug)]
@@ -32,6 +36,7 @@ struct PriceForNotionalSignal {
     book_update_subscriptions: Vec<InstrumentId>,
     target_notional: f64,
     metric: PriceForNotionalMetric,
+    invalid_if_out_of_size: bool,
     value: SignalValue,
     is_valid: bool,
     dependencies: Vec<SignalId>,
@@ -62,12 +67,14 @@ impl Signal for PriceForNotionalSignal {
             price_for_notional(
                 &event.feed.buy_book().aggregate_levels(),
                 self.target_notional,
+                self.invalid_if_out_of_size,
             )
         };
         let ask_price = || {
             price_for_notional(
                 &event.feed.sell_book().aggregate_levels(),
                 self.target_notional,
+                self.invalid_if_out_of_size,
             )
         };
         self.set_number_and_validity(match self.metric {
@@ -111,12 +118,14 @@ pub(crate) fn build_price_for_notional_signal(
         });
     }
     let metric = price_for_notional_metric(config)?;
+    let invalid_if_out_of_size = optional_bool_param(config, "invalid_if_out_of_size", true)?;
 
     Ok(Box::new(PriceForNotionalSignal {
         id: required_id(config)?,
         book_update_subscriptions: vec![required_string_param(config, "instrument")?.into()],
         target_notional,
         metric,
+        invalid_if_out_of_size,
         value: SignalValue::default(),
         is_valid: false,
         dependencies: Vec::new(),
@@ -146,13 +155,23 @@ fn price_for_notional_metric(config: &SignalConfig) -> Result<PriceForNotionalMe
     }
 }
 
-fn price_for_notional(levels: &[BookLevel], target_notional: f64) -> Option<f64> {
+fn price_for_notional(
+    levels: &[BookLevel],
+    target_notional: f64,
+    invalid_if_out_of_size: bool,
+) -> Option<f64> {
     let mut remaining = target_notional;
+    let mut outermost_price = None;
     for level in levels {
+        outermost_price = Some(level.price);
         remaining -= level.price * level.quantity;
         if remaining <= 0.0 {
             return Some(level.price);
         }
     }
-    None
+    if invalid_if_out_of_size {
+        None
+    } else {
+        outermost_price
+    }
 }

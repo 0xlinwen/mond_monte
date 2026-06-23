@@ -71,15 +71,19 @@ class PriceForSize(Signal):
         instrument: str,
         target_qty: int | float,
         metric: str = "mean",
+        invalid_if_out_of_size: bool = True,
     ) -> None:
         if metric not in {"bid", "ask", "mean"}:
             raise ValueError("metric must be 'bid', 'ask', or 'mean'")
+        if not isinstance(invalid_if_out_of_size, bool):
+            raise ValueError("invalid_if_out_of_size must be a bool")
         super().__init__(
             name="PriceForSize",
             params={
                 "instrument": instrument,
                 "target_qty": target_qty,
                 "metric": metric,
+                "invalid_if_out_of_size": invalid_if_out_of_size,
             },
         )
 
@@ -90,6 +94,10 @@ class PriceForSize(Signal):
     @property
     def metric(self) -> str:
         return str(self.params["metric"])
+
+    @property
+    def invalid_if_out_of_size(self) -> bool:
+        return bool(self.params["invalid_if_out_of_size"])
 
     @property
     def required_instruments(self) -> set[str]:
@@ -103,15 +111,19 @@ class PriceForNotional(Signal):
         instrument: str,
         target_notional: int | float,
         metric: str = "mean",
+        invalid_if_out_of_size: bool = True,
     ) -> None:
         if metric not in {"bid", "ask", "mean"}:
             raise ValueError("metric must be 'bid', 'ask', or 'mean'")
+        if not isinstance(invalid_if_out_of_size, bool):
+            raise ValueError("invalid_if_out_of_size must be a bool")
         super().__init__(
             name="PriceForNotional",
             params={
                 "instrument": instrument,
                 "target_notional": target_notional,
                 "metric": metric,
+                "invalid_if_out_of_size": invalid_if_out_of_size,
             },
         )
 
@@ -122,6 +134,10 @@ class PriceForNotional(Signal):
     @property
     def metric(self) -> str:
         return str(self.params["metric"])
+
+    @property
+    def invalid_if_out_of_size(self) -> bool:
+        return bool(self.params["invalid_if_out_of_size"])
 
     @property
     def required_instruments(self) -> set[str]:
