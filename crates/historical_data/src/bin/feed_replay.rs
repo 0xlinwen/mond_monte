@@ -595,7 +595,7 @@ fn is_level_granularity(level: &FeedBookLevel) -> bool {
 fn is_synthetic_level_order_id(order_id: &str) -> bool {
     matches!(
         order_id.split_once(':').map(|(prefix, _)| prefix),
-        Some("binance-level" | "bybit-level" | "coinbase-level" | "okx-level")
+        Some("binance-level" | "bybit-level" | "coinbase-level" | "lighter-level" | "okx-level")
     )
 }
 
@@ -871,9 +871,14 @@ mod tests {
             10.0,
             vec![BookOrder::new("binance-level:10.000000000000", 2.0)],
         );
+        let lighter_synthetic = FeedBookLevel::new(
+            10.0,
+            vec![BookOrder::new("lighter-level:10.000000000000", 2.0)],
+        );
 
         assert!(!feed_book_level_to_string(0, &aggregate).contains("orders=["));
         assert!(!feed_book_level_to_string(0, &synthetic).contains("orders=["));
+        assert!(!feed_book_level_to_string(0, &lighter_synthetic).contains("orders=["));
     }
 
     #[test]

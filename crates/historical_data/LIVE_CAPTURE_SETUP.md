@@ -9,6 +9,7 @@ Live-only exchanges:
 - Bybit
 - Coinbase
 - Hyperliquid
+- Lighter
 - OKX
 
 Kuru and Perpl are not covered here because they have chain/RPC historical
@@ -81,6 +82,7 @@ Checked-in canonical configs live under
 | Bybit | `bybit_market_data_writer` | `BYBIT_MARKET_DATA_CONFIG` | [config/bybit-market-data.json](config/bybit-market-data.json) |
 | Coinbase | `coinbase_market_data_writer` | `COINBASE_MARKET_DATA_CONFIG` | [config/coinbase-market-data.json](config/coinbase-market-data.json) |
 | Hyperliquid | `hyperliquid_market_data_writer` | `HYPERLIQUID_MARKET_DATA_CONFIG` | [config/hyperliquid-market-data.json](config/hyperliquid-market-data.json) |
+| Lighter | `lighter_market_data_writer` | `LIGHTER_MARKET_DATA_CONFIG` | [config/lighter-market-data.json](config/lighter-market-data.json) |
 | OKX | `okx_market_data_writer` | `OKX_MARKET_DATA_CONFIG` | [config/okx-market-data.json](config/okx-market-data.json) |
 
 ### Binance
@@ -129,6 +131,50 @@ Output:
 
 ```text
 MARKET_DATA_ROOT/binance/<category>/events/<symbol>/YYYY/MM/DD/START_STOP.avro
+```
+
+### Lighter
+
+Config shape:
+
+```json
+{
+  "markets": [
+    { "market_type": "perp", "symbol": "MON", "market_index": 91 }
+  ]
+}
+```
+
+Supported market types:
+
+- `perp`, `perps`, `perpetual`, `perpetuals`
+- `spot`
+
+Optional top-level config fields:
+
+- `websocket_url`
+
+Env overrides:
+
+- `LIGHTER_WS_URL`
+
+Defaults:
+
+- websocket: `wss://mainnet.zklighter.elliot.ai/stream?readonly=true`
+
+Notes:
+
+- Market indexes can be looked up at `https://explorer.elliot.ai/api/markets`
+  or the documented Lighter endpoint at
+  `https://apidocs.lighter.xyz/reference/get_markets`.
+- The writer subscribes to `order_book/{market_index}` and
+  `trade/{market_index}`. The order book channel sends an initial full snapshot
+  followed by changed aggregate levels.
+
+Output:
+
+```text
+MARKET_DATA_ROOT/lighter/<market_type>/events/<symbol>/YYYY/MM/DD/START_STOP.avro
 ```
 
 ### Bybit
@@ -296,6 +342,7 @@ cargo build -p algo-mm-historical-data --release \
   --bin bybit_market_data_writer \
   --bin coinbase_market_data_writer \
   --bin hyperliquid_market_data_writer \
+  --bin lighter_market_data_writer \
   --bin okx_market_data_writer
 ```
 

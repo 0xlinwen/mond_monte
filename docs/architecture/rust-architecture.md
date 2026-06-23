@@ -51,6 +51,7 @@ current binaries:
   crates/historical_data/src/bin/kuru_historical_market_data_writer.rs
   crates/historical_data/src/bin/coinbase_market_data_writer.rs
   crates/historical_data/src/bin/hyperliquid_market_data_writer.rs
+  crates/historical_data/src/bin/lighter_market_data_writer.rs
   crates/historical_data/src/bin/signal_dump.rs
   crates/historical_data/src/bin/feed_replay.rs
 ```
@@ -241,7 +242,7 @@ The target system has separate live strategy, market-data publisher, historical 
 
 - `algo_mm_bot` validates bot configs and assembles the live Kuru runner in dry-run mode.
 - `kuru_historical_market_data_writer` backpopulates Kuru normalized files from Monad logs.
-- `coinbase_market_data_writer` and `hyperliquid_market_data_writer` capture live websocket market data into normalized files.
+- `coinbase_market_data_writer`, `hyperliquid_market_data_writer`, and `lighter_market_data_writer` capture live websocket market data into normalized files.
 - `signal_dump` runs DataCapture JSON over normalized files and writes CSV output.
 - `feed_replay` prints replayed feed state for inspection.
 

@@ -1,0 +1,7 @@
+{
+  "markets": [
+    { "market_type": "perp", "symbol": "MON", "market_index": 91 },
+    { "market_type": "perp", "symbol": "BTC", "market_index": 1 },
+    { "market_type": "perp", "symbol": "ETH", "market_index": 0 }
+  ]
+}

@@ -20,6 +20,7 @@
       "PERPL.MONAUSDP",
       "COINBASE.MONUSD",
       "HYPERLIQUID.MONUSDCP",
+      "LIGHTER.MONUSDCP",
       "BYBIT.MONUSDT",
       "BYBIT.MONUSDTP",
       "OKX.MONUSDT",
@@ -47,6 +48,13 @@
       "binary": "hyperliquid_market_data_writer",
       "config_env": "HYPERLIQUID_MARKET_DATA_CONFIG",
       "config_path": "/srv/algo-mm/crates/historical_data/config/hyperliquid-market-data.json",
+      "extra_env": { "SEGMENT_SECONDS": "300" }
+    },
+    {
+      "name": "lighter",
+      "binary": "lighter_market_data_writer",
+      "config_env": "LIGHTER_MARKET_DATA_CONFIG",
+      "config_path": "/srv/algo-mm/crates/historical_data/config/lighter-market-data.json",
       "extra_env": { "SEGMENT_SECONDS": "300" }
     },
     {

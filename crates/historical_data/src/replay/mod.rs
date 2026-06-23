@@ -9,6 +9,7 @@ mod bybit;
 mod coinbase;
 mod hyperliquid;
 mod kuru;
+mod lighter;
 mod okx;
 mod perpl;
 
@@ -22,6 +23,7 @@ use bybit::BybitHistoricalSource;
 use coinbase::CoinbaseHistoricalSource;
 use hyperliquid::HyperliquidHistoricalSource;
 use kuru::KuruHistoricalSource;
+use lighter::LighterHistoricalSource;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 use okx::OkxHistoricalSource;
@@ -76,6 +78,8 @@ impl HistoricalMarketDataReader {
                 start_ns,
                 end_ns,
             ),
+            "LIGHTER" => LighterHistoricalSource::new(self.market_data_config.clone())?
+                .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
             "HYPERLIQUID" => HyperliquidHistoricalSource::new(self.market_data_config.clone())?
                 .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
             "COINBASE" => CoinbaseHistoricalSource::new(self.market_data_config.clone())?

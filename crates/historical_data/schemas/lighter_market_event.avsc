@@ -1,0 +1,162 @@
+{
+  "type": "record",
+  "name": "MarketEvent",
+  "namespace": "io.lighter.marketdata.v1",
+  "doc": "Lighter public websocket market data event row stored in an Avro Object Container File.",
+  "fields": [
+    {
+      "name": "eventType",
+      "type": {
+        "type": "enum",
+        "name": "EventType",
+        "symbols": ["Reserved0", "Snapshot", "L2Update", "Trade"]
+      },
+      "doc": "Valid binary enum codes are Snapshot=1, L2Update=2, Trade=3. Reserved0 is invalid."
+    },
+    {
+      "name": "sequenceNumber",
+      "type": "long",
+      "doc": "Writer-local monotonic sequence number used to preserve websocket receive order per market."
+    },
+    {
+      "name": "sourceSequence",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "Lighter order book nonce or trade id when available."
+    },
+    {
+      "name": "offset",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "Lighter order book API-server offset when available."
+    },
+    {
+      "name": "beginNonce",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "Lighter order book begin_nonce when available."
+    },
+    {
+      "name": "timestampNs",
+      "type": "long",
+      "doc": "Lighter source timestamp converted to Unix epoch nanoseconds. Order book rows prefer last_updated_at microseconds. Trade rows prefer transaction_time microseconds."
+    },
+    {
+      "name": "receivedTimestampNs",
+      "type": "long",
+      "doc": "Local receive time in Unix epoch nanoseconds."
+    },
+    {
+      "name": "marketType",
+      "type": "string",
+      "doc": "Lighter market type, currently perp or spot."
+    },
+    {
+      "name": "symbol",
+      "type": "string",
+      "doc": "Lighter market symbol, for example MON."
+    },
+    {
+      "name": "marketIndex",
+      "type": "long",
+      "doc": "Lighter market_index used in websocket subscriptions."
+    },
+    {
+      "name": "payload",
+      "type": [
+        {
+          "type": "record",
+          "name": "SnapshotPayload",
+          "fields": [
+            {
+              "name": "bids",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotBidLevel",
+                  "fields": [
+                    { "name": "price", "type": "double" },
+                    { "name": "size", "type": "double" }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "asks",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "SnapshotAskLevel",
+                  "fields": [
+                    { "name": "price", "type": "double" },
+                    { "name": "size", "type": "double" }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "L2UpdatePayload",
+          "fields": [
+            {
+              "name": "changes",
+              "type": {
+                "type": "array",
+                "items": {
+                  "type": "record",
+                  "name": "LevelChange",
+                  "fields": [
+                    {
+                      "name": "side",
+                      "type": {
+                        "type": "enum",
+                        "name": "BookSide",
+                        "symbols": ["Reserved0", "Buy", "Sell"]
+                      }
+                    },
+                    { "name": "price", "type": "double" },
+                    {
+                      "name": "size",
+                      "type": "double",
+                      "doc": "Updated aggregate quantity at the price level. Zero removes the level."
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "TradePayload",
+          "fields": [
+            {
+              "name": "side",
+              "type": {
+                "type": "enum",
+                "name": "TradeSide",
+                "symbols": ["Reserved0", "Buy", "Sell"]
+              },
+              "doc": "Aggressor side inferred from Lighter is_maker_ask."
+            },
+            { "name": "price", "type": "double" },
+            { "name": "size", "type": "double" },
+            { "name": "tradeId", "type": "string" },
+            { "name": "tradeType", "type": "string" },
+            { "name": "txHash", "type": "string" },
+            {
+              "name": "isMakerAsk",
+              "type": "boolean",
+              "doc": "Lighter trade is_maker_ask field."
+            }
+          ]
+        }
+      ],
+      "doc": "Event-specific payload. The branch must agree with eventType."
+    }
+  ]
+}

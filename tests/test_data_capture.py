@@ -762,6 +762,87 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
             )
 
+    def test_lighter_mon_bbo_csv_signal_dump_uses_rust_engine(self) -> None:
+        instrument = "LIGHTER.MONUSDCP"
+        fields = [
+            BookField(instrument, "bid", "price", 0),
+            BookField(instrument, "bid", "quantity", 0),
+            BookField(instrument, "ask", "price", 0),
+            BookField(instrument, "ask", "quantity", 0),
+            Midpoint(instrument),
+        ]
+        fixture_stem = "lighter_mon_bbo_2026-06-23_142839_142847"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=fields,
+                capture_signals=fields,
+                samplers=[
+                    BookSampler(instrument=instrument, bbo_price_only=True),
+                    BookSampler(instrument=instrument, bbo_quantity_only=True),
+                    TradeSampler(instrument=instrument),
+                ],
+                start_ts="2026-06-23T14:28:39 GMT",
+                end_ts="2026-06-23T14:28:47 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                    "MARKET_DATA_CONFIG": "crates/historical_data/config/lighter-market-data.json",
+                },
+            )
+
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
+    def test_lighter_mon_bbo_csv_signal_dump_around_live_timestamp(self) -> None:
+        instrument = "LIGHTER.MONUSDCP"
+        fields = [
+            BookField(instrument, "bid", "price", 0),
+            BookField(instrument, "bid", "quantity", 0),
+            BookField(instrument, "ask", "price", 0),
+            BookField(instrument, "ask", "quantity", 0),
+            Midpoint(instrument),
+        ]
+        fixture_stem = "lighter_mon_bbo_2026-06-23_143616_143618"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=fields,
+                capture_signals=fields,
+                samplers=[
+                    BookSampler(instrument=instrument, bbo_price_only=True),
+                    BookSampler(instrument=instrument, bbo_quantity_only=True),
+                    TradeSampler(instrument=instrument),
+                ],
+                start_ts="2026-06-23T14:36:16 GMT",
+                end_ts="2026-06-23T14:36:18 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                    "MARKET_DATA_CONFIG": "crates/historical_data/config/lighter-market-data.json",
+                },
+            )
+
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+            self.assertIn("1782225377212742000", output_path.read_text())
+
     def test_coinbase_monusd_bbo_csv_signal_dump_uses_rust_engine(self) -> None:
         instrument = "COINBASE.MONUSD"
         fields = [

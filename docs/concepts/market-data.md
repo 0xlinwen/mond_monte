@@ -17,6 +17,7 @@ Instrument ids use `EXCHANGE.SYMBOL` form, for example:
 - `COINBASE.MONUSD`
 - `BINANCE.MONUSDTP`
 - `HYPERLIQUID.MONUSDCP`
+- `LIGHTER.MONUSDCP`
 
 See [Instruments](../reference/instruments.md).
 

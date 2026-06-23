@@ -64,6 +64,18 @@ class MarketDataCatalogTests(unittest.TestCase):
                 / "400_450.avro",
                 b"okx",
             )
+            self._write_avro(
+                market_data_root
+                / "lighter"
+                / "perp"
+                / "events"
+                / "MON"
+                / "2026"
+                / "06"
+                / "23"
+                / "500_550.avro",
+                b"lighter",
+            )
 
             summary = build_catalog(
                 market_data_root=market_data_root,
@@ -72,8 +84,8 @@ class MarketDataCatalogTests(unittest.TestCase):
                 include_default_configs=False,
             )
 
-            self.assertEqual(summary.scanned_files, 4)
-            self.assertEqual(summary.cataloged_segments, 4)
+            self.assertEqual(summary.scanned_files, 5)
+            self.assertEqual(summary.cataloged_segments, 5)
             self.assertEqual(summary.skipped_files, 0)
             kuru_manifest_path = catalog_root / "KURU" / "MONUSDC" / "default" / "2026-05-26" / "manifest.json"
             self.assertTrue(kuru_manifest_path.exists())
@@ -114,6 +126,16 @@ class MarketDataCatalogTests(unittest.TestCase):
                     / "MONUSDTP"
                     / "default"
                     / "2026-06-04"
+                    / "manifest.json"
+                ).exists()
+            )
+            self.assertTrue(
+                (
+                    catalog_root
+                    / "LIGHTER"
+                    / "MONUSDCP"
+                    / "default"
+                    / "2026-06-23"
                     / "manifest.json"
                 ).exists()
             )
@@ -240,6 +262,11 @@ class MarketDataCatalogTests(unittest.TestCase):
             },
             "okx-market-data.json": {
                 "markets": [{"category": "swap", "inst_id": "MON-USDT-SWAP"}]
+            },
+            "lighter-market-data.json": {
+                "markets": [
+                    {"market_type": "perp", "symbol": "MON", "market_index": 91}
+                ]
             },
         }
         paths = []
