@@ -851,6 +851,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             BookField(instrument, "ask", "price", 0),
             BookField(instrument, "ask", "quantity", 0),
             Midpoint(instrument),
+            TradeAttrImpulse(instrument, "side"),
         ]
         fixture_stem = "coinbase_monusd_bbo_2026-06-03_094948_094954"
 
