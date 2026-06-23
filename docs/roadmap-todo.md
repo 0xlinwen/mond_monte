@@ -11,6 +11,12 @@ simulation, strategy logic, and post-trade analysis.
   - Compare the operational simplicity, storage size, and replay speed against
     plausible alternatives.
 
+## Market Data Correctness
+
+- [ ] Apply trades to the local book so the book reflects trade impact.
+  - This should reduce the incidence of transient locked markets caused by
+    stale displayed quantity at traded levels.
+
 ## Research Targets
 
 - [ ] Implement Lookaheads.
