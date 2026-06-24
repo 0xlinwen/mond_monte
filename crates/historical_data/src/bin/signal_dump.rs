@@ -241,9 +241,10 @@ fn apply_packet_to_capture(
     market_data: &mut MarketDataEngine,
     data_capture: &mut DataCaptureProcess,
 ) {
-    market_data.on_packet_with_cycles(packet, |cycle, market_data| {
-        data_capture.on_market_data_cycle(cycle, market_data);
-    });
+    for update in packet.into_updates() {
+        let cycles = market_data.on_update(update);
+        data_capture.on_market_data_update(&cycles, market_data);
+    }
 }
 
 #[cfg(feature = "profiling")]
@@ -328,18 +329,29 @@ impl DataCaptureProcess {
         })
     }
 
-    fn on_market_data_cycle(&mut self, cycle: &MarketDataEngineCycle, engine: &MarketDataEngine) {
-        let timestamp_ns = cycle.timestamp();
+    fn on_market_data_update(
+        &mut self,
+        cycles: &[MarketDataEngineCycle],
+        engine: &MarketDataEngine,
+    ) {
+        let Some(first_cycle) = cycles.first() else {
+            return;
+        };
+        let timestamp_ns = first_cycle.timestamp();
         if timestamp_ns < self.start_ns || timestamp_ns >= self.end_ns {
-            for sampler in &mut self.samplers {
-                sampler.on_market_data_cycle(cycle);
+            for cycle in cycles {
+                for sampler in &mut self.samplers {
+                    sampler.on_market_data_cycle(cycle);
+                }
             }
             return;
         }
 
-        let mut sampler_fired = Vec::with_capacity(self.samplers.len());
-        for sampler in &mut self.samplers {
-            sampler_fired.push(sampler.on_market_data_cycle(cycle));
+        let mut sampler_fired = vec![false; self.samplers.len()];
+        for cycle in cycles {
+            for (fired, sampler) in sampler_fired.iter_mut().zip(&mut self.samplers) {
+                *fired |= sampler.on_market_data_cycle(cycle);
+            }
         }
         if sampler_fired.iter().any(|fired| *fired) {
             self.rows
@@ -600,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn trade_order_update_snapshots_after_each_emitted_cycle() {
+    fn trade_order_update_samples_once_after_all_emitted_cycles() {
         let json = r#"{
           "samplers": [
             {
@@ -675,7 +687,7 @@ mod tests {
 
         assert_eq!(
             data_capture.to_csv(),
-            "timestamp,BookSampler:any,TradeSampler:any,best_bid_quantity_0,trade_signed_quantity\n100,1,0,2.000000,0.000000\n100,0,1,2.000000,2.000000\n"
+            "timestamp,BookSampler:any,TradeSampler:any,best_bid_quantity_0,trade_signed_quantity\n100,1,1,2.000000,2.000000\n"
         );
     }
 
