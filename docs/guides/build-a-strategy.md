@@ -58,4 +58,4 @@ Before live trading:
 - check market stats for liquidity regime changes.
 
 See [Fair Value And Actors](../concepts/fair-value-and-actors.md) and
-[System Behavior Reference](../reference/system-behavior.md).
+[Strategy Logic](../strategy-logic/system-behavior.md).

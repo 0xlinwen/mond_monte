@@ -98,33 +98,9 @@ Signals that depend on other signals declare signal dependencies:
 
 The runtime invokes feed callbacks and dependency callbacks in topological
 order. After-packet cleanup callbacks also run in topological order, then
-downstream signals are recomputed for any signal changed during cleanup.
-Signals that subscribe to the pre-reset end-of-packet phase run after all packet
-feed callbacks and before after-packet impulse cleanup, then downstream
-dependencies are recomputed before capture or strategy end-of-packet consumers
-observe the packet.
-
-## Packet Tail Sequencing
-
-After all updates in a `MarketDataPacket` have run through feed callbacks and
-Signal dependency callbacks, consumers run an end-of-packet observation phase
-followed by after-packet cleanup:
-
-1. `on_before_end_of_packet`: pre-reset Signal callbacks. Packet-final impulse
-   values are still available. Signals such as `Accumulator` update here, and
-   downstream Signal dependencies are recomputed immediately.
-2. Mode-specific consumers observe the pre-reset state. SignalDump runs
-   `EOPSignalSampler` and writes any end-of-packet rows. Strategy actors whose
-   valuation Signals changed in the pre-reset phase receive
-   `on_end_of_packet_signal_changed` and may send orders.
-3. `on_after_packet`: after-packet impulse cleanup. Impulse Signals reset, and
-   Signals that depend on them are recomputed for the next packet. Strategy
-   actors are not called from cleanup, and SignalDump does not write cleanup
-   rows.
-
-`BookSampler` and `TradeSampler` rows are written earlier than
-`EOPSignalSampler` rows: after all update callbacks in the packet have settled
-and before pre-reset end-of-packet callbacks.
+downstream signals are recomputed for any signal changed during cleanup. The
+full market-update, end-of-packet, and after-packet callback order is documented
+in [Packet Lifecycle](../../docs/concepts/packet-lifecycle.md).
 
 ## Impulse Signals
 

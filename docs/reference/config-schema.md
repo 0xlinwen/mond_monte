@@ -24,4 +24,4 @@ Python helpers generate JSON for these Rust configs:
 - strategy helper modules under `src/`
 
 For behavior-level meaning, see
-[System Behavior Reference](system-behavior.md).
+[Strategy Logic](../strategy-logic/system-behavior.md).

@@ -1,4 +1,4 @@
-# System Behavior
+# Strategy Logic
 
 Audience: strategy engineers and Rust contributors.
 
@@ -392,60 +392,28 @@ Signals and Actors are treated the same for Signal notifications. If either kind
 
 During initialization, each Subscriber declares its dependencies. The system uses those declarations to build a dependency graph and topologically sort subscribers.
 
-This ordering ensures that upstream Signals update before downstream Subscribers that depend on them. Each Subscriber is visited once during the Signal dependency update phase, but it may receive both `on_signal_update` and `on_signal_valid_update` during that visit.
+This ordering ensures that upstream Signals update before downstream Subscribers
+that depend on them. Each Subscriber is visited once during the Signal
+dependency update phase, but it may receive both `on_signal_update` and
+`on_signal_valid_update` during that visit.
 
 Signals maintain separate dirty state for value changes and validity changes. If a Signal's value changes, its value dirty bit is set to true. If a Signal's `is_valid` boolean changes, its validity dirty bit is set to true.
 
-For each market-data event, callback dispatch has two ordered phases:
-
-1. Feed update phase.
-2. Signal dependency update phase.
-
-In the Feed update phase, `MarketDataEngine` updates the relevant Feed's `BuyBook` or `SellBook`. Then `ValuationRuntime` dispatches `on_book_update` or `on_trade_update` to each Signal directly subscribed to that Feed's book or trade updates. Feed callbacks are dispatched in topological order so that callbacks on upstream Feed dependencies run before downstream Subscribers that consume their resulting Signals.
-
-If a Feed callback mutates a Signal's value, that Signal's value dirty bit is set. If it mutates a Signal's `is_valid` boolean, that Signal's validity dirty bit is set.
-
-After all Feed callbacks for the market-data event are complete, the system enters the Signal dependency update phase. It walks Signals in topological order exactly once.
-
-For each Signal in that topological walk:
-
-- If any dependency Signal's value dirty bit is set, it receives `on_signal_update`.
-- After that, if any dependency Signal's validity dirty bit is set, it receives `on_signal_valid_update`.
-
-If a Signal mutates its own value while responding to `on_signal_update`, that Signal's value dirty bit is set immediately. As the system continues walking the same topological order, downstream Signals and Actors that depend on that newly dirty Signal may also receive `on_signal_update` during the same Signal dependency update phase.
-
-Similarly, if a Signal mutates its own `is_valid` state while responding to either `on_signal_update` or `on_signal_valid_update`, that Signal's validity dirty bit is set immediately, and downstream Subscribers encountered later in topological order may receive `on_signal_valid_update` during the same Signal dependency update phase.
-
-The ordering is local to each Subscriber: if both dependency value and dependency validity changed, `on_signal_update` is delivered first, then `on_signal_valid_update`, before the system moves on to the next Subscriber in topological order.
-
 Actors are terminal Strategy subscribers, not members of the `ValuationRuntime`
-Signal graph. After every update in a `MarketDataPacket` has run through feed
-callbacks and Signal dependency callbacks, `StrategyEngine` snapshots fair
-values and calls Actors whose valuation Signals changed. Those Actors may emit
-order intents.
+Signal graph. After market-data Signal propagation, `StrategyEngine` snapshots
+fair values and calls Actors whose valuation Signals changed. Those Actors may
+emit order intents, which are then gated by Strategy mode and risk constraints.
 
-After that normal packet-update Actor pass, the packet tail has an
-end-of-packet observation phase followed by after-packet cleanup:
+Live and historical modes share the downstream packet path through
+`MarketDataEngine`. Historical mode uses `HistoricalMarketDataReader` to read
+per-instrument Avro streams and `HistoricalReplayRun` to merge configured feed
+streams without reordering packets inside a feed. Live mode should use an
+equivalent live reader or adapter outside `MarketDataEngine`.
 
-1. Pre-reset end-of-packet Signal callbacks run. Packet-final impulse values are
-   still available, and Signals such as `Accumulator` update here.
-2. Mode-specific terminal consumers observe that pre-reset state. SignalDump
-   evaluates `EOPSignalSampler`s and writes any end-of-packet rows. Strategy
-   Actors whose valuation Signals changed in the pre-reset phase receive
-   `on_end_of_packet_signal_changed` and may emit order intents.
-3. After-packet impulse cleanup runs. Impulse Signals reset, and Signals that
-   depend on them are recomputed for the next packet. Strategy Actors are not
-   called during cleanup, and SignalDump does not write cleanup rows.
-
-DataCapture processes are terminal subscribers. A DataCapture process depends on
-the Signals it records as columns. `BookSampler` and `TradeSampler` react to
-Feed cycles, while `ImpulseSampler` reacts to Signal notifications emitted by
-those cycles. Those rows are written after all update callbacks in the packet
-have settled and before pre-reset end-of-packet callbacks. `EOPSignalSampler`
-rows are written after pre-reset end-of-packet callbacks and before
-after-packet impulse cleanup.
-
-In the Rust implementation, live and historical modes share the downstream packet path through `MarketDataEngine`. Historical mode uses `HistoricalMarketDataReader` to read per-instrument Avro streams and `HistoricalReplayRun` to merge the configured feed streams without reordering packets inside a feed. Live mode should use an equivalent live reader or adapter outside `MarketDataEngine`.
+The detailed callback sequence for market updates, end-of-packet observation,
+and after-packet impulse cleanup lives in
+[Packet Lifecycle](../concepts/packet-lifecycle.md). That page also describes
+where Strategy Actors and DataCapture are called.
 
 ```mermaid
 flowchart TD

@@ -20,17 +20,28 @@ Start here if you want to turn an idea into a strategy:
 6. [Build A SignalDump](guides/build-a-signal-dump.md)
 7. [Build A Strategy](guides/build-a-strategy.md)
 
+## For Strategy Logic
+
+Start here if you are changing valuation, Actors, risk controls, or Strategy
+behavior:
+
+1. [Strategy Logic](strategy-logic/system-behavior.md)
+2. [Fair Value And Actors](concepts/fair-value-and-actors.md)
+3. [Build A Strategy](guides/build-a-strategy.md)
+4. [Packet Lifecycle](concepts/packet-lifecycle.md)
+
 ## For Data And Operations
 
 Start here if you are running capture, replay, or dashboards:
 
 1. [Replay Vs Live](concepts/replay-vs-live.md)
-2. [Run Feed Replay](guides/run-feed-replay.md)
-3. [Market Stats](guides/market-stats.md)
-4. [Profiling](guides/profiling.md)
-5. [Deployment](operations/deployment.md)
-6. [Data Backfill](operations/data-backfill.md)
-7. [Dashboard](operations/dashboard.md)
+2. [Packet Lifecycle](concepts/packet-lifecycle.md)
+3. [Run Feed Replay](guides/run-feed-replay.md)
+4. [Market Stats](guides/market-stats.md)
+5. [Profiling](guides/profiling.md)
+6. [Deployment](operations/deployment.md)
+7. [Data Backfill](operations/data-backfill.md)
+8. [Dashboard](operations/dashboard.md)
 
 ## For System Contributors
 
@@ -40,10 +51,11 @@ Start here if you are changing the Rust runtime or market-data model:
 2. [Rust Architecture](architecture/rust-architecture.md)
 3. [Market Update Hierarchy](architecture/market-update-hierarchy.md)
 4. [Live Deployment Design](architecture/live-deployment-design.md)
-5. [System Behavior Reference](reference/system-behavior.md)
-6. [Config Schema](reference/config-schema.md)
-7. [CLI Commands](reference/cli-commands.md)
-8. [Instruments](reference/instruments.md)
+5. [Packet Lifecycle](concepts/packet-lifecycle.md)
+6. [Strategy Logic](strategy-logic/system-behavior.md)
+7. [Config Schema](reference/config-schema.md)
+8. [CLI Commands](reference/cli-commands.md)
+9. [Instruments](reference/instruments.md)
 
 ## Presentations And Demos
 

@@ -1,0 +1,197 @@
+# Packet Lifecycle
+
+Audience: strategy engineers, quant researchers, and Rust contributors.
+
+Status: current Rust behavior.
+
+This page describes what happens after a live or historical market-data source
+has already normalized exchange data into `MarketDataPacket` and
+`MarketDataUpdate` values. It is the canonical reference for callback ordering
+inside `MarketDataEngine`, `ValuationRuntime`, `StrategyEngine`, and
+SignalDump/DataCapture.
+
+## Main Objects
+
+- `MarketDataPacket`: one or more normalized market-data updates that share a
+  timestamp.
+- `MarketDataUpdate`: a snapshot, book/order-book update, trade update, or
+  combined order/trade update.
+- `MarketDataEngine`: owns startup-constructed `Feed`s and a
+  `ValuationRuntime`.
+- `Feed`: owns the current buy and sell books for one instrument plus Signal
+  subscription lists.
+- `ValuationRuntime`: owns Signals, Signal dependencies, and topological
+  Signal callback order.
+- `StrategyEngine`: terminal Strategy consumer. It owns Actors, Strategy state,
+  PnL/risk state, and the `OrderManager`.
+- `DataCaptureProcess`: terminal SignalDump consumer. It owns samplers,
+  capture columns, lookaheads, and output rows.
+
+## Packet Boundary
+
+Each packet has three runtime regions:
+
+1. Market update processing: `MarketDataEngine::on_packet` or
+   `MarketDataEngine::on_update` applies normalized market-data updates to the
+   relevant `Feed`s, then runs Signal callbacks and Signal dependency callbacks.
+2. End-of-packet observation: `MarketDataEngine::on_before_end_of_packet` lets
+   pre-reset Signals such as `Accumulator` observe final packet state. Strategy
+   Actors and `EOPSignalSampler`s observe this state before impulse reset.
+3. After-packet cleanup: `MarketDataEngine::on_after_packet` resets
+   impulse-style Signals and recomputes Signals that depend on those resets.
+   Actors do not run here, and SignalDump does not write sampler rows here.
+
+## Market Update Processing
+
+For each normalized market-data update, `MarketDataEngine` runs this sequence:
+
+1. Look up the startup-constructed `Feed` for the update's instrument. A packet
+   for an undeclared feed is an error.
+2. Apply the update to the `Feed` when the update carries book state:
+   snapshots replace the book, book-level updates adjust aggregate levels, and
+   order-book updates add/change/cancel order-granularity entries.
+3. For trade updates on exchanges where public trades are known to lead book
+   updates, apply trade impact to the local book before delivering the trade
+   callback. If this changes the local book, `MarketDataEngine` emits a
+   synthetic book cycle after the trade cycle so book-derived Signals can
+   refresh. Synthetic book cycles are marked on `FeedBookUpdate`.
+4. Build a `FeedBookUpdate` or `FeedTradeUpdate` containing the updated `Feed`
+   view and the source update payload.
+5. Dispatch the feed callback to `ValuationRuntime`:
+   `on_book_update` for book cycles and `on_trade_update` for trade cycles.
+
+Inside `ValuationRuntime`, every feed callback has two phases:
+
+1. Feed callback phase:
+   subscribed Signals receive `on_book_update` or `on_trade_update` in
+   topological order. Before each callback, the runtime builds a fresh
+   read-only `SignalContext` from current Signal values and validities.
+2. Signal dependency phase:
+   the runtime walks every Signal in topological order exactly once. If a
+   dependency value is dirty, the Signal receives `on_signal_update`. If a
+   dependency validity changed, the same Signal then receives
+   `on_signal_valid_update`.
+
+Value and validity are separate dirty paths. If a callback changes a Signal's
+value, that Signal is value-dirty. If it changes `is_valid`, that Signal is
+validity-dirty. Dirty bits are updated immediately, so downstream Signals later
+in the same topological walk can react to changes produced earlier in that walk.
+
+The output of market update processing is one or more `MarketDataEngineCycle`
+values, each carrying the relevant `FeedBookUpdate` or `FeedTradeUpdate` and
+the ordered `SignalNotification`s emitted while processing it.
+
+## Strategy Consumer
+
+In strategy mode, `StrategyEngine::on_market_data_packet` first gives the whole
+packet to `MarketDataEngine::on_packet`. It flattens the returned cycle
+notifications and evaluates Actors once for the packet's market-update phase.
+
+The market-update Actor pass runs after all updates in the packet have finished
+Feed and Signal processing:
+
+1. Snapshot Signal values.
+2. Mark Strategy PnL using the configured PnL valuation Signal.
+3. Sync Actor resting-order views from `OrderManager`.
+4. Build dirty sets from the packet's `SignalNotification`s.
+5. Visit Actors in configured order.
+6. If an Actor's valuation Signal is value-dirty, call `on_signal_update`.
+7. If an Actor's valuation Signal validity changed, call
+   `on_signal_valid_update`.
+8. Gate returned `OrderIntent`s through Strategy mode and risk constraints.
+9. Apply accepted intents to `OrderManager`, producing venue-facing
+   `OrderRequest`s and post-trade action records.
+
+Actors are terminal consumers. Nothing in the Signal graph depends on Actor
+output.
+
+## DataCapture Consumer
+
+In SignalDump mode, `HistoricalSignalDumpRun` applies each normalized update to
+`MarketDataEngine` and immediately gives the returned cycles to
+`DataCaptureProcess::on_market_data_update`.
+
+During market update processing, DataCapture does this:
+
+1. Record Signal notifications from the cycles so lookaheads and impulse
+   samplers can see dirty Signals.
+2. Advance `MarketUpdateLookahead` and `VolumeLookahead` instances that match
+   the cycles.
+3. Deliver each cycle to `BookSampler` and `TradeSampler`.
+4. Deliver each cycle's Signal notifications to `ImpulseSampler`.
+5. If any sampler fires and the timestamp is inside the capture window,
+   snapshot configured capture Signals and append a row.
+
+These rows are market-update rows. They are written before pre-reset
+end-of-packet callbacks, so they do not include changes produced by
+`on_before_end_of_packet`.
+
+Clock samples are injected separately at configured absolute intervals. A clock
+row can be emitted even when no market-data packet arrived at that timestamp.
+
+## End-Of-Packet
+
+After a packet's market updates have been processed, the caller invokes
+`MarketDataEngine::on_before_end_of_packet`.
+
+Inside `ValuationRuntime`, this phase runs as follows:
+
+1. Walk Signals in topological order.
+2. For each Signal with `before_end_of_packet_subscribed() == true`, call
+   `on_before_end_of_packet`.
+3. Record any value or validity changes.
+4. Run normal Signal dependency propagation from those dirty bits, using
+   `on_signal_update` and `on_signal_valid_update`.
+
+This phase exists so Signals can observe packet-final impulse values before
+after-packet cleanup. `Accumulator` is the main example: it can add an impulse
+value into a rolling total or reset itself at the packet boundary.
+
+Strategy and DataCapture consume this pre-reset state differently:
+
+- Strategy mode calls `StrategyRuntime::collect_actor_intents_from_end_of_packet_updates`.
+  Actors whose valuation Signals changed during the pre-reset phase receive
+  `on_end_of_packet_signal_changed`. Returned intents are gated and sent through
+  the same `OrderManager` path as normal market-update intents.
+- SignalDump mode calls `DataCaptureProcess::on_market_data_before_end_of_packet`
+  to record dirty Signals and wake `SignalLookahead`s, then calls
+  `DataCaptureProcess::on_end_of_packet`. `EOPSignalSampler`s run here and can
+  write rows that see packet-final impulse values and Signals derived from
+  them.
+
+## After-Packet
+
+After terminal EOP consumers have had a chance to read packet-final values, the
+caller invokes `MarketDataEngine::on_after_packet`.
+
+Inside `ValuationRuntime`, after-packet cleanup runs as follows:
+
+1. Walk Signals in topological order.
+2. For each Signal with `after_packet_subscribed() == true`, call
+   `on_after_packet`.
+3. Record any value or validity changes.
+4. Recompute Signals that depend on changed cleanup Signals using
+   `on_after_packet_signal_changed`.
+
+Impulse Signals reset here. For example, `TradeAttrImpulse` and
+`TradePacketAccumulatorImpulse` reset to `0.0` after downstream consumers have
+already observed the packet's trade values.
+
+Strategy Actors are not called from after-packet cleanup. DataCapture records
+after-packet Signal notifications for lookahead bookkeeping and then clears its
+per-packet dirty Signal set, but it does not write sampler rows during
+after-packet cleanup.
+
+## Summary
+
+The packet lifecycle is intentionally split by who is allowed to observe which
+state:
+
+- Market update callbacks update Feeds and Signals from source updates.
+- Strategy Actors and market-update samplers observe state after market update
+  Signal propagation.
+- End-of-packet callbacks let pre-reset Signals update from packet-final
+  impulse values.
+- Strategy EOP Actor callbacks and `EOPSignalSampler`s observe that pre-reset
+  end-of-packet state.
+- After-packet callbacks reset impulses and prepare Signals for the next packet.

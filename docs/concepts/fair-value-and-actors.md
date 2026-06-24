@@ -45,5 +45,5 @@ Use an aggressor when the signal is strong enough to cross the spread.
 Actors share strategy position and state. A fill from one actor affects the
 skew and risk limits seen by all other actors.
 
-See [System Behavior Reference](../reference/system-behavior.md) for the
+See [Strategy Logic](../strategy-logic/system-behavior.md) for the
 position model, edge math, drawdown modes, and actor execution details.
