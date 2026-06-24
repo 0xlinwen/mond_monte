@@ -332,7 +332,7 @@ impl DataCaptureProcess {
                     .map(|interval_ns| ClockSamplerRuntime {
                         sampler_index,
                         interval_ns,
-                        next_timestamp_ns: first_clock_tick_at_or_after(start_ns, interval_ns),
+                        next_timestamp_ns: first_clock_tick_after(start_ns, interval_ns),
                     })
             })
             .collect::<Vec<_>>();
@@ -502,10 +502,10 @@ impl DataCaptureProcess {
     }
 }
 
-fn first_clock_tick_at_or_after(start_ns: Timestamp, interval_ns: Timestamp) -> Timestamp {
+fn first_clock_tick_after(start_ns: Timestamp, interval_ns: Timestamp) -> Timestamp {
     let remainder = start_ns % interval_ns;
     if remainder == 0 {
-        start_ns
+        start_ns.saturating_add(interval_ns)
     } else {
         start_ns.saturating_add(interval_ns - remainder)
     }
@@ -882,7 +882,7 @@ mod tests {
 
         assert_eq!(
             data_capture.to_csv(),
-            "timestamp,ClockSampler:1s\n0,1\n1000000000,1\n2000000000,1\n"
+            "timestamp,ClockSampler:1s\n1000000000,1\n2000000000,1\n"
         );
     }
 

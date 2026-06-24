@@ -626,7 +626,7 @@ This produces a dataset with len(signals) columns, with one row each time any of
 Samplers include:
 - BookSampler (takes an instrument plus bbo_price_only and bbo_quantity_only params. If bbo_price_only is True, it fires on best bid or offer price changes. If bbo_price_only is False and bbo_quantity_only is True, it fires on best bid or offer price or quantity changes. If both are False, it fires on any book update.)
 - TradeSampler (takes an instrument and a param called min_quantity - if nonzero, this filters to only fire on trades of a certain size)
-- ClockSampler (takes a param called interval_ms and fires at absolute interval boundaries, emitting rows even when no market-data packet arrives at that timestamp)
+- ClockSampler (takes a param called interval_ms and fires at absolute interval boundaries strictly after the capture start and before the capture end, emitting rows even when no market-data packet arrives at that timestamp)
 
 Signals include:
 
