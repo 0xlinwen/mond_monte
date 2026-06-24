@@ -676,6 +676,81 @@ mod tests {
     }
 
     #[test]
+    fn trade_sampler_can_sample_once_at_end_of_packet() {
+        let json = r#"{
+          "samplers": [
+            {
+              "id": "TradeSampler:eop",
+              "type": "TradeSampler",
+              "instrument": "KURU.MONUSDC",
+              "min_quantity": 10,
+              "end_of_packet": true
+            }
+          ],
+          "signals": [
+            {
+              "id": "TradePacketAccumulatorImpulse:signed",
+              "type": "TradePacketAccumulatorImpulse",
+              "instrument": "KURU.MONUSDC",
+              "attr": "signed_quantity"
+            }
+          ],
+          "capture_signals": ["TradePacketAccumulatorImpulse:signed"],
+          "feeds": [{ "instrument": "KURU.MONUSDC" }],
+          "start_ts": 0,
+          "end_ts": 1000,
+          "output_format": "csv"
+        }"#;
+        let config = DataCaptureConfig::from_json(json).unwrap();
+        let mut market_data = MarketDataEngine::from_signal_configs(
+            &config.signals,
+            BTreeSet::from([InstrumentId::from("KURU.MONUSDC")]),
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+        let mut data_capture = DataCaptureProcess::new(&config, 0, 1000).unwrap();
+
+        apply_packet_to_capture(
+            MarketDataPacket::new(vec![
+                MarketDataUpdate::trade_update(
+                    "KURU.MONUSDC",
+                    TradeUpdate::new(100, Side::Buy, 1.0, 7.0),
+                ),
+                MarketDataUpdate::trade_update(
+                    "KURU.MONUSDC",
+                    TradeUpdate::new(100, Side::Sell, 1.0, 3.0),
+                ),
+            ]),
+            &mut market_data,
+            &mut data_capture,
+        );
+        data_capture.on_end_of_packet(100, &market_data);
+        market_data.on_end_of_packet();
+
+        apply_packet_to_capture(
+            MarketDataPacket::new(vec![
+                MarketDataUpdate::trade_update(
+                    "KURU.MONUSDC",
+                    TradeUpdate::new(101, Side::Buy, 1.0, 4.0),
+                ),
+                MarketDataUpdate::trade_update(
+                    "KURU.MONUSDC",
+                    TradeUpdate::new(101, Side::Sell, 1.0, 5.0),
+                ),
+            ]),
+            &mut market_data,
+            &mut data_capture,
+        );
+        data_capture.on_end_of_packet(101, &market_data);
+        market_data.on_end_of_packet();
+
+        assert_eq!(
+            data_capture.to_csv(),
+            "timestamp,TradeSampler:eop,trade_packet_signed_quantity\n100,1,4.000000\n"
+        );
+    }
+
+    #[test]
     fn book_sampler_snapshots_signals_at_callback_time() {
         let json = r#"{
           "samplers": [

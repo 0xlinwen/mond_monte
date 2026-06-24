@@ -710,6 +710,9 @@ fn validate_samplers(
                 if sampler.params.contains_key("min_quantity") {
                     validate_non_negative_param(&sampler.params, &path, "min_quantity", errors);
                 }
+                if let Some(value) = sampler.params.get("end_of_packet") {
+                    validate_bool_value(value, &path, "end_of_packet", errors);
+                }
             }
             "ClockSampler" => {
                 validate_positive_param(&sampler.params, &path, "interval_ms", errors);
@@ -1660,6 +1663,29 @@ mod tests {
         assert_validation_message_contains(
             DataCaptureConfig::from_json(json),
             "samplers[0].interval_ms: must be positive",
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_trade_sampler_end_of_packet() {
+        let json = r#"
+        {
+          "samplers": [
+            {
+              "type": "TradeSampler",
+              "instrument": "COINBASE.MONUSD",
+              "end_of_packet": "true"
+            }
+          ],
+          "signals": [],
+          "capture_signals": [],
+          "feeds": []
+        }
+        "#;
+
+        assert_validation_message_contains(
+            DataCaptureConfig::from_json(json),
+            "samplers[0].end_of_packet: must be a boolean",
         );
     }
 

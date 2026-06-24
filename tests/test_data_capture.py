@@ -181,6 +181,14 @@ class DataCaptureSpecTests(unittest.TestCase):
             TradeSampler("COINBASE.MONUSD", min_quantity=1000).required_instruments,
             {"COINBASE.MONUSD"},
         )
+        default_trade_sampler = TradeSampler("COINBASE.MONUSD")
+        self.assertFalse(default_trade_sampler.end_of_packet)
+        self.assertNotIn("end_of_packet", default_trade_sampler.to_json())
+        eop_trade_sampler = TradeSampler("COINBASE.MONUSD", end_of_packet=True)
+        self.assertTrue(eop_trade_sampler.end_of_packet)
+        self.assertTrue(eop_trade_sampler.to_json()["end_of_packet"])
+        with self.assertRaisesRegex(ValueError, "end_of_packet"):
+            TradeSampler("COINBASE.MONUSD", end_of_packet="true")  # type: ignore[arg-type]
         self.assertEqual(ClockSampler(interval_ms=500).required_instruments, set())
         self.assertEqual(
             EOPSignalSampler(
@@ -1104,6 +1112,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 capture_signals=signals,
                 samplers=[
                     TradeSampler(instrument),
+                    TradeSampler(instrument, end_of_packet=True),
                     EOPSignalSampler(packet_count, 1, "absolute"),
                 ],
                 start_ts="2026-06-23T09:00:00 GMT",
@@ -1123,6 +1132,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             lines = output.splitlines()
             self.assertGreaterEqual(len(lines) - 1, 200)
             self.assertIn("TradeSampler:", lines[0])
+            self.assertEqual(lines[0].count("TradeSampler:"), 2)
             self.assertIn("EOPSignalSampler:", lines[0])
             self.assertEqual(
                 output,

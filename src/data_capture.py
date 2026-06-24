@@ -164,15 +164,29 @@ class BookSampler(Sampler):
 
 @dataclass(frozen=True)
 class TradeSampler(Sampler):
-    def __init__(self, instrument: str, min_quantity: int | float = 0) -> None:
+    def __init__(
+        self,
+        instrument: str,
+        min_quantity: int | float = 0,
+        end_of_packet: bool = False,
+    ) -> None:
+        if not isinstance(end_of_packet, bool):
+            raise ValueError("end_of_packet must be a bool")
+        params: dict[str, Any] = {"instrument": instrument, "min_quantity": min_quantity}
+        if end_of_packet:
+            params["end_of_packet"] = True
         super().__init__(
             type="TradeSampler",
-            params={"instrument": instrument, "min_quantity": min_quantity},
+            params=params,
         )
 
     @property
     def required_instruments(self) -> set[str]:
         return {str(self.params["instrument"])}
+
+    @property
+    def end_of_packet(self) -> bool:
+        return bool(self.params.get("end_of_packet", False))
 
 
 @dataclass(frozen=True)

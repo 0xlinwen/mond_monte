@@ -53,7 +53,8 @@ impl SamplerNode {
 
     pub(crate) fn on_end_of_packet(&mut self, engine: &MarketDataEngine) -> bool {
         match &mut self.state {
-            SamplerState::Book(_) | SamplerState::Trade(_) | SamplerState::Clock(_) => false,
+            SamplerState::Book(_) | SamplerState::Clock(_) => false,
+            SamplerState::Trade(sampler) => sampler.on_end_of_packet(),
             SamplerState::EopSignal(sampler) => sampler.on_end_of_packet(engine),
         }
     }
@@ -179,6 +180,8 @@ impl BookBbo {
 struct TradeSamplerState {
     instrument: InstrumentId,
     min_quantity: f64,
+    end_of_packet: bool,
+    packet_quantity: f64,
 }
 
 impl TradeSamplerState {
@@ -197,10 +200,22 @@ impl TradeSamplerState {
         if min_quantity < 0.0 || !min_quantity.is_finite() {
             bail!("TradeSampler.min_quantity must be non-negative and finite");
         }
+        let end_of_packet = config
+            .params
+            .get("end_of_packet")
+            .map(|value| {
+                value
+                    .as_bool()
+                    .ok_or_else(|| anyhow!("TradeSampler.end_of_packet must be a boolean"))
+            })
+            .transpose()?
+            .unwrap_or(false);
 
         Ok(Self {
             instrument,
             min_quantity,
+            end_of_packet,
+            packet_quantity: 0.0,
         })
     }
 
@@ -208,7 +223,25 @@ impl TradeSamplerState {
         let MarketDataEngineCycle::Trade { update, .. } = cycle else {
             return false;
         };
-        update.feed.instrument() == &self.instrument && update.update.size >= self.min_quantity
+        let matched =
+            update.feed.instrument() == &self.instrument && update.update.size >= self.min_quantity;
+        if self.end_of_packet {
+            if update.feed.instrument() == &self.instrument {
+                self.packet_quantity += update.update.size;
+            }
+            false
+        } else {
+            matched
+        }
+    }
+
+    fn on_end_of_packet(&mut self) -> bool {
+        if !self.end_of_packet {
+            return false;
+        }
+        let should_sample = self.packet_quantity >= self.min_quantity && self.packet_quantity > 0.0;
+        self.packet_quantity = 0.0;
+        should_sample
     }
 }
 
