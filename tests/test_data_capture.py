@@ -552,6 +552,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             BlockchainAttr(instrument, "TransactionIndex"),
             BlockchainAttr(instrument, "LogIndex"),
             BlockchainAttr(instrument, "TransactionHash"),
+            TradeAttrImpulse(instrument, "price"),
             TradeAttrImpulse(instrument, "signed_quantity"),
         ]
         fixture_stem = "kuru_monusdc_bbo_2026-05-26_000000_000300"
@@ -732,6 +733,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             BookField(instrument, "ask", "price", 0),
             BookField(instrument, "ask", "quantity", 0),
             Midpoint(instrument),
+            TradeAttrImpulse(instrument, "price"),
             TradeAttrImpulse(instrument, "signed_quantity"),
         ]
         fixture_stem = "hyperliquid_mon_bbo_2026-06-02_165726_165732"
@@ -772,6 +774,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             BookField(instrument, "ask", "price", 0),
             BookField(instrument, "ask", "quantity", 0),
             Midpoint(instrument),
+            TradeAttrImpulse(instrument, "price"),
             TradeAttrImpulse(instrument, "signed_quantity"),
         ]
         fixture_stem = "lighter_mon_bbo_2026-06-23_142839_142847"
@@ -813,6 +816,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             BookField(instrument, "ask", "price", 0),
             BookField(instrument, "ask", "quantity", 0),
             Midpoint(instrument),
+            TradeAttrImpulse(instrument, "price"),
             TradeAttrImpulse(instrument, "signed_quantity"),
         ]
         fixture_stem = "lighter_mon_bbo_2026-06-23_143616_143618"
@@ -856,6 +860,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             BookField(instrument, "ask", "quantity", 0),
             Midpoint(instrument),
             TradeAttrImpulse(instrument, "side"),
+            TradeAttrImpulse(instrument, "price"),
             TradeAttrImpulse(instrument, "signed_quantity"),
         ]
         fixture_stem = "coinbase_monusd_bbo_2026-06-03_094948_094954"
@@ -902,6 +907,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                     BookField(instrument, "ask", "price", 0),
                     BookField(instrument, "ask", "quantity", 0),
                     Midpoint(instrument),
+                    TradeAttrImpulse(instrument, "price"),
                     TradeAttrImpulse(instrument, "signed_quantity"),
                 ]
 
@@ -957,6 +963,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                     BookField(instrument, "ask", "price", 0),
                     BookField(instrument, "ask", "quantity", 0),
                     Midpoint(instrument),
+                    TradeAttrImpulse(instrument, "price"),
                     TradeAttrImpulse(instrument, "signed_quantity"),
                 ]
 
@@ -1008,6 +1015,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                     BookField(instrument, "ask", "price", 0),
                     BookField(instrument, "ask", "quantity", 0),
                     Midpoint(instrument),
+                    TradeAttrImpulse(instrument, "price"),
                     TradeAttrImpulse(instrument, "signed_quantity"),
                 ]
 
@@ -1050,6 +1058,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             BlockchainAttr(instrument, "TransactionIndex"),
             BlockchainAttr(instrument, "TransactionHash"),
             Midpoint(instrument),
+            TradeAttrImpulse(instrument, "price"),
             TradeAttrImpulse(instrument, "signed_quantity"),
         ]
         fixture_stem = "perpl_btcausdp_bbo_2026-06-06_140846_140855"
@@ -1093,6 +1102,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             BlockchainAttr(instrument, "TransactionIndex"),
             BlockchainAttr(instrument, "LogIndex"),
             BlockchainAttr(instrument, "TransactionHash"),
+            TradeAttrImpulse(instrument, "price"),
             TradeAttrImpulse(instrument, "signed_quantity"),
         ]
         fixture_stem = "kuru_monusdc_trade_2026-05-26_000000_000500"
@@ -1253,13 +1263,14 @@ output_path.write_text("timestamp,value\\n1,2\\n")
         instrument = "KURU.MONUSDC"
         ts = TradeAttrImpulse(instrument, "signed_quantity")
         ts1 = LinearCombination(weights=[1.0], signals=[ts])
+        price = TradeAttrImpulse(instrument, "price")
         fixture_stem = "kuru_monusdc_trade_attr_impulse_dependent_only_2026-05-26_000000_000005"
 
         with TemporaryDirectory() as tmpdir:
             output_path = Path(tmpdir) / "capture.csv"
             spec = DataCaptureSpec(
-                signals=[ts1],
-                capture_signals=[ts1],
+                signals=[ts1, price],
+                capture_signals=[ts1, price],
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True),
                     TradeSampler(instrument=instrument),
@@ -1279,6 +1290,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
 
             header = output_path.read_text().splitlines()[0]
             self.assertIn(ts1.id, header)
+            self.assertIn("trade_price", header)
             self.assertNotIn("trade_signed_quantity", header)
             self.assertEqual(
                 output_path.read_text(),
@@ -1290,6 +1302,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
     ) -> None:
         instrument = "KURU.MONUSDC"
         trade_size = TradeAttrImpulse(instrument, "signed_quantity")
+        trade_price = TradeAttrImpulse(instrument, "price")
         is_trade = Cond(
             condition=trade_size,
             signal_if_true=Constant(2.0),
@@ -1300,8 +1313,8 @@ output_path.write_text("timestamp,value\\n1,2\\n")
         with TemporaryDirectory() as tmpdir:
             output_path = Path(tmpdir) / "capture.csv"
             spec = DataCaptureSpec(
-                signals=[is_trade],
-                capture_signals=[is_trade],
+                signals=[is_trade, trade_price],
+                capture_signals=[is_trade, trade_price],
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True),
                     TradeSampler(instrument=instrument),
@@ -1321,6 +1334,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
 
             header = output_path.read_text().splitlines()[0]
             self.assertIn(is_trade.id, header)
+            self.assertIn("trade_price", header)
             self.assertNotIn("trade_signed_quantity", header)
             self.assertEqual(
                 output_path.read_text(),
@@ -1332,6 +1346,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
     ) -> None:
         instrument = "KURU.MONUSDC"
         trade_size = TradeAttrImpulse(instrument, "signed_quantity")
+        trade_price = TradeAttrImpulse(instrument, "price")
         is_trade = Expression("!(s0 == 0)", [trade_size])
         arithmetic = Expression("s0+s1-s2+1", [Constant(1.0), Constant(2.0), Constant(3.0)])
         mul_div_neg = Expression("-(s0*s1/s2)", [Constant(2.0), Constant(3.0), Constant(3.0)])
@@ -1343,7 +1358,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             "(s0>s1)+(s0>=s0)+(s1<s0)+(s1<=s1)+(s0==s0)",
             [Constant(2.0), Constant(1.0)],
         )
-        fields = [is_trade, arithmetic, mul_div_neg, functions, comparisons]
+        fields = [trade_price, is_trade, arithmetic, mul_div_neg, functions, comparisons]
         fixture_stem = "kuru_monusdc_expression_trade_attr_impulse_2026-05-26_000000_000005"
 
         with TemporaryDirectory() as tmpdir:
@@ -1370,7 +1385,10 @@ output_path.write_text("timestamp,value\\n1,2\\n")
 
             header = output_path.read_text().splitlines()[0]
             for field in fields:
-                self.assertIn(field.id, header)
+                if field is trade_price:
+                    self.assertIn("trade_price", header)
+                else:
+                    self.assertIn(field.id, header)
             self.assertNotIn("trade_signed_quantity", header)
             self.assertEqual(
                 output_path.read_text(),
