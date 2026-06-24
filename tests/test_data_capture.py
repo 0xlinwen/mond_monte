@@ -995,6 +995,96 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                         (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
                     )
 
+    def test_binance_mon_trade_eop_signal_sampler_csv_signal_dump_uses_rust_engine(
+        self,
+    ) -> None:
+        instrument = "BINANCE.MONUSDTP"
+        bp = BookField(instrument, "bid", "price", 0)
+        bq = BookField(instrument, "bid", "quantity", 0)
+        aq = BookField(instrument, "ask", "quantity", 0)
+        ap = BookField(instrument, "ask", "price", 0)
+        sqty = TradeAttrImpulse(instrument, "signed_quantity")
+        px = TradeAttrImpulse(instrument, "price")
+        sqty_ge_100 = Expression("abs(s0)>=100", [sqty])
+        div2 = Expression("s0/2", [sqty])
+        lc = LinearCombination(weights=[0.5, 0.5, 100.0], signals=[bp, ap, div2])
+        signals = [bp, bq, aq, ap, sqty, px, sqty_ge_100, div2, lc]
+        fixture_stem = "binance_perp_monusdt_trade_eop_2026-06-23_090000_090500"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=signals,
+                capture_signals=signals,
+                samplers=[
+                    ClockSampler(interval_ms=10_000),
+                    TradeSampler(instrument),
+                    EOPSignalSampler(sqty, 0.000001, "absolute"),
+                    EOPSignalSampler(sqty_ge_100, 1.0, "absolute"),
+                ],
+                start_ts="2026-06-23T09:00:00 GMT",
+                end_ts="2026-06-23T09:05:00 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                },
+            )
+
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
+    def test_perpl_mon_trade_eop_signal_sampler_csv_signal_dump_uses_rust_engine(
+        self,
+    ) -> None:
+        instrument = "PERPL.MONAUSDP"
+        bp = BookField(instrument, "bid", "price", 0)
+        bq = BookField(instrument, "bid", "quantity", 0)
+        aq = BookField(instrument, "ask", "quantity", 0)
+        ap = BookField(instrument, "ask", "price", 0)
+        sqty = TradeAttrImpulse(instrument, "signed_quantity")
+        px = TradeAttrImpulse(instrument, "price")
+        sqty_ge_100 = Expression("abs(s0)>=100", [sqty])
+        div2 = Expression("s0/2", [sqty])
+        lc = LinearCombination(weights=[0.5, 0.5, 100.0], signals=[bp, ap, div2])
+        signals = [bp, bq, aq, ap, sqty, px, sqty_ge_100, div2, lc]
+        fixture_stem = "perpl_monausdp_trade_eop_2026-06-23_090000_090500"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=signals,
+                capture_signals=signals,
+                samplers=[
+                    ClockSampler(interval_ms=10_000),
+                    TradeSampler(instrument),
+                    EOPSignalSampler(sqty, 0.000001, "absolute"),
+                    EOPSignalSampler(sqty_ge_100, 1.0, "absolute"),
+                ],
+                start_ts="2026-06-23T09:00:00 GMT",
+                end_ts="2026-06-23T09:05:00 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                },
+            )
+
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
     def test_okx_mon_bbo_csv_signal_dump_uses_rust_engine(self) -> None:
         cases = [
             (
