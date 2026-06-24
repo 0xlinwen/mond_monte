@@ -436,12 +436,13 @@ After that normal packet-update Actor pass, the packet tail has two phases:
    are recomputed for the next packet. Strategy Actors are not called during
    cleanup, and SignalDump does not write cleanup rows.
 
-DataCapture processes are terminal subscribers. A DataCapture process subscribes
-to Feeds through its Samplers and depends on the Signals it records as columns.
-`BookSampler` and `TradeSampler` rows are written after all update callbacks in
-the packet have settled and before pre-reset end-of-packet callbacks.
-`EOPSignalSampler` rows are written after pre-reset end-of-packet callbacks and
-before impulse cleanup.
+DataCapture processes are terminal subscribers. A DataCapture process depends on
+the Signals it records as columns. `BookSampler` and `TradeSampler` react to
+Feed cycles, while `ImpulseSampler` reacts to Signal notifications emitted by
+those cycles. Those rows are written after all update callbacks in the packet
+have settled and before pre-reset end-of-packet callbacks. `EOPSignalSampler`
+rows are written after pre-reset end-of-packet callbacks and before impulse
+cleanup.
 
 In the Rust implementation, live and historical modes share the downstream packet path through `MarketDataEngine`. Historical mode uses `HistoricalMarketDataReader` to read per-instrument Avro streams and `HistoricalReplayRun` to merge the configured feed streams without reordering packets inside a feed. Live mode should use an equivalent live reader or adapter outside `MarketDataEngine`.
 
@@ -649,6 +650,9 @@ Samplers include:
 - TradeSampler (takes an instrument and a param called min_quantity - if nonzero, this filters to only fire on trades of a certain size)
 - ClockSampler (takes a param called interval_ms and fires at absolute interval boundaries strictly after the capture start and before the capture end, emitting rows even when no market-data packet arrives at that timestamp)
 - EOPSignalSampler (fires after pre-reset end-of-packet Signal callbacks and before impulse cleanup)
+- ImpulseSampler (takes an input_signal and fires during market-data update
+  processing when that Signal emits a value or validity notification; intended
+  for impulse-style Signals, but not restricted to them)
 
 Signals include:
 

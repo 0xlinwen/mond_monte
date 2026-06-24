@@ -19,12 +19,21 @@ sampler fires.
   row even when no market-data packet arrives at that timestamp.
 - `EOPSignalSampler`: fires at end of packet when a signal crosses an absolute
   or relative threshold.
+- `ImpulseSampler`: fires during market-data update processing when its
+  `input_signal` emits a value or validity notification. It is intended for
+  impulse-style signals such as `TradeAttrImpulse`, but it is not restricted to
+  impulse signal types.
 
 ## Packet Timing
 
 SignalDump writes at most one `BookSampler` or `TradeSampler` row for a
 market-data packet. That row is written after all updates in the packet have run
 through the Signal graph, and before pre-reset end-of-packet Signal callbacks.
+
+`ImpulseSampler` runs in the same market-data update phase. It observes signal
+notifications produced by book or trade update callbacks and samples before
+pre-reset end-of-packet Signal callbacks. It does not fire from pre-reset
+end-of-packet callbacks or impulse cleanup.
 
 `EOPSignalSampler` runs later: after pre-reset end-of-packet Signals such as
 `Accumulator` have updated, but before impulse Signals reset. Use

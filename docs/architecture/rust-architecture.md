@@ -221,7 +221,8 @@ Responsibilities:
 - Capture live Coinbase and Hyperliquid websocket data into normalized files.
 - Read normalized files for SignalDump and feed replay.
 - Run the same Feed and Signal graph used by Strategy runtime for SignalDump.
-- Instantiate `BookSampler`, `TradeSampler`, and `ClockSampler` from DataCapture JSON.
+- Instantiate `BookSampler`, `TradeSampler`, `ClockSampler`,
+  `EOPSignalSampler`, and `ImpulseSampler` from DataCapture JSON.
 - Write CSV SignalDump rows when any sampler fires.
 - Keep exchange-specific Avro schemas, configs, and file readers out of Strategy and Valuation crates.
 
@@ -479,9 +480,10 @@ Strategy and Actor dispatch is implemented by `StrategyEngine` and `StrategyRunt
 
 SignalDump/DataCapture dispatch is implemented as a terminal subscriber:
 
-- Samplers subscribe to Feed book/trade cycles.
+- Book and trade samplers subscribe to Feed cycles; impulse samplers inspect
+  Signal notifications emitted by those cycles.
 - The DataCapture process depends on the configured Signal IDs.
-- Book and trade sampler rows are written after `ValuationRuntime` has completed the topological Signal walk for every update in the market-data packet.
+- Book, trade, and impulse sampler rows are written after `ValuationRuntime` has completed the topological Signal walk for every update in the market-data packet.
 - End-of-packet sampler rows are written after pre-reset end-of-packet Signals have run and before impulse cleanup.
 - If any Sampler fires for the packet phase, the DataCapture process snapshots its Signal dependencies and writes a row.
 
@@ -576,7 +578,8 @@ For Strategy live or historical mode, `StrategyEngine` consumes the cycle:
 For SignalDump mode, the DataCapture process consumes the packet cycles:
 
 1. Each `BookSampler` or `TradeSampler` subscribed to the changed Feed receives
-   the packet cycles.
+   the packet cycles, and each `ImpulseSampler` inspects Signal notifications
+   emitted by those cycles.
 2. If no sampler fires, no market-data row is written.
 3. If any sampler fires, DataCapture snapshots its configured Signal
    dependencies after the Signal graph has settled for every update in the
@@ -745,11 +748,13 @@ Samplers decide when to write a row:
 - `BookSampler` fires on book updates for an instrument. With `bbo_price_only = true`, it fires only when the best bid or ask price changes. With `bbo_price_only = false` and `bbo_quantity_only = true`, it fires when the best bid or ask price or quantity changes. With both flags false, it fires on any book update.
 - `TradeSampler` fires on trades for an instrument, optionally filtered by `min_quantity`.
 - `ClockSampler` fires at absolute `interval_ms` clock boundaries strictly after the capture start and before the capture end. SignalDump emits a clock row even when no market-data packet arrives at that timestamp.
+- `ImpulseSampler` fires during market-data update processing when its configured `input_signal` emits a value or validity notification. It is useful for impulse-style Signals such as `TradeAttrImpulse`, but the config only requires that `input_signal` is a valid Signal id.
 
-Samplers are Feed subscribers. The DataCapture process is a terminal subscriber
-that depends on the configured Signals. `BookSampler` and `TradeSampler` rows
-are written after the Signal graph has completed its topological walk for every
-update in the packet, so they see packet-final update values rather than
+The DataCapture process is a terminal subscriber that depends on the configured
+Signals. `BookSampler` and `TradeSampler` react to Feed cycles, while
+`ImpulseSampler` reacts to Signal notifications emitted by those cycles. Those
+rows are written after the Signal graph has completed its topological walk for
+every update in the packet, so they see packet-final update values rather than
 intermediate feed-callback values. `EOPSignalSampler` rows are written after the
 pre-reset end-of-packet phase and before impulse cleanup, so they can see
 packet-final impulse values and Signals derived from those impulses.
