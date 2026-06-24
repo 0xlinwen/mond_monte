@@ -77,6 +77,14 @@ def _sampler_id(sampler_type: str, params: Mapping[str, Any]) -> str:
     return f"{sampler_type}:{digest}"
 
 
+def _lookahead_id(lookahead_type: str, params: Mapping[str, Any]) -> str:
+    identity = {"type": lookahead_type, **_json_value(params, signal_refs=True)}
+    digest = hashlib.sha256(
+        json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:16]
+    return f"{lookahead_type}:{digest}"
+
+
 def _sampler_json(sampler: Any) -> Any:
     if isinstance(sampler, Sampler):
         return sampler.to_json()
@@ -95,6 +103,26 @@ def _sampler_json(sampler: Any) -> Any:
         if key not in {"id", "type"}
     }
     return {"id": _sampler_id(sampler_type, params), "type": sampler_type, **params}
+
+
+def _lookahead_json(lookahead: Any) -> Any:
+    if isinstance(lookahead, Lookahead):
+        return lookahead.to_json()
+
+    value = _json_value(lookahead, signal_refs=True)
+    if not isinstance(value, Mapping):
+        return value
+
+    lookahead_type = value.get("type")
+    if not isinstance(lookahead_type, str):
+        return value
+
+    params = {
+        str(key): item
+        for key, item in value.items()
+        if key not in {"id", "type"}
+    }
+    return {"id": _lookahead_id(lookahead_type, params), "type": lookahead_type, **params}
 
 
 def _signal_ref(signal: Any) -> str:
@@ -138,6 +166,133 @@ class Sampler:
 
     def instruments(self) -> set[str]:
         return self.required_instruments
+
+
+@dataclass(frozen=True)
+class Lookahead:
+    """Generic Lookahead definition used to generate DataCapture JSON specs."""
+
+    type: str
+    params: Mapping[str, Any] = field(default_factory=dict)
+
+    @property
+    def id(self) -> str:
+        return _lookahead_id(self.type, self.params)
+
+    def to_json(self) -> JsonObject:
+        return {
+            "id": self.id,
+            "type": self.type,
+            **_json_value(self.params, signal_refs=True),
+        }
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return _find_instruments(self.params)
+
+    def instruments(self) -> set[str]:
+        return self.required_instruments
+
+
+@dataclass(frozen=True)
+class TimeLookahead(Lookahead):
+    def __init__(self, signal: Signal | Mapping[str, Any], seconds: int | float) -> None:
+        if isinstance(seconds, bool) or seconds <= 0:
+            raise ValueError("seconds must be positive")
+        super().__init__(
+            type="TimeLookahead",
+            params={"signal": signal, "seconds": seconds},
+        )
+
+    @property
+    def signal(self) -> Signal | Mapping[str, Any]:
+        return self.params["signal"]
+
+
+@dataclass(frozen=True)
+class MarketUpdateLookahead(Lookahead):
+    def __init__(
+        self,
+        signal: Signal | Mapping[str, Any],
+        length: int,
+        *,
+        trades: bool,
+        bbo_updates: bool,
+        book_updates: bool,
+    ) -> None:
+        if not isinstance(length, int) or isinstance(length, bool) or length <= 0:
+            raise ValueError("length must be a positive integer")
+        for field_name, value in {
+            "trades": trades,
+            "bbo_updates": bbo_updates,
+            "book_updates": book_updates,
+        }.items():
+            if not isinstance(value, bool):
+                raise ValueError(f"{field_name} must be a bool")
+        if not any([trades, bbo_updates, book_updates]):
+            raise ValueError(
+                "at least one of trades, bbo_updates, or book_updates must be true"
+            )
+        super().__init__(
+            type="MarketUpdateLookahead",
+            params={
+                "signal": signal,
+                "length": length,
+                "trades": trades,
+                "bbo_updates": bbo_updates,
+                "book_updates": book_updates,
+            },
+        )
+
+    @property
+    def signal(self) -> Signal | Mapping[str, Any]:
+        return self.params["signal"]
+
+
+@dataclass(frozen=True)
+class VolumeLookahead(Lookahead):
+    def __init__(
+        self,
+        signal: Signal | Mapping[str, Any],
+        instrument: str,
+        volume: int | float,
+    ) -> None:
+        if isinstance(volume, bool) or volume <= 0:
+            raise ValueError("volume must be positive")
+        super().__init__(
+            type="VolumeLookahead",
+            params={"signal": signal, "instrument": instrument, "volume": volume},
+        )
+
+    @property
+    def signal(self) -> Signal | Mapping[str, Any]:
+        return self.params["signal"]
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return _find_instruments(self.params) | {str(self.params["instrument"])}
+
+
+@dataclass(frozen=True)
+class SignalLookahead(Lookahead):
+    def __init__(
+        self,
+        observation_signal: Signal | Mapping[str, Any],
+        clock_signal: Signal | Mapping[str, Any],
+        threshold_signal: Signal | Mapping[str, Any],
+    ) -> None:
+        super().__init__(
+            type="SignalLookahead",
+            params={
+                "observation_signal": observation_signal,
+                "clock_signal": clock_signal,
+                "threshold_signal": threshold_signal,
+            },
+        )
+
+    @property
+    def observation_signal(self) -> Signal | Mapping[str, Any]:
+        return self.params["observation_signal"]
 
 
 @dataclass(frozen=True)
@@ -247,6 +402,7 @@ class DataCaptureSpec:
     signals: Sequence[Any]
     samplers: Sequence[Any]
     capture_signals: Sequence[Any]
+    lookaheads: Sequence[Any] = field(default_factory=tuple)
     init_ts: int | str | None = None
     start_ts: int | str | None = None
     end_ts: int | str | None = None
@@ -259,6 +415,7 @@ class DataCaptureSpec:
         signals: Sequence[Any],
         samplers: Sequence[Any],
         capture_signals: Sequence[Any],
+        lookaheads: Sequence[Any] = (),
         init_ts: int | str | None = None,
         start_ts: int | str | None = None,
         end_ts: int | str | None = None,
@@ -269,6 +426,7 @@ class DataCaptureSpec:
         object.__setattr__(self, "signals", signals)
         object.__setattr__(self, "samplers", samplers)
         object.__setattr__(self, "capture_signals", capture_signals)
+        object.__setattr__(self, "lookaheads", lookaheads)
         object.__setattr__(self, "init_ts", init_ts)
         object.__setattr__(self, "start_ts", start_ts)
         object.__setattr__(self, "end_ts", end_ts)
@@ -291,7 +449,7 @@ class DataCaptureSpec:
 
     def to_dict(self) -> JsonObject:
         signal_objects = self._signal_closure(
-            [*self.signals, *self.capture_signals, *self.samplers]
+            [*self.signals, *self.capture_signals, *self.samplers, *self.lookaheads]
         )
         literal_signals = [
             _json_value(signal)
@@ -300,6 +458,7 @@ class DataCaptureSpec:
         ]
         signals = [signal.to_json() for signal in signal_objects] + literal_signals
         samplers = [_sampler_json(sampler) for sampler in self.samplers]
+        lookaheads = [_lookahead_json(lookahead) for lookahead in self.lookaheads]
 
         spec: JsonObject = {
             "samplers": samplers,
@@ -308,8 +467,11 @@ class DataCaptureSpec:
             "feeds": self._infer_feeds(
                 [*self.signals, *self.capture_signals],
                 self.samplers,
+                self.lookaheads,
             ),
         }
+        if lookaheads:
+            spec["lookaheads"] = lookaheads
         if self.init_ts is not None:
             spec["init_ts"] = self.init_ts
         if self.start_ts is not None:
@@ -331,12 +493,15 @@ class DataCaptureSpec:
     def _infer_feeds(
         signals: Sequence[Any],
         samplers: Sequence[Any],
+        lookaheads: Sequence[Any] = (),
     ) -> list[JsonObject]:
         instruments: set[str] = set()
         for signal in signals:
             instruments.update(_required_instruments(signal, "signal"))
         for sampler in samplers:
             instruments.update(_required_instruments(sampler, "sampler"))
+        for lookahead in lookaheads:
+            instruments.update(_required_instruments(lookahead, "lookahead"))
         return [{"instrument": instrument} for instrument in sorted(instruments)]
 
     @staticmethod
@@ -353,6 +518,9 @@ def _collect_signal_closure_from_value(value: Any, signals: dict[str, Signal]) -
             signals.setdefault(signal.id, signal)
         return
     if isinstance(value, Sampler):
+        _collect_signal_closure_from_value(value.params, signals)
+        return
+    if isinstance(value, Lookahead):
         _collect_signal_closure_from_value(value.params, signals)
         return
     if isinstance(value, Mapping):

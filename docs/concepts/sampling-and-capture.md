@@ -42,6 +42,7 @@ Python `DataCaptureSpec` is the easiest way to build a spec. It takes:
 - `signals`
 - `capture_signals`
 - `samplers`
+- `lookaheads`
 - `init_ts`
 - `start_ts`
 - `end_ts`
@@ -51,6 +52,29 @@ Python `DataCaptureSpec` is the easiest way to build a spec. It takes:
 The Python classes infer required instruments from signals and samplers. The
 Rust `signal_dump` binary still consumes a concrete JSON spec.
 
+## Lookaheads
+
+Lookaheads attach future snapshots to sampled rows. Every time a sampler fires,
+SignalDump creates one instance for each configured lookahead. The instance
+waits for its condition, then writes the configured signal's value into that
+sample row.
+
+- `TimeLookahead(signal, seconds)`: snapshots `signal` after the timestamp has
+  advanced by `seconds`.
+- `MarketUpdateLookahead(signal, length, trades, bbo_updates, book_updates)`:
+  snapshots `signal` after `length` matching market updates. Synthetic book
+  updates are ignored.
+- `VolumeLookahead(signal, instrument, volume)`: snapshots `signal` after
+  cumulative future trade volume for `instrument` reaches `volume`.
+- `SignalLookahead(observation_signal, clock_signal, threshold_signal)`:
+  records the initial clock and threshold at sample time, then snapshots
+  `observation_signal` once `clock_signal >= initial_clock + threshold`.
+
+`SignalLookahead` checks conditions near the end of each packet before impulse
+signals are reset. It also checks again after end-of-packet signal propagation,
+which lets clocks such as `MarketDataCounter(..., "packets")` drive lookaheads
+for non-impulse observation signals.
+
 ## Output
 
 CSV output contains:
@@ -58,5 +82,7 @@ CSV output contains:
 - `timestamp` in nanoseconds since Unix epoch.
 - one column per sampler, with `1` when that sampler fired.
 - one column per captured signal, blank when the signal is invalid.
+- one column per lookahead, blank when the lookahead does not fire before the
+  capture end or its snapshotted signal is invalid.
 
 See [Build A SignalDump](../guides/build-a-signal-dump.md).

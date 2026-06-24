@@ -183,6 +183,8 @@ pub struct DataCaptureConfig {
     pub signals: Vec<SignalConfig>,
     pub capture_signals: Vec<SignalId>,
     #[serde(default)]
+    pub lookaheads: Vec<LookaheadConfig>,
+    #[serde(default)]
     pub feeds: Vec<FeedConfig>,
     #[serde(default)]
     pub init_ts: Option<Value>,
@@ -212,6 +214,7 @@ impl DataCaptureConfig {
         let mut errors = Vec::new();
         let signal_graph = validate_signals(&self.signals, registry, &mut errors);
         validate_capture_signals(&self.capture_signals, &signal_graph.signal_ids, &mut errors);
+        validate_lookaheads(&self.lookaheads, &signal_graph.signal_ids, &mut errors);
         validate_samplers(
             &self.samplers,
             registry,
@@ -272,6 +275,16 @@ pub struct SamplerConfig {
     pub id: Option<String>,
     #[serde(default, rename = "type")]
     pub sampler_type: Option<String>,
+    #[serde(flatten)]
+    pub params: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct LookaheadConfig {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default, rename = "type")]
+    pub lookahead_type: Option<String>,
     #[serde(flatten)]
     pub params: Map<String, Value>,
 }
@@ -528,6 +541,110 @@ fn validate_capture_signals(
     }
 }
 
+fn validate_lookaheads(
+    lookaheads: &[LookaheadConfig],
+    signal_ids: &BTreeSet<SignalId>,
+    errors: &mut Vec<ValidationError>,
+) {
+    let mut lookahead_ids = BTreeSet::new();
+    for (index, lookahead) in lookaheads.iter().enumerate() {
+        let path = format!("lookaheads[{index}]");
+        match &lookahead.id {
+            Some(id) if lookahead_ids.insert(id.clone()) => {}
+            Some(id) => errors.push(ValidationError::new(
+                format!("{path}.id"),
+                format!("duplicate lookahead id {id}"),
+            )),
+            None => errors.push(ValidationError::new(
+                format!("{path}.id"),
+                "missing lookahead id",
+            )),
+        }
+
+        let Some(lookahead_type) = &lookahead.lookahead_type else {
+            errors.push(ValidationError::new(
+                format!("{path}.type"),
+                "missing lookahead type",
+            ));
+            continue;
+        };
+
+        match lookahead_type.as_str() {
+            "TimeLookahead" => {
+                validate_lookahead_signal_ref(
+                    &lookahead.params,
+                    &path,
+                    "signal",
+                    signal_ids,
+                    errors,
+                );
+                validate_positive_param(&lookahead.params, &path, "seconds", errors);
+            }
+            "MarketUpdateLookahead" => {
+                validate_lookahead_signal_ref(
+                    &lookahead.params,
+                    &path,
+                    "signal",
+                    signal_ids,
+                    errors,
+                );
+                validate_positive_integer_param(&lookahead.params, &path, "length", errors);
+                for field in ["trades", "bbo_updates", "book_updates"] {
+                    match lookahead.params.get(field) {
+                        Some(value) => validate_bool_value(value, &path, field, errors),
+                        None => errors.push(ValidationError::new(
+                            format!("{path}.{field}"),
+                            "missing boolean field",
+                        )),
+                    }
+                }
+                let has_update_type =
+                    ["trades", "bbo_updates", "book_updates"]
+                        .into_iter()
+                        .any(|field| {
+                            lookahead
+                                .params
+                                .get(field)
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
+                        });
+                if !has_update_type {
+                    errors.push(ValidationError::new(
+                        path,
+                        "at least one of trades, bbo_updates, or book_updates must be true",
+                    ));
+                }
+            }
+            "VolumeLookahead" => {
+                validate_lookahead_signal_ref(
+                    &lookahead.params,
+                    &path,
+                    "signal",
+                    signal_ids,
+                    errors,
+                );
+                validate_string_param(&lookahead.params, &path, "instrument", errors);
+                validate_positive_param(&lookahead.params, &path, "volume", errors);
+            }
+            "SignalLookahead" => {
+                for field in ["observation_signal", "clock_signal", "threshold_signal"] {
+                    validate_lookahead_signal_ref(
+                        &lookahead.params,
+                        &path,
+                        field,
+                        signal_ids,
+                        errors,
+                    );
+                }
+            }
+            other => errors.push(ValidationError::new(
+                format!("{path}.type"),
+                format!("unknown lookahead type {other}"),
+            )),
+        }
+    }
+}
+
 fn validate_actors(
     actors: &[ActorConfig],
     signal_ids: &BTreeSet<SignalId>,
@@ -776,6 +893,29 @@ fn validate_sampler_signal_ref(
     }
 }
 
+fn validate_lookahead_signal_ref(
+    params: &Map<String, Value>,
+    owner: &str,
+    field: &str,
+    signal_ids: &BTreeSet<SignalId>,
+    errors: &mut Vec<ValidationError>,
+) {
+    let path = format!("{owner}.{field}");
+    match params.get(field) {
+        Some(Value::String(value)) => {
+            let id = SignalId::from(value.as_str());
+            if !signal_ids.contains(&id) {
+                errors.push(ValidationError::new(
+                    path,
+                    format!("unknown signal {value}"),
+                ));
+            }
+        }
+        Some(_) => errors.push(ValidationError::new(path, "must be a string")),
+        None => errors.push(ValidationError::new(path, "missing string field")),
+    }
+}
+
 fn validate_feeds(feeds: &[FeedConfig], errors: &mut Vec<ValidationError>) {
     for (index, feed) in feeds.iter().enumerate() {
         validate_string_param(
@@ -919,6 +1059,30 @@ fn validate_positive_param(
         return None;
     }
     Some(value)
+}
+
+fn validate_positive_integer_param(
+    params: &Map<String, Value>,
+    owner: &str,
+    field: &str,
+    errors: &mut Vec<ValidationError>,
+) -> Option<u64> {
+    let path = format!("{owner}.{field}");
+    match params.get(field).and_then(Value::as_u64) {
+        Some(value) if value > 0 => Some(value),
+        Some(_) => {
+            errors.push(ValidationError::new(path, "must be positive"));
+            None
+        }
+        None if params.contains_key(field) => {
+            errors.push(ValidationError::new(path, "must be a positive integer"));
+            None
+        }
+        None => {
+            errors.push(ValidationError::new(path, "missing integer field"));
+            None
+        }
+    }
 }
 
 fn validate_non_negative_option(
@@ -1523,6 +1687,128 @@ mod tests {
         assert_eq!(config.name.as_deref(), Some("coinbase_mon"));
         assert_eq!(config.output_path.as_deref(), Some("capture.csv"));
         assert_eq!(config.output_format.as_deref(), Some("csv"));
+    }
+
+    #[test]
+    fn parses_valid_data_capture_lookahead_json() {
+        let json = r#"
+        {
+          "samplers": [
+            {
+              "id": "ClockSampler:1s",
+              "type": "ClockSampler",
+              "interval_ms": 1000
+            }
+          ],
+          "signals": [
+            {
+              "id": "Midpoint:coinbase",
+              "type": "Midpoint",
+              "instrument": "COINBASE.MONUSD"
+            },
+            {
+              "id": "MarketDataCounter:coinbase_packets",
+              "type": "MarketDataCounter",
+              "instrument": "COINBASE.MONUSD",
+              "mode": "packets"
+            },
+            {
+              "id": "Constant:threshold",
+              "type": "Constant",
+              "value": 2
+            }
+          ],
+          "lookaheads": [
+            {
+              "id": "TimeLookahead:mid_1s",
+              "type": "TimeLookahead",
+              "signal": "Midpoint:coinbase",
+              "seconds": 1
+            },
+            {
+              "id": "MarketUpdateLookahead:mid_5",
+              "type": "MarketUpdateLookahead",
+              "signal": "Midpoint:coinbase",
+              "length": 5,
+              "trades": true,
+              "bbo_updates": true,
+              "book_updates": false
+            },
+            {
+              "id": "VolumeLookahead:mid_1000",
+              "type": "VolumeLookahead",
+              "signal": "Midpoint:coinbase",
+              "instrument": "COINBASE.MONUSD",
+              "volume": 1000
+            },
+            {
+              "id": "SignalLookahead:mid_packets",
+              "type": "SignalLookahead",
+              "observation_signal": "Midpoint:coinbase",
+              "clock_signal": "MarketDataCounter:coinbase_packets",
+              "threshold_signal": "Constant:threshold"
+            }
+          ],
+          "capture_signals": ["Midpoint:coinbase"],
+          "feeds": [
+            {
+              "instrument": "COINBASE.MONUSD"
+            }
+          ]
+        }
+        "#;
+
+        let config = DataCaptureConfig::from_json(json).unwrap();
+
+        assert_eq!(config.lookaheads.len(), 4);
+        assert_eq!(
+            config.lookaheads[3].lookahead_type.as_deref(),
+            Some("SignalLookahead")
+        );
+    }
+
+    #[test]
+    fn rejects_market_update_lookahead_without_update_type() {
+        let json = r#"
+        {
+          "samplers": [
+            {
+              "id": "ClockSampler:1s",
+              "type": "ClockSampler",
+              "interval_ms": 1000
+            }
+          ],
+          "signals": [
+            {
+              "id": "Midpoint:coinbase",
+              "type": "Midpoint",
+              "instrument": "COINBASE.MONUSD"
+            }
+          ],
+          "lookaheads": [
+            {
+              "id": "MarketUpdateLookahead:mid_5",
+              "type": "MarketUpdateLookahead",
+              "signal": "Midpoint:coinbase",
+              "length": 5,
+              "trades": false,
+              "bbo_updates": false,
+              "book_updates": false
+            }
+          ],
+          "capture_signals": ["Midpoint:coinbase"],
+          "feeds": [
+            {
+              "instrument": "COINBASE.MONUSD"
+            }
+          ]
+        }
+        "#;
+
+        assert_validation_message_contains(
+            DataCaptureConfig::from_json(json),
+            "lookaheads[0]: at least one of trades, bbo_updates, or book_updates must be true",
+        );
     }
 
     #[test]

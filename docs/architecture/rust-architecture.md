@@ -309,6 +309,9 @@ MarketDataEngine propagates Signal changes
 DataCapture terminal subscriber receives MarketDataEngineCycle after Signals
 Run Samplers subscribed to the changed Feed
 If any Sampler fires, write one row of Signal values
+If configured, enqueue LookaheadInstances for that row
+As later packets or clock boundaries satisfy lookahead conditions, fill future
+snapshot columns on the original row
 ```
 
 SignalDump does not instantiate Strategies, Actors, execution venues, or PnL monitors. The current implementation writes CSV output only; HDF5 or another columnar production output remains planned.

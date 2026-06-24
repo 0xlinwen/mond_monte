@@ -1,3 +1,5 @@
+#[path = "signal_dump/lookaheads.rs"]
+mod lookaheads;
 #[path = "signal_dump/samplers.rs"]
 mod samplers;
 
@@ -5,12 +7,14 @@ use algo_mm_config::DataCaptureConfig;
 use algo_mm_core::{InstrumentId, SignalId, Timestamp};
 use algo_mm_historical_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
 use algo_mm_strategy::{MarketDataEngine, MarketDataEngineCycle, MarketDataPacket};
-use algo_mm_valuation::{SignalRegistry, SignalValue};
+use algo_mm_valuation::{SignalNotification, SignalRegistry, SignalValue};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::DateTime;
+use lookaheads::{LookaheadInstance, LookaheadNode, MarketUpdateMatch};
 use samplers::SamplerNode;
 use serde_json::Value as JsonValue;
 use std::{
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     io::{self, Read},
     path::{Component, Path, PathBuf},
@@ -223,11 +227,15 @@ impl HistoricalSignalDumpRun {
             let packet_timestamp = packet.timestamp();
             self.data_capture
                 .emit_clock_samples_before(packet_timestamp, &self.market_data);
+            self.data_capture
+                .fulfill_time_lookaheads_before(packet_timestamp, &self.market_data);
             apply_packet_to_capture(packet, &mut self.market_data, &mut self.data_capture);
             self.market_data.on_before_end_of_packet();
             self.data_capture
                 .on_end_of_packet(packet_timestamp, &self.market_data);
-            self.market_data.on_end_of_packet();
+            let notifications = self.market_data.on_end_of_packet();
+            self.data_capture
+                .on_market_data_end_of_packet(&notifications, &self.market_data);
 
             while iter
                 .peek()
@@ -238,13 +246,19 @@ impl HistoricalSignalDumpRun {
                 self.market_data.on_before_end_of_packet();
                 self.data_capture
                     .on_end_of_packet(packet_timestamp, &self.market_data);
-                self.market_data.on_end_of_packet();
+                let notifications = self.market_data.on_end_of_packet();
+                self.data_capture
+                    .on_market_data_end_of_packet(&notifications, &self.market_data);
             }
             self.data_capture
                 .emit_clock_samples_at(packet_timestamp, &self.market_data);
+            self.data_capture
+                .fulfill_time_lookaheads_at(packet_timestamp, &self.market_data);
         }
         self.data_capture
             .emit_remaining_clock_samples(&self.market_data);
+        self.data_capture
+            .fulfill_remaining_time_lookaheads(&self.market_data);
 
         Ok(self.data_capture.to_csv())
     }
@@ -304,15 +318,32 @@ struct DataCaptureProcess {
     end_ns: Timestamp,
     samplers: Vec<SamplerNode>,
     clock_samplers: Vec<ClockSamplerRuntime>,
+    lookaheads: Vec<LookaheadNode>,
+    lookahead_instances: Vec<LookaheadInstance>,
+    bbo_by_instrument: BTreeMap<InstrumentId, CaptureBbo>,
+    packet_dirty_signals: BTreeSet<SignalId>,
     signal_ids: Vec<SignalId>,
     columns: Vec<String>,
-    rows: Vec<String>,
+    rows: Vec<CaptureRow>,
 }
 
 struct ClockSamplerRuntime {
     sampler_index: usize,
     interval_ns: Timestamp,
     next_timestamp_ns: Timestamp,
+}
+
+struct CaptureRow {
+    timestamp_ns: Timestamp,
+    sampler_fired: Vec<bool>,
+    signal_values: Vec<String>,
+    lookahead_values: Vec<Option<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct CaptureBbo {
+    bid: Option<(f64, f64)>,
+    ask: Option<(f64, f64)>,
 }
 
 impl DataCaptureProcess {
@@ -351,6 +382,11 @@ impl DataCaptureProcess {
             })
             .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
         let signal_ids = config.capture_signals.clone();
+        let lookaheads = config
+            .lookaheads
+            .iter()
+            .map(LookaheadNode::from_config)
+            .collect::<Result<Vec<_>>>()?;
         let mut columns = vec!["timestamp".to_owned()];
         columns.extend(samplers.iter().map(|sampler| sampler.id.clone()));
         for id in &signal_ids {
@@ -359,12 +395,17 @@ impl DataCaptureProcess {
                 .ok_or_else(|| anyhow!("capture signal {id} is not defined"))?;
             columns.push(signal_column(signal));
         }
+        columns.extend(lookaheads.iter().map(|lookahead| lookahead.id.clone()));
 
         Ok(Self {
             start_ns,
             end_ns,
             samplers,
             clock_samplers,
+            lookaheads,
+            lookahead_instances: Vec::new(),
+            bbo_by_instrument: BTreeMap::new(),
+            packet_dirty_signals: BTreeSet::new(),
             signal_ids,
             columns,
             rows: Vec::new(),
@@ -380,6 +421,8 @@ impl DataCaptureProcess {
             return;
         };
         let timestamp_ns = first_cycle.timestamp();
+        self.record_cycle_signal_notifications(cycles);
+        self.fulfill_market_update_lookaheads(cycles, engine);
         if timestamp_ns < self.start_ns || timestamp_ns >= self.end_ns {
             for cycle in cycles {
                 for sampler in &mut self.samplers {
@@ -396,12 +439,12 @@ impl DataCaptureProcess {
             }
         }
         if sampler_fired.iter().any(|fired| *fired) {
-            self.rows
-                .push(self.csv_row(timestamp_ns, &sampler_fired, engine));
+            self.append_row(timestamp_ns, sampler_fired, engine);
         }
     }
 
     fn on_end_of_packet(&mut self, timestamp_ns: Timestamp, engine: &MarketDataEngine) {
+        self.fulfill_signal_lookaheads(engine);
         let mut sampler_fired = Vec::with_capacity(self.samplers.len());
         for sampler in &mut self.samplers {
             sampler_fired.push(sampler.on_end_of_packet(engine));
@@ -410,9 +453,18 @@ impl DataCaptureProcess {
             return;
         }
         if sampler_fired.iter().any(|fired| *fired) {
-            self.rows
-                .push(self.csv_row(timestamp_ns, &sampler_fired, engine));
+            self.append_row(timestamp_ns, sampler_fired, engine);
         }
+    }
+
+    fn on_market_data_end_of_packet(
+        &mut self,
+        notifications: &[SignalNotification],
+        engine: &MarketDataEngine,
+    ) {
+        self.record_signal_notifications(notifications);
+        self.fulfill_signal_lookaheads(engine);
+        self.packet_dirty_signals.clear();
     }
 
     fn emit_clock_samples_before(&mut self, timestamp_ns: Timestamp, engine: &MarketDataEngine) {
@@ -448,8 +500,7 @@ impl DataCaptureProcess {
                         clock.next_timestamp_ns.saturating_add(clock.interval_ns);
                 }
             }
-            self.rows
-                .push(self.csv_row(next_timestamp_ns, &sampler_fired, engine));
+            self.append_row(next_timestamp_ns, sampler_fired, engine);
         }
     }
 
@@ -472,34 +523,192 @@ impl DataCaptureProcess {
             .min()
     }
 
+    fn fulfill_time_lookaheads_before(
+        &mut self,
+        timestamp_ns: Timestamp,
+        engine: &MarketDataEngine,
+    ) {
+        self.fulfill_time_lookaheads_until(timestamp_ns, false, engine);
+    }
+
+    fn fulfill_time_lookaheads_at(&mut self, timestamp_ns: Timestamp, engine: &MarketDataEngine) {
+        self.fulfill_time_lookaheads_until(timestamp_ns, true, engine);
+    }
+
+    fn fulfill_remaining_time_lookaheads(&mut self, engine: &MarketDataEngine) {
+        self.fulfill_time_lookaheads_until(self.end_ns, false, engine);
+    }
+
+    fn fulfill_time_lookaheads_until(
+        &mut self,
+        cutoff_ns: Timestamp,
+        include_cutoff: bool,
+        engine: &MarketDataEngine,
+    ) {
+        self.fulfill_matching_lookaheads(
+            |instance| {
+                instance.time_target().is_some_and(|target_ns| {
+                    if include_cutoff {
+                        target_ns <= cutoff_ns
+                    } else {
+                        target_ns < cutoff_ns
+                    }
+                })
+            },
+            engine,
+        );
+    }
+
+    fn fulfill_market_update_lookaheads(
+        &mut self,
+        cycles: &[MarketDataEngineCycle],
+        engine: &MarketDataEngine,
+    ) {
+        for cycle in cycles {
+            let update_match = self.market_update_match(cycle);
+            self.fulfill_matching_lookaheads(
+                |instance| instance.on_market_update(cycle, update_match),
+                engine,
+            );
+        }
+    }
+
+    fn fulfill_signal_lookaheads(&mut self, engine: &MarketDataEngine) {
+        let dirty_signals = self.packet_dirty_signals.clone();
+        self.fulfill_matching_lookaheads(
+            |instance| {
+                instance.clock_signal_changed(&dirty_signals) && instance.on_end_of_packet(engine)
+            },
+            engine,
+        );
+    }
+
+    fn fulfill_matching_lookaheads(
+        &mut self,
+        mut should_fulfill: impl FnMut(&mut LookaheadInstance) -> bool,
+        engine: &MarketDataEngine,
+    ) {
+        let mut remaining = Vec::with_capacity(self.lookahead_instances.len());
+        for mut instance in std::mem::take(&mut self.lookahead_instances) {
+            if should_fulfill(&mut instance) {
+                self.fulfill_lookahead(instance, engine);
+            } else {
+                remaining.push(instance);
+            }
+        }
+        self.lookahead_instances = remaining;
+    }
+
+    fn fulfill_lookahead(&mut self, instance: LookaheadInstance, engine: &MarketDataEngine) {
+        let value = formatted_signal_snapshot(engine, &instance.signal);
+        if let Some(row) = self.rows.get_mut(instance.row_index)
+            && let Some(column) = row.lookahead_values.get_mut(instance.lookahead_index)
+        {
+            *column = Some(value);
+        }
+    }
+
+    fn market_update_match(&mut self, cycle: &MarketDataEngineCycle) -> MarketUpdateMatch {
+        match cycle {
+            MarketDataEngineCycle::Trade { .. } => MarketUpdateMatch {
+                trade: true,
+                book: false,
+                bbo: false,
+            },
+            MarketDataEngineCycle::Book { update, .. } => {
+                let bbo = CaptureBbo {
+                    bid: update
+                        .feed
+                        .best_bid()
+                        .map(|level| (level.price, level.quantity)),
+                    ask: update
+                        .feed
+                        .best_ask()
+                        .map(|level| (level.price, level.quantity)),
+                };
+                let previous = self
+                    .bbo_by_instrument
+                    .insert(update.feed.instrument().clone(), bbo.clone());
+                let bbo_changed = previous.as_ref().map(|last| last != &bbo).unwrap_or(true);
+                MarketUpdateMatch {
+                    trade: false,
+                    book: !update.is_synthetic,
+                    bbo: !update.is_synthetic && bbo_changed,
+                }
+            }
+        }
+    }
+
+    fn record_cycle_signal_notifications(&mut self, cycles: &[MarketDataEngineCycle]) {
+        self.record_signal_notifications(
+            &cycles
+                .iter()
+                .flat_map(MarketDataEngineCycle::signal_notifications)
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    fn record_signal_notifications(&mut self, notifications: &[SignalNotification]) {
+        for notification in notifications {
+            if notification.update.value_changed || notification.update.validity_changed {
+                self.packet_dirty_signals.insert(notification.id.clone());
+            }
+        }
+    }
+
+    fn append_row(
+        &mut self,
+        timestamp_ns: Timestamp,
+        sampler_fired: Vec<bool>,
+        engine: &MarketDataEngine,
+    ) {
+        let row_index = self.rows.len();
+        self.rows.push(CaptureRow {
+            timestamp_ns,
+            sampler_fired,
+            signal_values: self
+                .signal_ids
+                .iter()
+                .map(|id| formatted_signal_snapshot(engine, id))
+                .collect(),
+            lookahead_values: vec![None; self.lookaheads.len()],
+        });
+        for (lookahead_index, lookahead) in self.lookaheads.iter().enumerate() {
+            if let Some(instance) = lookahead.instantiate(
+                row_index,
+                lookahead_index,
+                timestamp_ns,
+                engine,
+                self.end_ns,
+            ) {
+                self.lookahead_instances.push(instance);
+            }
+        }
+    }
+
     fn to_csv(&self) -> String {
         let mut rows = Vec::with_capacity(self.rows.len() + 1);
         rows.push(self.columns.join(","));
-        rows.extend(self.rows.iter().cloned());
+        rows.extend(self.rows.iter().map(CaptureRow::to_csv));
         rows.join("\n") + "\n"
     }
+}
 
-    fn csv_row(
-        &self,
-        timestamp_ns: Timestamp,
-        sampler_fired: &[bool],
-        engine: &MarketDataEngine,
-    ) -> String {
-        let mut columns = vec![timestamp_ns.to_string()];
+impl CaptureRow {
+    fn to_csv(&self) -> String {
+        let mut columns = vec![self.timestamp_ns.to_string()];
         columns.extend(
-            sampler_fired
+            self.sampler_fired
                 .iter()
                 .map(|fired| if *fired { "1" } else { "0" }.to_owned()),
         );
-        for id in &self.signal_ids {
-            columns.push(
-                engine
-                    .signal_snapshot(id)
-                    .filter(|snapshot| snapshot.is_valid)
-                    .map(|snapshot| format_signal_value(&snapshot.value))
-                    .unwrap_or_default(),
-            );
-        }
+        columns.extend(self.signal_values.iter().cloned());
+        columns.extend(
+            self.lookahead_values
+                .iter()
+                .map(|value| value.clone().unwrap_or_default()),
+        );
         columns.join(",")
     }
 }
@@ -581,6 +790,14 @@ fn format_signal_value(value: &SignalValue) -> String {
         SignalValue::Integer(value) => value.to_string(),
         SignalValue::Text(value) => value.clone(),
     }
+}
+
+fn formatted_signal_snapshot(engine: &MarketDataEngine, id: &SignalId) -> String {
+    engine
+        .signal_snapshot(id)
+        .filter(|snapshot| snapshot.is_valid)
+        .map(|snapshot| format_signal_value(&snapshot.value))
+        .unwrap_or_default()
 }
 
 fn required_timestamp_ns(value: Option<&JsonValue>, field: &str) -> Result<Timestamp> {

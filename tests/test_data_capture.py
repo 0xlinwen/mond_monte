@@ -17,7 +17,11 @@ from data_capture import (
     Capturer,
     DataCaptureSpec,
     EOPSignalSampler,
+    MarketUpdateLookahead,
+    SignalLookahead,
+    TimeLookahead,
     TradeSampler,
+    VolumeLookahead,
 )
 from signals import (
     Accumulator,
@@ -1212,6 +1216,65 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             self.assertIn("EOPSignalSampler:", lines[0])
             self.assertEqual(
                 output,
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
+    def test_binance_mon_lookahead_csv_signal_dump_uses_rust_engine(
+        self,
+    ) -> None:
+        instrument = "BINANCE.MONUSDTP"
+        bp = BookField(instrument, "bid", "price", 0)
+        bq = BookField(instrument, "bid", "quantity", 0)
+        aq = BookField(instrument, "ask", "quantity", 0)
+        ap = BookField(instrument, "ask", "price", 0)
+        sqty = TradeAttrImpulse(instrument, "signed_quantity")
+        px = TradeAttrImpulse(instrument, "price")
+        mid = Midpoint(instrument)
+        packet_count = MarketDataCounter(instrument, "packets")
+        threshold = Constant(2)
+        signals = [bp, bq, aq, ap, sqty, px, mid, packet_count, threshold]
+        fixture_stem = "binance_perp_monusdt_lookahead_2026-06-23_090000_090500"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=signals,
+                capture_signals=[bp, bq, aq, ap, sqty, px, mid, packet_count],
+                lookaheads=[
+                    TimeLookahead(mid, seconds=1.0),
+                    MarketUpdateLookahead(
+                        mid,
+                        length=5,
+                        trades=True,
+                        bbo_updates=True,
+                        book_updates=False,
+                    ),
+                    VolumeLookahead(mid, instrument=instrument, volume=10_000),
+                    SignalLookahead(
+                        observation_signal=mid,
+                        clock_signal=packet_count,
+                        threshold_signal=threshold,
+                    ),
+                ],
+                samplers=[
+                    ClockSampler(interval_ms=10_000),
+                    TradeSampler(instrument),
+                ],
+                start_ts="2026-06-23T09:00:00 GMT",
+                end_ts="2026-06-23T09:05:00 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                },
+            )
+
+            self.assertEqual(
+                output_path.read_text(),
                 (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
             )
 
