@@ -8,6 +8,11 @@ describe current behavior, target design, or a mix.
 
 The docs are organized by reader workflow rather than by crate.
 
+For runtime callback ordering, see
+[Packet Lifecycle](concepts/packet-lifecycle.md). It covers market updates,
+end-of-packet observation, after-packet cleanup, and where Signals, Actors, and
+DataCapture run.
+
 ## For Quant Research
 
 Start here if you want to turn an idea into a strategy:

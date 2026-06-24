@@ -11,22 +11,6 @@ simulation, strategy logic, and post-trade analysis.
   - Compare the operational simplicity, storage size, and replay speed against
     plausible alternatives.
 
-## Market Data Correctness
-
-- [ ] Apply trades to the local book so the book reflects trade impact.
-  - This should reduce the incidence of transient locked markets caused by
-    stale displayed quantity at traded levels.
-
-## Research Targets
-
-- [ ] Implement Lookaheads.
-  - Every time an event fires, create a `LookaheadInstance`.
-  - The instance waits until a condition is satisfied, such as one second
-    elapsing or a trade occurring.
-  - Once the condition is satisfied, it snapshots the value of a `Signal`.
-  - This should let us build targets much more efficiently than the current
-    `np.searchsorted`-based workflow.
-
 ## Simulation
 
 - [ ] Implement a basic simulator for an order-based exchange.
