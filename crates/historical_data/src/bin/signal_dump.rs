@@ -550,6 +550,21 @@ fn signal_column(signal: &algo_mm_config::SignalConfig) -> String {
             };
         }
     }
+    if signal.signal_type.as_deref() == Some("TradePacketAccumulatorImpulse") {
+        if let Some(attr) = signal.params.get("attr").and_then(JsonValue::as_str) {
+            return match attr {
+                "count" => "trade_packet_count".to_owned(),
+                "quantity" => "trade_packet_quantity".to_owned(),
+                "signed_quantity" => "trade_packet_signed_quantity".to_owned(),
+                "average_price" => "trade_packet_average_price".to_owned(),
+                _ => signal
+                    .id
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| "signal".to_owned()),
+            };
+        }
+    }
 
     signal
         .id

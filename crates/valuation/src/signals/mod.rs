@@ -10,6 +10,7 @@ mod midpoint;
 mod price_for_notional;
 mod price_for_size;
 mod trade_attr_impulse;
+mod trade_packet_accumulator_impulse;
 
 pub(crate) use blockchain_attr::build_blockchain_attr_signal;
 pub(crate) use book_field::build_book_field_signal;
@@ -23,3 +24,4 @@ pub(crate) use midpoint::build_midpoint_signal;
 pub(crate) use price_for_notional::build_price_for_notional_signal;
 pub(crate) use price_for_size::build_price_for_size_signal;
 pub(crate) use trade_attr_impulse::build_trade_attr_impulse_signal;
+pub(crate) use trade_packet_accumulator_impulse::build_trade_packet_accumulator_impulse_signal;

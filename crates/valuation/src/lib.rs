@@ -25,6 +25,7 @@ use signals::{
     build_constant_signal, build_ema_signal, build_expression_signal,
     build_linear_combination_signal, build_market_data_counter_signal, build_midpoint_signal,
     build_price_for_notional_signal, build_price_for_size_signal, build_trade_attr_impulse_signal,
+    build_trade_packet_accumulator_impulse_signal,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -168,6 +169,10 @@ impl SignalRegistry {
         registry.register("BookField", build_book_field_signal);
         registry.register("BlockchainAttr", build_blockchain_attr_signal);
         registry.register("TradeAttrImpulse", build_trade_attr_impulse_signal);
+        registry.register(
+            "TradePacketAccumulatorImpulse",
+            build_trade_packet_accumulator_impulse_signal,
+        );
         registry.register("MarketDataCounter", build_market_data_counter_signal);
         registry
     }

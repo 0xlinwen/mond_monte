@@ -249,6 +249,31 @@ class TradeAttrImpulse(Signal):
 
 
 @dataclass(frozen=True)
+class TradePacketAccumulatorImpulse(Signal):
+    def __init__(self, instrument: str, attr: str) -> None:
+        if attr not in {"count", "quantity", "signed_quantity", "average_price"}:
+            raise ValueError(
+                "attr must be 'count', 'quantity', 'signed_quantity', or 'average_price'"
+            )
+        super().__init__(
+            name="TradePacketAccumulatorImpulse",
+            params={"instrument": instrument, "attr": attr},
+        )
+
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def attr(self) -> str:
+        return str(self.params["attr"])
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return {self.instrument}
+
+
+@dataclass(frozen=True)
 class MarketDataCounter(Signal):
     def __init__(self, instrument: str, mode: str) -> None:
         if mode not in {"packets", "updates"}:
