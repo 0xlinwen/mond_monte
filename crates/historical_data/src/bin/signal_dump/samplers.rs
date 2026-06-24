@@ -14,6 +14,7 @@ enum SamplerState {
     Trade(TradeSamplerState),
     Clock(ClockSamplerState),
     EopSignal(EopSignalSamplerState),
+    Impulse(ImpulseSamplerState),
 }
 
 impl SamplerNode {
@@ -33,9 +34,10 @@ impl SamplerNode {
             "EOPSignalSampler" => {
                 SamplerState::EopSignal(EopSignalSamplerState::from_config(config)?)
             }
+            "ImpulseSampler" => SamplerState::Impulse(ImpulseSamplerState::from_config(config)?),
             other => {
                 bail!(
-                    "SignalDump currently supports BookSampler, TradeSampler, ClockSampler, and EOPSignalSampler, got {other}"
+                    "SignalDump currently supports BookSampler, TradeSampler, ClockSampler, EOPSignalSampler, and ImpulseSampler, got {other}"
                 )
             }
         };
@@ -48,12 +50,13 @@ impl SamplerNode {
             SamplerState::Trade(sampler) => sampler.on_market_data_cycle(cycle),
             SamplerState::Clock(_) => false,
             SamplerState::EopSignal(_) => false,
+            SamplerState::Impulse(sampler) => sampler.on_market_data_cycle(cycle),
         }
     }
 
     pub(crate) fn on_end_of_packet(&mut self, engine: &MarketDataEngine) -> bool {
         match &mut self.state {
-            SamplerState::Book(_) | SamplerState::Clock(_) => false,
+            SamplerState::Book(_) | SamplerState::Clock(_) | SamplerState::Impulse(_) => false,
             SamplerState::Trade(sampler) => sampler.on_end_of_packet(),
             SamplerState::EopSignal(sampler) => sampler.on_end_of_packet(engine),
         }
@@ -322,6 +325,26 @@ impl EopSignalSamplerState {
 enum EopSignalSamplerMode {
     Absolute,
     Relative,
+}
+
+#[derive(Clone)]
+struct ImpulseSamplerState {
+    input_signal: SignalId,
+}
+
+impl ImpulseSamplerState {
+    fn from_config(config: &SamplerConfig) -> Result<Self> {
+        Ok(Self {
+            input_signal: string_param(config, "input_signal")?.into(),
+        })
+    }
+
+    fn on_market_data_cycle(&mut self, cycle: &MarketDataEngineCycle) -> bool {
+        cycle
+            .signal_notifications()
+            .iter()
+            .any(|notification| notification.id == self.input_signal)
+    }
 }
 
 fn signal_number(engine: &MarketDataEngine, signal_id: &SignalId) -> Option<f64> {

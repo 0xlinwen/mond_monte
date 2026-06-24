@@ -2138,9 +2138,9 @@ impl StrategyRuntime {
         signal_notifications: &[SignalNotification],
         force_all: bool,
     ) -> Vec<OrderIntent> {
-        let value_changed = signal_notifications
+        let value_dirty = signal_notifications
             .iter()
-            .filter(|notification| notification.update.value_changed)
+            .filter(|notification| notification.update.value_dirty)
             .map(|notification| notification.id.clone())
             .collect::<BTreeSet<_>>();
         let validity_changed = signal_notifications
@@ -2159,7 +2159,7 @@ impl StrategyRuntime {
             |slot| fair_values.get(&slot.valuation).cloned(),
             |slot, ctx| {
                 let mut intents = Vec::new();
-                if force_all || value_changed.contains(&slot.valuation) {
+                if force_all || value_dirty.contains(&slot.valuation) {
                     intents.extend(slot.actor.on_signal_update(ctx));
                 }
                 if validity_changed.contains(&slot.valuation) {
@@ -2181,7 +2181,7 @@ impl StrategyRuntime {
         let changed = signal_notifications
             .iter()
             .filter(|notification| {
-                notification.update.value_changed || notification.update.validity_changed
+                notification.update.value_dirty || notification.update.validity_changed
             })
             .map(|notification| notification.id.clone())
             .collect::<BTreeSet<_>>();
@@ -2826,7 +2826,7 @@ mod tests {
         let notifications = [SignalNotification {
             id: SignalId::from("Midpoint:fair"),
             update: SignalUpdate {
-                value_changed: true,
+                value_dirty: true,
                 validity_changed: true,
             },
         }];
@@ -2867,7 +2867,7 @@ mod tests {
         let notifications = [SignalNotification {
             id: SignalId::from("Midpoint:fair"),
             update: SignalUpdate {
-                value_changed: true,
+                value_dirty: true,
                 validity_changed: false,
             },
         }];

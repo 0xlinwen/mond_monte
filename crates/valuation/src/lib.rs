@@ -56,7 +56,12 @@ impl Default for SignalValue {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SignalUpdate {
-    pub value_changed: bool,
+    /// Marks the signal's value path dirty for downstream consumers.
+    ///
+    /// Most signals set this when their stored value changes. Impulse signals
+    /// may also set it when a same-valued event should still be observed.
+    pub value_dirty: bool,
+    /// Marks the signal's validity path dirty for downstream consumers.
     pub validity_changed: bool,
 }
 
@@ -66,7 +71,7 @@ impl SignalUpdate {
     }
 
     pub fn combine(&mut self, other: Self) {
-        self.value_changed |= other.value_changed;
+        self.value_dirty |= other.value_dirty;
         self.validity_changed |= other.validity_changed;
     }
 }
@@ -621,18 +626,18 @@ impl ValuationRuntime {
                 .expect("topological id exists")
                 .dependencies()
                 .to_vec();
-            let dependency_value_changed = dependencies
+            let dependency_value_dirty = dependencies
                 .iter()
                 .any(|dependency| value_dirty.contains(dependency));
             let dependency_validity_changed = dependencies
                 .iter()
                 .any(|dependency| validity_dirty.contains(dependency));
 
-            if !dependency_value_changed && !dependency_validity_changed {
+            if !dependency_value_dirty && !dependency_validity_changed {
                 continue;
             }
 
-            if dependency_value_changed {
+            if dependency_value_dirty {
                 let ctx = self.context();
                 let signal = self.signals.get_mut(&id).expect("topological id exists");
                 #[cfg(feature = "profiling")]
@@ -736,13 +741,13 @@ impl ValuationRuntime {
         id: SignalId,
         update: SignalUpdate,
     ) {
-        if update.value_changed {
+        if update.value_dirty {
             value_dirty.insert(id.clone());
         }
         if update.validity_changed {
             validity_dirty.insert(id.clone());
         }
-        if update.value_changed || update.validity_changed {
+        if update.value_dirty || update.validity_changed {
             notifications.push(SignalNotification { id, update });
         }
     }
@@ -843,7 +848,7 @@ pub(crate) trait MutableSignalState {
         *self.valid_mut() = new_validity;
 
         SignalUpdate {
-            value_changed: old_value != new_value,
+            value_dirty: old_value != new_value,
             validity_changed: old_validity != new_validity,
         }
     }
@@ -1153,7 +1158,7 @@ pub(crate) mod test_support {
     pub(crate) fn assert_notification(
         notifications: &[SignalNotification],
         id: &str,
-        value_changed: bool,
+        value_dirty: bool,
         validity_changed: bool,
     ) {
         assert!(
@@ -1161,11 +1166,11 @@ pub(crate) mod test_support {
                 notification.id == SignalId::from(id)
                     && notification.update
                         == SignalUpdate {
-                            value_changed,
+                            value_dirty,
                             validity_changed,
                         }
             }),
-            "missing notification {id} value_changed={value_changed} validity_changed={validity_changed}; got {notifications:?}"
+            "missing notification {id} value_dirty={value_dirty} validity_changed={validity_changed}; got {notifications:?}"
         );
     }
 
@@ -1607,7 +1612,7 @@ mod tests {
             self.value = SignalValue::Number(value);
             self.is_valid = true;
             SignalUpdate {
-                value_changed: old_value != self.value,
+                value_dirty: old_value != self.value,
                 validity_changed: old_validity != self.is_valid,
             }
         }
@@ -1620,7 +1625,7 @@ mod tests {
             self.value = SignalValue::Number(value);
             self.is_valid = true;
             SignalUpdate {
-                value_changed: old_value != self.value,
+                value_dirty: old_value != self.value,
                 validity_changed: old_validity != self.is_valid,
             }
         }
@@ -1652,7 +1657,7 @@ mod tests {
             .map(|notification| {
                 (
                     notification.id.to_string(),
-                    notification.update.value_changed,
+                    notification.update.value_dirty,
                     notification.update.validity_changed,
                 )
             })

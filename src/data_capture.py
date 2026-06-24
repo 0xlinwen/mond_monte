@@ -397,6 +397,23 @@ class EOPSignalSampler(Sampler):
         return _find_instruments([self.input_signal, self.threshold])
 
 
+@dataclass(frozen=True)
+class ImpulseSampler(Sampler):
+    def __init__(self, input_signal: Signal | Mapping[str, Any]) -> None:
+        super().__init__(
+            type="ImpulseSampler",
+            params={"input_signal": input_signal},
+        )
+
+    @property
+    def input_signal(self) -> Signal | Mapping[str, Any]:
+        return self.params["input_signal"]
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return _find_instruments(self.input_signal)
+
+
 @dataclass(frozen=True, init=False)
 class DataCaptureSpec:
     signals: Sequence[Any]

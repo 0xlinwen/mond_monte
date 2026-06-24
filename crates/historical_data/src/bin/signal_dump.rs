@@ -664,7 +664,7 @@ impl DataCaptureProcess {
 
     fn record_signal_notifications(&mut self, notifications: &[SignalNotification]) {
         for notification in notifications {
-            if notification.update.value_changed || notification.update.validity_changed {
+            if notification.update.value_dirty || notification.update.validity_changed {
                 self.packet_dirty_signals.insert(notification.id.clone());
             }
         }
@@ -904,6 +904,67 @@ mod tests {
         assert_eq!(
             data_capture.to_csv(),
             "timestamp,TradeSampler:any,trade_signed_quantity\n100,1,7.000000\n100,1,-3.000000\n"
+        );
+    }
+
+    #[test]
+    fn impulse_sampler_coalesces_with_trade_sampler_rows() {
+        let json = r#"{
+          "samplers": [
+            {
+              "id": "TradeSampler:any",
+              "type": "TradeSampler",
+              "instrument": "KURU.MONUSDC"
+            },
+            {
+              "id": "ImpulseSampler:signed",
+              "type": "ImpulseSampler",
+              "input_signal": "TradeAttrImpulse:signed"
+            }
+          ],
+          "signals": [
+            {
+              "id": "TradeAttrImpulse:signed",
+              "type": "TradeAttrImpulse",
+              "instrument": "KURU.MONUSDC",
+              "attr": "signed_quantity"
+            }
+          ],
+          "capture_signals": ["TradeAttrImpulse:signed"],
+          "feeds": [{ "instrument": "KURU.MONUSDC" }],
+          "start_ts": 0,
+          "end_ts": 1000,
+          "output_format": "csv"
+        }"#;
+        let config = DataCaptureConfig::from_json(json).unwrap();
+        let mut market_data = MarketDataEngine::from_signal_configs(
+            &config.signals,
+            BTreeSet::from([InstrumentId::from("KURU.MONUSDC")]),
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+        let mut data_capture = DataCaptureProcess::new(&config, 0, 1000).unwrap();
+
+        apply_packet_to_capture(
+            MarketDataPacket::trade_update(
+                "KURU.MONUSDC",
+                TradeUpdate::new(100, Side::Buy, 1.0, 7.0),
+            ),
+            &mut market_data,
+            &mut data_capture,
+        );
+        apply_packet_to_capture(
+            MarketDataPacket::trade_update(
+                "KURU.MONUSDC",
+                TradeUpdate::new(101, Side::Buy, 1.5, 7.0),
+            ),
+            &mut market_data,
+            &mut data_capture,
+        );
+
+        assert_eq!(
+            data_capture.to_csv(),
+            "timestamp,TradeSampler:any,ImpulseSampler:signed,trade_signed_quantity\n100,1,1,7.000000\n101,1,1,7.000000\n"
         );
     }
 

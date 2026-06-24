@@ -17,6 +17,7 @@ from data_capture import (
     Capturer,
     DataCaptureSpec,
     EOPSignalSampler,
+    ImpulseSampler,
     MarketUpdateLookahead,
     SignalLookahead,
     TimeLookahead,
@@ -284,6 +285,33 @@ class DataCaptureSpecTests(unittest.TestCase):
             payload["signals"],
             [input_signal.to_json(), threshold.to_json()],
         )
+        self.assertEqual(payload["capture_signals"], [input_signal.id])
+        self.assertEqual(payload["feeds"], [{"instrument": "COINBASE.MONUSD"}])
+
+    def test_impulse_sampler_serializes_signal_ref_and_dependencies(self) -> None:
+        input_signal = TradeAttrImpulse("COINBASE.MONUSD", "signed_quantity")
+        sampler = ImpulseSampler(input_signal)
+
+        spec = DataCaptureSpec(
+            signals=[],
+            samplers=[sampler],
+            capture_signals=[input_signal],
+            start_ts=1,
+            end_ts=2,
+        )
+        payload = spec.to_dict()
+
+        self.assertEqual(
+            payload["samplers"],
+            [
+                {
+                    "id": sampler.id,
+                    "type": "ImpulseSampler",
+                    "input_signal": input_signal.id,
+                }
+            ],
+        )
+        self.assertEqual(payload["signals"], [input_signal.to_json()])
         self.assertEqual(payload["capture_signals"], [input_signal.id])
         self.assertEqual(payload["feeds"], [{"instrument": "COINBASE.MONUSD"}])
 

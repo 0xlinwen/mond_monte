@@ -66,7 +66,7 @@ impl Signal for TradeAttrImpulseSignal {
             TradeAttrImpulseKind::Quantity => event.update.size,
             TradeAttrImpulseKind::SignedQuantity => side * event.update.size,
         };
-        self.set_number_and_validity(Some(next))
+        self.fire_number(next)
     }
 
     fn on_end_of_packet(&mut self, _ctx: &SignalContext) -> SignalUpdate {
@@ -89,6 +89,18 @@ impl MutableSignalState for TradeAttrImpulseSignal {
 
     fn valid_mut(&mut self) -> &mut bool {
         &mut self.is_valid
+    }
+}
+
+impl TradeAttrImpulseSignal {
+    fn fire_number(&mut self, next: f64) -> SignalUpdate {
+        let old_validity = self.is_valid;
+        self.value = SignalValue::Number(next);
+        self.is_valid = true;
+        SignalUpdate {
+            value_dirty: true,
+            validity_changed: !old_validity,
+        }
     }
 }
 
@@ -307,5 +319,36 @@ mod tests {
             Some(SignalValue::Number(0.0))
         );
         assert!(runtime.on_end_of_packet().is_empty());
+    }
+
+    #[test]
+    fn trade_attr_impulse_notifies_on_repeated_values() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[signal_config(
+                "TradeAttrImpulse:signed_quantity",
+                "TradeAttrImpulse",
+                vec![
+                    ("instrument", Value::String("EX.A".to_owned())),
+                    ("attr", Value::String("signed_quantity".to_owned())),
+                ],
+            )],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        for timestamp in [1, 2] {
+            let mut feed = Feed::new("EX.A");
+            runtime.apply_feed_subscriptions(&mut feed);
+            let updates = runtime.on_trade_update(&FeedTradeUpdate::new(
+                feed,
+                TradeUpdate::new(timestamp, Side::Buy, 10.25, 7.5),
+            ));
+
+            assert_notification(&updates, "TradeAttrImpulse:signed_quantity", true, false);
+            assert_eq!(
+                runtime.signal_value(&SignalId::from("TradeAttrImpulse:signed_quantity")),
+                Some(SignalValue::Number(7.5))
+            );
+        }
     }
 }

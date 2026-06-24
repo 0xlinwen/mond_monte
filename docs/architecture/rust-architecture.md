@@ -541,9 +541,9 @@ For a book update, the current code runs the following sequence:
 8. Feed callback phase: `ValuationRuntime` walks the Feed's subscribed Signals in topological order.
 9. Before each Signal callback, `ValuationRuntime` builds a fresh read-only `SignalContext` from current Signal values and validity flags.
 10. The Signal receives `on_book_update`.
-11. If the Signal returns `value_changed`, its Signal ID is inserted into the value-dirty set.
+11. If the Signal returns `value_dirty`, its Signal ID is inserted into the value-dirty set. For normal signals this usually means the stored value changed; for impulse signals it can mean a same-valued event should still be observed.
 12. If the Signal returns `validity_changed`, its Signal ID is inserted into the validity-dirty set.
-13. If either dirty bit changed, a `SignalNotification` is appended in callback order.
+13. If either update bit is set, a `SignalNotification` is appended in callback order.
 14. Signal dependency phase: `ValuationRuntime` walks every Signal in topological order exactly once.
 15. For each Signal, it checks whether any dependency ID is currently in the value-dirty set.
 16. For each Signal, it separately checks whether any dependency ID is currently in the validity-dirty set.

@@ -363,6 +363,7 @@ impl Default for ValidationRegistry {
                 "TradeSampler",
                 "ClockSampler",
                 "EOPSignalSampler",
+                "ImpulseSampler",
             ],
         )
     }
@@ -864,6 +865,15 @@ fn validate_samplers(
                         "missing string field",
                     )),
                 }
+            }
+            "ImpulseSampler" => {
+                validate_sampler_signal_ref(
+                    &sampler.params,
+                    &path,
+                    "input_signal",
+                    signal_ids,
+                    errors,
+                );
             }
             _ => {}
         }
@@ -1873,6 +1883,28 @@ mod tests {
         assert_validation_message_contains(
             DataCaptureConfig::from_json(json),
             "samplers[0].input_signal: unknown signal Midpoint:missing",
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_impulse_sampler_signal_ref() {
+        let json = r#"
+        {
+          "samplers": [
+            {
+              "type": "ImpulseSampler",
+              "input_signal": "TradeAttrImpulse:missing"
+            }
+          ],
+          "signals": [],
+          "capture_signals": [],
+          "feeds": []
+        }
+        "#;
+
+        assert_validation_message_contains(
+            DataCaptureConfig::from_json(json),
+            "samplers[0].input_signal: unknown signal TradeAttrImpulse:missing",
         );
     }
 
