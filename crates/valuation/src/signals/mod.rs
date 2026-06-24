@@ -1,3 +1,4 @@
+mod accumulator;
 mod blockchain_attr;
 mod book_field;
 mod cond;
@@ -12,6 +13,7 @@ mod price_for_size;
 mod trade_attr_impulse;
 mod trade_packet_accumulator_impulse;
 
+pub(crate) use accumulator::build_accumulator_signal;
 pub(crate) use blockchain_attr::build_blockchain_attr_signal;
 pub(crate) use book_field::build_book_field_signal;
 pub(crate) use cond::build_cond_signal;

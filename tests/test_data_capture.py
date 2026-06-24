@@ -20,6 +20,7 @@ from data_capture import (
     TradeSampler,
 )
 from signals import (
+    Accumulator,
     BlockchainAttr,
     BookField,
     Cond,
@@ -149,6 +150,25 @@ class DataCaptureSpecTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "attr"):
             TradePacketAccumulatorImpulse("KURU.MONUSDC", "price")
+
+    def test_accumulator_serializes_signal_refs_and_optional_reset(self) -> None:
+        input_signal = TradePacketAccumulatorImpulse("KURU.MONUSDC", "signed_quantity")
+        accumulator = Accumulator(input_signal, input_signal)
+
+        payload = accumulator.to_json()
+
+        self.assertTrue(payload["id"].startswith("Accumulator:"))
+        self.assertEqual(payload["type"], "Accumulator")
+        self.assertEqual(payload["input_signal"], input_signal.id)
+        self.assertEqual(payload["snap_signal"], input_signal.id)
+        self.assertIsNone(payload["reset_signal"])
+        self.assertEqual(accumulator.dependencies(), [input_signal])
+        self.assertEqual(accumulator.required_instruments, {"KURU.MONUSDC"})
+
+        reset_signal = Constant(0)
+        with_reset = Accumulator(input_signal, input_signal, reset_signal)
+        self.assertEqual(with_reset.to_json()["reset_signal"], reset_signal.id)
+        self.assertEqual(with_reset.dependencies(), [input_signal, reset_signal])
 
     def test_signal_id_is_deterministic_for_same_params(self) -> None:
         first = Signal(
@@ -1133,6 +1153,62 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             self.assertGreaterEqual(len(lines) - 1, 200)
             self.assertIn("TradeSampler:", lines[0])
             self.assertEqual(lines[0].count("TradeSampler:"), 2)
+            self.assertIn("EOPSignalSampler:", lines[0])
+            self.assertEqual(
+                output,
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
+    def test_binance_mon_accumulator_csv_signal_dump_uses_rust_engine(
+        self,
+    ) -> None:
+        instrument = "BINANCE.MONUSDTP"
+        bp = BookField(instrument, "bid", "price", 0)
+        bq = BookField(instrument, "bid", "quantity", 0)
+        aq = BookField(instrument, "ask", "quantity", 0)
+        ap = BookField(instrument, "ask", "price", 0)
+        trade_sqty = TradeAttrImpulse(instrument, "signed_quantity")
+        trade_price = TradeAttrImpulse(instrument, "price")
+        packet_sqty = TradePacketAccumulatorImpulse(instrument, "signed_quantity")
+        accumulator = Accumulator(packet_sqty, packet_sqty)
+        signals = [
+            bp,
+            bq,
+            aq,
+            ap,
+            trade_sqty,
+            trade_price,
+            packet_sqty,
+            accumulator,
+        ]
+        fixture_stem = "binance_perp_monusdt_accumulator_2026-06-23_090000_090500"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=signals,
+                capture_signals=signals,
+                samplers=[
+                    TradeSampler(instrument),
+                    EOPSignalSampler(accumulator, 1, "relative"),
+                ],
+                start_ts="2026-06-23T09:00:00 GMT",
+                end_ts="2026-06-23T09:05:00 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                },
+            )
+
+            output = output_path.read_text()
+            lines = output.splitlines()
+            self.assertGreaterEqual(len(lines) - 1, 200)
+            self.assertIn("TradeSampler:", lines[0])
             self.assertIn("EOPSignalSampler:", lines[0])
             self.assertEqual(
                 output,

@@ -20,6 +20,21 @@ sampler fires.
 - `EOPSignalSampler`: fires at end of packet when a signal crosses an absolute
   or relative threshold.
 
+## Packet Timing
+
+SignalDump writes at most one `BookSampler` or `TradeSampler` row for a
+market-data packet. That row is written after all updates in the packet have run
+through the Signal graph, and before pre-reset end-of-packet Signal callbacks.
+
+`EOPSignalSampler` runs later: after pre-reset end-of-packet Signals such as
+`Accumulator` have updated, but before impulse Signals reset. Use
+`EOPSignalSampler` when the captured row must include packet-final impulse
+values or Signals derived from those impulse values.
+
+SignalDump does not write rows during impulse cleanup. Cleanup resets impulse
+Signals for the next packet after capture has already had its chance to observe
+the packet-final state.
+
 ## Capture Specs
 
 Python `DataCaptureSpec` is the easiest way to build a spec. It takes:

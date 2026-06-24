@@ -8,6 +8,9 @@
 //! packet that produced it. Impulse signals typically set a non-zero value from
 //! a feed callback, allow downstream readers to observe it, then subscribe to
 //! `on_end_of_packet` and reset themselves before the next packet.
+//! Signals that need the final packet values before impulse cleanup subscribe to
+//! `on_before_end_of_packet`, which runs after packet feed callbacks and before
+//! `on_end_of_packet`.
 
 use algo_mm_config::SignalConfig;
 use algo_mm_core::{InstrumentId, SignalId};
@@ -21,8 +24,8 @@ use std::time::{Duration, Instant};
 mod signals;
 
 use signals::{
-    build_blockchain_attr_signal, build_book_field_signal, build_cond_signal,
-    build_constant_signal, build_ema_signal, build_expression_signal,
+    build_accumulator_signal, build_blockchain_attr_signal, build_book_field_signal,
+    build_cond_signal, build_constant_signal, build_ema_signal, build_expression_signal,
     build_linear_combination_signal, build_market_data_counter_signal, build_midpoint_signal,
     build_price_for_notional_signal, build_price_for_size_signal, build_trade_attr_impulse_signal,
     build_trade_packet_accumulator_impulse_signal,
@@ -116,6 +119,10 @@ pub trait Signal {
         false
     }
 
+    fn before_end_of_packet_subscribed(&self) -> bool {
+        false
+    }
+
     fn on_book_update(&mut self, _ctx: &SignalContext, _event: &FeedBookUpdate) -> SignalUpdate {
         SignalUpdate::none()
     }
@@ -133,6 +140,10 @@ pub trait Signal {
     }
 
     fn on_end_of_packet(&mut self, _ctx: &SignalContext) -> SignalUpdate {
+        SignalUpdate::none()
+    }
+
+    fn on_before_end_of_packet(&mut self, _ctx: &SignalContext) -> SignalUpdate {
         SignalUpdate::none()
     }
 
@@ -166,6 +177,7 @@ impl SignalRegistry {
         registry.register("Cond", build_cond_signal);
         registry.register("EMA", build_ema_signal);
         registry.register("Expression", build_expression_signal);
+        registry.register("Accumulator", build_accumulator_signal);
         registry.register("BookField", build_book_field_signal);
         registry.register("BlockchainAttr", build_blockchain_attr_signal);
         registry.register("TradeAttrImpulse", build_trade_attr_impulse_signal);
@@ -490,6 +502,39 @@ impl ValuationRuntime {
         if let Some(start) = start {
             self.profile.record_end_of_packet(start.elapsed());
         }
+        notifications
+    }
+
+    pub fn on_before_end_of_packet(&mut self) -> Vec<SignalNotification> {
+        let mut value_dirty = BTreeSet::new();
+        let mut validity_dirty = BTreeSet::new();
+        let mut notifications = Vec::new();
+
+        for id in self.order.clone() {
+            let Some(signal) = self.signals.get(&id) else {
+                continue;
+            };
+            if !signal.before_end_of_packet_subscribed() {
+                continue;
+            }
+
+            let ctx = self.context();
+            let signal = self.signals.get_mut(&id).expect("topological id exists");
+            let update = signal.on_before_end_of_packet(&ctx);
+            Self::record_update(
+                &mut value_dirty,
+                &mut validity_dirty,
+                &mut notifications,
+                id,
+                update,
+            );
+        }
+
+        self.process_signal_dependency_changes(
+            &mut value_dirty,
+            &mut validity_dirty,
+            &mut notifications,
+        );
         notifications
     }
 

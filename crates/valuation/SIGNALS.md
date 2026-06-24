@@ -42,6 +42,7 @@ the hash and when serializing the Rust config.
 | --- | --- | --- | --- |
 | `Constant` | `value` | numeric | Always emits `value`, starts valid, and has no dependencies or feed subscriptions. |
 | `Cond` | `condition`, `signal_if_true`, `signal_if_false` | parameters are signal ids | Emits `signal_if_true` when `condition != 0.0`, otherwise emits `signal_if_false`. Valid only when `condition` and the selected branch are valid. |
+| `Accumulator` | `input_signal`, `snap_signal`, `reset_signal` | parameters are signal ids; `reset_signal` may be omitted or `null` | Maintains a rolling numeric value starting at `0.0`. During the pre-reset end-of-packet phase, a nonzero `reset_signal` resets to `0.0`; otherwise, a nonzero `snap_signal` adds `input_signal`. Invalid if a required dependency is invalid or non-numeric. |
 | `Expression` | `expression`, `signals` | `signals` is an ordered list of signal ids | Evaluates `expression` using `s0`, `s1`, ... as variables for the listed signals. Valid only when every referenced signal needed for evaluation is valid. |
 | `EMA` | `input`, `clock`, `length` | parameters are signal ids | Updates only when `clock` is valid and nonzero. Uses `length = max(length, 2.0)` and `alpha = 2.0 / (length + 1.0)`. The first valid clocked input initializes the EMA. Later updates emit `alpha * input + (1.0 - alpha) * previous`. |
 | `LinearCombination` | `weights`, `signals` | `weights` and `signals` must have the same length | Emits `sum(weights[i] * signals[i])`. Invalid if any dependency is invalid. |
@@ -84,11 +85,13 @@ Signals that read directly from market data explicitly subscribe to a feed:
 
 - book-update subscribers: `PriceForSize`, `PriceForNotional`, `Midpoint`,
   `BookField`, `BlockchainAttr`, `MarketDataCounter`
-- trade-update subscribers: `TradeAttrImpulse`, `MarketDataCounter`
+- trade-update subscribers: `TradeAttrImpulse`,
+  `TradePacketAccumulatorImpulse`, `MarketDataCounter`
 
 Signals that depend on other signals declare signal dependencies:
 
 - `Cond`
+- `Accumulator`
 - `Expression`
 - `EMA`
 - `LinearCombination`
@@ -96,6 +99,29 @@ Signals that depend on other signals declare signal dependencies:
 The runtime invokes feed callbacks and dependency callbacks in topological
 order. End-of-packet callbacks also run in topological order, then downstream
 signals are recomputed for any signal changed during end-of-packet cleanup.
+Signals that subscribe to the pre-reset end-of-packet phase run after all packet
+feed callbacks and before impulse cleanup, then downstream dependencies are
+recomputed before capture or strategy end-of-packet consumers observe the packet.
+
+## Packet Tail Sequencing
+
+After all updates in a `MarketDataPacket` have run through feed callbacks and
+Signal dependency callbacks, consumers run two end-of-packet phases:
+
+1. `on_before_end_of_packet`: pre-reset Signal callbacks. Packet-final impulse
+   values are still available. Signals such as `Accumulator` update here, and
+   downstream Signal dependencies are recomputed immediately.
+2. Mode-specific consumers observe the pre-reset state. SignalDump runs
+   `EOPSignalSampler` and writes any end-of-packet rows. Strategy actors whose
+   valuation Signals changed in the pre-reset phase receive
+   `on_end_of_packet_signal_changed` and may send orders.
+3. `on_end_of_packet`: impulse cleanup. Impulse Signals reset, and Signals that
+   depend on them are recomputed for the next packet. Strategy actors are not
+   called from cleanup, and SignalDump does not write cleanup rows.
+
+`BookSampler` and `TradeSampler` rows are written earlier than
+`EOPSignalSampler` rows: after all update callbacks in the packet have settled
+and before pre-reset end-of-packet callbacks.
 
 ## Impulse Signals
 
@@ -104,4 +130,5 @@ packet that produced it. It typically sets a nonzero value from a feed callback,
 lets downstream signals, actors, or capture logic observe it, then resets itself
 in `on_end_of_packet` before the next packet.
 
-`TradeAttrImpulse` is the current impulse signal.
+`TradeAttrImpulse` and `TradePacketAccumulatorImpulse` are the current impulse
+signals.

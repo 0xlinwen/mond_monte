@@ -1161,8 +1161,10 @@ impl MarketDataEngine {
 
     /// Apply every update in `packet` in order and return the emitted cycles.
     ///
-    /// The caller is responsible for invoking [`Self::on_end_of_packet`] after the returned
-    /// cycles have been consumed.
+    /// The caller is responsible for running the packet tail after the returned
+    /// cycles have been consumed: [`Self::on_before_end_of_packet`] first so
+    /// pre-reset Signals can observe packet-final impulse values, then
+    /// [`Self::on_end_of_packet`] for impulse cleanup.
     pub fn on_packet(&mut self, packet: MarketDataPacket) -> Vec<MarketDataEngineCycle> {
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
@@ -1422,6 +1424,10 @@ impl MarketDataEngine {
             self.profile.valuation_end_of_packet.record(elapsed);
         }
         notifications
+    }
+
+    pub fn on_before_end_of_packet(&mut self) -> Vec<SignalNotification> {
+        self.valuation.on_before_end_of_packet()
     }
 
     pub fn signal_snapshot(&self, id: &SignalId) -> Option<SignalSnapshot> {
@@ -1718,7 +1724,8 @@ impl StrategyEngine {
 
     pub fn warm_up_market_data_packet(&mut self, packet: MarketDataPacket) -> StrategyEngineCycle {
         let signal_notifications = flatten_signal_notifications(self.market_data.on_packet(packet));
-        let end_of_packet_signal_notifications = self.market_data.on_end_of_packet();
+        let mut end_of_packet_signal_notifications = self.market_data.on_before_end_of_packet();
+        end_of_packet_signal_notifications.extend(self.market_data.on_end_of_packet());
         StrategyEngineCycle {
             signal_notifications,
             end_of_packet_signal_notifications,
@@ -1840,31 +1847,30 @@ impl StrategyEngine {
         timestamp: Timestamp,
         cycle: &mut StrategyEngineCycle,
     ) -> Result<(), OrderManagerError> {
-        let signal_notifications = self.market_data.on_end_of_packet();
-        if signal_notifications.is_empty() {
-            cycle.end_of_packet_signal_notifications = signal_notifications;
-            return Ok(());
+        let mut signal_notifications = self.market_data.on_before_end_of_packet();
+        if !signal_notifications.is_empty() {
+            let fair_values = self.signal_snapshots();
+            self.strategy.sync_resting_orders(&self.order_manager);
+            let order_intents = self
+                .strategy
+                .collect_actor_intents_from_end_of_packet_updates(
+                    &fair_values,
+                    &self.aggregate_books(),
+                    &signal_notifications,
+                );
+            let order_requests = self
+                .order_manager
+                .apply_intents(order_intents.clone(), timestamp)?;
+            let action_records = self.action_records_for_requests(&order_requests, &fair_values);
+            self.strategy.sync_resting_orders(&self.order_manager);
+
+            cycle.order_intents.extend(order_intents);
+            cycle.order_requests.extend(order_requests);
+            cycle.action_records.extend(action_records);
         }
 
-        let fair_values = self.signal_snapshots();
-        self.strategy.sync_resting_orders(&self.order_manager);
-        let order_intents = self
-            .strategy
-            .collect_actor_intents_from_end_of_packet_updates(
-                &fair_values,
-                &self.aggregate_books(),
-                &signal_notifications,
-            );
-        let order_requests = self
-            .order_manager
-            .apply_intents(order_intents.clone(), timestamp)?;
-        let action_records = self.action_records_for_requests(&order_requests, &fair_values);
-        self.strategy.sync_resting_orders(&self.order_manager);
-
+        signal_notifications.extend(self.market_data.on_end_of_packet());
         cycle.end_of_packet_signal_notifications = signal_notifications;
-        cycle.order_intents.extend(order_intents);
-        cycle.order_requests.extend(order_requests);
-        cycle.action_records.extend(action_records);
         Ok(())
     }
 
@@ -3417,6 +3423,108 @@ mod tests {
     }
 
     #[test]
+    fn engine_routes_end_of_packet_actor_decisions_before_impulse_reset() {
+        let packet_signal = SignalId::from("TradePacketAccumulatorImpulse:signed");
+        let accumulator_signal = SignalId::from("Accumulator:signed");
+        let fair_signal = SignalId::from("Expression:eop_fair");
+        let configs = [
+            SignalConfig {
+                id: Some(packet_signal.clone()),
+                signal_type: Some("TradePacketAccumulatorImpulse".to_owned()),
+                params: Map::from_iter([
+                    (
+                        "instrument".to_owned(),
+                        Value::String("KURU.MONUSDC".to_owned()),
+                    ),
+                    (
+                        "attr".to_owned(),
+                        Value::String("signed_quantity".to_owned()),
+                    ),
+                ]),
+            },
+            SignalConfig {
+                id: Some(accumulator_signal.clone()),
+                signal_type: Some("Accumulator".to_owned()),
+                params: Map::from_iter([
+                    (
+                        "input_signal".to_owned(),
+                        Value::String(packet_signal.to_string()),
+                    ),
+                    (
+                        "snap_signal".to_owned(),
+                        Value::String(packet_signal.to_string()),
+                    ),
+                ]),
+            },
+            SignalConfig {
+                id: Some(fair_signal.clone()),
+                signal_type: Some("Expression".to_owned()),
+                params: Map::from_iter([
+                    ("expression".to_owned(), Value::String("s0+s1".to_owned())),
+                    (
+                        "signals".to_owned(),
+                        Value::Array(vec![
+                            Value::String(accumulator_signal.to_string()),
+                            Value::String(packet_signal.to_string()),
+                        ]),
+                    ),
+                ]),
+            },
+        ];
+        let market_data = MarketDataEngine::from_signal_configs(
+            &configs,
+            vec![InstrumentId::from("KURU.MONUSDC")],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+        let mut strategy = StrategyRuntime::new(flat_state(DrawdownParams::new(500.0, 1500.0)));
+        strategy.add_actor(ActorSlot::new(
+            Box::new(EopFairValueProbeActor::new("Actor:eop")),
+            fair_signal.clone(),
+            "KURU.MONUSDC",
+            0.01,
+        ));
+        let mut engine = StrategyEngine {
+            market_data,
+            strategy,
+            order_manager: OrderManager::new("Strategy:test"),
+            pnl_valuation: fair_signal.clone(),
+        };
+
+        engine
+            .on_market_data_packet(MarketDataPacket::book_snapshot(BookSnapshot::new(
+                1,
+                "KURU.MONUSDC",
+                vec![FeedBookLevel::aggregate(99.0, 10.0)],
+                vec![FeedBookLevel::aggregate(101.0, 10.0)],
+            )))
+            .unwrap();
+
+        let cycle = engine
+            .on_market_data_packet(MarketDataPacket::trade_update(
+                "KURU.MONUSDC",
+                TradeUpdate::new(2, Side::Buy, 100.0, 3.0),
+            ))
+            .unwrap();
+
+        assert_eq!(
+            cycle.order_intents,
+            vec![OrderIntent::Cancel {
+                actor_id: ActorId::from("Actor:eop"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+            }]
+        );
+        assert_eq!(
+            engine.market_data.signal_snapshot(&fair_signal),
+            Some(SignalSnapshot {
+                value: SignalValue::Number(3.0),
+                is_valid: true,
+            })
+        );
+    }
+
+    #[test]
     fn engine_warmup_updates_market_data_without_trading() {
         let config = StrategyConfig::from_json(
             r#"
@@ -3905,6 +4013,43 @@ mod tests {
             } else {
                 Vec::new()
             }
+        }
+    }
+
+    struct EopFairValueProbeActor {
+        id: ActorId,
+    }
+
+    impl EopFairValueProbeActor {
+        fn new(id: impl Into<ActorId>) -> Self {
+            Self { id: id.into() }
+        }
+    }
+
+    impl Actor for EopFairValueProbeActor {
+        fn id(&self) -> &ActorId {
+            &self.id
+        }
+
+        fn on_signal_update(&self, _ctx: &ActorContext) -> Vec<OrderIntent> {
+            Vec::new()
+        }
+
+        fn on_signal_valid_update(&self, _ctx: &ActorContext) -> Vec<OrderIntent> {
+            Vec::new()
+        }
+
+        fn on_end_of_packet_signal_changed(&self, ctx: &ActorContext) -> Vec<OrderIntent> {
+            let side = if ctx.fair_value_number().unwrap_or_default() > 5.0 {
+                Side::Buy
+            } else {
+                Side::Sell
+            };
+            vec![OrderIntent::Cancel {
+                actor_id: self.id.clone(),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side,
+            }]
         }
     }
 

@@ -224,6 +224,7 @@ impl HistoricalSignalDumpRun {
             self.data_capture
                 .emit_clock_samples_before(packet_timestamp, &self.market_data);
             apply_packet_to_capture(packet, &mut self.market_data, &mut self.data_capture);
+            self.market_data.on_before_end_of_packet();
             self.data_capture
                 .on_end_of_packet(packet_timestamp, &self.market_data);
             self.market_data.on_end_of_packet();
@@ -234,6 +235,7 @@ impl HistoricalSignalDumpRun {
             {
                 let packet = iter.next().expect("peeked packet is present");
                 apply_packet_to_capture(packet, &mut self.market_data, &mut self.data_capture);
+                self.market_data.on_before_end_of_packet();
                 self.data_capture
                     .on_end_of_packet(packet_timestamp, &self.market_data);
                 self.market_data.on_end_of_packet();
@@ -1066,6 +1068,7 @@ mod tests {
             TradeUpdate::new(timestamp_ns, side, 1.0, size),
         );
         apply_packet_to_capture(packet, market_data, data_capture);
+        market_data.on_before_end_of_packet();
         data_capture.on_end_of_packet(timestamp_ns, market_data);
     }
 

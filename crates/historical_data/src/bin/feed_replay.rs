@@ -114,6 +114,7 @@ impl FeedReplay {
                     printed_update_index += 1;
                 }
             }
+            self.market_data.on_before_end_of_packet();
             self.market_data.on_end_of_packet();
         }
 

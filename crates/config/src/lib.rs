@@ -337,6 +337,7 @@ impl Default for ValidationRegistry {
                 "Cond",
                 "EMA",
                 "Expression",
+                "Accumulator",
                 "BookField",
                 "BlockchainAttr",
                 "TradeAttrImpulse",
