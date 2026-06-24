@@ -60,7 +60,7 @@ impl Signal for EmaSignal {
         SignalUpdate::none()
     }
 
-    fn on_end_of_packet_signal_changed(&mut self, ctx: &SignalContext) -> SignalUpdate {
+    fn on_after_packet_signal_changed(&mut self, ctx: &SignalContext) -> SignalUpdate {
         self.update_if_clocked(ctx)
     }
 

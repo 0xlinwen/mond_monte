@@ -33,16 +33,16 @@ through the Signal graph, and before pre-reset end-of-packet Signal callbacks.
 `ImpulseSampler` runs in the same market-data update phase. It observes signal
 notifications produced by book or trade update callbacks and samples before
 pre-reset end-of-packet Signal callbacks. It does not fire from pre-reset
-end-of-packet callbacks or impulse cleanup.
+end-of-packet callbacks or after-packet impulse cleanup.
 
 `EOPSignalSampler` runs later: after pre-reset end-of-packet Signals such as
 `Accumulator` have updated, but before impulse Signals reset. Use
 `EOPSignalSampler` when the captured row must include packet-final impulse
 values or Signals derived from those impulse values.
 
-SignalDump does not write rows during impulse cleanup. Cleanup resets impulse
-Signals for the next packet after capture has already had its chance to observe
-the packet-final state.
+SignalDump does not write rows during after-packet impulse cleanup. Cleanup
+resets impulse Signals for the next packet after capture has already had its
+chance to observe the packet-final state.
 
 ## Capture Specs
 
@@ -79,11 +79,12 @@ sample row.
   records the initial clock and threshold at sample time, then snapshots
   `observation_signal` once `clock_signal >= initial_clock + threshold`.
 
-`SignalLookahead` checks conditions near the end of each packet before impulse
-signals are reset. It also checks again after end-of-packet signal propagation,
-which lets clocks such as `MarketDataCounter(..., "packets")` drive lookaheads
-for non-impulse observation signals. Clocks advanced during the pre-reset
-end-of-packet phase, such as `Accumulator`, can also drive `SignalLookahead`.
+`SignalLookahead` checks conditions near the end of each packet before
+after-packet impulse cleanup. It also checks again after pre-reset
+end-of-packet signal propagation, which lets clocks such as
+`MarketDataCounter(..., "packets")` drive lookaheads for non-impulse
+observation signals. Clocks advanced during the pre-reset end-of-packet phase,
+such as `Accumulator`, can also drive `SignalLookahead`.
 
 ## Output
 

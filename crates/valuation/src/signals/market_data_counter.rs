@@ -11,7 +11,7 @@
 //!   callback.
 //! - `packets` increments only on the first subscribed source book update or
 //!   trade callback within a market data packet. The per-packet flag resets
-//!   during `on_end_of_packet`.
+//!   during after-packet cleanup.
 //! - Synthetic book callbacks are ignored because they refresh local
 //!   book-derived signals after trade cleaning; they are not source market data
 //!   updates.
@@ -61,7 +61,7 @@ impl Signal for MarketDataCounterSignal {
         &self.trade_update_subscriptions
     }
 
-    fn end_of_packet_subscribed(&self) -> bool {
+    fn after_packet_subscribed(&self) -> bool {
         self.mode == MarketDataCounterMode::Packets
     }
 
@@ -76,7 +76,7 @@ impl Signal for MarketDataCounterSignal {
         self.increment_for_callback()
     }
 
-    fn on_end_of_packet(&mut self, _ctx: &SignalContext) -> SignalUpdate {
+    fn on_after_packet(&mut self, _ctx: &SignalContext) -> SignalUpdate {
         self.counted_current_packet = false;
         SignalUpdate::none()
     }
@@ -227,7 +227,7 @@ mod tests {
             Some(SignalValue::Integer(2))
         );
 
-        assert!(runtime.on_end_of_packet().is_empty());
+        assert!(runtime.on_after_packet().is_empty());
         let updates = apply_book(&mut runtime, "EX.A", 10.0, 12.0);
         assert_notification(&updates, "MarketDataCounter:packets", true, false);
         assert_notification(&updates, "MarketDataCounter:updates", true, false);

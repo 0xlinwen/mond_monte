@@ -54,9 +54,9 @@ for capture columns or actor decisions. Examples:
 
 `TradeAttrImpulse` and `TradePacketAccumulatorImpulse` are impulse signals. They
 update during a packet, let downstream consumers observe the packet value, then
-reset during impulse cleanup after the pre-reset end-of-packet phase.
+reset during after-packet cleanup after the pre-reset end-of-packet phase.
 
 Signals that need packet-final impulse values, such as `Accumulator`, use the
 pre-reset end-of-packet phase. SignalDump `EOPSignalSampler` rows and Strategy
 Actor `on_end_of_packet_signal_changed` decisions observe this phase before
-impulse cleanup.
+after-packet impulse cleanup.

@@ -13,7 +13,7 @@
 //! - `signed_quantity` emits the sum of trade size multiplied by side sign.
 //! - `average_price` emits the size-weighted average trade price in the packet.
 //! - Starts valid at `0.0`.
-//! - At end-of-packet, resets its accumulator and value to `0.0`.
+//! - After the packet, resets its accumulator and value to `0.0`.
 
 use algo_mm_config::SignalConfig;
 use algo_mm_core::{InstrumentId, Side, SignalId};
@@ -59,7 +59,7 @@ impl Signal for TradePacketAccumulatorImpulseSignal {
         &self.trade_update_subscriptions
     }
 
-    fn end_of_packet_subscribed(&self) -> bool {
+    fn after_packet_subscribed(&self) -> bool {
         true
     }
 
@@ -84,7 +84,7 @@ impl Signal for TradePacketAccumulatorImpulseSignal {
         self.set_number_and_validity(Some(next))
     }
 
-    fn on_end_of_packet(&mut self, _ctx: &SignalContext) -> SignalUpdate {
+    fn on_after_packet(&mut self, _ctx: &SignalContext) -> SignalUpdate {
         self.trade_count = 0;
         self.signed_quantity = 0.0;
         self.total_quantity = 0.0;
@@ -163,7 +163,7 @@ mod tests {
     use serde_json::Value;
 
     #[test]
-    fn accumulates_trade_packet_values_until_end_of_packet() {
+    fn accumulates_trade_packet_values_until_after_packet_cleanup() {
         let mut runtime = ValuationRuntime::from_configs(
             &[
                 signal_config(
@@ -236,7 +236,7 @@ mod tests {
             16.0,
         );
 
-        let updates = runtime.on_end_of_packet();
+        let updates = runtime.on_after_packet();
         assert_notification(&updates, "TradePacketAccumulatorImpulse:count", true, false);
         assert_zero_and_valid(&runtime, "TradePacketAccumulatorImpulse:count");
         assert_zero_and_valid(&runtime, "TradePacketAccumulatorImpulse:quantity");

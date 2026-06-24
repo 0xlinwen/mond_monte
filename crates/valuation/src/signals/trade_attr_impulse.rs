@@ -12,7 +12,7 @@
 //! - `signed_quantity` emits trade size multiplied by the side sign.
 //! - Starts valid at `0.0`.
 //! - Behaves as an impulse: after downstream packet consumers have observed a
-//!   trade value, the end-of-packet callback resets the value to `0.0`.
+//!   trade value, the after-packet callback resets the value to `0.0`.
 
 use algo_mm_config::SignalConfig;
 use algo_mm_core::{InstrumentId, Side, SignalId};
@@ -54,7 +54,7 @@ impl Signal for TradeAttrImpulseSignal {
         &self.trade_update_subscriptions
     }
 
-    fn end_of_packet_subscribed(&self) -> bool {
+    fn after_packet_subscribed(&self) -> bool {
         true
     }
 
@@ -69,7 +69,7 @@ impl Signal for TradeAttrImpulseSignal {
         self.fire_number(next)
     }
 
-    fn on_end_of_packet(&mut self, _ctx: &SignalContext) -> SignalUpdate {
+    fn on_after_packet(&mut self, _ctx: &SignalContext) -> SignalUpdate {
         self.set_number_and_validity(Some(0.0))
     }
 
@@ -248,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn trade_attr_impulse_resets_at_end_of_packet_and_updates_dependencies() {
+    fn trade_attr_impulse_resets_after_packet_and_updates_dependencies() {
         let mut runtime = ValuationRuntime::from_configs(
             &[
                 signal_config(
@@ -306,7 +306,7 @@ mod tests {
             Some(SignalValue::Number(7.5))
         );
 
-        let updates = runtime.on_end_of_packet();
+        let updates = runtime.on_after_packet();
 
         assert_notification(&updates, "TradeAttrImpulse:signed_quantity", true, false);
         assert_notification(&updates, "LinearCombination:tai1", true, false);
@@ -318,7 +318,7 @@ mod tests {
             runtime.signal_value(&SignalId::from("LinearCombination:tai1")),
             Some(SignalValue::Number(0.0))
         );
-        assert!(runtime.on_end_of_packet().is_empty());
+        assert!(runtime.on_after_packet().is_empty());
     }
 
     #[test]

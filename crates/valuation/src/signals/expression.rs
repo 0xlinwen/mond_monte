@@ -16,7 +16,7 @@
 //! - Unary `!` emits `1.0` when its input is `0.0`, otherwise `0.0`.
 //! - Is valid only when every referenced input signal needed for evaluation is
 //!   valid.
-//! - Recomputes during end-of-packet cleanup when any dependency changes during
+//! - Recomputes during after-packet cleanup when any dependency changes during
 //!   that phase.
 
 use algo_mm_config::SignalConfig;
@@ -128,7 +128,7 @@ impl Signal for ExpressionSignal {
         self.recompute(ctx)
     }
 
-    fn on_end_of_packet_signal_changed(&mut self, ctx: &SignalContext) -> SignalUpdate {
+    fn on_after_packet_signal_changed(&mut self, ctx: &SignalContext) -> SignalUpdate {
         self.recompute(ctx)
     }
 
@@ -883,7 +883,7 @@ mod tests {
     }
 
     #[test]
-    fn expression_updates_with_trade_attr_impulse_and_resets_at_end_of_packet() {
+    fn expression_updates_with_trade_attr_impulse_and_resets_after_packet() {
         let mut runtime = ValuationRuntime::from_configs(
             &[
                 signal_config(
@@ -931,7 +931,7 @@ mod tests {
             Some(SignalValue::Number(1.0))
         );
 
-        let updates = runtime.on_end_of_packet();
+        let updates = runtime.on_after_packet();
 
         assert_notification(&updates, "Expression:is_trade", true, false);
         assert_eq!(

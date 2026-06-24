@@ -11,7 +11,7 @@
 //! - Emits `signal_if_true` when `condition` is nonzero, otherwise emits
 //!   `signal_if_false`.
 //! - Is valid only when `condition` and the selected branch are valid.
-//! - Recomputes during end-of-packet cleanup when any dependency changes during
+//! - Recomputes during after-packet cleanup when any dependency changes during
 //!   that phase.
 
 use algo_mm_config::SignalConfig;
@@ -50,7 +50,7 @@ impl Signal for CondSignal {
         self.recompute(ctx)
     }
 
-    fn on_end_of_packet_signal_changed(&mut self, ctx: &SignalContext) -> SignalUpdate {
+    fn on_after_packet_signal_changed(&mut self, ctx: &SignalContext) -> SignalUpdate {
         self.recompute(ctx)
     }
 
@@ -186,7 +186,7 @@ mod tests {
             Some(SignalValue::Number(1.0))
         );
 
-        let updates = runtime.on_end_of_packet();
+        let updates = runtime.on_after_packet();
 
         assert_notification(&updates, "Cond:is_trade", true, false);
         assert_eq!(

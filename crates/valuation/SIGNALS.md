@@ -28,13 +28,13 @@ the hash and when serializing the Rust config.
 | --- | --- | --- | --- |
 | `BookField` | `instrument`, `side`, `field`, `level` | `side`: `bid`, `ask`; `field`: `price`, `quantity`; `level`: zero-based aggregate book level | Subscribes to book updates for `instrument` and emits the selected aggregate book field. Invalid if the requested level is missing. |
 | `BlockchainAttr` | `instrument`, `attr` | `attr`: `BlockNumber`, `TransactionIndex`, `LogIndex`, `TransactionHash` | Subscribes to book updates for `instrument` and emits the selected blockchain attribute carried by the feed. `TransactionHash` emits text; the other attributes emit integers. Invalid if the feed does not currently have that attribute. `LogIndex` is the index of the log within the block. |
-| `TradeAttrImpulse` | `instrument`, `attr` | `attr`: `side`, `price`, `quantity`, `signed_quantity` | Subscribes to trade updates for `instrument`. `side` emits `+1` for buys and `-1` for sells; `signed_quantity` emits side sign times trade size. Starts valid at `0.0`, then resets to `0.0` at end of packet after downstream consumers can observe the trade value. |
+| `TradeAttrImpulse` | `instrument`, `attr` | `attr`: `side`, `price`, `quantity`, `signed_quantity` | Subscribes to trade updates for `instrument`. `side` emits `+1` for buys and `-1` for sells; `signed_quantity` emits side sign times trade size. Starts valid at `0.0`, then resets to `0.0` during after-packet cleanup after downstream consumers can observe the trade value. |
 
 ## Counter Signals
 
 | Type | Parameters | Valid values | Behavior |
 | --- | --- | --- | --- |
-| `MarketDataCounter` | `instrument`, `mode` | `mode`: `packets`, `updates` | Subscribes to book and trade updates for `instrument` and emits a cumulative integer count. `updates` increments on every subscribed source book update or trade callback. `packets` increments once per market-data packet that contains at least one subscribed source book update or trade callback; this uses end-of-packet cleanup to reset its per-packet flag. Synthetic book callbacks are ignored. Starts valid at `0`. |
+| `MarketDataCounter` | `instrument`, `mode` | `mode`: `packets`, `updates` | Subscribes to book and trade updates for `instrument` and emits a cumulative integer count. `updates` increments on every subscribed source book update or trade callback. `packets` increments once per market-data packet that contains at least one subscribed source book update or trade callback; this uses after-packet cleanup to reset its per-packet flag. Synthetic book callbacks are ignored. Starts valid at `0`. |
 
 ## Building Blocks
 
@@ -97,16 +97,18 @@ Signals that depend on other signals declare signal dependencies:
 - `LinearCombination`
 
 The runtime invokes feed callbacks and dependency callbacks in topological
-order. End-of-packet callbacks also run in topological order, then downstream
-signals are recomputed for any signal changed during end-of-packet cleanup.
+order. After-packet cleanup callbacks also run in topological order, then
+downstream signals are recomputed for any signal changed during cleanup.
 Signals that subscribe to the pre-reset end-of-packet phase run after all packet
-feed callbacks and before impulse cleanup, then downstream dependencies are
-recomputed before capture or strategy end-of-packet consumers observe the packet.
+feed callbacks and before after-packet impulse cleanup, then downstream
+dependencies are recomputed before capture or strategy end-of-packet consumers
+observe the packet.
 
 ## Packet Tail Sequencing
 
 After all updates in a `MarketDataPacket` have run through feed callbacks and
-Signal dependency callbacks, consumers run two end-of-packet phases:
+Signal dependency callbacks, consumers run an end-of-packet observation phase
+followed by after-packet cleanup:
 
 1. `on_before_end_of_packet`: pre-reset Signal callbacks. Packet-final impulse
    values are still available. Signals such as `Accumulator` update here, and
@@ -115,9 +117,10 @@ Signal dependency callbacks, consumers run two end-of-packet phases:
    `EOPSignalSampler` and writes any end-of-packet rows. Strategy actors whose
    valuation Signals changed in the pre-reset phase receive
    `on_end_of_packet_signal_changed` and may send orders.
-3. `on_end_of_packet`: impulse cleanup. Impulse Signals reset, and Signals that
-   depend on them are recomputed for the next packet. Strategy actors are not
-   called from cleanup, and SignalDump does not write cleanup rows.
+3. `on_after_packet`: after-packet impulse cleanup. Impulse Signals reset, and
+   Signals that depend on them are recomputed for the next packet. Strategy
+   actors are not called from cleanup, and SignalDump does not write cleanup
+   rows.
 
 `BookSampler` and `TradeSampler` rows are written earlier than
 `EOPSignalSampler` rows: after all update callbacks in the packet have settled
@@ -128,7 +131,7 @@ and before pre-reset end-of-packet callbacks.
 An impulse signal has a value that is meaningful only within the market data
 packet that produced it. It typically sets a nonzero value from a feed callback,
 lets downstream signals, actors, or capture logic observe it, then resets itself
-in `on_end_of_packet` before the next packet.
+in `on_after_packet` before the next packet.
 
 `TradeAttrImpulse` and `TradePacketAccumulatorImpulse` are the current impulse
 signals.

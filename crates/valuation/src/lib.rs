@@ -7,10 +7,10 @@
 //! An impulse is a signal whose value is meaningful only within the market data
 //! packet that produced it. Impulse signals typically set a non-zero value from
 //! a feed callback, allow downstream readers to observe it, then subscribe to
-//! `on_end_of_packet` and reset themselves before the next packet.
-//! Signals that need the final packet values before impulse cleanup subscribe to
-//! `on_before_end_of_packet`, which runs after packet feed callbacks and before
-//! `on_end_of_packet`.
+//! `on_after_packet` and reset themselves before the next packet.
+//! Signals that need final packet values before after-packet cleanup subscribe
+//! to `on_before_end_of_packet`, which runs after packet feed callbacks and
+//! before `on_after_packet`.
 
 use algo_mm_config::SignalConfig;
 use algo_mm_core::{InstrumentId, SignalId};
@@ -120,7 +120,7 @@ pub trait Signal {
         &[]
     }
 
-    fn end_of_packet_subscribed(&self) -> bool {
+    fn after_packet_subscribed(&self) -> bool {
         false
     }
 
@@ -144,7 +144,7 @@ pub trait Signal {
         SignalUpdate::none()
     }
 
-    fn on_end_of_packet(&mut self, _ctx: &SignalContext) -> SignalUpdate {
+    fn on_after_packet(&mut self, _ctx: &SignalContext) -> SignalUpdate {
         SignalUpdate::none()
     }
 
@@ -152,7 +152,7 @@ pub trait Signal {
         SignalUpdate::none()
     }
 
-    fn on_end_of_packet_signal_changed(&mut self, _ctx: &SignalContext) -> SignalUpdate {
+    fn on_after_packet_signal_changed(&mut self, _ctx: &SignalContext) -> SignalUpdate {
         SignalUpdate::none()
     }
 
@@ -242,8 +242,8 @@ pub struct SignalProfile {
     pub feed_callbacks: TimedCounter,
     pub signal_updates: TimedCounter,
     pub signal_valid_updates: TimedCounter,
-    pub end_of_packet_callbacks: TimedCounter,
-    pub end_of_packet_signal_changes: TimedCounter,
+    pub after_packet_callbacks: TimedCounter,
+    pub after_packet_signal_changes: TimedCounter,
 }
 
 #[cfg(feature = "profiling")]
@@ -252,12 +252,12 @@ pub struct ValuationProfile {
     enabled: bool,
     pub book_updates: TimedCounter,
     pub trade_updates: TimedCounter,
-    pub end_of_packets: TimedCounter,
+    pub after_packets: TimedCounter,
     pub feed_callbacks: TimedCounter,
     pub signal_updates: TimedCounter,
     pub signal_valid_updates: TimedCounter,
-    pub end_of_packet_callbacks: TimedCounter,
-    pub end_of_packet_signal_changes: TimedCounter,
+    pub after_packet_callbacks: TimedCounter,
+    pub after_packet_signal_changes: TimedCounter,
     pub signals: BTreeMap<SignalId, SignalProfile>,
 }
 
@@ -279,8 +279,8 @@ impl ValuationProfile {
         self.trade_updates.record(elapsed);
     }
 
-    fn record_end_of_packet(&mut self, elapsed: Duration) {
-        self.end_of_packets.record(elapsed);
+    fn record_after_packet(&mut self, elapsed: Duration) {
+        self.after_packets.record(elapsed);
     }
 
     fn record_feed_callback(&mut self, id: &SignalId, elapsed: Duration) {
@@ -298,17 +298,17 @@ impl ValuationProfile {
         self.signal_profile(id).signal_valid_updates.record(elapsed);
     }
 
-    fn record_end_of_packet_callback(&mut self, id: &SignalId, elapsed: Duration) {
-        self.end_of_packet_callbacks.record(elapsed);
+    fn record_after_packet_callback(&mut self, id: &SignalId, elapsed: Duration) {
+        self.after_packet_callbacks.record(elapsed);
         self.signal_profile(id)
-            .end_of_packet_callbacks
+            .after_packet_callbacks
             .record(elapsed);
     }
 
-    fn record_end_of_packet_signal_change(&mut self, id: &SignalId, elapsed: Duration) {
-        self.end_of_packet_signal_changes.record(elapsed);
+    fn record_after_packet_signal_change(&mut self, id: &SignalId, elapsed: Duration) {
+        self.after_packet_signal_changes.record(elapsed);
         self.signal_profile(id)
-            .end_of_packet_signal_changes
+            .after_packet_signal_changes
             .record(elapsed);
     }
 
@@ -464,7 +464,7 @@ impl ValuationRuntime {
         notifications
     }
 
-    pub fn on_end_of_packet(&mut self) -> Vec<SignalNotification> {
+    pub fn on_after_packet(&mut self) -> Vec<SignalNotification> {
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
         let mut value_dirty = BTreeSet::new();
@@ -475,7 +475,7 @@ impl ValuationRuntime {
             let Some(signal) = self.signals.get(&id) else {
                 continue;
             };
-            if !signal.end_of_packet_subscribed() {
+            if !signal.after_packet_subscribed() {
                 continue;
             }
 
@@ -483,11 +483,11 @@ impl ValuationRuntime {
             let signal = self.signals.get_mut(&id).expect("topological id exists");
             #[cfg(feature = "profiling")]
             let callback_start = self.profile.enabled().then(Instant::now);
-            let update = signal.on_end_of_packet(&ctx);
+            let update = signal.on_after_packet(&ctx);
             #[cfg(feature = "profiling")]
             if let Some(callback_start) = callback_start {
                 self.profile
-                    .record_end_of_packet_callback(&id, callback_start.elapsed());
+                    .record_after_packet_callback(&id, callback_start.elapsed());
             }
             Self::record_update(
                 &mut value_dirty,
@@ -498,14 +498,14 @@ impl ValuationRuntime {
             );
         }
 
-        self.process_end_of_packet_signal_changes(
+        self.process_after_packet_signal_changes(
             &mut value_dirty,
             &mut validity_dirty,
             &mut notifications,
         );
         #[cfg(feature = "profiling")]
         if let Some(start) = start {
-            self.profile.record_end_of_packet(start.elapsed());
+            self.profile.record_after_packet(start.elapsed());
         }
         notifications
     }
@@ -673,7 +673,7 @@ impl ValuationRuntime {
         }
     }
 
-    fn process_end_of_packet_signal_changes(
+    fn process_after_packet_signal_changes(
         &mut self,
         value_dirty: &mut BTreeSet<SignalId>,
         validity_dirty: &mut BTreeSet<SignalId>,
@@ -701,11 +701,11 @@ impl ValuationRuntime {
             let signal = self.signals.get_mut(&id).expect("topological id exists");
             #[cfg(feature = "profiling")]
             let callback_start = self.profile.enabled().then(Instant::now);
-            let update = signal.on_end_of_packet_signal_changed(&ctx);
+            let update = signal.on_after_packet_signal_changed(&ctx);
             #[cfg(feature = "profiling")]
             if let Some(callback_start) = callback_start {
                 self.profile
-                    .record_end_of_packet_signal_change(&id, callback_start.elapsed());
+                    .record_after_packet_signal_change(&id, callback_start.elapsed());
             }
             Self::record_update(value_dirty, validity_dirty, notifications, id, update);
         }
@@ -1388,41 +1388,41 @@ mod tests {
     }
 
     #[test]
-    fn end_of_packet_subscribers_run_in_topological_order() {
+    fn after_packet_subscribers_run_in_topological_order() {
         let mut registry = SignalRegistry::with_builtins();
-        registry.register("EndOfPacketProbe", build_end_of_packet_probe_signal);
+        registry.register("AfterPacketProbe", build_after_packet_probe_signal);
         let configs = [
             signal_config(
-                "EndOfPacketProbe:root",
-                "EndOfPacketProbe",
+                "AfterPacketProbe:root",
+                "AfterPacketProbe",
                 vec![("signals", Value::Array(Vec::new()))],
             ),
             signal_config(
-                "EndOfPacketProbe:child",
-                "EndOfPacketProbe",
+                "AfterPacketProbe:child",
+                "AfterPacketProbe",
                 vec![(
                     "signals",
-                    Value::Array(vec![Value::String("EndOfPacketProbe:root".to_owned())]),
+                    Value::Array(vec![Value::String("AfterPacketProbe:root".to_owned())]),
                 )],
             ),
         ];
         let mut runtime = ValuationRuntime::from_configs(&configs, &registry).unwrap();
 
-        let updates = runtime.on_end_of_packet();
+        let updates = runtime.on_after_packet();
 
         assert_eq!(
             notification_summary(&updates),
             vec![
-                ("EndOfPacketProbe:root".to_owned(), true, true),
-                ("EndOfPacketProbe:child".to_owned(), true, true),
+                ("AfterPacketProbe:root".to_owned(), true, true),
+                ("AfterPacketProbe:child".to_owned(), true, true),
             ]
         );
         assert_eq!(
-            runtime.signal_value(&SignalId::from("EndOfPacketProbe:root")),
+            runtime.signal_value(&SignalId::from("AfterPacketProbe:root")),
             Some(SignalValue::Number(1.0))
         );
         assert_eq!(
-            runtime.signal_value(&SignalId::from("EndOfPacketProbe:child")),
+            runtime.signal_value(&SignalId::from("AfterPacketProbe:child")),
             Some(SignalValue::Number(2.0))
         );
     }
@@ -1567,14 +1567,14 @@ mod tests {
     }
 
     #[derive(Clone, Debug)]
-    struct EndOfPacketProbeSignal {
+    struct AfterPacketProbeSignal {
         id: SignalId,
         dependencies: Vec<SignalId>,
         value: SignalValue,
         is_valid: bool,
     }
 
-    impl Signal for EndOfPacketProbeSignal {
+    impl Signal for AfterPacketProbeSignal {
         fn id(&self) -> &SignalId {
             &self.id
         }
@@ -1583,11 +1583,11 @@ mod tests {
             &self.dependencies
         }
 
-        fn end_of_packet_subscribed(&self) -> bool {
+        fn after_packet_subscribed(&self) -> bool {
             true
         }
 
-        fn on_end_of_packet(&mut self, ctx: &SignalContext) -> SignalUpdate {
+        fn on_after_packet(&mut self, ctx: &SignalContext) -> SignalUpdate {
             let dependency_value = self
                 .dependencies
                 .first()
@@ -1605,7 +1605,7 @@ mod tests {
         }
     }
 
-    impl EndOfPacketProbeSignal {
+    impl AfterPacketProbeSignal {
         fn set_value(&mut self, value: f64) -> SignalUpdate {
             let old_value = self.value.clone();
             let old_validity = self.is_valid;
@@ -1640,10 +1640,10 @@ mod tests {
         }))
     }
 
-    fn build_end_of_packet_probe_signal(
+    fn build_after_packet_probe_signal(
         config: &SignalConfig,
     ) -> Result<Box<dyn Signal>, BuildError> {
-        Ok(Box::new(EndOfPacketProbeSignal {
+        Ok(Box::new(AfterPacketProbeSignal {
             id: required_id(config)?,
             dependencies: required_signal_id_array_param(config, "signals")?,
             value: SignalValue::default(),

@@ -37,7 +37,7 @@ packets. It measures:
 - packet handling.
 - feed book/order/trade application.
 - valuation book/trade callbacks.
-- end-of-packet processing.
+- after-packet cleanup processing.
 - per-signal callback totals.
 
 The summary is printed to stderr. Capture CSV output is unchanged.

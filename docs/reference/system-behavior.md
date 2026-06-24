@@ -424,7 +424,8 @@ callbacks and Signal dependency callbacks, `StrategyEngine` snapshots fair
 values and calls Actors whose valuation Signals changed. Those Actors may emit
 order intents.
 
-After that normal packet-update Actor pass, the packet tail has two phases:
+After that normal packet-update Actor pass, the packet tail has an
+end-of-packet observation phase followed by after-packet cleanup:
 
 1. Pre-reset end-of-packet Signal callbacks run. Packet-final impulse values are
    still available, and Signals such as `Accumulator` update here.
@@ -432,17 +433,17 @@ After that normal packet-update Actor pass, the packet tail has two phases:
    evaluates `EOPSignalSampler`s and writes any end-of-packet rows. Strategy
    Actors whose valuation Signals changed in the pre-reset phase receive
    `on_end_of_packet_signal_changed` and may emit order intents.
-3. Impulse cleanup runs. Impulse Signals reset, and Signals that depend on them
-   are recomputed for the next packet. Strategy Actors are not called during
-   cleanup, and SignalDump does not write cleanup rows.
+3. After-packet impulse cleanup runs. Impulse Signals reset, and Signals that
+   depend on them are recomputed for the next packet. Strategy Actors are not
+   called during cleanup, and SignalDump does not write cleanup rows.
 
 DataCapture processes are terminal subscribers. A DataCapture process depends on
 the Signals it records as columns. `BookSampler` and `TradeSampler` react to
 Feed cycles, while `ImpulseSampler` reacts to Signal notifications emitted by
 those cycles. Those rows are written after all update callbacks in the packet
 have settled and before pre-reset end-of-packet callbacks. `EOPSignalSampler`
-rows are written after pre-reset end-of-packet callbacks and before impulse
-cleanup.
+rows are written after pre-reset end-of-packet callbacks and before
+after-packet impulse cleanup.
 
 In the Rust implementation, live and historical modes share the downstream packet path through `MarketDataEngine`. Historical mode uses `HistoricalMarketDataReader` to read per-instrument Avro streams and `HistoricalReplayRun` to merge the configured feed streams without reordering packets inside a feed. Live mode should use an equivalent live reader or adapter outside `MarketDataEngine`.
 
@@ -649,7 +650,7 @@ Samplers include:
 - BookSampler (takes an instrument plus bbo_price_only and bbo_quantity_only params. If bbo_price_only is True, it fires on best bid or offer price changes. If bbo_price_only is False and bbo_quantity_only is True, it fires on best bid or offer price or quantity changes. If both are False, it fires on any book update.)
 - TradeSampler (takes an instrument and a param called min_quantity - if nonzero, this filters to only fire on trades of a certain size)
 - ClockSampler (takes a param called interval_ms and fires at absolute interval boundaries strictly after the capture start and before the capture end, emitting rows even when no market-data packet arrives at that timestamp)
-- EOPSignalSampler (fires after pre-reset end-of-packet Signal callbacks and before impulse cleanup)
+- EOPSignalSampler (fires after pre-reset end-of-packet Signal callbacks and before after-packet impulse cleanup)
 - ImpulseSampler (takes an input_signal and fires during market-data update
   processing when that Signal emits a value or validity notification; intended
   for impulse-style Signals, but not restricted to them)
@@ -663,7 +664,7 @@ Signals include:
   - `level`: zero-indexed book level
 - `BlockchainAttr` Signals expose Kuru blockchain metadata for an instrument. Supported `attr` values are `BlockNumber`, `TransactionIndex`, and `LogIndex`.
 - `TradeAttrImpulse` Signals expose trade-event attributes for an instrument. Supported `attr` values are `side`, `price`, `quantity`, and `signed_quantity`.
-- `TradePacketAccumulatorImpulse` Signals aggregate trade-event attributes within one market-data packet, then reset during impulse cleanup.
+- `TradePacketAccumulatorImpulse` Signals aggregate trade-event attributes within one market-data packet, then reset during after-packet cleanup.
 - `MarketDataCounter` Signals expose cumulative integer counters for an instrument. `mode="updates"` counts subscribed source book/trade callbacks, while `mode="packets"` counts market-data packets that contain at least one subscribed source update. Synthetic book callbacks are ignored. Hourly packet/update statistics can be computed by differencing the first and last captured values in each hour.
 
 

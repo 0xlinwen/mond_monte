@@ -235,9 +235,9 @@ impl HistoricalSignalDumpRun {
                 .on_market_data_before_end_of_packet(&notifications, &self.market_data);
             self.data_capture
                 .on_end_of_packet(packet_timestamp, &self.market_data);
-            let notifications = self.market_data.on_end_of_packet();
+            let notifications = self.market_data.on_after_packet();
             self.data_capture
-                .on_market_data_end_of_packet(&notifications, &self.market_data);
+                .on_market_data_after_packet(&notifications, &self.market_data);
 
             while iter
                 .peek()
@@ -250,9 +250,9 @@ impl HistoricalSignalDumpRun {
                     .on_market_data_before_end_of_packet(&notifications, &self.market_data);
                 self.data_capture
                     .on_end_of_packet(packet_timestamp, &self.market_data);
-                let notifications = self.market_data.on_end_of_packet();
+                let notifications = self.market_data.on_after_packet();
                 self.data_capture
-                    .on_market_data_end_of_packet(&notifications, &self.market_data);
+                    .on_market_data_after_packet(&notifications, &self.market_data);
             }
             self.data_capture
                 .emit_clock_samples_at(packet_timestamp, &self.market_data);
@@ -470,7 +470,7 @@ impl DataCaptureProcess {
         self.fulfill_signal_lookaheads(engine);
     }
 
-    fn on_market_data_end_of_packet(
+    fn on_market_data_after_packet(
         &mut self,
         notifications: &[SignalNotification],
         engine: &MarketDataEngine,
@@ -1018,7 +1018,7 @@ mod tests {
             &mut data_capture,
         );
         data_capture.on_end_of_packet(100, &market_data);
-        market_data.on_end_of_packet();
+        market_data.on_after_packet();
 
         apply_packet_to_capture(
             MarketDataPacket::new(vec![
@@ -1035,7 +1035,7 @@ mod tests {
             &mut data_capture,
         );
         data_capture.on_end_of_packet(101, &market_data);
-        market_data.on_end_of_packet();
+        market_data.on_after_packet();
 
         assert_eq!(
             data_capture.to_csv(),
@@ -1186,7 +1186,7 @@ mod tests {
             eop_capture("absolute", "EOPSignalSampler:absolute");
 
         apply_trade_packet(&mut market_data, &mut data_capture, 100, Side::Buy, 7.0);
-        market_data.on_end_of_packet();
+        market_data.on_after_packet();
 
         assert_eq!(
             data_capture.to_csv(),
@@ -1200,11 +1200,11 @@ mod tests {
             eop_capture("relative", "EOPSignalSampler:relative");
 
         apply_trade_packet(&mut market_data, &mut data_capture, 100, Side::Buy, 7.0);
-        market_data.on_end_of_packet();
+        market_data.on_after_packet();
         apply_trade_packet(&mut market_data, &mut data_capture, 101, Side::Buy, 9.0);
-        market_data.on_end_of_packet();
+        market_data.on_after_packet();
         apply_trade_packet(&mut market_data, &mut data_capture, 102, Side::Sell, 10.0);
-        market_data.on_end_of_packet();
+        market_data.on_after_packet();
 
         assert_eq!(
             data_capture.to_csv(),
@@ -1372,7 +1372,7 @@ mod tests {
     ) {
         data_capture.emit_clock_samples_before(timestamp_ns, market_data);
         apply_trade_packet(market_data, data_capture, timestamp_ns, side, size);
-        market_data.on_end_of_packet();
+        market_data.on_after_packet();
         data_capture.emit_clock_samples_at(timestamp_ns, market_data);
     }
 }

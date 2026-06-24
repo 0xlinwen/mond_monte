@@ -115,7 +115,7 @@ impl FeedReplay {
                 }
             }
             self.market_data.on_before_end_of_packet();
-            self.market_data.on_end_of_packet();
+            self.market_data.on_after_packet();
         }
 
         if in_range_update_count == 0 {

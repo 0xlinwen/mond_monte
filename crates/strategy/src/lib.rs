@@ -928,11 +928,11 @@ pub struct MarketDataEngineProfile {
     pub book_updates: TimedCounter,
     pub order_book_updates: TimedCounter,
     pub trade_updates: TimedCounter,
-    pub end_of_packets: TimedCounter,
+    pub after_packets: TimedCounter,
     pub feed_apply: TimedCounter,
     pub valuation_book: TimedCounter,
     pub valuation_trade: TimedCounter,
-    pub valuation_end_of_packet: TimedCounter,
+    pub valuation_after_packet: TimedCounter,
 }
 
 #[cfg(feature = "profiling")]
@@ -960,19 +960,19 @@ impl MarketDataEngineProfile {
         write_counter_line(&mut output, "book_updates", &self.book_updates);
         write_counter_line(&mut output, "order_book_updates", &self.order_book_updates);
         write_counter_line(&mut output, "trade_updates", &self.trade_updates);
-        write_counter_line(&mut output, "end_of_packets", &self.end_of_packets);
+        write_counter_line(&mut output, "after_packets", &self.after_packets);
         write_counter_line(&mut output, "feed_apply", &self.feed_apply);
         write_counter_line(&mut output, "valuation_book", &self.valuation_book);
         write_counter_line(&mut output, "valuation_trade", &self.valuation_trade);
         write_counter_line(
             &mut output,
-            "valuation_end_of_packet",
-            &self.valuation_end_of_packet,
+            "valuation_after_packet",
+            &self.valuation_after_packet,
         );
         writeln!(&mut output, "valuation:").expect("write to string");
         write_counter_line(&mut output, "book_updates", &valuation.book_updates);
         write_counter_line(&mut output, "trade_updates", &valuation.trade_updates);
-        write_counter_line(&mut output, "end_of_packets", &valuation.end_of_packets);
+        write_counter_line(&mut output, "after_packets", &valuation.after_packets);
         write_counter_line(&mut output, "feed_callbacks", &valuation.feed_callbacks);
         write_counter_line(&mut output, "signal_updates", &valuation.signal_updates);
         write_counter_line(
@@ -982,13 +982,13 @@ impl MarketDataEngineProfile {
         );
         write_counter_line(
             &mut output,
-            "end_of_packet_callbacks",
-            &valuation.end_of_packet_callbacks,
+            "after_packet_callbacks",
+            &valuation.after_packet_callbacks,
         );
         write_counter_line(
             &mut output,
-            "end_of_packet_signal_changes",
-            &valuation.end_of_packet_signal_changes,
+            "after_packet_signal_changes",
+            &valuation.after_packet_signal_changes,
         );
 
         let mut signal_rows = valuation
@@ -998,13 +998,13 @@ impl MarketDataEngineProfile {
                 let count = profile.feed_callbacks.count
                     + profile.signal_updates.count
                     + profile.signal_valid_updates.count
-                    + profile.end_of_packet_callbacks.count
-                    + profile.end_of_packet_signal_changes.count;
+                    + profile.after_packet_callbacks.count
+                    + profile.after_packet_signal_changes.count;
                 let total = profile.feed_callbacks.total
                     + profile.signal_updates.total
                     + profile.signal_valid_updates.total
-                    + profile.end_of_packet_callbacks.total
-                    + profile.end_of_packet_signal_changes.total;
+                    + profile.after_packet_callbacks.total
+                    + profile.after_packet_signal_changes.total;
                 (count > 0).then_some((id, count, total))
             })
             .collect::<Vec<_>>();
@@ -1164,7 +1164,7 @@ impl MarketDataEngine {
     /// The caller is responsible for running the packet tail after the returned
     /// cycles have been consumed: [`Self::on_before_end_of_packet`] first so
     /// pre-reset Signals can observe packet-final impulse values, then
-    /// [`Self::on_end_of_packet`] for impulse cleanup.
+    /// [`Self::on_after_packet`] for after-packet impulse cleanup.
     pub fn on_packet(&mut self, packet: MarketDataPacket) -> Vec<MarketDataEngineCycle> {
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
@@ -1413,15 +1413,15 @@ impl MarketDataEngine {
         }
     }
 
-    pub fn on_end_of_packet(&mut self) -> Vec<SignalNotification> {
+    pub fn on_after_packet(&mut self) -> Vec<SignalNotification> {
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
-        let notifications = self.valuation.on_end_of_packet();
+        let notifications = self.valuation.on_after_packet();
         #[cfg(feature = "profiling")]
         if let Some(start) = start {
             let elapsed = start.elapsed();
-            self.profile.end_of_packets.record(elapsed);
-            self.profile.valuation_end_of_packet.record(elapsed);
+            self.profile.after_packets.record(elapsed);
+            self.profile.valuation_after_packet.record(elapsed);
         }
         notifications
     }
@@ -1724,8 +1724,8 @@ impl StrategyEngine {
 
     pub fn warm_up_market_data_packet(&mut self, packet: MarketDataPacket) -> StrategyEngineCycle {
         let signal_notifications = flatten_signal_notifications(self.market_data.on_packet(packet));
-        let mut end_of_packet_signal_notifications = self.market_data.on_before_end_of_packet();
-        end_of_packet_signal_notifications.extend(self.market_data.on_end_of_packet());
+        let end_of_packet_signal_notifications = self.market_data.on_before_end_of_packet();
+        self.market_data.on_after_packet();
         StrategyEngineCycle {
             signal_notifications,
             end_of_packet_signal_notifications,
@@ -1847,7 +1847,7 @@ impl StrategyEngine {
         timestamp: Timestamp,
         cycle: &mut StrategyEngineCycle,
     ) -> Result<(), OrderManagerError> {
-        let mut signal_notifications = self.market_data.on_before_end_of_packet();
+        let signal_notifications = self.market_data.on_before_end_of_packet();
         if !signal_notifications.is_empty() {
             let fair_values = self.signal_snapshots();
             self.strategy.sync_resting_orders(&self.order_manager);
@@ -1869,8 +1869,8 @@ impl StrategyEngine {
             cycle.action_records.extend(action_records);
         }
 
-        signal_notifications.extend(self.market_data.on_end_of_packet());
         cycle.end_of_packet_signal_notifications = signal_notifications;
+        self.market_data.on_after_packet();
         Ok(())
     }
 
