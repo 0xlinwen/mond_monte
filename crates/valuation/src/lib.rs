@@ -26,9 +26,9 @@ mod signals;
 use signals::{
     build_accumulator_signal, build_blockchain_attr_signal, build_book_field_signal,
     build_cond_signal, build_constant_signal, build_ema_signal, build_expression_signal,
-    build_linear_combination_signal, build_market_data_counter_signal, build_midpoint_signal,
-    build_price_for_notional_signal, build_price_for_size_signal, build_trade_attr_impulse_signal,
-    build_trade_packet_accumulator_impulse_signal,
+    build_hold_signal, build_linear_combination_signal, build_market_data_counter_signal,
+    build_midpoint_signal, build_price_for_notional_signal, build_price_for_size_signal,
+    build_trade_attr_impulse_signal, build_trade_packet_accumulator_impulse_signal,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -183,6 +183,7 @@ impl SignalRegistry {
         registry.register("EMA", build_ema_signal);
         registry.register("Expression", build_expression_signal);
         registry.register("Accumulator", build_accumulator_signal);
+        registry.register("Hold", build_hold_signal);
         registry.register("BookField", build_book_field_signal);
         registry.register("BlockchainAttr", build_blockchain_attr_signal);
         registry.register("TradeAttrImpulse", build_trade_attr_impulse_signal);

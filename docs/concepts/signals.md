@@ -33,6 +33,8 @@ The detailed signal reference lives in
 - `Constant`: fixed numeric value.
 - `Accumulator`: rolling sum that snapshots an input at the pre-reset
   end-of-packet boundary when a snap signal is nonzero.
+- `Hold`: stores the latest input value observed when an update signal is
+  nonzero, for example last trade price from trade price and quantity impulses.
 - `Expression`: arithmetic expression over inputs. Supports numeric literals,
   `s0`, `s1`, ... variables, arithmetic and comparison operators, scalar
   functions such as `min`, `max`, `abs`, `clamp`, `ln`, `sqrt`, `pow`, and

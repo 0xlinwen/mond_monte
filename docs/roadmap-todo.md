@@ -35,7 +35,6 @@ simulation, strategy logic, and post-trade analysis.
 
 ## Signals And Strategy
 
-- [ ] Implement more missing building block signals, such as `Hold()`.
 - [ ] Implement an actual strategy for quoting on Kuru.
 - [ ] Actually run a strategy in the live config.
   - Decide how many live feed publishers are needed.

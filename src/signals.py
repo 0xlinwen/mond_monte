@@ -308,6 +308,34 @@ class Accumulator(Signal):
 
 
 @dataclass(frozen=True)
+class Hold(Signal):
+    def __init__(
+        self,
+        input_signal: Signal | Mapping[str, Any],
+        update_signal: Signal | Mapping[str, Any],
+    ) -> None:
+        super().__init__(
+            name="Hold",
+            params={
+                "input_signal": input_signal,
+                "update_signal": update_signal,
+            },
+        )
+
+    @property
+    def input_signal(self) -> Signal | Mapping[str, Any]:
+        return self.params["input_signal"]
+
+    @property
+    def update_signal(self) -> Signal | Mapping[str, Any]:
+        return self.params["update_signal"]
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return _find_instruments(self.params)
+
+
+@dataclass(frozen=True)
 class MarketDataCounter(Signal):
     def __init__(self, instrument: str, mode: str) -> None:
         if mode not in {"packets", "updates"}:
