@@ -230,7 +230,9 @@ impl HistoricalSignalDumpRun {
             self.data_capture
                 .fulfill_time_lookaheads_before(packet_timestamp, &self.market_data);
             apply_packet_to_capture(packet, &mut self.market_data, &mut self.data_capture);
-            self.market_data.on_before_end_of_packet();
+            let notifications = self.market_data.on_before_end_of_packet();
+            self.data_capture
+                .on_market_data_before_end_of_packet(&notifications, &self.market_data);
             self.data_capture
                 .on_end_of_packet(packet_timestamp, &self.market_data);
             let notifications = self.market_data.on_end_of_packet();
@@ -243,7 +245,9 @@ impl HistoricalSignalDumpRun {
             {
                 let packet = iter.next().expect("peeked packet is present");
                 apply_packet_to_capture(packet, &mut self.market_data, &mut self.data_capture);
-                self.market_data.on_before_end_of_packet();
+                let notifications = self.market_data.on_before_end_of_packet();
+                self.data_capture
+                    .on_market_data_before_end_of_packet(&notifications, &self.market_data);
                 self.data_capture
                     .on_end_of_packet(packet_timestamp, &self.market_data);
                 let notifications = self.market_data.on_end_of_packet();
@@ -455,6 +459,15 @@ impl DataCaptureProcess {
         if sampler_fired.iter().any(|fired| *fired) {
             self.append_row(timestamp_ns, sampler_fired, engine);
         }
+    }
+
+    fn on_market_data_before_end_of_packet(
+        &mut self,
+        notifications: &[SignalNotification],
+        engine: &MarketDataEngine,
+    ) {
+        self.record_signal_notifications(notifications);
+        self.fulfill_signal_lookaheads(engine);
     }
 
     fn on_market_data_end_of_packet(

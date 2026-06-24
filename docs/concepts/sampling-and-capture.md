@@ -73,7 +73,8 @@ sample row.
 `SignalLookahead` checks conditions near the end of each packet before impulse
 signals are reset. It also checks again after end-of-packet signal propagation,
 which lets clocks such as `MarketDataCounter(..., "packets")` drive lookaheads
-for non-impulse observation signals.
+for non-impulse observation signals. Clocks advanced during the pre-reset
+end-of-packet phase, such as `Accumulator`, can also drive `SignalLookahead`.
 
 ## Output
 

@@ -1278,6 +1278,99 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
             )
 
+    def test_binance_mon_volume_and_accumulator_lookahead_match_csv_signal_dump_uses_rust_engine(
+        self,
+    ) -> None:
+        instrument = "BINANCE.MONUSDTP"
+        target_volume = 10_000
+        bp = BookField(instrument, "bid", "price", 0)
+        bq = BookField(instrument, "bid", "quantity", 0)
+        aq = BookField(instrument, "ask", "quantity", 0)
+        ap = BookField(instrument, "ask", "price", 0)
+        trade_sqty = TradeAttrImpulse(instrument, "signed_quantity")
+        trade_price = TradeAttrImpulse(instrument, "price")
+        packet_qty = TradePacketAccumulatorImpulse(instrument, "quantity")
+        cumulative_qty = Accumulator(packet_qty, packet_qty)
+        packet_count = MarketDataCounter(instrument, "packets")
+        mid = Midpoint(instrument)
+        threshold = Constant(target_volume)
+        volume_lookahead = VolumeLookahead(
+            packet_count,
+            instrument=instrument,
+            volume=target_volume,
+        )
+        accumulator_lookahead = SignalLookahead(
+            observation_signal=packet_count,
+            clock_signal=cumulative_qty,
+            threshold_signal=threshold,
+        )
+        signals = [
+            bp,
+            bq,
+            aq,
+            ap,
+            trade_sqty,
+            trade_price,
+            packet_qty,
+            cumulative_qty,
+            packet_count,
+            mid,
+            threshold,
+        ]
+        fixture_stem = (
+            "binance_perp_monusdt_volume_accumulator_lookahead_2026-06-23_090000_090500"
+        )
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=signals,
+                capture_signals=[
+                    bp,
+                    bq,
+                    aq,
+                    ap,
+                    trade_sqty,
+                    trade_price,
+                    packet_qty,
+                    cumulative_qty,
+                    packet_count,
+                    mid,
+                ],
+                lookaheads=[volume_lookahead, accumulator_lookahead],
+                samplers=[
+                    ClockSampler(interval_ms=1_000),
+                    TradeSampler(instrument, end_of_packet=True),
+                ],
+                start_ts="2026-06-23T09:00:00 GMT",
+                end_ts="2026-06-23T09:05:00 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                },
+            )
+
+            output = output_path.read_text()
+            lines = output.splitlines()
+            self.assertGreaterEqual(len(lines) - 1, 200)
+            rows = list(csv.DictReader(io.StringIO(output)))
+            self.assertGreater(sum(row[volume_lookahead.id] != "" for row in rows), 0)
+            for row in rows:
+                self.assertEqual(
+                    row[volume_lookahead.id],
+                    row[accumulator_lookahead.id],
+                    row["timestamp"],
+                )
+            self.assertEqual(
+                output,
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
     def test_perpl_mon_trade_eop_signal_sampler_csv_signal_dump_uses_rust_engine(
         self,
     ) -> None:
