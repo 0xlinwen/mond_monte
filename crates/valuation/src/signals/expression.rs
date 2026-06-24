@@ -9,7 +9,8 @@
 //! - Recomputes whenever any dependency value or validity changes.
 //! - Supports numeric literals, variables, parentheses, `+`, `-`, `*`, `/`,
 //!   unary `-`, unary `!`, comparisons (`>`, `>=`, `<`, `<=`, `==`, `!=`), and
-//!   functions `min(...)`, `max(...)`, and `exp(...)`.
+//!   functions `min(...)`, `max(...)`, `exp(...)`, `abs(...)`, `clamp(...)`,
+//!   `ln(...)`, `sqrt(...)`, `pow(...)`, and `sign(...)`.
 //! - Comparisons emit `1.0` for true and `0.0` for false.
 //! - Unary `!` emits `1.0` when its input is `0.0`, otherwise `0.0`.
 //! - Is valid only when every referenced input signal needed for evaluation is
@@ -48,6 +49,12 @@ enum Function {
     Min,
     Max,
     Exp,
+    Abs,
+    Clamp,
+    Ln,
+    Sqrt,
+    Pow,
+    Sign,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -201,6 +208,20 @@ impl Expr {
                     .map(|arg| arg.eval(ctx, dependencies))
                     .try_fold(f64::NEG_INFINITY, |best, value| Some(best.max(value?))),
                 Function::Exp => Some(args.first()?.eval(ctx, dependencies)?.exp()),
+                Function::Abs => Some(args.first()?.eval(ctx, dependencies)?.abs()),
+                Function::Clamp => Some(clamp_value(
+                    args.first()?.eval(ctx, dependencies)?,
+                    args.get(1)?.eval(ctx, dependencies)?,
+                    args.get(2)?.eval(ctx, dependencies)?,
+                )),
+                Function::Ln => Some(args.first()?.eval(ctx, dependencies)?.ln()),
+                Function::Sqrt => Some(args.first()?.eval(ctx, dependencies)?.sqrt()),
+                Function::Pow => Some(
+                    args.first()?
+                        .eval(ctx, dependencies)?
+                        .powf(args.get(1)?.eval(ctx, dependencies)?),
+                ),
+                Function::Sign => Some(sign_value(args.first()?.eval(ctx, dependencies)?)),
             },
         }
     }
@@ -215,6 +236,26 @@ impl Expr {
             }
             Self::Function { args, .. } => args.iter().filter_map(Self::max_var_index).max(),
         }
+    }
+}
+
+fn clamp_value(value: f64, min: f64, max: f64) -> f64 {
+    if value.is_nan() || min.is_nan() || max.is_nan() || min > max {
+        f64::NAN
+    } else {
+        value.max(min).min(max)
+    }
+}
+
+fn sign_value(value: f64) -> f64 {
+    if value.is_nan() {
+        f64::NAN
+    } else if value > 0.0 {
+        1.0
+    } else if value < 0.0 {
+        -1.0
+    } else {
+        0.0
     }
 }
 
@@ -526,6 +567,12 @@ impl Parser {
             "min" => Function::Min,
             "max" => Function::Max,
             "exp" => Function::Exp,
+            "abs" => Function::Abs,
+            "clamp" => Function::Clamp,
+            "ln" => Function::Ln,
+            "sqrt" => Function::Sqrt,
+            "pow" => Function::Pow,
+            "sign" => Function::Sign,
             _ => return Err(format!("unknown function {ident}")),
         };
         self.expect_lparen()?;
@@ -551,6 +598,20 @@ impl Parser {
                 Err(format!("{ident} requires at least one argument"))
             }
             Function::Exp if args.len() != 1 => Err("exp requires exactly one argument".to_owned()),
+            Function::Abs if args.len() != 1 => Err("abs requires exactly one argument".to_owned()),
+            Function::Clamp if args.len() != 3 => {
+                Err("clamp requires exactly three arguments".to_owned())
+            }
+            Function::Ln if args.len() != 1 => Err("ln requires exactly one argument".to_owned()),
+            Function::Sqrt if args.len() != 1 => {
+                Err("sqrt requires exactly one argument".to_owned())
+            }
+            Function::Pow if args.len() != 2 => {
+                Err("pow requires exactly two arguments".to_owned())
+            }
+            Function::Sign if args.len() != 1 => {
+                Err("sign requires exactly one argument".to_owned())
+            }
             _ => Ok(Expr::Function { function, args }),
         }
     }
@@ -646,7 +707,9 @@ mod tests {
                     vec![
                         (
                             "expression",
-                            Value::String("min(s0 + s1 * 2, max(s2, -1), exp(0))".to_owned()),
+                            Value::String(
+                                "min(s0 + s1 * 2, max(s2, -1), exp(0), abs(s2 + 1))".to_owned(),
+                            ),
                         ),
                         (
                             "signals",
@@ -678,6 +741,27 @@ mod tests {
                         ),
                     ],
                 ),
+                signal_config(
+                    "Expression:functions",
+                    "Expression",
+                    vec![
+                        (
+                            "expression",
+                            Value::String(
+                                "clamp(s2, -2, 2) + ln(exp(0)) + sqrt(s0 + s1 + 11) + pow(s0, s1 - 1) + sign(s2) + sign(0) + sign(s1)"
+                                    .to_owned(),
+                            ),
+                        ),
+                        (
+                            "signals",
+                            Value::Array(vec![
+                                Value::String("Constant:a".to_owned()),
+                                Value::String("Constant:b".to_owned()),
+                                Value::String("Constant:c".to_owned()),
+                            ]),
+                        ),
+                    ],
+                ),
             ],
             &SignalRegistry::with_builtins(),
         )
@@ -692,6 +776,11 @@ mod tests {
         assert_eq!(
             runtime.signal_value(&SignalId::from("Expression:compare")),
             Some(SignalValue::Number(7.0))
+        );
+        assert!(runtime.is_valid(&SignalId::from("Expression:functions")));
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("Expression:functions")),
+            Some(SignalValue::Number(6.0))
         );
     }
 
@@ -807,5 +896,21 @@ mod tests {
                 message: "min requires at least one argument".to_owned(),
             }
         );
+    }
+
+    #[test]
+    fn rejects_functions_with_wrong_argument_count() {
+        let cases = [
+            ("abs(1, 2)", "abs requires exactly one argument"),
+            ("clamp(1, 2)", "clamp requires exactly three arguments"),
+            ("ln()", "ln requires exactly one argument"),
+            ("sqrt(1, 2)", "sqrt requires exactly one argument"),
+            ("pow(2)", "pow requires exactly two arguments"),
+            ("sign()", "sign requires exactly one argument"),
+        ];
+
+        for (expression, message) in cases {
+            assert_eq!(parse_expression(expression).unwrap_err(), message);
+        }
     }
 }
