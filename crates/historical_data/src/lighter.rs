@@ -60,6 +60,7 @@ impl App {
                             config.segment_duration,
                         ),
                         sequence_number: 0,
+                        book_initialized: false,
                     },
                 )
             })
@@ -205,16 +206,21 @@ impl App {
         let source_sequence = message.order_book.nonce;
         let offset = message.order_book.offset.or(message.offset);
         let begin_nonce = message.order_book.begin_nonce;
-        let payload = if message.message_type.as_deref() == Some("update/order_book") {
-            LighterPayload::L2Update {
-                changes: level_changes_from_ws(message.order_book.bids, message.order_book.asks)?,
-            }
-        } else {
+        let is_snapshot = should_treat_order_book_as_snapshot(
+            market.book_initialized,
+            message.message_type.as_deref(),
+        );
+        let payload = if is_snapshot {
             LighterPayload::Snapshot {
                 bids: levels_from_ws(message.order_book.bids, "order_book bid")?,
                 asks: levels_from_ws(message.order_book.asks, "order_book ask")?,
             }
+        } else {
+            LighterPayload::L2Update {
+                changes: level_changes_from_ws(message.order_book.bids, message.order_book.asks)?,
+            }
         };
+        market.book_initialized = true;
 
         market.append_event(LighterEvent {
             timestamp_ns,
@@ -276,6 +282,7 @@ struct MarketRuntime {
     config: MarketConfig,
     writer: RotatingAvroWriter,
     sequence_number: i64,
+    book_initialized: bool,
 }
 
 impl MarketRuntime {
@@ -941,6 +948,10 @@ fn side_from_maker_ask(is_maker_ask: bool) -> Side {
     if is_maker_ask { Side::Buy } else { Side::Sell }
 }
 
+fn should_treat_order_book_as_snapshot(book_initialized: bool, message_type: Option<&str>) -> bool {
+    !book_initialized || message_type != Some("update/order_book")
+}
+
 fn parse_channel_market_index(channel: &str, prefix: &str) -> Result<i64> {
     let expected_prefix = format!("{prefix}:");
     let value = channel.strip_prefix(&expected_prefix).ok_or_else(|| {
@@ -995,4 +1006,34 @@ fn normalize_symbol(value: &str) -> String {
 
 fn env_var_any(keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| env::var(key).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_order_book_message_is_snapshot_even_when_labeled_update() {
+        assert!(should_treat_order_book_as_snapshot(
+            false,
+            Some("update/order_book")
+        ));
+    }
+
+    #[test]
+    fn initialized_order_book_update_is_delta() {
+        assert!(!should_treat_order_book_as_snapshot(
+            true,
+            Some("update/order_book")
+        ));
+    }
+
+    #[test]
+    fn non_update_order_book_message_is_snapshot() {
+        assert!(should_treat_order_book_as_snapshot(
+            true,
+            Some("subscribed/order_book")
+        ));
+        assert!(should_treat_order_book_as_snapshot(true, None));
+    }
 }
