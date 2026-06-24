@@ -687,7 +687,7 @@ The helper can:
 Minimal notebook example:
 
 ```python
-from data_capture import BookSampler, DataCaptureSpec
+from data_capture import BookSampler, DataCaptureSpec, TimeLookahead
 from historical_research import HistoricalResearchClient, HistoricalResearchConfig
 from signals import Midpoint
 
@@ -705,6 +705,7 @@ mid = Midpoint(instrument)
 spec = DataCaptureSpec(
     signals=[mid],
     capture_signals=[mid],
+    lookaheads=[TimeLookahead(mid, seconds=1.0)],
     samplers=[BookSampler(instrument, bbo_price_only=True)],
     start_ts="2026-06-20T00:00:00Z",
     end_ts="2026-06-20T00:05:00Z",
