@@ -10,7 +10,8 @@
 //! - Supports numeric literals, variables, parentheses, `+`, `-`, `*`, `/`,
 //!   unary `-`, unary `!`, comparisons (`>`, `>=`, `<`, `<=`, `==`, `!=`), and
 //!   functions `min(...)`, `max(...)`, `exp(...)`, `abs(...)`, `clamp(...)`,
-//!   `ln(...)`, `sqrt(...)`, `pow(...)`, and `sign(...)`.
+//!   `ln(...)`, `sqrt(...)`, `pow(...)`, `sign(...)`, and
+//!   `if(condition, true_value, false_value)`.
 //! - Comparisons emit `1.0` for true and `0.0` for false.
 //! - Unary `!` emits `1.0` when its input is `0.0`, otherwise `0.0`.
 //! - Is valid only when every referenced input signal needed for evaluation is
@@ -55,6 +56,7 @@ enum Function {
     Sqrt,
     Pow,
     Sign,
+    If,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -222,6 +224,14 @@ impl Expr {
                         .powf(args.get(1)?.eval(ctx, dependencies)?),
                 ),
                 Function::Sign => Some(sign_value(args.first()?.eval(ctx, dependencies)?)),
+                Function::If => {
+                    let condition = args.first()?.eval(ctx, dependencies)?;
+                    if condition != 0.0 {
+                        args.get(1)?.eval(ctx, dependencies)
+                    } else {
+                        args.get(2)?.eval(ctx, dependencies)
+                    }
+                }
             },
         }
     }
@@ -573,6 +583,7 @@ impl Parser {
             "sqrt" => Function::Sqrt,
             "pow" => Function::Pow,
             "sign" => Function::Sign,
+            "if" => Function::If,
             _ => return Err(format!("unknown function {ident}")),
         };
         self.expect_lparen()?;
@@ -611,6 +622,9 @@ impl Parser {
             }
             Function::Sign if args.len() != 1 => {
                 Err("sign requires exactly one argument".to_owned())
+            }
+            Function::If if args.len() != 3 => {
+                Err("if requires exactly three arguments".to_owned())
             }
             _ => Ok(Expr::Function { function, args }),
         }
@@ -748,7 +762,7 @@ mod tests {
                         (
                             "expression",
                             Value::String(
-                                "clamp(s2, -2, 2) + ln(exp(0)) + sqrt(s0 + s1 + 11) + pow(s0, s1 - 1) + sign(s2) + sign(0) + sign(s1)"
+                                "clamp(s2, -2, 2) + ln(exp(0)) + sqrt(s0 + s1 + 11) + pow(s0, s1 - 1) + sign(s2) + sign(0) + sign(s1) + if(s0 > s1, 100, 7)"
                                     .to_owned(),
                             ),
                         ),
@@ -780,8 +794,92 @@ mod tests {
         assert!(runtime.is_valid(&SignalId::from("Expression:functions")));
         assert_eq!(
             runtime.signal_value(&SignalId::from("Expression:functions")),
-            Some(SignalValue::Number(6.0))
+            Some(SignalValue::Number(13.0))
         );
+    }
+
+    #[test]
+    fn if_evaluates_only_selected_branch() {
+        let runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "Constant:true",
+                    "Constant",
+                    vec![("value", Value::from(1.0))],
+                ),
+                signal_config(
+                    "Constant:false",
+                    "Constant",
+                    vec![("value", Value::from(0.0))],
+                ),
+                signal_config(
+                    "Constant:selected",
+                    "Constant",
+                    vec![("value", Value::from(42.0))],
+                ),
+                signal_config(
+                    "Midpoint:missing",
+                    "Midpoint",
+                    vec![("instrument", Value::String("EX.MISSING".to_owned()))],
+                ),
+                signal_config(
+                    "Expression:true_branch",
+                    "Expression",
+                    vec![
+                        ("expression", Value::String("if(s0, s1, s2)".to_owned())),
+                        (
+                            "signals",
+                            Value::Array(vec![
+                                Value::String("Constant:true".to_owned()),
+                                Value::String("Constant:selected".to_owned()),
+                                Value::String("Midpoint:missing".to_owned()),
+                            ]),
+                        ),
+                    ],
+                ),
+                signal_config(
+                    "Expression:false_branch",
+                    "Expression",
+                    vec![
+                        ("expression", Value::String("if(s0, s2, s1)".to_owned())),
+                        (
+                            "signals",
+                            Value::Array(vec![
+                                Value::String("Constant:false".to_owned()),
+                                Value::String("Constant:selected".to_owned()),
+                                Value::String("Midpoint:missing".to_owned()),
+                            ]),
+                        ),
+                    ],
+                ),
+                signal_config(
+                    "Expression:invalid_condition",
+                    "Expression",
+                    vec![
+                        ("expression", Value::String("if(s0, s1, s1)".to_owned())),
+                        (
+                            "signals",
+                            Value::Array(vec![
+                                Value::String("Midpoint:missing".to_owned()),
+                                Value::String("Constant:selected".to_owned()),
+                            ]),
+                        ),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        assert!(!runtime.is_valid(&SignalId::from("Midpoint:missing")));
+        for id in ["Expression:true_branch", "Expression:false_branch"] {
+            assert!(runtime.is_valid(&SignalId::from(id)));
+            assert_eq!(
+                runtime.signal_value(&SignalId::from(id)),
+                Some(SignalValue::Number(42.0))
+            );
+        }
+        assert!(!runtime.is_valid(&SignalId::from("Expression:invalid_condition")));
     }
 
     #[test]
@@ -907,6 +1005,7 @@ mod tests {
             ("sqrt(1, 2)", "sqrt requires exactly one argument"),
             ("pow(2)", "pow requires exactly two arguments"),
             ("sign()", "sign requires exactly one argument"),
+            ("if(1, 2)", "if requires exactly three arguments"),
         ];
 
         for (expression, message) in cases {

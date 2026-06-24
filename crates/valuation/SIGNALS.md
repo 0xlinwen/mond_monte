@@ -57,10 +57,26 @@ the hash and when serializing the Rust config.
 - unary negation: `-x`
 - unary logical negation: `!x`
 - comparisons: `>`, `>=`, `<`, `<=`, `==`, `!=`
-- functions: `min(...)`, `max(...)`, `exp(...)`
+- functions:
+  - `min(x, ...)`: minimum of one or more values.
+  - `max(x, ...)`: maximum of one or more values.
+  - `exp(x)`: `e^x`.
+  - `abs(x)`: absolute value.
+  - `clamp(x, lo, hi)`: `x` bounded to `[lo, hi]`. If `lo > hi` or any
+    argument is `NaN`, the result is `NaN`.
+  - `ln(x)`: natural logarithm.
+  - `sqrt(x)`: square root.
+  - `pow(x, y)`: `x^y`.
+  - `sign(x)`: `-1.0` for negative values, `0.0` for zero, `1.0` for positive
+    values, and `NaN` for `NaN`.
+  - `if(condition, true_value, false_value)`: emits `true_value` when
+    `condition != 0.0`, otherwise emits `false_value`.
 
 Comparisons emit `1.0` for true and `0.0` for false. Unary `!` emits `1.0`
 when its input is `0.0`, otherwise `0.0`.
+
+`if(...)` evaluates only the selected branch after evaluating the condition. An
+invalid signal in the unselected branch does not make the expression invalid.
 
 ## Feed Subscriptions And Dependencies
 

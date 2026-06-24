@@ -29,7 +29,10 @@ The detailed signal reference lives in
 ## Composition Signals
 
 - `Constant`: fixed numeric value.
-- `Expression`: arithmetic expression over inputs.
+- `Expression`: arithmetic expression over inputs. Supports numeric literals,
+  `s0`, `s1`, ... variables, arithmetic and comparison operators, scalar
+  functions such as `min`, `max`, `abs`, `clamp`, `ln`, `sqrt`, `pow`, and
+  lazy `if(condition, true_value, false_value)` branching.
 - `LinearCombination`: weighted sum.
 - `Cond`: branch by condition.
 - `EMA`: exponentially weighted moving average updated by a clock signal.
