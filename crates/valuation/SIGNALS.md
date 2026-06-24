@@ -34,7 +34,7 @@ the hash and when serializing the Rust config.
 
 | Type | Parameters | Valid values | Behavior |
 | --- | --- | --- | --- |
-| `MarketDataCounter` | `instrument`, `mode` | `mode`: `packets`, `updates` | Subscribes to book and trade updates for `instrument` and emits a cumulative integer count. `updates` increments on every subscribed book or trade callback. `packets` increments once per market-data packet that contains at least one subscribed book or trade callback; this uses end-of-packet cleanup to reset its per-packet flag. Starts valid at `0`. |
+| `MarketDataCounter` | `instrument`, `mode` | `mode`: `packets`, `updates` | Subscribes to book and trade updates for `instrument` and emits a cumulative integer count. `updates` increments on every subscribed source book update or trade callback. `packets` increments once per market-data packet that contains at least one subscribed source book update or trade callback; this uses end-of-packet cleanup to reset its per-packet flag. Synthetic book callbacks are ignored. Starts valid at `0`. |
 
 ## Building Blocks
 

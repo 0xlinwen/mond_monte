@@ -892,7 +892,7 @@ pub enum MarketDataEngineCycle {
 impl MarketDataEngineCycle {
     pub fn timestamp(&self) -> Timestamp {
         match self {
-            Self::Book { update, .. } => update.update.timestamp,
+            Self::Book { update, .. } => update.timestamp,
             Self::Trade { update, .. } => update.update.timestamp,
         }
     }
@@ -1206,22 +1206,86 @@ impl MarketDataEngine {
             MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::BookUpdate(
                 update,
             ))) => vec![self.on_order_book_update(instrument, update)],
-            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Kuru(update)) => vec![
-                self.on_order_book_update(instrument.clone(), update.order_book_update),
-                self.on_trade_update(instrument, update.trade_update),
-            ],
-            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)) => vec![
-                self.on_order_book_update(instrument.clone(), update.order_book_update),
-                self.on_trade_update(instrument, update.trade_update),
-            ],
+            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Kuru(update)) => {
+                vec![self.on_order_book_update(instrument.clone(), update.order_book_update)]
+                    .into_iter()
+                    .chain(self.on_trade_update(instrument, update.trade_update))
+                    .collect()
+            }
+            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)) => {
+                vec![self.on_order_book_update(instrument.clone(), update.order_book_update)]
+                    .into_iter()
+                    .chain(self.on_trade_update(instrument, update.trade_update))
+                    .collect()
+            }
             MarketDataUpdatePayload::PublicTrade(PublicTradeUpdate::TradeUpdate(update)) => {
-                vec![self.on_trade_update(instrument, update)]
+                self.on_trade_update(instrument, update)
             }
             MarketDataUpdatePayload::AccountTrade(AccountTradeUpdate::TradeUpdate(update)) => {
-                vec![self.on_trade_update(instrument, update)]
+                self.on_trade_update(instrument, update)
             }
             MarketDataUpdatePayload::OrderLifecycle(update) => match update {},
         }
+    }
+
+    pub fn on_trade_update(
+        &mut self,
+        instrument: impl Into<InstrumentId>,
+        update: TradeUpdate,
+    ) -> Vec<MarketDataEngineCycle> {
+        let instrument = instrument.into();
+        #[cfg(feature = "profiling")]
+        let update_start = self.profile.enabled().then(Instant::now);
+        #[cfg(feature = "profiling")]
+        let feed_start = self.profile.enabled().then(Instant::now);
+        let (feed, book_cleaned) = {
+            let clean_book = trade_update_cleans_book(&instrument);
+            let feed = self.feed_mut(instrument);
+            let book_cleaned = clean_book && feed.apply_trade_impact(&update);
+            (feed.clone(), book_cleaned)
+        };
+        #[cfg(feature = "profiling")]
+        if let Some(feed_start) = feed_start {
+            let elapsed = feed_start.elapsed();
+            self.profile.feed_apply.record(elapsed);
+        }
+        let feed_update = FeedTradeUpdate::new(feed.clone(), update);
+        #[cfg(feature = "profiling")]
+        let valuation_start = self.profile.enabled().then(Instant::now);
+        let signal_notifications = self.valuation.on_trade_update(&feed_update);
+        #[cfg(feature = "profiling")]
+        if let Some(valuation_start) = valuation_start {
+            self.profile
+                .valuation_trade
+                .record(valuation_start.elapsed());
+        }
+        #[cfg(feature = "profiling")]
+        if let Some(update_start) = update_start {
+            self.profile.trade_updates.record(update_start.elapsed());
+        }
+        let mut cycles = vec![MarketDataEngineCycle::Trade {
+            update: feed_update.clone(),
+            signal_notifications,
+        }];
+
+        if book_cleaned {
+            let synthetic_update = FeedBookUpdate::synthetic(feed, feed_update.update.timestamp);
+            #[cfg(feature = "profiling")]
+            let valuation_start = self.profile.enabled().then(Instant::now);
+            let signal_notifications = self.valuation.on_book_update(&synthetic_update);
+            #[cfg(feature = "profiling")]
+            if let Some(valuation_start) = valuation_start {
+                self.profile
+                    .valuation_book
+                    .record(valuation_start.elapsed());
+            }
+            cycles.push(MarketDataEngineCycle::Book {
+                update: synthetic_update,
+                signal_notifications,
+            });
+        }
+
+        cycles
     }
 
     pub fn on_book_snapshot(&mut self, snapshot: BookSnapshot) -> MarketDataEngineCycle {
@@ -1342,34 +1406,6 @@ impl MarketDataEngine {
                 .record(update_start.elapsed());
         }
         MarketDataEngineCycle::Book {
-            update: feed_update,
-            signal_notifications,
-        }
-    }
-
-    pub fn on_trade_update(
-        &mut self,
-        instrument: impl Into<InstrumentId>,
-        update: TradeUpdate,
-    ) -> MarketDataEngineCycle {
-        #[cfg(feature = "profiling")]
-        let update_start = self.profile.enabled().then(Instant::now);
-        let feed = self.feed_mut(instrument.into()).clone();
-        let feed_update = FeedTradeUpdate::new(feed, update);
-        #[cfg(feature = "profiling")]
-        let valuation_start = self.profile.enabled().then(Instant::now);
-        let signal_notifications = self.valuation.on_trade_update(&feed_update);
-        #[cfg(feature = "profiling")]
-        if let Some(valuation_start) = valuation_start {
-            self.profile
-                .valuation_trade
-                .record(valuation_start.elapsed());
-        }
-        #[cfg(feature = "profiling")]
-        if let Some(update_start) = update_start {
-            self.profile.trade_updates.record(update_start.elapsed());
-        }
-        MarketDataEngineCycle::Trade {
             update: feed_update,
             signal_notifications,
         }
@@ -1945,6 +1981,16 @@ fn feed_instruments_from_config(feeds: &[FeedConfig]) -> Vec<InstrumentId> {
                 .map(InstrumentId::from)
         })
         .collect()
+}
+
+fn trade_update_cleans_book(instrument: &InstrumentId) -> bool {
+    matches!(
+        instrument
+            .as_str()
+            .split_once('.')
+            .map(|(exchange, _)| exchange),
+        Some("BINANCE" | "BYBIT" | "LIGHTER" | "OKX")
+    )
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2981,6 +3027,127 @@ mod tests {
                 value: SignalValue::Number(100.0),
                 is_valid: true,
             })
+        );
+    }
+
+    #[test]
+    fn market_data_engine_cleans_supported_feed_books_on_trade_with_synthetic_book_cycle() {
+        let instrument = InstrumentId::from("BINANCE.MONUSDTP");
+        let signal_id = SignalId::from("BookField:ask_quantity");
+        let configs = [SignalConfig {
+            id: Some(signal_id.clone()),
+            signal_type: Some("BookField".to_owned()),
+            params: Map::from_iter([
+                (
+                    "instrument".to_owned(),
+                    Value::String(instrument.to_string()),
+                ),
+                ("side".to_owned(), Value::String("ask".to_owned())),
+                ("field".to_owned(), Value::String("quantity".to_owned())),
+                ("level".to_owned(), Value::from(0)),
+            ]),
+        }];
+        let mut engine = MarketDataEngine::from_signal_configs(
+            &configs,
+            vec![instrument.clone()],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        engine.on_packet(MarketDataPacket::book_snapshot(BookSnapshot::new(
+            1,
+            instrument.clone(),
+            vec![FeedBookLevel::aggregate(100.0, 2.0)],
+            vec![FeedBookLevel::aggregate(101.0, 3.0)],
+        )));
+        assert_eq!(
+            engine.signal_snapshot(&signal_id),
+            Some(SignalSnapshot {
+                value: SignalValue::Number(3.0),
+                is_valid: true,
+            })
+        );
+
+        let cycles = engine.on_packet(MarketDataPacket::trade_update(
+            instrument.clone(),
+            TradeUpdate::new(2, Side::Buy, 101.0, 1.25),
+        ));
+
+        assert_eq!(cycles.len(), 2);
+        let MarketDataEngineCycle::Trade {
+            update,
+            signal_notifications,
+        } = &cycles[0]
+        else {
+            panic!("expected trade cycle, got {:?}", cycles[0]);
+        };
+        assert_eq!(update.feed.sell_book().quantity_at(101.0), 1.75);
+        assert!(signal_notifications.is_empty());
+        let MarketDataEngineCycle::Book {
+            update,
+            signal_notifications,
+        } = &cycles[1]
+        else {
+            panic!("expected synthetic book cycle, got {:?}", cycles[1]);
+        };
+        assert!(update.is_synthetic);
+        assert!(update.update.is_none());
+        assert_eq!(update.timestamp, 2);
+        assert_eq!(update.feed.sell_book().quantity_at(101.0), 1.75);
+        assert_eq!(signal_notifications.len(), 1);
+        assert_eq!(
+            engine.signal_snapshot(&signal_id),
+            Some(SignalSnapshot {
+                value: SignalValue::Number(1.75),
+                is_valid: true,
+            })
+        );
+        assert_eq!(
+            engine
+                .feeds
+                .get(&instrument)
+                .unwrap()
+                .sell_book()
+                .quantity_at(101.0),
+            1.75
+        );
+    }
+
+    #[test]
+    fn market_data_engine_does_not_clean_unsupported_feed_books_on_trade() {
+        let instrument = InstrumentId::from("COINBASE.MONUSD");
+        let mut engine = MarketDataEngine::from_signal_configs(
+            &[],
+            vec![instrument.clone()],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        engine.on_packet(MarketDataPacket::book_snapshot(BookSnapshot::new(
+            1,
+            instrument.clone(),
+            vec![FeedBookLevel::aggregate(100.0, 2.0)],
+            vec![FeedBookLevel::aggregate(101.0, 3.0)],
+        )));
+
+        let cycles = engine.on_packet(MarketDataPacket::trade_update(
+            instrument.clone(),
+            TradeUpdate::new(2, Side::Buy, 101.0, 1.25),
+        ));
+
+        assert_eq!(cycles.len(), 1);
+        let MarketDataEngineCycle::Trade { update, .. } = &cycles[0] else {
+            panic!("expected trade cycle, got {:?}", cycles[0]);
+        };
+        assert_eq!(update.feed.sell_book().quantity_at(101.0), 3.0);
+        assert_eq!(
+            engine
+                .feeds
+                .get(&instrument)
+                .unwrap()
+                .sell_book()
+                .quantity_at(101.0),
+            3.0
         );
     }
 

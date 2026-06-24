@@ -242,6 +242,25 @@ the feed.
 This lets SignalDump and strategy replay see the same book state that actors
 would see live.
 
+For `BINANCE`, `BYBIT`, `LIGHTER`, and `OKX`, `MarketDataEngine` applies public
+trade impact directly to the feed's local book before dispatching the trade
+callback. A buy trade reduces the displayed ask quantity at the trade price, and
+a sell trade reduces the displayed bid quantity at the trade price, clamping the
+level to zero when the printed trade size exhausts it.
+
+When this local correction changes the book, `MarketDataEngine` first dispatches
+the trade callback, then dispatches a synthetic book callback so signals
+subscribed to book updates can refresh from the cleaned `Feed`. The synthetic
+`FeedBookUpdate` has `is_synthetic = true` and `update = None`; consumers that
+need source update fields must skip synthetic updates before reading `update`.
+SignalDump `BookSampler`s ignore synthetic callbacks, so these callbacks refresh
+book-derived signal values without firing book-sampler indicators by themselves.
+The next exchange book message remains the next source-of-truth book update.
+
+This behavior is currently disabled for Coinbase and Hyperliquid based on the
+timing observations above, and for Kuru and Perpl because their normalized order
+updates already carry the book-state changes from the source events.
+
 ## Historical Files
 
 Historical readers turn persisted Avro files into normalized packets. Avro

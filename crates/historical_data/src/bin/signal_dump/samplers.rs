@@ -118,6 +118,11 @@ impl BookSamplerState {
         if update.feed.instrument() != &self.instrument {
             return false;
         }
+        // Synthetic book callbacks refresh book-dependent signals after local
+        // trade cleaning, but they are not source book events to sample on.
+        if update.is_synthetic {
+            return false;
+        }
         if self.mode == BookSamplerMode::AnyBookUpdate {
             return true;
         }

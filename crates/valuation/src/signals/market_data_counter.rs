@@ -7,9 +7,14 @@
 //! Behavior:
 //! - Subscribes to book and trade updates for `instrument`.
 //! - Starts valid at integer `0`.
-//! - `updates` increments on every subscribed book or trade callback.
-//! - `packets` increments only on the first subscribed callback within a market
-//!   data packet. The per-packet flag resets during `on_end_of_packet`.
+//! - `updates` increments on every subscribed source book update or trade
+//!   callback.
+//! - `packets` increments only on the first subscribed source book update or
+//!   trade callback within a market data packet. The per-packet flag resets
+//!   during `on_end_of_packet`.
+//! - Synthetic book callbacks are ignored because they refresh local
+//!   book-derived signals after trade cleaning; they are not source market data
+//!   updates.
 
 use algo_mm_config::SignalConfig;
 use algo_mm_core::{InstrumentId, SignalId};
@@ -60,7 +65,10 @@ impl Signal for MarketDataCounterSignal {
         self.mode == MarketDataCounterMode::Packets
     }
 
-    fn on_book_update(&mut self, _ctx: &SignalContext, _event: &FeedBookUpdate) -> SignalUpdate {
+    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
+        if event.is_synthetic {
+            return SignalUpdate::none();
+        }
         self.increment_for_callback()
     }
 
@@ -150,7 +158,7 @@ mod tests {
         test_support::{apply_book, assert_notification, signal_config},
     };
     use algo_mm_core::Side;
-    use algo_mm_feed::{Feed, FeedTradeUpdate, TradeUpdate};
+    use algo_mm_feed::{Feed, FeedBookUpdate, FeedTradeUpdate, TradeUpdate};
     use serde_json::Value;
 
     #[test]
@@ -230,6 +238,46 @@ mod tests {
         assert_eq!(
             runtime.signal_value(&SignalId::from("MarketDataCounter:updates")),
             Some(SignalValue::Integer(3))
+        );
+    }
+
+    #[test]
+    fn market_data_counter_ignores_synthetic_book_updates() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "MarketDataCounter:packets",
+                    "MarketDataCounter",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("mode", Value::String("packets".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "MarketDataCounter:updates",
+                    "MarketDataCounter",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("mode", Value::String("updates".to_owned())),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+        let mut feed = Feed::new("EX.A");
+        runtime.apply_feed_subscriptions(&mut feed);
+
+        let updates = runtime.on_book_update(&FeedBookUpdate::synthetic(feed, 1));
+
+        assert!(updates.is_empty());
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("MarketDataCounter:packets")),
+            Some(SignalValue::Integer(0))
+        );
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("MarketDataCounter:updates")),
+            Some(SignalValue::Integer(0))
         );
     }
 

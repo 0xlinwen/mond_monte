@@ -3,6 +3,8 @@ use algo_mm_core::{
 };
 use std::cmp::Ordering;
 
+const TRADE_IMPACT_QTY_EPSILON: f64 = 1e-9;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BookOrder {
     pub order_id: Option<OrderId>,
@@ -419,6 +421,36 @@ impl Feed {
         }
     }
 
+    pub fn apply_trade_impact(&mut self, update: &TradeUpdate) -> bool {
+        if update.size <= 0.0 {
+            return false;
+        }
+        let resting_side = trade_impacted_resting_side(update.side);
+        match resting_side {
+            Side::Buy => {
+                let qty_before = self.buy_book.quantity_at(update.price);
+                if qty_before <= 0.0 {
+                    return false;
+                }
+                self.buy_book.set_level_quantity(
+                    update.price,
+                    trade_impacted_quantity_after(qty_before, update.size),
+                );
+            }
+            Side::Sell => {
+                let qty_before = self.sell_book.quantity_at(update.price);
+                if qty_before <= 0.0 {
+                    return false;
+                }
+                self.sell_book.set_level_quantity(
+                    update.price,
+                    trade_impacted_quantity_after(qty_before, update.size),
+                );
+            }
+        }
+        true
+    }
+
     pub fn to_book_event(&self) -> BookEvent {
         BookEvent::new(
             self.instrument.clone(),
@@ -429,6 +461,22 @@ impl Feed {
 
     pub fn has_book_data(&self) -> bool {
         !self.buy_book.levels().is_empty() || !self.sell_book.levels().is_empty()
+    }
+}
+
+fn trade_impacted_resting_side(aggressor_side: Side) -> Side {
+    match aggressor_side {
+        Side::Buy => Side::Sell,
+        Side::Sell => Side::Buy,
+    }
+}
+
+fn trade_impacted_quantity_after(qty_before: f64, trade_size: f64) -> f64 {
+    let qty_after = qty_before - trade_size;
+    if qty_after <= TRADE_IMPACT_QTY_EPSILON {
+        0.0
+    } else {
+        qty_after
     }
 }
 
@@ -568,12 +616,31 @@ impl BlockchainAttrs {
 #[derive(Clone, Debug)]
 pub struct FeedBookUpdate {
     pub feed: Feed,
-    pub update: BookUpdate,
+    /// Source book update when the exchange emitted one. Synthetic callbacks
+    /// use `None` because only the feed state changed locally.
+    pub update: Option<BookUpdate>,
+    pub is_synthetic: bool,
+    pub timestamp: Timestamp,
 }
 
 impl FeedBookUpdate {
     pub fn new(feed: Feed, update: BookUpdate) -> Self {
-        Self { feed, update }
+        let timestamp = update.timestamp;
+        Self {
+            feed,
+            update: Some(update),
+            is_synthetic: false,
+            timestamp,
+        }
+    }
+
+    pub fn synthetic(feed: Feed, timestamp: Timestamp) -> Self {
+        Self {
+            feed,
+            update: None,
+            is_synthetic: true,
+            timestamp,
+        }
     }
 }
 
@@ -743,6 +810,64 @@ mod tests {
             vec![BookOrder::new("2", 3.0)]
         );
         assert_eq!(feed.buy_book().levels()[0].price, 101.0);
+    }
+
+    #[test]
+    fn feed_trade_impact_reduces_opposite_side_level() {
+        let mut feed = Feed::from_levels(
+            "BINANCE.MONUSDTP",
+            vec![FeedBookLevel::aggregate(100.0, 2.0)],
+            vec![FeedBookLevel::aggregate(101.0, 3.0)],
+        );
+
+        assert!(feed.apply_trade_impact(&TradeUpdate::new(2, Side::Buy, 101.0, 1.25)));
+
+        assert_eq!(feed.sell_book().quantity_at(101.0), 1.75);
+        assert_eq!(feed.buy_book().quantity_at(100.0), 2.0);
+    }
+
+    #[test]
+    fn feed_trade_impact_clamps_depleted_level_to_zero() {
+        let mut feed = Feed::from_levels(
+            "BYBIT.MONUSDTP",
+            vec![FeedBookLevel::aggregate(100.0, 2.0)],
+            vec![FeedBookLevel::aggregate(101.0, 3.0)],
+        );
+
+        assert!(feed.apply_trade_impact(&TradeUpdate::new(2, Side::Sell, 100.0, 5.0)));
+
+        assert_eq!(feed.buy_book().quantity_at(100.0), 0.0);
+        assert!(feed.buy_book().levels().is_empty());
+    }
+
+    #[test]
+    fn feed_trade_impact_clamps_near_zero_residual_to_zero() {
+        let mut feed = Feed::from_levels(
+            "BYBIT.MONUSDT",
+            Vec::new(),
+            vec![FeedBookLevel::aggregate(101.0, 23609.2)],
+        );
+
+        for size in [8970.0, 1500.3, 1500.3, 7828.6, 3810.0] {
+            assert!(feed.apply_trade_impact(&TradeUpdate::new(2, Side::Buy, 101.0, size)));
+        }
+
+        assert_eq!(feed.sell_book().quantity_at(101.0), 0.0);
+        assert!(feed.sell_book().levels().is_empty());
+    }
+
+    #[test]
+    fn feed_trade_impact_ignores_absent_resting_level() {
+        let mut feed = Feed::from_levels(
+            "OKX.MONUSDTP",
+            vec![FeedBookLevel::aggregate(100.0, 2.0)],
+            vec![FeedBookLevel::aggregate(101.0, 3.0)],
+        );
+
+        assert!(!feed.apply_trade_impact(&TradeUpdate::new(2, Side::Buy, 102.0, 1.0)));
+
+        assert_eq!(feed.buy_book().quantity_at(100.0), 2.0);
+        assert_eq!(feed.sell_book().quantity_at(101.0), 3.0);
     }
 
     #[test]
