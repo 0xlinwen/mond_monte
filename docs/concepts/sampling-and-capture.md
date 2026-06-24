@@ -14,9 +14,9 @@ sampler fires.
   book update, best price changes only, or best price/quantity changes.
 - `TradeSampler`: fires on trades for one instrument, optionally filtered by
   minimum quantity.
-- `ClockSampler`: fires on the first market-data packet observed in each
-  absolute `interval_ms` bucket. It does not synthesize rows when no packet
-  arrives.
+- `ClockSampler`: fires at absolute `interval_ms` clock boundaries in the
+  capture window. SignalDump emits a clock row even when no market-data packet
+  arrives at that timestamp.
 - `EOPSignalSampler`: fires at end of packet when a signal crosses an absolute
   or relative threshold.
 

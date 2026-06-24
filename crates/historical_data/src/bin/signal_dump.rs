@@ -217,13 +217,32 @@ impl HistoricalSignalDumpRun {
     }
 
     fn run_csv(&mut self) -> Result<String> {
-        for packet in self.replay.load_packets()? {
+        let packets = self.replay.load_packets()?;
+        let mut iter = packets.into_iter().peekable();
+        while let Some(packet) = iter.next() {
             let packet_timestamp = packet.timestamp();
+            self.data_capture
+                .emit_clock_samples_before(packet_timestamp, &self.market_data);
             apply_packet_to_capture(packet, &mut self.market_data, &mut self.data_capture);
             self.data_capture
                 .on_end_of_packet(packet_timestamp, &self.market_data);
             self.market_data.on_end_of_packet();
+
+            while iter
+                .peek()
+                .is_some_and(|next| next.timestamp() == packet_timestamp)
+            {
+                let packet = iter.next().expect("peeked packet is present");
+                apply_packet_to_capture(packet, &mut self.market_data, &mut self.data_capture);
+                self.data_capture
+                    .on_end_of_packet(packet_timestamp, &self.market_data);
+                self.market_data.on_end_of_packet();
+            }
+            self.data_capture
+                .emit_clock_samples_at(packet_timestamp, &self.market_data);
         }
+        self.data_capture
+            .emit_remaining_clock_samples(&self.market_data);
 
         Ok(self.data_capture.to_csv())
     }
@@ -282,9 +301,16 @@ struct DataCaptureProcess {
     start_ns: Timestamp,
     end_ns: Timestamp,
     samplers: Vec<SamplerNode>,
+    clock_samplers: Vec<ClockSamplerRuntime>,
     signal_ids: Vec<SignalId>,
     columns: Vec<String>,
     rows: Vec<String>,
+}
+
+struct ClockSamplerRuntime {
+    sampler_index: usize,
+    interval_ns: Timestamp,
+    next_timestamp_ns: Timestamp,
 }
 
 impl DataCaptureProcess {
@@ -297,6 +323,19 @@ impl DataCaptureProcess {
         if samplers.is_empty() {
             bail!("SignalDump requires at least one sampler");
         }
+        let clock_samplers = samplers
+            .iter()
+            .enumerate()
+            .filter_map(|(sampler_index, sampler)| {
+                sampler
+                    .clock_interval_ns()
+                    .map(|interval_ns| ClockSamplerRuntime {
+                        sampler_index,
+                        interval_ns,
+                        next_timestamp_ns: first_clock_tick_at_or_after(start_ns, interval_ns),
+                    })
+            })
+            .collect::<Vec<_>>();
 
         let signals_by_id = config
             .signals
@@ -323,6 +362,7 @@ impl DataCaptureProcess {
             start_ns,
             end_ns,
             samplers,
+            clock_samplers,
             signal_ids,
             columns,
             rows: Vec::new(),
@@ -373,6 +413,63 @@ impl DataCaptureProcess {
         }
     }
 
+    fn emit_clock_samples_before(&mut self, timestamp_ns: Timestamp, engine: &MarketDataEngine) {
+        self.emit_clock_samples_until(timestamp_ns, false, engine);
+    }
+
+    fn emit_clock_samples_at(&mut self, timestamp_ns: Timestamp, engine: &MarketDataEngine) {
+        self.emit_clock_samples_until(timestamp_ns, true, engine);
+    }
+
+    fn emit_remaining_clock_samples(&mut self, engine: &MarketDataEngine) {
+        self.emit_clock_samples_until(self.end_ns, false, engine);
+    }
+
+    fn emit_clock_samples_until(
+        &mut self,
+        cutoff_ns: Timestamp,
+        include_cutoff: bool,
+        engine: &MarketDataEngine,
+    ) {
+        loop {
+            let Some(next_timestamp_ns) =
+                self.next_clock_timestamp_before(cutoff_ns, include_cutoff)
+            else {
+                break;
+            };
+
+            let mut sampler_fired = vec![false; self.samplers.len()];
+            for clock in &mut self.clock_samplers {
+                if clock.next_timestamp_ns == next_timestamp_ns {
+                    sampler_fired[clock.sampler_index] = true;
+                    clock.next_timestamp_ns =
+                        clock.next_timestamp_ns.saturating_add(clock.interval_ns);
+                }
+            }
+            self.rows
+                .push(self.csv_row(next_timestamp_ns, &sampler_fired, engine));
+        }
+    }
+
+    fn next_clock_timestamp_before(
+        &self,
+        cutoff_ns: Timestamp,
+        include_cutoff: bool,
+    ) -> Option<Timestamp> {
+        self.clock_samplers
+            .iter()
+            .map(|clock| clock.next_timestamp_ns)
+            .filter(|timestamp_ns| *timestamp_ns < self.end_ns)
+            .filter(|timestamp_ns| {
+                if include_cutoff {
+                    *timestamp_ns <= cutoff_ns
+                } else {
+                    *timestamp_ns < cutoff_ns
+                }
+            })
+            .min()
+    }
+
     fn to_csv(&self) -> String {
         let mut rows = Vec::with_capacity(self.rows.len() + 1);
         rows.push(self.columns.join(","));
@@ -402,6 +499,15 @@ impl DataCaptureProcess {
             );
         }
         columns.join(",")
+    }
+}
+
+fn first_clock_tick_at_or_after(start_ns: Timestamp, interval_ns: Timestamp) -> Timestamp {
+    let remainder = start_ns % interval_ns;
+    if remainder == 0 {
+        start_ns
+    } else {
+        start_ns.saturating_add(interval_ns - remainder)
     }
 }
 
@@ -724,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn clock_sampler_fires_once_per_absolute_interval() {
+    fn clock_sampler_injects_rows_at_absolute_intervals() {
         let json = r#"{
           "samplers": [
             {
@@ -749,33 +855,69 @@ mod tests {
         .unwrap();
         let mut data_capture = DataCaptureProcess::new(&config, 0, 3_000_000_000).unwrap();
 
-        apply_trade_packet(&mut market_data, &mut data_capture, 100, Side::Buy, 1.0);
-        apply_trade_packet(&mut market_data, &mut data_capture, 500, Side::Buy, 1.0);
-        apply_trade_packet(
+        apply_trade_packet_with_clock(&mut market_data, &mut data_capture, 100, Side::Buy, 1.0);
+        apply_trade_packet_with_clock(&mut market_data, &mut data_capture, 500, Side::Buy, 1.0);
+        apply_trade_packet_with_clock(
             &mut market_data,
             &mut data_capture,
             1_000_000_000,
             Side::Buy,
             1.0,
         );
-        apply_trade_packet(
+        apply_trade_packet_with_clock(
             &mut market_data,
             &mut data_capture,
             1_500_000_000,
             Side::Buy,
             1.0,
         );
-        apply_trade_packet(
+        apply_trade_packet_with_clock(
             &mut market_data,
             &mut data_capture,
             2_000_000_000,
             Side::Buy,
             1.0,
         );
+        data_capture.emit_remaining_clock_samples(&market_data);
 
         assert_eq!(
             data_capture.to_csv(),
-            "timestamp,ClockSampler:1s\n100,1\n1000000000,1\n2000000000,1\n"
+            "timestamp,ClockSampler:1s\n0,1\n1000000000,1\n2000000000,1\n"
+        );
+    }
+
+    #[test]
+    fn clock_sampler_injects_rows_when_no_packets_arrive() {
+        let json = r#"{
+          "samplers": [
+            {
+              "id": "ClockSampler:1s",
+              "type": "ClockSampler",
+              "interval_ms": 1000
+            }
+          ],
+          "signals": [],
+          "capture_signals": [],
+          "feeds": [{ "instrument": "KURU.MONUSDC" }],
+          "start_ts": 500000000,
+          "end_ts": 3000000000,
+          "output_format": "csv"
+        }"#;
+        let config = DataCaptureConfig::from_json(json).unwrap();
+        let market_data = MarketDataEngine::from_signal_configs(
+            &config.signals,
+            BTreeSet::from([InstrumentId::from("KURU.MONUSDC")]),
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+        let mut data_capture =
+            DataCaptureProcess::new(&config, 500_000_000, 3_000_000_000).unwrap();
+
+        data_capture.emit_remaining_clock_samples(&market_data);
+
+        assert_eq!(
+            data_capture.to_csv(),
+            "timestamp,ClockSampler:1s\n1000000000,1\n2000000000,1\n"
         );
     }
 
@@ -835,5 +977,18 @@ mod tests {
         );
         apply_packet_to_capture(packet, market_data, data_capture);
         data_capture.on_end_of_packet(timestamp_ns, market_data);
+    }
+
+    fn apply_trade_packet_with_clock(
+        market_data: &mut MarketDataEngine,
+        data_capture: &mut DataCaptureProcess,
+        timestamp_ns: Timestamp,
+        side: Side,
+        size: f64,
+    ) {
+        data_capture.emit_clock_samples_before(timestamp_ns, market_data);
+        apply_trade_packet(market_data, data_capture, timestamp_ns, side, size);
+        market_data.on_end_of_packet();
+        data_capture.emit_clock_samples_at(timestamp_ns, market_data);
     }
 }

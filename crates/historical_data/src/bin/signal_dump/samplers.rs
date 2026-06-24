@@ -46,7 +46,7 @@ impl SamplerNode {
         match &mut self.state {
             SamplerState::Book(sampler) => sampler.on_market_data_cycle(cycle),
             SamplerState::Trade(sampler) => sampler.on_market_data_cycle(cycle),
-            SamplerState::Clock(sampler) => sampler.on_market_data_cycle(cycle),
+            SamplerState::Clock(_) => false,
             SamplerState::EopSignal(_) => false,
         }
     }
@@ -55,6 +55,13 @@ impl SamplerNode {
         match &mut self.state {
             SamplerState::Book(_) | SamplerState::Trade(_) | SamplerState::Clock(_) => false,
             SamplerState::EopSignal(sampler) => sampler.on_end_of_packet(engine),
+        }
+    }
+
+    pub(crate) fn clock_interval_ns(&self) -> Option<u64> {
+        match &self.state {
+            SamplerState::Clock(sampler) => Some(sampler.interval_ns),
+            _ => None,
         }
     }
 }
@@ -208,7 +215,6 @@ impl TradeSamplerState {
 #[derive(Clone)]
 struct ClockSamplerState {
     interval_ns: u64,
-    last_bucket: Option<u64>,
 }
 
 impl ClockSamplerState {
@@ -225,20 +231,7 @@ impl ClockSamplerState {
             .checked_mul(1_000_000)
             .ok_or_else(|| anyhow!("ClockSampler.interval_ms is too large"))?;
 
-        Ok(Self {
-            interval_ns,
-            last_bucket: None,
-        })
-    }
-
-    fn on_market_data_cycle(&mut self, cycle: &MarketDataEngineCycle) -> bool {
-        let bucket = cycle.timestamp() / self.interval_ns;
-        let should_sample = self
-            .last_bucket
-            .map(|last_bucket| last_bucket != bucket)
-            .unwrap_or(true);
-        self.last_bucket = Some(bucket);
-        should_sample
+        Ok(Self { interval_ns })
     }
 }
 
