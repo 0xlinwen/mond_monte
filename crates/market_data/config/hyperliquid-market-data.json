@@ -11,6 +11,10 @@
     {
       "coin": "ETH",
       "symbol": "ETHUSDCP"
+    },
+    {
+      "coin": "GOLD",
+      "symbol": "GOLDUSDCP"
     }
   ]
 }
