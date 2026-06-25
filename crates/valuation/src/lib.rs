@@ -84,20 +84,26 @@ pub struct SignalSnapshot {
 
 #[derive(Clone, Debug)]
 pub struct SignalContext {
-    snapshots: BTreeMap<SignalId, SignalSnapshot>,
+    signal_indices: BTreeMap<SignalId, usize>,
+    snapshots: Vec<SignalSnapshot>,
 }
 
 impl SignalContext {
-    fn new(snapshots: BTreeMap<SignalId, SignalSnapshot>) -> Self {
-        Self { snapshots }
+    fn new(signal_indices: BTreeMap<SignalId, usize>, snapshots: Vec<SignalSnapshot>) -> Self {
+        Self {
+            signal_indices,
+            snapshots,
+        }
     }
 
-    fn update_snapshot(&mut self, id: &SignalId, snapshot: SignalSnapshot) {
-        self.snapshots.insert(id.clone(), snapshot);
+    fn update_snapshot(&mut self, index: usize, snapshot: SignalSnapshot) {
+        self.snapshots[index] = snapshot;
     }
 
     pub fn snapshot(&self, id: &SignalId) -> Option<&SignalSnapshot> {
-        self.snapshots.get(id)
+        self.signal_indices
+            .get(id)
+            .and_then(|index| self.snapshots.get(*index))
     }
 
     pub fn number(&self, id: &SignalId) -> Option<f64> {
@@ -363,13 +369,13 @@ impl ValuationProfile {
 }
 
 pub struct ValuationRuntime {
-    signals: BTreeMap<SignalId, Box<dyn Signal>>,
+    signals: Vec<Box<dyn Signal>>,
     context: SignalContext,
     order: Vec<SignalId>,
     signal_indices: BTreeMap<SignalId, usize>,
     dependents_by_index: Vec<Vec<usize>>,
-    after_packet_subscribers: Vec<SignalId>,
-    before_end_of_packet_subscribers: Vec<SignalId>,
+    after_packet_subscribers: Vec<usize>,
+    before_end_of_packet_subscribers: Vec<usize>,
     feed_subscriptions: BTreeMap<InstrumentId, FeedSubscriptions>,
     #[cfg(feature = "profiling")]
     profile: ValuationProfile,
@@ -423,7 +429,8 @@ impl ValuationRuntime {
         let before_end_of_packet_subscribers =
             Self::build_before_end_of_packet_subscribers(&signals, &order);
         let feed_subscriptions = Self::build_feed_subscriptions(&signals, &order);
-        let context = Self::build_context(&signals);
+        let context = Self::build_context(&signals, &order, &signal_indices);
+        let signals = Self::build_ordered_signals(signals, &order);
         let mut runtime = Self {
             signals,
             context,
@@ -520,34 +527,37 @@ impl ValuationRuntime {
     pub fn on_after_packet(&mut self) -> Vec<SignalNotification> {
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
-        let mut value_dirty = BTreeSet::new();
-        let mut validity_dirty = BTreeSet::new();
+        let mut value_pending = BTreeSet::new();
+        let mut validity_pending = BTreeSet::new();
         let mut notifications = Vec::new();
 
-        for index in 0..self.after_packet_subscribers.len() {
-            let id = self.after_packet_subscribers[index].clone();
-            let signal = self.signals.get_mut(&id).expect("topological id exists");
+        for subscriber_index in 0..self.after_packet_subscribers.len() {
+            let index = self.after_packet_subscribers[subscriber_index];
+            let id = self.order[index].clone();
             #[cfg(feature = "profiling")]
             let callback_start = self.profile.enabled().then(Instant::now);
-            let update = signal.on_after_packet(&self.context);
+            let update = {
+                let signal = self.signals[index].as_mut();
+                signal.on_after_packet(&self.context)
+            };
             #[cfg(feature = "profiling")]
             if let Some(callback_start) = callback_start {
                 self.profile
                     .record_after_packet_callback(&id, callback_start.elapsed());
             }
-            self.refresh_context_snapshot(&id);
-            Self::record_update(
-                &mut value_dirty,
-                &mut validity_dirty,
-                &mut notifications,
-                id.clone(),
+            self.refresh_context_snapshot(index);
+            Self::record_update(&mut notifications, &id, update);
+            self.schedule_dependents_for_update(
+                index,
                 update,
+                &mut value_pending,
+                &mut validity_pending,
             );
         }
 
         self.process_after_packet_signal_changes(
-            &mut value_dirty,
-            &mut validity_dirty,
+            &mut value_pending,
+            &mut validity_pending,
             &mut notifications,
         );
         #[cfg(feature = "profiling")]
@@ -558,27 +568,30 @@ impl ValuationRuntime {
     }
 
     pub fn on_before_end_of_packet(&mut self) -> Vec<SignalNotification> {
-        let mut value_dirty = BTreeSet::new();
-        let mut validity_dirty = BTreeSet::new();
+        let mut value_pending = BTreeSet::new();
+        let mut validity_pending = BTreeSet::new();
         let mut notifications = Vec::new();
 
-        for index in 0..self.before_end_of_packet_subscribers.len() {
-            let id = self.before_end_of_packet_subscribers[index].clone();
-            let signal = self.signals.get_mut(&id).expect("topological id exists");
-            let update = signal.on_before_end_of_packet(&self.context);
-            self.refresh_context_snapshot(&id);
-            Self::record_update(
-                &mut value_dirty,
-                &mut validity_dirty,
-                &mut notifications,
-                id.clone(),
+        for subscriber_index in 0..self.before_end_of_packet_subscribers.len() {
+            let index = self.before_end_of_packet_subscribers[subscriber_index];
+            let id = self.order[index].clone();
+            let update = {
+                let signal = self.signals[index].as_mut();
+                signal.on_before_end_of_packet(&self.context)
+            };
+            self.refresh_context_snapshot(index);
+            Self::record_update(&mut notifications, &id, update);
+            self.schedule_dependents_for_update(
+                index,
                 update,
+                &mut value_pending,
+                &mut validity_pending,
             );
         }
 
         self.process_signal_dependency_changes(
-            &mut value_dirty,
-            &mut validity_dirty,
+            &mut value_pending,
+            &mut validity_pending,
             &mut notifications,
             None,
         );
@@ -594,19 +607,21 @@ impl ValuationRuntime {
         if subscribers.is_empty() {
             return Vec::new();
         }
-
-        let mut value_dirty = BTreeSet::new();
-        let mut validity_dirty = BTreeSet::new();
+        let mut value_pending = BTreeSet::new();
+        let mut validity_pending = BTreeSet::new();
         let mut notifications = Vec::new();
 
         // Feed callback phase.
         for id in subscribers {
-            let Some(signal) = self.signals.get_mut(&id) else {
+            let Some(index) = self.signal_indices.get(id).copied() else {
                 continue;
             };
             #[cfg(feature = "profiling")]
             let callback_start = self.profile.enabled().then(Instant::now);
-            let update = callback(signal.as_mut(), &self.context);
+            let update = {
+                let signal = self.signals[index].as_mut();
+                callback(signal, &self.context)
+            };
             #[cfg(feature = "profiling")]
             if let Some(callback_start) = callback_start {
                 let elapsed = callback_start.elapsed();
@@ -616,15 +631,15 @@ impl ValuationRuntime {
                     .feed_callback
                     .record(elapsed);
             }
-            self.refresh_context_snapshot(id);
+            self.refresh_context_snapshot(index);
             #[cfg(feature = "profiling")]
             let phase_start = self.profile.enabled().then(Instant::now);
-            Self::record_update(
-                &mut value_dirty,
-                &mut validity_dirty,
-                &mut notifications,
-                id.clone(),
+            Self::record_update(&mut notifications, &id, update);
+            self.schedule_dependents_for_update(
+                index,
                 update,
+                &mut value_pending,
+                &mut validity_pending,
             );
             #[cfg(feature = "profiling")]
             if let Some(phase_start) = phase_start {
@@ -638,8 +653,8 @@ impl ValuationRuntime {
         #[cfg(feature = "profiling")]
         let phase_start = self.profile.enabled().then(Instant::now);
         self.process_signal_dependency_changes(
-            &mut value_dirty,
-            &mut validity_dirty,
+            &mut value_pending,
+            &mut validity_pending,
             &mut notifications,
             Some(event_kind),
         );
@@ -655,23 +670,19 @@ impl ValuationRuntime {
     }
 
     fn initialize_dependency_signals(&mut self) {
-        let mut value_dirty = self
-            .order
-            .iter()
-            .filter(|id| {
-                self.signals
-                    .get(*id)
-                    .map(|signal| signal.is_valid())
-                    .unwrap_or(false)
-            })
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        let mut validity_dirty = value_dirty.clone();
+        let mut value_pending = BTreeSet::new();
+        let mut validity_pending = BTreeSet::new();
+        for (index, signal) in self.signals.iter().enumerate() {
+            if signal.is_valid() {
+                self.schedule_dependents_for_index(index, &mut value_pending);
+                self.schedule_dependents_for_index(index, &mut validity_pending);
+            }
+        }
         let mut notifications = Vec::new();
 
         self.process_signal_dependency_changes(
-            &mut value_dirty,
-            &mut validity_dirty,
+            &mut value_pending,
+            &mut validity_pending,
             &mut notifications,
             None,
         );
@@ -679,24 +690,19 @@ impl ValuationRuntime {
 
     fn process_signal_dependency_changes(
         &mut self,
-        value_dirty: &mut BTreeSet<SignalId>,
-        validity_dirty: &mut BTreeSet<SignalId>,
+        value_pending: &mut BTreeSet<usize>,
+        validity_pending: &mut BTreeSet<usize>,
         notifications: &mut Vec<SignalNotification>,
         _event_kind: Option<ValuationEventKind>,
     ) {
         // Signal dependency phase. For each node, value callbacks run before
         // validity callbacks, and any mutation marks that node dirty immediately
         // for downstream nodes later in this same topological propagation.
-        let mut value_pending = BTreeSet::new();
-        let mut validity_pending = BTreeSet::new();
-        self.schedule_dependents_from_dirty_set(value_dirty, &mut value_pending);
-        self.schedule_dependents_from_dirty_set(validity_dirty, &mut validity_pending);
-
         while !value_pending.is_empty() || !validity_pending.is_empty() {
             #[cfg(feature = "profiling")]
             let phase_start = self.profile.enabled().then(Instant::now);
             let (index, dependency_value_dirty, dependency_validity_changed) =
-                Self::pop_next_dependency(&mut value_pending, &mut validity_pending)
+                Self::pop_next_dependency(value_pending, validity_pending)
                     .expect("pending dependency exists");
             #[cfg(feature = "profiling")]
             if let (Some(event_kind), Some(phase_start)) = (_event_kind, phase_start) {
@@ -709,10 +715,12 @@ impl ValuationRuntime {
             let id = self.order[index].clone();
 
             if dependency_value_dirty {
-                let signal = self.signals.get_mut(&id).expect("topological id exists");
                 #[cfg(feature = "profiling")]
                 let callback_start = self.profile.enabled().then(Instant::now);
-                let update = signal.on_signal_update(&self.context);
+                let update = {
+                    let signal = self.signals[index].as_mut();
+                    signal.on_signal_update(&self.context)
+                };
                 #[cfg(feature = "profiling")]
                 if let Some(callback_start) = callback_start {
                     let elapsed = callback_start.elapsed();
@@ -724,22 +732,11 @@ impl ValuationRuntime {
                             .record(elapsed);
                     }
                 }
-                self.refresh_context_snapshot(&id);
+                self.refresh_context_snapshot(index);
                 #[cfg(feature = "profiling")]
                 let phase_start = self.profile.enabled().then(Instant::now);
-                Self::record_update(
-                    value_dirty,
-                    validity_dirty,
-                    notifications,
-                    id.clone(),
-                    update,
-                );
-                self.schedule_dependents_for_update(
-                    index,
-                    update,
-                    &mut value_pending,
-                    &mut validity_pending,
-                );
+                Self::record_update(notifications, &id, update);
+                self.schedule_dependents_for_update(index, update, value_pending, validity_pending);
                 #[cfg(feature = "profiling")]
                 if let (Some(event_kind), Some(phase_start)) = (_event_kind, phase_start) {
                     self.profile
@@ -750,10 +747,12 @@ impl ValuationRuntime {
             }
 
             if dependency_validity_changed {
-                let signal = self.signals.get_mut(&id).expect("topological id exists");
                 #[cfg(feature = "profiling")]
                 let callback_start = self.profile.enabled().then(Instant::now);
-                let update = signal.on_signal_valid_update(&self.context);
+                let update = {
+                    let signal = self.signals[index].as_mut();
+                    signal.on_signal_valid_update(&self.context)
+                };
                 #[cfg(feature = "profiling")]
                 if let Some(callback_start) = callback_start {
                     let elapsed = callback_start.elapsed();
@@ -765,16 +764,11 @@ impl ValuationRuntime {
                             .record(elapsed);
                     }
                 }
-                self.refresh_context_snapshot(&id);
+                self.refresh_context_snapshot(index);
                 #[cfg(feature = "profiling")]
                 let phase_start = self.profile.enabled().then(Instant::now);
-                Self::record_update(value_dirty, validity_dirty, notifications, id, update);
-                self.schedule_dependents_for_update(
-                    index,
-                    update,
-                    &mut value_pending,
-                    &mut validity_pending,
-                );
+                Self::record_update(notifications, &id, update);
+                self.schedule_dependents_for_update(index, update, value_pending, validity_pending);
                 #[cfg(feature = "profiling")]
                 if let (Some(event_kind), Some(phase_start)) = (_event_kind, phase_start) {
                     self.profile
@@ -788,17 +782,16 @@ impl ValuationRuntime {
 
     fn process_after_packet_signal_changes(
         &mut self,
-        value_dirty: &mut BTreeSet<SignalId>,
-        validity_dirty: &mut BTreeSet<SignalId>,
+        value_pending: &mut BTreeSet<usize>,
+        validity_pending: &mut BTreeSet<usize>,
         notifications: &mut Vec<SignalNotification>,
     ) {
-        let mut pending = BTreeSet::new();
-        self.schedule_dependents_from_dirty_set(value_dirty, &mut pending);
-        self.schedule_dependents_from_dirty_set(validity_dirty, &mut pending);
+        let mut pending = std::mem::take(value_pending);
+        pending.append(validity_pending);
 
         while let Some(index) = Self::pop_next_pending(&mut pending) {
             let id = self.order[index].clone();
-            let signal = self.signals.get_mut(&id).expect("topological id exists");
+            let signal = self.signals[index].as_mut();
             #[cfg(feature = "profiling")]
             let callback_start = self.profile.enabled().then(Instant::now);
             let update = signal.on_after_packet_signal_changed(&self.context);
@@ -807,8 +800,8 @@ impl ValuationRuntime {
                 self.profile
                     .record_after_packet_signal_change(&id, callback_start.elapsed());
             }
-            self.refresh_context_snapshot(&id);
-            Self::record_update(value_dirty, validity_dirty, notifications, id, update);
+            self.refresh_context_snapshot(index);
+            Self::record_update(notifications, &id, update);
             if update.value_dirty || update.validity_changed {
                 self.schedule_dependents_for_index(index, &mut pending);
             }
@@ -848,45 +841,33 @@ impl ValuationRuntime {
     fn build_after_packet_subscribers(
         signals: &BTreeMap<SignalId, Box<dyn Signal>>,
         order: &[SignalId],
-    ) -> Vec<SignalId> {
+    ) -> Vec<usize> {
         order
             .iter()
-            .filter(|id| {
+            .enumerate()
+            .filter_map(|(index, id)| {
                 signals
-                    .get(*id)
-                    .map(|signal| signal.after_packet_subscribed())
-                    .unwrap_or(false)
+                    .get(id)
+                    .is_some_and(|signal| signal.after_packet_subscribed())
+                    .then_some(index)
             })
-            .cloned()
             .collect()
     }
 
     fn build_before_end_of_packet_subscribers(
         signals: &BTreeMap<SignalId, Box<dyn Signal>>,
         order: &[SignalId],
-    ) -> Vec<SignalId> {
+    ) -> Vec<usize> {
         order
             .iter()
-            .filter(|id| {
+            .enumerate()
+            .filter_map(|(index, id)| {
                 signals
-                    .get(*id)
-                    .map(|signal| signal.before_end_of_packet_subscribed())
-                    .unwrap_or(false)
+                    .get(id)
+                    .is_some_and(|signal| signal.before_end_of_packet_subscribed())
+                    .then_some(index)
             })
-            .cloned()
             .collect()
-    }
-
-    fn schedule_dependents_from_dirty_set(
-        &self,
-        dirty: &BTreeSet<SignalId>,
-        pending: &mut BTreeSet<usize>,
-    ) {
-        for id in dirty {
-            if let Some(index) = self.signal_indices.get(id) {
-                self.schedule_dependents_for_index(*index, pending);
-            }
-        }
     }
 
     fn schedule_dependents_for_update(
@@ -955,48 +936,55 @@ impl ValuationRuntime {
     }
 
     fn record_update(
-        value_dirty: &mut BTreeSet<SignalId>,
-        validity_dirty: &mut BTreeSet<SignalId>,
         notifications: &mut Vec<SignalNotification>,
-        id: SignalId,
+        id: &SignalId,
         update: SignalUpdate,
     ) {
-        if update.value_dirty {
-            value_dirty.insert(id.clone());
-        }
-        if update.validity_changed {
-            validity_dirty.insert(id.clone());
-        }
         if update.value_dirty || update.validity_changed {
-            notifications.push(SignalNotification { id, update });
+            notifications.push(SignalNotification {
+                id: id.clone(),
+                update,
+            });
         }
     }
 
-    fn build_context(signals: &BTreeMap<SignalId, Box<dyn Signal>>) -> SignalContext {
-        let snapshots = signals
+    fn build_context(
+        signals: &BTreeMap<SignalId, Box<dyn Signal>>,
+        order: &[SignalId],
+        signal_indices: &BTreeMap<SignalId, usize>,
+    ) -> SignalContext {
+        let snapshots = order
             .iter()
-            .map(|(id, signal)| {
-                (
-                    id.clone(),
-                    SignalSnapshot {
-                        value: signal.value(),
-                        is_valid: signal.is_valid(),
-                    },
-                )
+            .map(|id| {
+                let signal = signals.get(id).expect("topological id exists");
+                SignalSnapshot {
+                    value: signal.value(),
+                    is_valid: signal.is_valid(),
+                }
             })
             .collect();
-        SignalContext::new(snapshots)
+        SignalContext::new(signal_indices.clone(), snapshots)
     }
 
-    fn refresh_context_snapshot(&mut self, id: &SignalId) {
+    fn build_ordered_signals(
+        mut signals: BTreeMap<SignalId, Box<dyn Signal>>,
+        order: &[SignalId],
+    ) -> Vec<Box<dyn Signal>> {
+        order
+            .iter()
+            .map(|id| signals.remove(id).expect("topological id exists"))
+            .collect()
+    }
+
+    fn refresh_context_snapshot(&mut self, index: usize) {
         let snapshot = {
-            let signal = self.signals.get(id).expect("topological id exists");
+            let signal = &self.signals[index];
             SignalSnapshot {
                 value: signal.value(),
                 is_valid: signal.is_valid(),
             }
         };
-        self.context.update_snapshot(id, snapshot);
+        self.context.update_snapshot(index, snapshot);
     }
 }
 
