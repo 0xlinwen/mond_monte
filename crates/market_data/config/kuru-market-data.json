@@ -7,6 +7,10 @@
     {
       "symbol": "WETH/USDC",
       "address": "0xa6aFD386135B7D41A6C40C525abC4A1019b0D132"
+    },
+    {
+      "symbol": "XAUt0/USDC",
+      "address": "0x851145eaefdc37956b08da829fa31722199f3f07"
     }
   ]
 }

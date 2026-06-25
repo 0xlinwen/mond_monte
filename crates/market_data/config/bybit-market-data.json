@@ -3,8 +3,10 @@
     { "category": "spot", "symbol": "MONUSDT" },
     { "category": "spot", "symbol": "BTCUSDT" },
     { "category": "spot", "symbol": "ETHUSDT" },
+    { "category": "spot", "symbol": "XAUTUSDT" },
     { "category": "linear", "symbol": "MONUSDT" },
     { "category": "linear", "symbol": "BTCUSDT" },
-    { "category": "linear", "symbol": "ETHUSDT" }
+    { "category": "linear", "symbol": "ETHUSDT" },
+    { "category": "linear", "symbol": "XAUTUSDT" }
   ]
 }
