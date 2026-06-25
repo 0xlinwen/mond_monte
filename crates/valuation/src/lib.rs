@@ -92,6 +92,10 @@ impl SignalContext {
         Self { snapshots }
     }
 
+    fn update_snapshot(&mut self, id: &SignalId, snapshot: SignalSnapshot) {
+        self.snapshots.insert(id.clone(), snapshot);
+    }
+
     pub fn snapshot(&self, id: &SignalId) -> Option<&SignalSnapshot> {
         self.snapshots.get(id)
     }
@@ -247,6 +251,34 @@ pub struct SignalProfile {
     pub after_packet_signal_changes: TimedCounter,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ValuationEventKind {
+    Book,
+    Trade,
+}
+
+#[cfg(feature = "profiling")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ValuationEventPhaseProfile {
+    pub subscriber_clone: TimedCounter,
+    pub subscriber_set_build: TimedCounter,
+    pub order_clone: TimedCounter,
+    pub subscriber_scan: TimedCounter,
+    pub context_build: TimedCounter,
+    pub feed_callback: TimedCounter,
+    pub feed_record_update: TimedCounter,
+    pub dependency_total: TimedCounter,
+    pub dependency_order_clone: TimedCounter,
+    pub dependency_clone: TimedCounter,
+    pub dependency_dirty_check: TimedCounter,
+    pub dependency_value_context_build: TimedCounter,
+    pub dependency_value_callback: TimedCounter,
+    pub dependency_value_record_update: TimedCounter,
+    pub dependency_valid_context_build: TimedCounter,
+    pub dependency_valid_callback: TimedCounter,
+    pub dependency_valid_record_update: TimedCounter,
+}
+
 #[cfg(feature = "profiling")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ValuationProfile {
@@ -259,6 +291,8 @@ pub struct ValuationProfile {
     pub signal_valid_updates: TimedCounter,
     pub after_packet_callbacks: TimedCounter,
     pub after_packet_signal_changes: TimedCounter,
+    pub book_event: ValuationEventPhaseProfile,
+    pub trade_event: ValuationEventPhaseProfile,
     pub signals: BTreeMap<SignalId, SignalProfile>,
 }
 
@@ -313,6 +347,16 @@ impl ValuationProfile {
             .record(elapsed);
     }
 
+    fn event_profile_mut(
+        &mut self,
+        event_kind: ValuationEventKind,
+    ) -> &mut ValuationEventPhaseProfile {
+        match event_kind {
+            ValuationEventKind::Book => &mut self.book_event,
+            ValuationEventKind::Trade => &mut self.trade_event,
+        }
+    }
+
     fn signal_profile(&mut self, id: &SignalId) -> &mut SignalProfile {
         self.signals.entry(id.clone()).or_default()
     }
@@ -320,10 +364,20 @@ impl ValuationProfile {
 
 pub struct ValuationRuntime {
     signals: BTreeMap<SignalId, Box<dyn Signal>>,
+    context: SignalContext,
     order: Vec<SignalId>,
+    dependency_order: Vec<SignalDependencyNode>,
+    after_packet_subscribers: Vec<SignalId>,
+    before_end_of_packet_subscribers: Vec<SignalId>,
     feed_subscriptions: BTreeMap<InstrumentId, FeedSubscriptions>,
     #[cfg(feature = "profiling")]
     profile: ValuationProfile,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SignalDependencyNode {
+    id: SignalId,
+    dependencies: Vec<SignalId>,
 }
 
 impl fmt::Debug for ValuationRuntime {
@@ -367,10 +421,19 @@ impl ValuationRuntime {
         }
 
         let order = topological_order(&dependencies)?;
+        let dependency_order = Self::build_dependency_order(&dependencies, &order);
+        let after_packet_subscribers = Self::build_after_packet_subscribers(&signals, &order);
+        let before_end_of_packet_subscribers =
+            Self::build_before_end_of_packet_subscribers(&signals, &order);
         let feed_subscriptions = Self::build_feed_subscriptions(&signals, &order);
+        let context = Self::build_context(&signals);
         let mut runtime = Self {
             signals,
+            context,
             order,
+            dependency_order,
+            after_packet_subscribers,
+            before_end_of_packet_subscribers,
             feed_subscriptions,
             #[cfg(feature = "profiling")]
             profile: ValuationProfile::default(),
@@ -397,10 +460,7 @@ impl ValuationRuntime {
     }
 
     pub fn signal_snapshot(&self, id: &SignalId) -> Option<SignalSnapshot> {
-        self.signals.get(id).map(|signal| SignalSnapshot {
-            value: signal.value(),
-            is_valid: signal.is_valid(),
-        })
+        self.context.snapshot(id).cloned()
     }
 
     pub fn signal_value(&self, id: &SignalId) -> Option<SignalValue> {
@@ -432,14 +492,11 @@ impl ValuationRuntime {
     pub fn on_book_update(&mut self, event: &FeedBookUpdate) -> Vec<SignalNotification> {
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
-        let subscribers = event
-            .feed
-            .subscriptions()
-            .book_update_subscribers()
-            .to_vec();
-        let notifications = self.process_event_for(&subscribers, |signal, ctx| {
-            signal.on_book_update(ctx, event)
-        });
+        let subscribers = event.feed.subscriptions().book_update_subscribers();
+        let notifications =
+            self.process_event_for(&subscribers, ValuationEventKind::Book, |signal, ctx| {
+                signal.on_book_update(ctx, event)
+            });
         #[cfg(feature = "profiling")]
         if let Some(start) = start {
             self.profile.record_book_update(start.elapsed());
@@ -450,14 +507,11 @@ impl ValuationRuntime {
     pub fn on_trade_update(&mut self, event: &FeedTradeUpdate) -> Vec<SignalNotification> {
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
-        let subscribers = event
-            .feed
-            .subscriptions()
-            .trade_update_subscribers()
-            .to_vec();
-        let notifications = self.process_event_for(&subscribers, |signal, ctx| {
-            signal.on_trade_update(ctx, event)
-        });
+        let subscribers = event.feed.subscriptions().trade_update_subscribers();
+        let notifications =
+            self.process_event_for(&subscribers, ValuationEventKind::Trade, |signal, ctx| {
+                signal.on_trade_update(ctx, event)
+            });
         #[cfg(feature = "profiling")]
         if let Some(start) = start {
             self.profile.record_trade_update(start.elapsed());
@@ -472,29 +526,23 @@ impl ValuationRuntime {
         let mut validity_dirty = BTreeSet::new();
         let mut notifications = Vec::new();
 
-        for id in self.order.clone() {
-            let Some(signal) = self.signals.get(&id) else {
-                continue;
-            };
-            if !signal.after_packet_subscribed() {
-                continue;
-            }
-
-            let ctx = self.context();
+        for index in 0..self.after_packet_subscribers.len() {
+            let id = self.after_packet_subscribers[index].clone();
             let signal = self.signals.get_mut(&id).expect("topological id exists");
             #[cfg(feature = "profiling")]
             let callback_start = self.profile.enabled().then(Instant::now);
-            let update = signal.on_after_packet(&ctx);
+            let update = signal.on_after_packet(&self.context);
             #[cfg(feature = "profiling")]
             if let Some(callback_start) = callback_start {
                 self.profile
                     .record_after_packet_callback(&id, callback_start.elapsed());
             }
+            self.refresh_context_snapshot(&id);
             Self::record_update(
                 &mut value_dirty,
                 &mut validity_dirty,
                 &mut notifications,
-                id,
+                id.clone(),
                 update,
             );
         }
@@ -516,22 +564,16 @@ impl ValuationRuntime {
         let mut validity_dirty = BTreeSet::new();
         let mut notifications = Vec::new();
 
-        for id in self.order.clone() {
-            let Some(signal) = self.signals.get(&id) else {
-                continue;
-            };
-            if !signal.before_end_of_packet_subscribed() {
-                continue;
-            }
-
-            let ctx = self.context();
+        for index in 0..self.before_end_of_packet_subscribers.len() {
+            let id = self.before_end_of_packet_subscribers[index].clone();
             let signal = self.signals.get_mut(&id).expect("topological id exists");
-            let update = signal.on_before_end_of_packet(&ctx);
+            let update = signal.on_before_end_of_packet(&self.context);
+            self.refresh_context_snapshot(&id);
             Self::record_update(
                 &mut value_dirty,
                 &mut validity_dirty,
                 &mut notifications,
-                id,
+                id.clone(),
                 update,
             );
         }
@@ -540,6 +582,7 @@ impl ValuationRuntime {
             &mut value_dirty,
             &mut validity_dirty,
             &mut notifications,
+            None,
         );
         notifications
     }
@@ -547,44 +590,68 @@ impl ValuationRuntime {
     fn process_event_for(
         &mut self,
         subscribers: &[SignalId],
+        event_kind: ValuationEventKind,
         mut callback: impl FnMut(&mut dyn Signal, &SignalContext) -> SignalUpdate,
     ) -> Vec<SignalNotification> {
-        let subscribers = subscribers.iter().cloned().collect::<BTreeSet<_>>();
+        if subscribers.is_empty() {
+            return Vec::new();
+        }
+
         let mut value_dirty = BTreeSet::new();
         let mut validity_dirty = BTreeSet::new();
         let mut notifications = Vec::new();
 
         // Feed callback phase.
-        for id in self.order.clone() {
-            if !subscribers.contains(&id) {
-                continue;
-            }
-            let ctx = self.context();
+        for id in subscribers {
             let Some(signal) = self.signals.get_mut(&id) else {
                 continue;
             };
             #[cfg(feature = "profiling")]
             let callback_start = self.profile.enabled().then(Instant::now);
-            let update = callback(signal.as_mut(), &ctx);
+            let update = callback(signal.as_mut(), &self.context);
             #[cfg(feature = "profiling")]
             if let Some(callback_start) = callback_start {
+                let elapsed = callback_start.elapsed();
+                self.profile.record_feed_callback(&id, elapsed);
                 self.profile
-                    .record_feed_callback(&id, callback_start.elapsed());
+                    .event_profile_mut(event_kind)
+                    .feed_callback
+                    .record(elapsed);
             }
+            self.refresh_context_snapshot(id);
+            #[cfg(feature = "profiling")]
+            let phase_start = self.profile.enabled().then(Instant::now);
             Self::record_update(
                 &mut value_dirty,
                 &mut validity_dirty,
                 &mut notifications,
-                id,
+                id.clone(),
                 update,
             );
+            #[cfg(feature = "profiling")]
+            if let Some(phase_start) = phase_start {
+                self.profile
+                    .event_profile_mut(event_kind)
+                    .feed_record_update
+                    .record(phase_start.elapsed());
+            }
         }
 
+        #[cfg(feature = "profiling")]
+        let phase_start = self.profile.enabled().then(Instant::now);
         self.process_signal_dependency_changes(
             &mut value_dirty,
             &mut validity_dirty,
             &mut notifications,
+            Some(event_kind),
         );
+        #[cfg(feature = "profiling")]
+        if let Some(phase_start) = phase_start {
+            self.profile
+                .event_profile_mut(event_kind)
+                .dependency_total
+                .record(phase_start.elapsed());
+        }
 
         notifications
     }
@@ -608,6 +675,7 @@ impl ValuationRuntime {
             &mut value_dirty,
             &mut validity_dirty,
             &mut notifications,
+            None,
         );
     }
 
@@ -616,39 +684,58 @@ impl ValuationRuntime {
         value_dirty: &mut BTreeSet<SignalId>,
         validity_dirty: &mut BTreeSet<SignalId>,
         notifications: &mut Vec<SignalNotification>,
+        _event_kind: Option<ValuationEventKind>,
     ) {
         // Signal dependency phase. For each node, value callbacks run before
         // validity callbacks, and any mutation marks that node dirty immediately
         // for downstream nodes later in this same topological walk.
-        for id in self.order.clone() {
-            let dependencies = self
-                .signals
-                .get(&id)
-                .expect("topological id exists")
-                .dependencies()
-                .to_vec();
-            let dependency_value_dirty = dependencies
-                .iter()
-                .any(|dependency| value_dirty.contains(dependency));
-            let dependency_validity_changed = dependencies
-                .iter()
-                .any(|dependency| validity_dirty.contains(dependency));
+        for index in 0..self.dependency_order.len() {
+            #[cfg(feature = "profiling")]
+            let phase_start = self.profile.enabled().then(Instant::now);
+            let (dependency_value_dirty, dependency_validity_changed) = {
+                let dependencies = &self.dependency_order[index].dependencies;
+                (
+                    dependencies
+                        .iter()
+                        .any(|dependency| value_dirty.contains(dependency)),
+                    dependencies
+                        .iter()
+                        .any(|dependency| validity_dirty.contains(dependency)),
+                )
+            };
+            #[cfg(feature = "profiling")]
+            if let (Some(event_kind), Some(phase_start)) = (_event_kind, phase_start) {
+                self.profile
+                    .event_profile_mut(event_kind)
+                    .dependency_dirty_check
+                    .record(phase_start.elapsed());
+            }
 
             if !dependency_value_dirty && !dependency_validity_changed {
                 continue;
             }
 
+            let id = self.dependency_order[index].id.clone();
+
             if dependency_value_dirty {
-                let ctx = self.context();
                 let signal = self.signals.get_mut(&id).expect("topological id exists");
                 #[cfg(feature = "profiling")]
                 let callback_start = self.profile.enabled().then(Instant::now);
-                let update = signal.on_signal_update(&ctx);
+                let update = signal.on_signal_update(&self.context);
                 #[cfg(feature = "profiling")]
                 if let Some(callback_start) = callback_start {
-                    self.profile
-                        .record_signal_update(&id, callback_start.elapsed());
+                    let elapsed = callback_start.elapsed();
+                    self.profile.record_signal_update(&id, elapsed);
+                    if let Some(event_kind) = _event_kind {
+                        self.profile
+                            .event_profile_mut(event_kind)
+                            .dependency_value_callback
+                            .record(elapsed);
+                    }
                 }
+                self.refresh_context_snapshot(&id);
+                #[cfg(feature = "profiling")]
+                let phase_start = self.profile.enabled().then(Instant::now);
                 Self::record_update(
                     value_dirty,
                     validity_dirty,
@@ -656,20 +743,42 @@ impl ValuationRuntime {
                     id.clone(),
                     update,
                 );
+                #[cfg(feature = "profiling")]
+                if let (Some(event_kind), Some(phase_start)) = (_event_kind, phase_start) {
+                    self.profile
+                        .event_profile_mut(event_kind)
+                        .dependency_value_record_update
+                        .record(phase_start.elapsed());
+                }
             }
 
             if dependency_validity_changed {
-                let ctx = self.context();
                 let signal = self.signals.get_mut(&id).expect("topological id exists");
                 #[cfg(feature = "profiling")]
                 let callback_start = self.profile.enabled().then(Instant::now);
-                let update = signal.on_signal_valid_update(&ctx);
+                let update = signal.on_signal_valid_update(&self.context);
                 #[cfg(feature = "profiling")]
                 if let Some(callback_start) = callback_start {
-                    self.profile
-                        .record_signal_valid_update(&id, callback_start.elapsed());
+                    let elapsed = callback_start.elapsed();
+                    self.profile.record_signal_valid_update(&id, elapsed);
+                    if let Some(event_kind) = _event_kind {
+                        self.profile
+                            .event_profile_mut(event_kind)
+                            .dependency_valid_callback
+                            .record(elapsed);
+                    }
                 }
+                self.refresh_context_snapshot(&id);
+                #[cfg(feature = "profiling")]
+                let phase_start = self.profile.enabled().then(Instant::now);
                 Self::record_update(value_dirty, validity_dirty, notifications, id, update);
+                #[cfg(feature = "profiling")]
+                if let (Some(event_kind), Some(phase_start)) = (_event_kind, phase_start) {
+                    self.profile
+                        .event_profile_mut(event_kind)
+                        .dependency_valid_record_update
+                        .record(phase_start.elapsed());
+                }
             }
         }
     }
@@ -680,36 +789,79 @@ impl ValuationRuntime {
         validity_dirty: &mut BTreeSet<SignalId>,
         notifications: &mut Vec<SignalNotification>,
     ) {
-        for id in self.order.clone() {
-            let dependencies = self
-                .signals
-                .get(&id)
-                .expect("topological id exists")
-                .dependencies()
-                .to_vec();
-            let dependency_changed = dependencies
-                .iter()
-                .any(|dependency| value_dirty.contains(dependency))
-                || dependencies
+        for index in 0..self.dependency_order.len() {
+            let dependency_changed = {
+                let dependencies = &self.dependency_order[index].dependencies;
+                dependencies
                     .iter()
-                    .any(|dependency| validity_dirty.contains(dependency));
+                    .any(|dependency| value_dirty.contains(dependency))
+                    || dependencies
+                        .iter()
+                        .any(|dependency| validity_dirty.contains(dependency))
+            };
 
             if !dependency_changed {
                 continue;
             }
 
-            let ctx = self.context();
+            let id = self.dependency_order[index].id.clone();
             let signal = self.signals.get_mut(&id).expect("topological id exists");
             #[cfg(feature = "profiling")]
             let callback_start = self.profile.enabled().then(Instant::now);
-            let update = signal.on_after_packet_signal_changed(&ctx);
+            let update = signal.on_after_packet_signal_changed(&self.context);
             #[cfg(feature = "profiling")]
             if let Some(callback_start) = callback_start {
                 self.profile
                     .record_after_packet_signal_change(&id, callback_start.elapsed());
             }
+            self.refresh_context_snapshot(&id);
             Self::record_update(value_dirty, validity_dirty, notifications, id, update);
         }
+    }
+
+    fn build_dependency_order(
+        dependencies: &BTreeMap<SignalId, Vec<SignalId>>,
+        order: &[SignalId],
+    ) -> Vec<SignalDependencyNode> {
+        order
+            .iter()
+            .map(|id| SignalDependencyNode {
+                id: id.clone(),
+                dependencies: dependencies.get(id).cloned().unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    fn build_after_packet_subscribers(
+        signals: &BTreeMap<SignalId, Box<dyn Signal>>,
+        order: &[SignalId],
+    ) -> Vec<SignalId> {
+        order
+            .iter()
+            .filter(|id| {
+                signals
+                    .get(*id)
+                    .map(|signal| signal.after_packet_subscribed())
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn build_before_end_of_packet_subscribers(
+        signals: &BTreeMap<SignalId, Box<dyn Signal>>,
+        order: &[SignalId],
+    ) -> Vec<SignalId> {
+        order
+            .iter()
+            .filter(|id| {
+                signals
+                    .get(*id)
+                    .map(|signal| signal.before_end_of_packet_subscribed())
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect()
     }
 
     fn build_feed_subscriptions(
@@ -753,9 +905,8 @@ impl ValuationRuntime {
         }
     }
 
-    fn context(&self) -> SignalContext {
-        let snapshots = self
-            .signals
+    fn build_context(signals: &BTreeMap<SignalId, Box<dyn Signal>>) -> SignalContext {
+        let snapshots = signals
             .iter()
             .map(|(id, signal)| {
                 (
@@ -768,6 +919,17 @@ impl ValuationRuntime {
             })
             .collect();
         SignalContext::new(snapshots)
+    }
+
+    fn refresh_context_snapshot(&mut self, id: &SignalId) {
+        let snapshot = {
+            let signal = self.signals.get(id).expect("topological id exists");
+            SignalSnapshot {
+                value: signal.value(),
+                is_valid: signal.is_valid(),
+            }
+        };
+        self.context.update_snapshot(id, snapshot);
     }
 }
 

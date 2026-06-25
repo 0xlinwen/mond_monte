@@ -20,7 +20,7 @@ use algo_mm_valuation::{
     ValuationRuntime,
 };
 #[cfg(feature = "profiling")]
-use algo_mm_valuation::{TimedCounter, ValuationProfile};
+use algo_mm_valuation::{TimedCounter, ValuationEventPhaseProfile, ValuationProfile};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -990,6 +990,12 @@ impl MarketDataEngineProfile {
             "after_packet_signal_changes",
             &valuation.after_packet_signal_changes,
         );
+        write_event_phase_profile(&mut output, "valuation_book_phases", &valuation.book_event);
+        write_event_phase_profile(
+            &mut output,
+            "valuation_trade_phases",
+            &valuation.trade_event,
+        );
 
         let mut signal_rows = valuation
             .signals
@@ -1005,19 +1011,19 @@ impl MarketDataEngineProfile {
                     + profile.signal_valid_updates.total
                     + profile.after_packet_callbacks.total
                     + profile.after_packet_signal_changes.total;
-                (count > 0).then_some((id, count, total))
+                (count > 0).then_some((id, profile, count, total))
             })
             .collect::<Vec<_>>();
         signal_rows.sort_by(|left, right| {
             right
-                .2
-                .cmp(&left.2)
+                .3
+                .cmp(&left.3)
                 .then_with(|| left.0.as_str().cmp(right.0.as_str()))
         });
 
         if !signal_rows.is_empty() {
             writeln!(&mut output, "signals:").expect("write to string");
-            for (id, count, total) in signal_rows.into_iter().take(20) {
+            for (id, profile, count, total) in signal_rows {
                 writeln!(
                     &mut output,
                     "  {id}: count={count} total={} avg={}",
@@ -1025,6 +1031,23 @@ impl MarketDataEngineProfile {
                     format_average(total, count),
                 )
                 .expect("write to string");
+                write_signal_counter_line(&mut output, "feed_callbacks", &profile.feed_callbacks);
+                write_signal_counter_line(&mut output, "signal_updates", &profile.signal_updates);
+                write_signal_counter_line(
+                    &mut output,
+                    "signal_valid_updates",
+                    &profile.signal_valid_updates,
+                );
+                write_signal_counter_line(
+                    &mut output,
+                    "after_packet_callbacks",
+                    &profile.after_packet_callbacks,
+                );
+                write_signal_counter_line(
+                    &mut output,
+                    "after_packet_signal_changes",
+                    &profile.after_packet_signal_changes,
+                );
             }
         }
         output
@@ -1036,6 +1059,83 @@ fn write_counter_line(output: &mut String, label: &str, counter: &TimedCounter) 
     writeln!(
         output,
         "  {label}: count={} total={} avg={}",
+        counter.count,
+        format_duration(counter.total),
+        counter
+            .average_ns()
+            .map(format_ns)
+            .unwrap_or_else(|| "n/a".to_owned())
+    )
+    .expect("write to string");
+}
+
+#[cfg(feature = "profiling")]
+fn write_event_phase_profile(
+    output: &mut String,
+    label: &str,
+    profile: &ValuationEventPhaseProfile,
+) {
+    writeln!(output, "{label}:").expect("write to string");
+    write_counter_line(output, "subscriber_clone", &profile.subscriber_clone);
+    write_counter_line(
+        output,
+        "subscriber_set_build",
+        &profile.subscriber_set_build,
+    );
+    write_counter_line(output, "order_clone", &profile.order_clone);
+    write_counter_line(output, "subscriber_scan", &profile.subscriber_scan);
+    write_counter_line(output, "context_build", &profile.context_build);
+    write_counter_line(output, "feed_callback", &profile.feed_callback);
+    write_counter_line(output, "feed_record_update", &profile.feed_record_update);
+    write_counter_line(output, "dependency_total", &profile.dependency_total);
+    write_counter_line(
+        output,
+        "dependency_order_clone",
+        &profile.dependency_order_clone,
+    );
+    write_counter_line(output, "dependency_clone", &profile.dependency_clone);
+    write_counter_line(
+        output,
+        "dependency_dirty_check",
+        &profile.dependency_dirty_check,
+    );
+    write_counter_line(
+        output,
+        "dependency_value_context_build",
+        &profile.dependency_value_context_build,
+    );
+    write_counter_line(
+        output,
+        "dependency_value_callback",
+        &profile.dependency_value_callback,
+    );
+    write_counter_line(
+        output,
+        "dependency_value_record_update",
+        &profile.dependency_value_record_update,
+    );
+    write_counter_line(
+        output,
+        "dependency_valid_context_build",
+        &profile.dependency_valid_context_build,
+    );
+    write_counter_line(
+        output,
+        "dependency_valid_callback",
+        &profile.dependency_valid_callback,
+    );
+    write_counter_line(
+        output,
+        "dependency_valid_record_update",
+        &profile.dependency_valid_record_update,
+    );
+}
+
+#[cfg(feature = "profiling")]
+fn write_signal_counter_line(output: &mut String, label: &str, counter: &TimedCounter) {
+    writeln!(
+        output,
+        "    {label}: count={} total={} avg={}",
         counter.count,
         format_duration(counter.total),
         counter
