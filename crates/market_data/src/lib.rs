@@ -10,6 +10,7 @@ pub mod binance;
 pub mod bybit;
 pub mod clickhouse;
 pub mod coinbase;
+pub mod config_refresh;
 pub mod evm_rpc;
 pub mod hyperliquid;
 pub mod kuru;

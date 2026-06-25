@@ -2,6 +2,7 @@ use crate::avro_files::{
     finalize_avro_file, find_avro_file_by_start, live_segment_end_for, live_segment_start_for,
 };
 use crate::clickhouse::ClickHouseClient;
+use crate::config_refresh::{recv_refresh, spawn_config_watcher};
 use crate::evm_rpc::{
     EvmRpcClient, RpcBlockInfo as BlockInfo, RpcLog, hex_seconds_to_ns, parse_hex_u64,
     parse_new_head_message,
@@ -69,6 +70,8 @@ pub async fn run_from_env() -> Result<()> {
 
 struct App {
     config: Config,
+    incremental_schema: &'static Schema,
+    snapshot_schema: &'static Schema,
     rpc: RpcClient,
     clickhouse: Option<ClickHouseClient>,
     markets: HashMap<String, MarketRuntime>,
@@ -76,6 +79,16 @@ struct App {
     next_block: u64,
     latest_head: u64,
     block_cache: HashMap<u64, BlockInfo>,
+}
+
+struct KuruConfigRefresh {
+    config: Config,
+    markets: Vec<PreparedKuruMarket>,
+}
+
+struct PreparedKuruMarket {
+    config: MarketConfig,
+    params: MarketParams,
 }
 
 impl App {
@@ -171,6 +184,8 @@ impl App {
 
         let mut app = Self {
             config,
+            incremental_schema,
+            snapshot_schema,
             rpc,
             clickhouse,
             markets,
@@ -213,6 +228,28 @@ impl App {
 
         let mut tick = time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+        let refresh_rpc = self.rpc.clone();
+        let mut config_refresh = spawn_config_watcher(
+            &["MARKET_DATA_CONFIG", "KURU_MARKET_DATA_CONFIG"],
+            move || {
+                let rpc = refresh_rpc.clone();
+                async move {
+                    let config = Config::from_env()?;
+                    let mut markets = Vec::with_capacity(config.markets.len());
+                    for market in &config.markets {
+                        let params =
+                            rpc.market_params(market.address).await.with_context(|| {
+                                format!("failed to load market params for {}", market.symbol)
+                            })?;
+                        markets.push(PreparedKuruMarket {
+                            config: market.clone(),
+                            params,
+                        });
+                    }
+                    Ok(KuruConfigRefresh { config, markets })
+                }
+            },
+        )?;
 
         loop {
             tokio::select! {
@@ -222,6 +259,13 @@ impl App {
                     self.emit_snapshots_through(minute_now)?;
                     self.close_expired_writers(now_ns)?;
                     self.flush_and_checkpoint().await?;
+                }
+                refresh = recv_refresh(&mut config_refresh) => {
+                    if let Some(refresh) = refresh {
+                        self.refresh_config(refresh)?;
+                    } else {
+                        config_refresh = None;
+                    }
                 }
                 message = ws.next() => {
                     let message = message.ok_or_else(|| anyhow!("websocket closed"))??;
@@ -235,6 +279,77 @@ impl App {
                 }
             }
         }
+    }
+
+    fn refresh_config(&mut self, refresh: KuruConfigRefresh) -> Result<()> {
+        let KuruConfigRefresh {
+            config: new_config,
+            markets,
+        } = refresh;
+        let new_markets = markets
+            .into_iter()
+            .filter(|market| {
+                !self
+                    .markets
+                    .contains_key(&address_hex(&market.config.address))
+            })
+            .collect::<Vec<_>>();
+        for market in new_markets {
+            let symbol = market.config.symbol.clone();
+            let address = address_hex(&market.config.address);
+            self.add_market(market)?;
+            eprintln!("hot-added Kuru market {} {}", symbol, address);
+        }
+        self.config.markets = new_config.markets;
+        Ok(())
+    }
+
+    fn add_market(&mut self, market: PreparedKuruMarket) -> Result<()> {
+        let market_cfg = market.config;
+        let params = market.params;
+        let cp_market = self.checkpoint.market(&market_cfg.address);
+        let orders = cp_market
+            .map(|m| {
+                m.orders
+                    .iter()
+                    .map(|order| Ok((order.order_id, order.to_active_order()?)))
+                    .collect::<Result<HashMap<_, _>>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
+
+        let codec = self.config.avro_codec.codec();
+        let incremental_writer = RotatingAvroWriter::new(
+            DatasetKind::Incremental,
+            self.incremental_schema,
+            codec,
+            self.config.data_dir.clone(),
+            &market_cfg,
+            self.config.segment_duration,
+            cp_market.and_then(|m| m.incremental_file.clone()),
+        );
+        let snapshot_writer = RotatingAvroWriter::new(
+            DatasetKind::Snapshot,
+            self.snapshot_schema,
+            codec,
+            self.config.data_dir.clone(),
+            &market_cfg,
+            self.config.segment_duration,
+            cp_market.and_then(|m| m.snapshot_file.clone()),
+        );
+
+        self.markets.insert(
+            address_hex(&market_cfg.address),
+            MarketRuntime {
+                config: market_cfg,
+                params,
+                orders,
+                last_snapshot_minute_ns: cp_market.and_then(|m| m.last_snapshot_minute_ns),
+                incremental_writer,
+                snapshot_writer,
+            },
+        );
+        Ok(())
     }
 
     async fn catch_up_to_confirmed(&mut self) -> Result<()> {
@@ -896,6 +1011,7 @@ impl AvroCodecChoice {
     }
 }
 
+#[derive(Clone)]
 struct RpcClient {
     inner: EvmRpcClient,
 }

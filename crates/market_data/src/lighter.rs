@@ -1,10 +1,11 @@
 use crate::avro_files::{finalize_avro_file, live_segment_end_for, live_segment_start_for};
+use crate::config_refresh::{recv_refresh, spawn_config_watcher};
 use algo_mm_core::Side;
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Codec, Schema, Writer, types::Value};
 use chrono::{Datelike, TimeZone, Utc};
 use dotenvy::dotenv;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
 use std::{
@@ -15,7 +16,10 @@ use std::{
     path::{Path, PathBuf},
 };
 use tokio::time::{Duration, Instant, interval, sleep_until};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{Error as WsError, Message},
+};
 
 const LIGHTER_DATA_DIR_NAME: &str = "lighter";
 const DEFAULT_WS_URL: &str = "wss://mainnet.zklighter.elliot.ai/stream?readonly=true";
@@ -34,6 +38,7 @@ pub async fn run_from_env() -> Result<()> {
 struct App {
     ws_url: String,
     run_seconds: Option<Duration>,
+    schema: &'static Schema,
     markets_by_index: HashMap<i64, MarketRuntime>,
     min_event_timestamp_ns: i64,
 }
@@ -71,6 +76,7 @@ impl App {
         Ok(Self {
             ws_url: config.ws_url,
             run_seconds: config.run_seconds,
+            schema,
             markets_by_index,
             min_event_timestamp_ns,
         })
@@ -114,10 +120,21 @@ impl App {
         let mut heartbeat = interval(Duration::from_secs(30));
         let mut rotate_tick = interval(Duration::from_secs(1));
         rotate_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut config_refresh = spawn_config_watcher(
+            &["LIGHTER_MARKET_DATA_CONFIG", "MARKET_DATA_CONFIG"],
+            || async { Config::from_env() },
+        )?;
         loop {
             tokio::select! {
                 _ = rotate_tick.tick() => {
                     self.close_expired_writers(now_timestamp_ns()?)?;
+                }
+                refresh = recv_refresh(&mut config_refresh) => {
+                    if let Some(new_config) = refresh {
+                        self.refresh_config(&mut ws, new_config).await?;
+                    } else {
+                        config_refresh = None;
+                    }
                 }
                 _ = async {
                     if let Some(stop_at) = stop_at {
@@ -152,6 +169,83 @@ impl App {
             }
         }
 
+        Ok(())
+    }
+
+    async fn refresh_config<S>(&mut self, ws: &mut S, new_config: Config) -> Result<()>
+    where
+        S: Sink<Message, Error = WsError> + Unpin,
+    {
+        if new_config.ws_url != self.ws_url {
+            eprintln!(
+                "Lighter websocket URL changed; restart required to apply connection settings"
+            );
+            return Ok(());
+        }
+
+        let new_markets = new_config
+            .markets
+            .iter()
+            .filter(|market| !self.markets_by_index.contains_key(&market.market_index))
+            .cloned()
+            .collect::<Vec<_>>();
+        for market in new_markets {
+            self.subscribe_market(ws, &market).await?;
+            self.add_market(&new_config, market.clone())?;
+            eprintln!(
+                "hot-added Lighter market {} index {}",
+                market.symbol, market.market_index
+            );
+        }
+        Ok(())
+    }
+
+    async fn subscribe_market<S>(&self, ws: &mut S, market: &MarketConfig) -> Result<()>
+    where
+        S: Sink<Message, Error = WsError> + Unpin,
+    {
+        let market_index = market.market_index;
+        ws.send(Message::Text(
+            json!({
+                "type": "subscribe",
+                "channel": format!("order_book/{market_index}"),
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .with_context(|| format!("failed to subscribe Lighter order_book/{market_index}"))?;
+        ws.send(Message::Text(
+            json!({
+                "type": "subscribe",
+                "channel": format!("trade/{market_index}"),
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .with_context(|| format!("failed to subscribe Lighter trade/{market_index}"))?;
+        Ok(())
+    }
+
+    fn add_market(&mut self, config: &Config, market: MarketConfig) -> Result<()> {
+        let capture_start_ns = now_timestamp_ns()?;
+        self.markets_by_index.insert(
+            market.market_index,
+            MarketRuntime {
+                config: market.clone(),
+                writer: RotatingAvroWriter::new(
+                    self.schema,
+                    config.avro_codec.codec(),
+                    config.data_dir.clone(),
+                    &market,
+                    capture_start_ns,
+                    config.segment_duration,
+                ),
+                sequence_number: 0,
+                book_initialized: false,
+            },
+        );
         Ok(())
     }
 

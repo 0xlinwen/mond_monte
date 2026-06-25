@@ -9,6 +9,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 pub type NewHeadsWebSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
+#[derive(Clone)]
 pub struct EvmRpcClient {
     http: Client,
     http_url: String,

@@ -612,6 +612,10 @@ from the checked-in market data config:
 - `WRITE_END_NS`: optional exclusive persisted timestamp upper bound.
 - `SEGMENT_SECONDS`: optional file rotation interval; defaults to 3-hour
   windows.
+- `MARKET_DATA_CONFIG_REFRESH_SECONDS` / `CONFIG_REFRESH_SECONDS`: optional
+  live-mode config-file mtime check interval. Defaults to 60 seconds; set to
+  `0` to disable. Changed configs are parsed in a background task, and refresh
+  adds newly configured markets to the running writer.
 - `AVRO_CODEC`: Avro OCF codec.
 - `CHECKPOINT_PATH`: override for the checkpoint path. The default is
   `MARKET_DATA_ROOT/kuru/checkpoints/kuru-market-data.checkpoint.json`.
@@ -830,6 +834,10 @@ from the checked-in market data config:
 - `WRITE_END_NS`: optional exclusive persisted timestamp upper bound.
 - `SEGMENT_SECONDS`: optional file rotation interval; defaults to 3-hour
   windows.
+- `MARKET_DATA_CONFIG_REFRESH_SECONDS` / `CONFIG_REFRESH_SECONDS`: optional
+  live-mode config-file mtime check interval. Defaults to 60 seconds; set to
+  `0` to disable. Changed configs are parsed in a background task, and refresh
+  adds newly configured markets to the running writer.
 - `AVRO_CODEC`: Avro OCF codec.
 - `CHECKPOINT_PATH`: override for the checkpoint path.
 - `RPC_TIMEOUT_SECS`: HTTP/websocket RPC timeout.

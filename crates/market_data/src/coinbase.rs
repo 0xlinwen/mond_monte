@@ -1,10 +1,11 @@
 use crate::avro_files::{finalize_avro_file, live_segment_end_for, live_segment_start_for};
+use crate::config_refresh::{recv_refresh, spawn_config_watcher};
 use algo_mm_core::Side;
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Codec, Schema, Writer, types::Value};
 use chrono::{DateTime, Datelike, TimeZone, Utc};
 use dotenvy::dotenv;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
 use std::{
@@ -15,7 +16,10 @@ use std::{
     path::{Path, PathBuf},
 };
 use tokio::time::{Duration, Instant, sleep_until};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{Error as WsError, Message},
+};
 
 const COINBASE_DATA_DIR_NAME: &str = "coinbase";
 const DEFAULT_WS_URL: &str = "wss://advanced-trade-ws.coinbase.com";
@@ -33,6 +37,7 @@ pub async fn run_from_env() -> Result<()> {
 
 struct App {
     config: Config,
+    schema: &'static Schema,
     markets: HashMap<String, MarketRuntime>,
     min_event_timestamp_ns: i64,
 }
@@ -64,6 +69,7 @@ impl App {
             .collect();
         Ok(Self {
             config,
+            schema,
             markets,
             min_event_timestamp_ns,
         })
@@ -116,10 +122,21 @@ impl App {
             .map(|duration| Instant::now() + duration);
         let mut rotate_tick = tokio::time::interval(Duration::from_secs(1));
         rotate_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut config_refresh = spawn_config_watcher(
+            &["COINBASE_MARKET_DATA_CONFIG", "MARKET_DATA_CONFIG"],
+            || async { Config::from_env() },
+        )?;
         loop {
             tokio::select! {
                 _ = rotate_tick.tick() => {
                     self.close_expired_writers(now_timestamp_ns()?)?;
+                }
+                refresh = recv_refresh(&mut config_refresh) => {
+                    if let Some(new_config) = refresh {
+                        self.refresh_config(&mut ws, new_config).await?;
+                    } else {
+                        config_refresh = None;
+                    }
                 }
                 _ = async {
                     if let Some(stop_at) = stop_at {
@@ -149,6 +166,77 @@ impl App {
             }
         }
 
+        Ok(())
+    }
+
+    async fn refresh_config<S>(&mut self, ws: &mut S, new_config: Config) -> Result<()>
+    where
+        S: Sink<Message, Error = WsError> + Unpin,
+    {
+        if new_config.ws_url != self.config.ws_url {
+            eprintln!(
+                "Coinbase websocket URL changed; restart required to apply connection settings"
+            );
+            return Ok(());
+        }
+
+        let new_markets = new_config
+            .markets
+            .iter()
+            .filter(|market| !self.markets.contains_key(&market.product_id))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !new_markets.is_empty() {
+            self.subscribe_markets(ws, &new_markets).await?;
+            for market in new_markets {
+                self.add_market(&new_config, market.clone())?;
+                eprintln!("hot-added Coinbase market {}", market.product_id);
+            }
+        }
+        self.config = new_config;
+        Ok(())
+    }
+
+    async fn subscribe_markets<S>(&self, ws: &mut S, markets: &[MarketConfig]) -> Result<()>
+    where
+        S: Sink<Message, Error = WsError> + Unpin,
+    {
+        let product_ids = markets
+            .iter()
+            .map(|market| market.product_id.clone())
+            .collect::<Vec<_>>();
+        for channel in ["level2", "market_trades"] {
+            ws.send(Message::Text(
+                json!({
+                    "type": "subscribe",
+                    "product_ids": product_ids,
+                    "channel": channel,
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .with_context(|| format!("failed to subscribe Coinbase {channel}"))?;
+        }
+        Ok(())
+    }
+
+    fn add_market(&mut self, config: &Config, market: MarketConfig) -> Result<()> {
+        let capture_start_ns = now_timestamp_ns()?;
+        self.markets.insert(
+            market.product_id.clone(),
+            MarketRuntime {
+                writer: RotatingAvroWriter::new(
+                    self.schema,
+                    config.avro_codec.codec(),
+                    config.data_dir.clone(),
+                    &market,
+                    capture_start_ns,
+                    config.segment_duration,
+                ),
+                sequence_number: 0,
+            },
+        );
         Ok(())
     }
 

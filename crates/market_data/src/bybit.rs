@@ -1,10 +1,11 @@
 use crate::avro_files::{finalize_avro_file, live_segment_end_for, live_segment_start_for};
+use crate::config_refresh::{recv_refresh, spawn_config_watcher};
 use algo_mm_core::Side;
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Codec, Schema, Writer, types::Value};
 use chrono::{Datelike, TimeZone, Utc};
 use dotenvy::dotenv;
-use futures_util::{SinkExt, StreamExt, future::try_join_all};
+use futures_util::{Sink, SinkExt, StreamExt, future::try_join_all};
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
 use std::{
@@ -15,7 +16,10 @@ use std::{
     path::{Path, PathBuf},
 };
 use tokio::time::{Duration, Instant, interval, sleep_until};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{Error as WsError, Message},
+};
 
 const BYBIT_DATA_DIR_NAME: &str = "bybit";
 const DEFAULT_SPOT_WS_URL: &str = "wss://stream.bybit.com/v5/public/spot";
@@ -39,6 +43,7 @@ struct CategoryApp {
     category: BybitCategory,
     ws_url: String,
     run_seconds: Option<Duration>,
+    schema: &'static Schema,
     markets: HashMap<String, MarketRuntime>,
     min_event_timestamp_ns: i64,
     orderbook_depth: u16,
@@ -80,6 +85,7 @@ impl CategoryApp {
                 category,
                 ws_url: config.ws_url_for(category),
                 run_seconds: config.run_seconds,
+                schema,
                 markets,
                 min_event_timestamp_ns,
                 orderbook_depth: config.orderbook_depth,
@@ -125,10 +131,21 @@ impl CategoryApp {
         let mut heartbeat = interval(Duration::from_secs(20));
         let mut rotate_tick = interval(Duration::from_secs(1));
         rotate_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut config_refresh = spawn_config_watcher(
+            &["BYBIT_MARKET_DATA_CONFIG", "MARKET_DATA_CONFIG"],
+            || async { Config::from_env() },
+        )?;
         loop {
             tokio::select! {
                 _ = rotate_tick.tick() => {
                     self.close_expired_writers(now_timestamp_ns()?)?;
+                }
+                refresh = recv_refresh(&mut config_refresh) => {
+                    if let Some(new_config) = refresh {
+                        self.refresh_config(&mut ws, new_config).await?;
+                    } else {
+                        config_refresh = None;
+                    }
                 }
                 _ = async {
                     if let Some(stop_at) = stop_at {
@@ -163,6 +180,79 @@ impl CategoryApp {
             }
         }
 
+        Ok(())
+    }
+
+    async fn refresh_config<S>(&mut self, ws: &mut S, new_config: Config) -> Result<()>
+    where
+        S: Sink<Message, Error = WsError> + Unpin,
+    {
+        if new_config.ws_url_for(self.category) != self.ws_url
+            || new_config.orderbook_depth != self.orderbook_depth
+        {
+            eprintln!(
+                "Bybit websocket or orderbook settings changed; restart required to apply connection settings"
+            );
+            return Ok(());
+        }
+
+        let new_markets = new_config
+            .markets
+            .iter()
+            .filter(|market| {
+                market.category == self.category && !self.markets.contains_key(&market.symbol)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for market in new_markets {
+            self.subscribe_market(ws, &market).await?;
+            self.add_market(&new_config, market.clone())?;
+            eprintln!(
+                "hot-added Bybit {} market {}",
+                self.category.as_str(),
+                market.symbol
+            );
+        }
+        Ok(())
+    }
+
+    async fn subscribe_market<S>(&self, ws: &mut S, market: &MarketConfig) -> Result<()>
+    where
+        S: Sink<Message, Error = WsError> + Unpin,
+    {
+        ws.send(Message::Text(
+            json!({
+                "op": "subscribe",
+                "args": [
+                    format!("orderbook.{}.{}", self.orderbook_depth, market.symbol),
+                    format!("publicTrade.{}", market.symbol),
+                ],
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .with_context(|| format!("failed to subscribe Bybit {}", market.symbol))?;
+        Ok(())
+    }
+
+    fn add_market(&mut self, config: &Config, market: MarketConfig) -> Result<()> {
+        let capture_start_ns = now_timestamp_ns()?;
+        self.markets.insert(
+            market.symbol.clone(),
+            MarketRuntime {
+                config: market.clone(),
+                writer: RotatingAvroWriter::new(
+                    self.schema,
+                    config.avro_codec.codec(),
+                    config.data_dir.clone(),
+                    &market,
+                    capture_start_ns,
+                    config.segment_duration,
+                ),
+                sequence_number: 0,
+            },
+        );
         Ok(())
     }
 

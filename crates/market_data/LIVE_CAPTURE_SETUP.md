@@ -56,6 +56,7 @@ SEGMENT_SECONDS=900
 RUN_SECONDS=60
 CAPTURE_SECONDS=60
 INITIAL_LOOKBACK_SECONDS=5
+MARKET_DATA_CONFIG_REFRESH_SECONDS=60
 ```
 
 Notes:
@@ -65,6 +66,13 @@ Notes:
   `SEGMENT_SECONDS=900`, aligned to even 15-minute UTC boundaries.
 - Omit `RUN_SECONDS` and `CAPTURE_SECONDS` for persistent captures.
 - `RUN_SECONDS`/`CAPTURE_SECONDS` are useful for smoke tests.
+- Writers check the market config file mtime every 60 seconds by default and
+  parse changed configs in a background task. Set
+  `MARKET_DATA_CONFIG_REFRESH_SECONDS` or `CONFIG_REFRESH_SECONDS` to tune that
+  check interval, or set it to `0` to disable refresh. Refresh adds newly
+  configured markets to the running websocket subscription and opens matching
+  writers. Removing markets or changing websocket/depth settings still requires
+  a restart.
 - `AVRO_CODEC` defaults to `zstandard`. Supported values are `zstandard`,
   `zstd`, `deflate`, and `null`.
 - Prefer exchange-specific config variables such as

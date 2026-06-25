@@ -2,6 +2,7 @@ use crate::avro_files::{
     finalize_avro_file, find_avro_file_by_start, live_segment_end_for, live_segment_start_for,
 };
 use crate::clickhouse::ClickHouseClient;
+use crate::config_refresh::{recv_refresh, spawn_config_watcher};
 use crate::evm_rpc::{
     EvmRpcClient, RpcBlockInfo as BlockInfo, RpcLog, hex_seconds_to_ns, parse_hex_u64,
     parse_new_head_message,
@@ -106,6 +107,8 @@ pub async fn run_from_env() -> Result<()> {
 
 struct App {
     config: Config,
+    event_schema: &'static Schema,
+    snapshot_schema: &'static Schema,
     rpc: RpcClient,
     clickhouse: Option<ClickHouseClient>,
     markets: HashMap<u64, MarketRuntime>,
@@ -213,6 +216,8 @@ impl App {
 
         let mut app = Self {
             config,
+            event_schema,
+            snapshot_schema,
             rpc,
             clickhouse,
             markets,
@@ -256,6 +261,10 @@ impl App {
 
         let mut tick = time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+        let mut config_refresh = spawn_config_watcher(
+            &["PERPL_MARKET_DATA_CONFIG", "MARKET_DATA_CONFIG"],
+            || async { Config::from_env() },
+        )?;
         loop {
             tokio::select! {
                 _ = tick.tick() => {
@@ -265,6 +274,13 @@ impl App {
                     self.emit_snapshots_through(floor_to_minute(now_ns))?;
                     self.close_expired_writers(now_ns)?;
                     self.flush_and_checkpoint().await?;
+                }
+                refresh = recv_refresh(&mut config_refresh) => {
+                    if let Some(new_config) = refresh {
+                        self.refresh_config(new_config)?;
+                    } else {
+                        config_refresh = None;
+                    }
                 }
                 message = ws.next() => {
                     let message = message.ok_or_else(|| anyhow!("websocket closed"))??;
@@ -278,6 +294,84 @@ impl App {
                 }
             }
         }
+    }
+
+    fn refresh_config(&mut self, new_config: Config) -> Result<()> {
+        if new_config.instance_address != self.config.instance_address {
+            eprintln!(
+                "Perpl instance address changed; restart required to apply connection settings"
+            );
+            return Ok(());
+        }
+
+        let new_markets = new_config
+            .markets
+            .iter()
+            .filter(|market| !self.markets.contains_key(&market.id))
+            .cloned()
+            .collect::<Vec<_>>();
+        for market in new_markets {
+            self.add_market(market.clone())?;
+            eprintln!("hot-added Perpl market {} id {}", market.symbol, market.id);
+        }
+        self.config.markets = new_config.markets;
+        Ok(())
+    }
+
+    fn add_market(&mut self, market_cfg: MarketConfig) -> Result<()> {
+        let cp_market = self.checkpoint.market(market_cfg.id);
+        let orders = cp_market
+            .map(|market| {
+                market
+                    .orders
+                    .iter()
+                    .map(|order| {
+                        let active = order.to_active_order()?;
+                        Ok((active.key(), active))
+                    })
+                    .collect::<Result<HashMap<_, _>>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let codec = self.config.avro_codec.codec();
+        let event_writer = RotatingAvroWriter::new(
+            DatasetKind::OrderEvent,
+            self.event_schema,
+            codec,
+            self.config.data_dir.clone(),
+            &market_cfg,
+            self.config.instance_address,
+            self.config.segment_duration,
+            cp_market.and_then(|market| market.event_file.clone()),
+        );
+        let snapshot_writer = RotatingAvroWriter::new(
+            DatasetKind::OrderBookSnapshot,
+            self.snapshot_schema,
+            codec,
+            self.config.data_dir.clone(),
+            &market_cfg,
+            self.config.instance_address,
+            self.config.segment_duration,
+            cp_market.and_then(|market| market.snapshot_file.clone()),
+        );
+        self.markets.insert(
+            market_cfg.id,
+            MarketRuntime {
+                config: market_cfg,
+                orders,
+                next_queue_sequence: cp_market
+                    .and_then(|market| market.next_queue_sequence)
+                    .unwrap_or(1),
+                last_snapshot_minute_ns: cp_market.and_then(|m| m.last_snapshot_minute_ns),
+                last_position: cp_market
+                    .and_then(|market| market.last_position.clone())
+                    .map(|position| position.to_position())
+                    .transpose()?,
+                event_writer,
+                snapshot_writer,
+            },
+        );
+        Ok(())
     }
 
     async fn catch_up_to_confirmed(&mut self) -> Result<()> {
