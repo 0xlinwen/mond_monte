@@ -194,9 +194,19 @@ def validate_deployment(
             errors.append(f"duplicate capture service unit {service.unit_name}")
         seen_units.add(service.unit_name)
 
-        bin_path = repo_root / "crates" / "market_data" / "src" / "bin" / f"{service.binary}.rs"
-        if not bin_path.exists():
-            errors.append(f"missing Rust writer binary source for {service.binary}: {bin_path}")
+        bin_paths = [
+            repo_root
+            / "crates"
+            / crate
+            / "src"
+            / "bin"
+            / f"{service.binary}.rs"
+            for crate in ("market_data_archive", "market_data_backfill")
+        ]
+        if not any(path.exists() for path in bin_paths):
+            errors.append(
+                f"missing Rust writer binary source for {service.binary}: {bin_paths[0]}"
+            )
 
         if bool(service.config_env) != bool(service.config_path):
             errors.append(

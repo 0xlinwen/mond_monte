@@ -86,6 +86,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "algo-mm-market-data-archive"
+version = "0.1.0"
+dependencies = [
+ "algo-mm-market-data",
+ "anyhow",
+ "tokio",
+]
+
+[[package]]
+name = "algo-mm-market-data-backfill"
+version = "0.1.0"
+dependencies = [
+ "algo-mm-market-data",
+ "anyhow",
+ "apache-avro",
+ "dotenvy",
+ "tokio",
+]
+
+[[package]]
 name = "algo-mm-post-trade"
 version = "0.1.0"
 dependencies = [

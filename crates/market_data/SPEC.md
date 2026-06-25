@@ -1,9 +1,10 @@
 # Market Data Writer Specification
 
 This document is the durable implementation contract for the
-`algo-mm-market-data` crate: Avro storage layouts, replay semantics, and
-chain/RPC writer behavior. Operational setup for live-only websocket capture is
-kept in [LIVE_CAPTURE_SETUP.md](LIVE_CAPTURE_SETUP.md).
+`algo-mm-market-data` crate: Avro storage layouts, replay semantics, and the
+exchange parser/normalization behavior used by archive and backfill binaries.
+Operational setup for live-only websocket capture is kept in
+[LIVE_CAPTURE_SETUP.md](LIVE_CAPTURE_SETUP.md).
 
 Document map:
 
@@ -14,8 +15,8 @@ Document map:
   [LIVE_CAPTURE_SETUP.md](LIVE_CAPTURE_SETUP.md).
 - The replay contract describes the common reader and deterministic packet
   merge behavior.
-- Kuru and Perpl sections describe the chain/RPC writers, which support both
-  bounded historical backfill and live capture.
+- Kuru and Perpl sections describe the chain/RPC archive/backfill behavior used
+  by the `algo-mm-market-data-backfill` binaries.
 
 ## Hyperliquid Public Market Data
 

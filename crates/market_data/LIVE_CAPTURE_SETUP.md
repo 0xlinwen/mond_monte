@@ -337,13 +337,8 @@ MARKET_DATA_ROOT/okx/<category>/events/<inst_id>/YYYY/MM/DD/START_STOP.avro
 Build the writer binaries:
 
 ```sh
-cargo build -p algo-mm-market-data --release \
-  --bin binance_market_data_writer \
-  --bin bybit_market_data_writer \
-  --bin coinbase_market_data_writer \
-  --bin hyperliquid_market_data_writer \
-  --bin lighter_market_data_writer \
-  --bin okx_market_data_writer
+cargo build -p algo-mm-market-data-archive --release --bins
+cargo build -p algo-mm-market-data-backfill --release --bin finalize_market_data_files
 ```
 
 Smoke-test one exchange with a short capture:
@@ -353,14 +348,16 @@ MARKET_DATA_ROOT=/tmp/market_data-smoke \
 AVRO_CODEC=null \
 RUN_SECONDS=60 \
 HYPERLIQUID_MARKET_DATA_CONFIG=crates/market_data/config/hyperliquid-market-data.json \
-cargo run -q -p algo-mm-market-data --bin hyperliquid_market_data_writer
+cargo run -q -p algo-mm-market-data-archive --bin hyperliquid_market_data_writer
 ```
 
 Then confirm files were written and finalized:
 
 ```sh
 find /tmp/market_data-smoke/hyperliquid -name '*.avro' -type f -print
-target/debug/finalize_market_data_files --dry-run --root /tmp/market_data-smoke/hyperliquid
+cargo run -q -p algo-mm-market-data-backfill --bin finalize_market_data_files -- \
+  --dry-run \
+  --root /tmp/market_data-smoke/hyperliquid
 ```
 
 The `--dry-run` finalizer command is only an audit step here. It should report
@@ -410,7 +407,9 @@ If a process is externally killed, crashes, or the host restarts, active files
 can be left as `STARTNS.avro`. Repair closed files with:
 
 ```sh
-target/debug/finalize_market_data_files --apply --root "$MARKET_DATA_ROOT/<exchange>"
+cargo run -q -p algo-mm-market-data-backfill --bin finalize_market_data_files -- \
+  --apply \
+  --root "$MARKET_DATA_ROOT/<exchange>"
 ```
 
 If some writers are still running, build a skip list of open Avro files and pass
@@ -421,7 +420,7 @@ lsof -Fn -c hyperliquid_market_data_writer \
   | awk '/^n.*\.avro$/ {print substr($0,2)}' \
   > /tmp/open-avro.txt
 
-target/debug/finalize_market_data_files \
+cargo run -q -p algo-mm-market-data-backfill --bin finalize_market_data_files -- \
   --apply \
   --root "$MARKET_DATA_ROOT/hyperliquid" \
   --skip-open-list /tmp/open-avro.txt
@@ -431,7 +430,7 @@ For older live files whose filename start was rounded to a window boundary,
 repair the start side from the first Avro row while preserving the stop side:
 
 ```sh
-target/debug/finalize_market_data_files \
+cargo run -q -p algo-mm-market-data-backfill --bin finalize_market_data_files -- \
   --apply \
   --start-from-first-record \
   --root "$MARKET_DATA_ROOT/hyperliquid"

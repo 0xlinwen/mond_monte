@@ -11,7 +11,7 @@ core, config, feed
   -> valuation, engine, actors, execution, post_trade
   -> strategy
   -> venues, market_data
-  -> signal_dump
+  -> market_data_archive, market_data_backfill, signal_dump
   -> runtime
 ```
 
@@ -22,8 +22,12 @@ free of live venue APIs, process wiring, file formats, and binary concerns.
 
 These are the boundaries this workspace should move toward as it grows:
 
-- `market_data` contains exchange-specific parsers, persisted schemas, replay
-  readers, live archive writers, and historical backfill writers.
+- `market_data` contains exchange-specific parsers, persisted schemas, and
+  replay readers.
+- `market_data_archive` contains live archive writer binaries that subscribe to
+  exchange feeds and persist raw market data.
+- `market_data_backfill` contains bounded historical backfill and market-data
+  file maintenance binaries.
 - `signal_dump` contains sampling and lookahead logic for turning market-data
   packets plus signals into research rows.
 - `engine` owns normalized market-data packets, subscriptions, callbacks, and
@@ -113,9 +117,23 @@ should fit beside it.
 ### `market_data`
 
 Exchange-specific persisted market-data tooling. This crate owns parsers,
-writers, Avro schemas and files, replay readers, archive binaries, and backfill
-binaries. Chain/RPC writers for venues such as Kuru and Perpl belong here when
-they are about persisted market data rather than live order execution.
+Avro schemas and files, replay readers, and replay inspection tooling. It should
+remain the reusable library layer for market-data formats rather than the home
+for operator-facing archive/backfill binaries.
+
+### `market_data_archive`
+
+Live market-data archive entrypoints. This crate owns binaries such as
+`coinbase_market_data_writer`, `hyperliquid_market_data_writer`, and the other
+websocket/feed subscribers that run continuously and persist raw exchange data
+through `market_data`.
+
+### `market_data_backfill`
+
+Historical market-data backfill and repair entrypoints. This crate owns bounded
+backfill binaries such as `kuru_historical_market_data_writer` and
+`perpl_backfill`, plus maintenance tools such as `finalize_market_data_files`.
+The exchange parsers and Avro helpers still live in `market_data`.
 
 ### `signal_dump`
 
@@ -129,8 +147,11 @@ engine, but the sampling/lookahead policy lives here.
 - Keep `core`, `feed`, and `execution` venue-agnostic.
 - Put normalized packet processing and signal callback dispatch in `engine`.
 - Put live exchange protocol adapters in `venues`.
-- Put persisted market-data formats, backfills, and replay readers in
-  `market_data`.
+- Put persisted market-data formats and replay readers in `market_data`.
+- Put continuously running market-data capture binaries in
+  `market_data_archive`.
+- Put bounded historical backfills and market-data file maintenance binaries in
+  `market_data_backfill`.
 - Put signal sampling and lookahead logic in `signal_dump`.
 - Put strategy decision logic in `actors` and `strategy`, not in `runtime`.
 - Put process assembly, config-to-runtime wiring, and operator binaries in

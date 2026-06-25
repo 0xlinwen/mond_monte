@@ -97,7 +97,7 @@ class MarketDataBackfillTests(unittest.TestCase):
                     "run",
                     "-q",
                     "-p",
-                    "algo-mm-market-data",
+                    "algo-mm-market-data-backfill",
                     "--bin",
                     "perpl_backfill",
                 ),

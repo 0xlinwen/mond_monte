@@ -544,7 +544,15 @@ def _rust_command(
     args = args or []
     if binary_dir is not None:
         return tuple([str(binary_dir / binary), *args])
-    command = ["cargo", "run", "-q", "-p", "algo-mm-market-data", "--bin", binary]
+    command = [
+        "cargo",
+        "run",
+        "-q",
+        "-p",
+        "algo-mm-market-data-backfill",
+        "--bin",
+        binary,
+    ]
     if args:
         command.extend(["--", *args])
     return tuple(command)
