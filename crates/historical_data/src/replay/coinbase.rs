@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(feature = "profiling")]
+use super::{HistoricalReplayProfile, record_replay_avro_read, replay_profile_start};
 use super::{
     THREE_HOURS_NS, array_field, canonical_market_data_config_path, collect_packets, double_field,
     long_field, record_fields, side_field, union_record_field,
@@ -51,12 +53,17 @@ impl CoinbaseHistoricalSource {
         instrument: &InstrumentId,
         start_ns: Timestamp,
         end_ns: Timestamp,
+        #[cfg(feature = "profiling")] mut profile: Option<&mut HistoricalReplayProfile>,
     ) -> Result<Vec<MarketDataPacket>> {
         let market = self.market_for_instrument(instrument)?;
         let start_ns_i64 = i64::try_from(start_ns).context("start_ts exceeds i64")?;
         let end_ns_i64 = i64::try_from(end_ns).context("end_ts exceeds i64")?;
         let replay_start_ns = start_ns_i64.saturating_sub(THREE_HOURS_NS);
         let mut raw_events = Vec::new();
+        #[cfg(feature = "profiling")]
+        let raw_events_before = raw_events.len();
+        #[cfg(feature = "profiling")]
+        let avro_start = replay_profile_start(profile.as_deref());
         self.read_events(
             market_data_root,
             &market.product_id,
@@ -64,6 +71,12 @@ impl CoinbaseHistoricalSource {
             end_ns_i64,
             &mut raw_events,
         )?;
+        #[cfg(feature = "profiling")]
+        record_replay_avro_read(
+            profile.as_deref_mut(),
+            avro_start,
+            raw_events.len().saturating_sub(raw_events_before),
+        );
 
         let mut book = CoinbaseBookState::default();
         collect_packets(
@@ -71,6 +84,8 @@ impl CoinbaseHistoricalSource {
             |event| event.timestamp_ns,
             end_ns_i64,
             |event| book.apply_to_updates(event, instrument.clone()),
+            #[cfg(feature = "profiling")]
+            profile.as_deref_mut(),
         )
     }
 

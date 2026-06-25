@@ -16,6 +16,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(feature = "profiling")]
+use super::{HistoricalReplayProfile, record_replay_avro_read, replay_profile_start};
 use super::{
     THREE_HOURS_NS, array_field, blockchain_attrs, canonical_market_data_config_path,
     collect_packets, decimal_field, decimal_to_f64, fixed_hex_field, long_field,
@@ -52,6 +54,7 @@ impl KuruHistoricalSource {
         instrument: &InstrumentId,
         start_ns: Timestamp,
         end_ns: Timestamp,
+        #[cfg(feature = "profiling")] mut profile: Option<&mut HistoricalReplayProfile>,
     ) -> Result<Vec<MarketDataPacket>> {
         let market = self.market_for_instrument(instrument)?;
         let start_ns_i64 = i64::try_from(start_ns).context("start_ts exceeds i64")?;
@@ -59,12 +62,20 @@ impl KuruHistoricalSource {
         let seed_start_ns = start_ns_i64.saturating_sub(THREE_HOURS_NS);
         // Preserve Avro replay order: use one seed snapshot, then consume
         // incremental records in their file order without timestamp sorting.
+        #[cfg(feature = "profiling")]
+        let snapshot_read_start = replay_profile_start(profile.as_deref());
         let seed_snapshot = self.latest_snapshot(
             market_data_root,
             &market.address,
             seed_start_ns,
             start_ns_i64,
         )?;
+        #[cfg(feature = "profiling")]
+        record_replay_avro_read(
+            profile.as_deref_mut(),
+            snapshot_read_start,
+            usize::from(seed_snapshot.is_some()),
+        );
         let incremental_start_ns = seed_snapshot
             .as_ref()
             .map(|snapshot| snapshot.timestamp_ns)
@@ -72,6 +83,8 @@ impl KuruHistoricalSource {
 
         let mut book = KuruBookState::default();
         let mut packets = Vec::new();
+        #[cfg(feature = "profiling")]
+        let seed_normalize_start = replay_profile_start(profile.as_deref());
         if let Some(raw_event) = seed_snapshot {
             let updates = book.apply_to_updates(
                 raw_event.kind,
@@ -83,8 +96,18 @@ impl KuruHistoricalSource {
                 packets.push(MarketDataPacket::new(updates));
             }
         }
+        #[cfg(feature = "profiling")]
+        if let (Some(profile), Some(seed_normalize_start)) =
+            (profile.as_deref_mut(), seed_normalize_start)
+        {
+            profile.record_packet_normalize(seed_normalize_start.elapsed());
+        }
 
         let mut raw_events = Vec::new();
+        #[cfg(feature = "profiling")]
+        let raw_events_before = raw_events.len();
+        #[cfg(feature = "profiling")]
+        let incremental_read_start = replay_profile_start(profile.as_deref());
         self.read_incrementals(
             market_data_root,
             &market.address,
@@ -92,6 +115,12 @@ impl KuruHistoricalSource {
             end_ns_i64,
             &mut raw_events,
         )?;
+        #[cfg(feature = "profiling")]
+        record_replay_avro_read(
+            profile.as_deref_mut(),
+            incremental_read_start,
+            raw_events.len().saturating_sub(raw_events_before),
+        );
         packets.extend(collect_packets(
             raw_events,
             |event| event.timestamp_ns,
@@ -104,6 +133,8 @@ impl KuruHistoricalSource {
                     instrument.clone(),
                 )
             },
+            #[cfg(feature = "profiling")]
+            profile.as_deref_mut(),
         )?);
         Ok(packets)
     }

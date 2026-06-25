@@ -16,6 +16,8 @@ mod perpl;
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_feed::BlockchainAttrs;
 use algo_mm_strategy::{MarketDataPacket, MarketDataUpdate};
+#[cfg(feature = "profiling")]
+use algo_mm_valuation::TimedCounter;
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::types::Value as AvroValue;
 use binance::BinanceHistoricalSource;
@@ -28,6 +30,12 @@ use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 use okx::OkxHistoricalSource;
 use perpl::PerplHistoricalSource;
+#[cfg(feature = "profiling")]
+use std::cell::RefCell;
+#[cfg(feature = "profiling")]
+use std::fmt::Write as _;
+#[cfg(feature = "profiling")]
+use std::time::{Duration, Instant};
 use std::{env, path::PathBuf};
 
 const THREE_HOURS_NS: i64 = 3 * 60 * 60 * 1_000_000_000;
@@ -36,6 +44,127 @@ pub(crate) fn canonical_market_data_config_path(file_name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("config")
         .join(file_name)
+}
+
+#[cfg(feature = "profiling")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HistoricalReplayProfile {
+    enabled: bool,
+    instrument_load: TimedCounter,
+    avro_read: TimedCounter,
+    packet_normalize: TimedCounter,
+    packet_merge: TimedCounter,
+    instruments_loaded: u64,
+    raw_events_loaded: u64,
+    packets_emitted: u64,
+    updates_emitted: u64,
+}
+
+#[cfg(feature = "profiling")]
+impl HistoricalReplayProfile {
+    fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    fn record_instrument_load(&mut self, elapsed: Duration, packets: &[MarketDataPacket]) {
+        self.instrument_load.record(elapsed);
+        self.instruments_loaded += 1;
+        self.packets_emitted += packets.len() as u64;
+        self.updates_emitted += packets
+            .iter()
+            .map(|packet| packet.len() as u64)
+            .sum::<u64>();
+    }
+
+    fn record_avro_read(&mut self, elapsed: Duration, raw_events_loaded: usize) {
+        self.avro_read.record(elapsed);
+        self.raw_events_loaded += raw_events_loaded as u64;
+    }
+
+    fn record_packet_normalize(&mut self, elapsed: Duration) {
+        self.packet_normalize.record(elapsed);
+    }
+
+    fn record_packet_merge(&mut self, elapsed: Duration) {
+        self.packet_merge.record(elapsed);
+    }
+
+    fn summary(&self) -> String {
+        let mut output = String::new();
+        writeln!(&mut output, "historical_replay:").expect("write to string");
+        writeln!(
+            &mut output,
+            "  instruments_loaded: {}",
+            self.instruments_loaded
+        )
+        .expect("write to string");
+        writeln!(
+            &mut output,
+            "  raw_events_loaded: {}",
+            self.raw_events_loaded
+        )
+        .expect("write to string");
+        writeln!(&mut output, "  packets_emitted: {}", self.packets_emitted)
+            .expect("write to string");
+        writeln!(&mut output, "  updates_emitted: {}", self.updates_emitted)
+            .expect("write to string");
+        write_replay_profile_counter_line(&mut output, "instrument_load", &self.instrument_load);
+        write_replay_profile_counter_line(&mut output, "avro_read", &self.avro_read);
+        write_replay_profile_counter_line(&mut output, "packet_normalize", &self.packet_normalize);
+        write_replay_profile_counter_line(&mut output, "packet_merge", &self.packet_merge);
+        output
+    }
+}
+
+#[cfg(feature = "profiling")]
+pub(crate) fn replay_profile_start(profile: Option<&HistoricalReplayProfile>) -> Option<Instant> {
+    profile.and_then(|profile| profile.enabled().then(Instant::now))
+}
+
+#[cfg(feature = "profiling")]
+pub(crate) fn record_replay_avro_read(
+    profile: Option<&mut HistoricalReplayProfile>,
+    start: Option<Instant>,
+    raw_events_loaded: usize,
+) {
+    if let (Some(profile), Some(start)) = (profile, start) {
+        profile.record_avro_read(start.elapsed(), raw_events_loaded);
+    }
+}
+
+#[cfg(feature = "profiling")]
+fn write_replay_profile_counter_line(output: &mut String, label: &str, counter: &TimedCounter) {
+    writeln!(
+        output,
+        "  {label}: count={} total={} avg={}",
+        counter.count,
+        format_replay_profile_duration(counter.total),
+        counter
+            .average_ns()
+            .map(format_replay_profile_ns)
+            .unwrap_or_else(|| "n/a".to_owned())
+    )
+    .expect("write to string");
+}
+
+#[cfg(feature = "profiling")]
+fn format_replay_profile_duration(duration: Duration) -> String {
+    format!("{:.3}ms", duration.as_secs_f64() * 1_000.0)
+}
+
+#[cfg(feature = "profiling")]
+fn format_replay_profile_ns(ns: u128) -> String {
+    if ns >= 1_000_000 {
+        format!("{:.3}ms", ns as f64 / 1_000_000.0)
+    } else if ns >= 1_000 {
+        format!("{:.3}us", ns as f64 / 1_000.0)
+    } else {
+        format!("{ns}ns")
+    }
 }
 
 pub struct HistoricalMarketDataReader {
@@ -67,6 +196,22 @@ impl HistoricalMarketDataReader {
         start_ns: Timestamp,
         end_ns: Timestamp,
     ) -> Result<Vec<MarketDataPacket>> {
+        self.load_packets_with_profile(
+            instrument,
+            start_ns,
+            end_ns,
+            #[cfg(feature = "profiling")]
+            None,
+        )
+    }
+
+    fn load_packets_with_profile(
+        &self,
+        instrument: &InstrumentId,
+        start_ns: Timestamp,
+        end_ns: Timestamp,
+        #[cfg(feature = "profiling")] mut profile: Option<&mut HistoricalReplayProfile>,
+    ) -> Result<Vec<MarketDataPacket>> {
         let (exchange, _) = instrument
             .as_str()
             .split_once('.')
@@ -77,32 +222,68 @@ impl HistoricalMarketDataReader {
                 instrument,
                 start_ns,
                 end_ns,
+                #[cfg(feature = "profiling")]
+                profile.as_deref_mut(),
             ),
             "LIGHTER" => LighterHistoricalSource::new(self.market_data_config.clone())?
-                .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
+                .load_packets(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    #[cfg(feature = "profiling")]
+                    profile.as_deref_mut(),
+                ),
             "HYPERLIQUID" => HyperliquidHistoricalSource::new(self.market_data_config.clone())?
-                .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
+                .load_packets(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    #[cfg(feature = "profiling")]
+                    profile.as_deref_mut(),
+                ),
             "COINBASE" => CoinbaseHistoricalSource::new(self.market_data_config.clone())?
-                .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
+                .load_packets(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    #[cfg(feature = "profiling")]
+                    profile.as_deref_mut(),
+                ),
             "BYBIT" => BybitHistoricalSource::new(self.market_data_config.clone())?.load_packets(
                 &self.market_data_root,
                 instrument,
                 start_ns,
                 end_ns,
+                #[cfg(feature = "profiling")]
+                profile.as_deref_mut(),
             ),
             "BINANCE" => BinanceHistoricalSource::new(self.market_data_config.clone())?
-                .load_packets(&self.market_data_root, instrument, start_ns, end_ns),
+                .load_packets(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    #[cfg(feature = "profiling")]
+                    profile.as_deref_mut(),
+                ),
             "OKX" => OkxHistoricalSource::new(self.market_data_config.clone())?.load_packets(
                 &self.market_data_root,
                 instrument,
                 start_ns,
                 end_ns,
+                #[cfg(feature = "profiling")]
+                profile.as_deref_mut(),
             ),
             "PERPL" => PerplHistoricalSource::new(self.market_data_config.clone())?.load_packets(
                 &self.market_data_root,
                 instrument,
                 start_ns,
                 end_ns,
+                #[cfg(feature = "profiling")]
+                profile.as_deref_mut(),
             ),
             other => bail!("unsupported historical market data exchange {other}"),
         }
@@ -114,6 +295,8 @@ pub struct HistoricalReplayRun {
     instruments: Vec<InstrumentId>,
     init_ns: Timestamp,
     end_ns: Timestamp,
+    #[cfg(feature = "profiling")]
+    profile: RefCell<HistoricalReplayProfile>,
 }
 
 impl HistoricalReplayRun {
@@ -135,6 +318,8 @@ impl HistoricalReplayRun {
             instruments,
             init_ns,
             end_ns,
+            #[cfg(feature = "profiling")]
+            profile: RefCell::new(HistoricalReplayProfile::default()),
         })
     }
 
@@ -158,16 +343,54 @@ impl HistoricalReplayRun {
     /// Exchange readers preserve Avro order within a feed. This method is the single place that
     /// merges multiple feed streams for a run. It picks the lowest-timestamp stream head each time,
     /// using the configured feed order for ties, while never reordering packets within one feed.
+    #[cfg(feature = "profiling")]
+    pub fn set_profiling_enabled(&mut self, enabled: bool) {
+        self.profile.get_mut().set_enabled(enabled);
+    }
+
+    #[cfg(feature = "profiling")]
+    pub fn profiling_summary(&self) -> String {
+        self.profile.borrow().summary()
+    }
+
     pub fn load_packets(&self) -> Result<Vec<MarketDataPacket>> {
         let mut streams = Vec::new();
         for instrument in &self.instruments {
-            streams.push(
+            #[cfg(feature = "profiling")]
+            let instrument_start = self.profile.borrow().enabled().then(Instant::now);
+            #[cfg(feature = "profiling")]
+            let packets = {
+                let mut profile = self.profile.borrow_mut();
+                self.reader.load_packets_with_profile(
+                    instrument,
+                    self.init_ns,
+                    self.end_ns,
+                    Some(&mut *profile),
+                )?
+            };
+            #[cfg(not(feature = "profiling"))]
+            let packets =
                 self.reader
-                    .load_packets(instrument, self.init_ns, self.end_ns)?,
-            );
+                    .load_packets_with_profile(instrument, self.init_ns, self.end_ns)?;
+            #[cfg(feature = "profiling")]
+            if let Some(instrument_start) = instrument_start {
+                self.profile
+                    .borrow_mut()
+                    .record_instrument_load(instrument_start.elapsed(), &packets);
+            }
+            streams.push(packets);
         }
 
-        Ok(merge_packet_streams(streams))
+        #[cfg(feature = "profiling")]
+        let merge_start = self.profile.borrow().enabled().then(Instant::now);
+        let packets = merge_packet_streams(streams);
+        #[cfg(feature = "profiling")]
+        if let Some(merge_start) = merge_start {
+            self.profile
+                .borrow_mut()
+                .record_packet_merge(merge_start.elapsed());
+        }
+        Ok(packets)
     }
 
     pub fn for_each_packet(
@@ -196,11 +419,14 @@ pub(crate) fn collect_packets<E, T, F>(
     timestamp_of: T,
     end_ns: i64,
     mut apply: F,
+    #[cfg(feature = "profiling")] mut profile: Option<&mut HistoricalReplayProfile>,
 ) -> Result<Vec<MarketDataPacket>>
 where
     T: Fn(&E) -> i64,
     F: FnMut(E) -> Result<Vec<MarketDataUpdate>>,
 {
+    #[cfg(feature = "profiling")]
+    let normalize_start = replay_profile_start(profile.as_deref());
     let mut packets = Vec::new();
     let mut iter = events.into_iter().peekable();
     while let Some(event) = iter.next() {
@@ -219,6 +445,10 @@ where
         if timestamp_ns >= end_ns {
             break;
         }
+    }
+    #[cfg(feature = "profiling")]
+    if let (Some(profile), Some(normalize_start)) = (profile.as_deref_mut(), normalize_start) {
+        profile.record_packet_normalize(normalize_start.elapsed());
     }
     Ok(packets)
 }
@@ -393,6 +623,8 @@ mod tests {
                     TradeUpdate::new(event.ts as u64, Side::Buy, event.price, 1.0),
                 )])
             },
+            #[cfg(feature = "profiling")]
+            None,
         )
         .unwrap();
 
@@ -436,6 +668,8 @@ mod tests {
                     Vec::new()
                 })
             },
+            #[cfg(feature = "profiling")]
+            None,
         )
         .unwrap();
 
@@ -470,6 +704,8 @@ mod tests {
                     TradeUpdate::new(event.ts as u64, Side::Buy, 1.0, 1.0),
                 )])
             },
+            #[cfg(feature = "profiling")]
+            None,
         )
         .unwrap();
 

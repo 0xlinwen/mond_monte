@@ -181,7 +181,7 @@ struct HistoricalSignalDumpRun {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct SignalDumpProfile {
     enabled: bool,
-    replay_load: TimedCounter,
+    replay_load_total: TimedCounter,
     packet_apply: TimedCounter,
     market_data_update: TimedCounter,
     capture_update: TimedCounter,
@@ -233,7 +233,7 @@ impl SignalDumpProfile {
             self.lookahead_instances_created
         )
         .expect("write to string");
-        write_profile_counter_line(&mut output, "replay_load", &self.replay_load);
+        write_profile_counter_line(&mut output, "replay_load_total", &self.replay_load_total);
         write_profile_counter_line(&mut output, "packet_apply", &self.packet_apply);
         write_profile_counter_line(&mut output, "market_data_update", &self.market_data_update);
         write_profile_counter_line(&mut output, "capture_update", &self.capture_update);
@@ -330,6 +330,12 @@ impl HistoricalSignalDumpRun {
             init_ns,
             end_ns,
         )?;
+        #[cfg(feature = "profiling")]
+        let replay = {
+            let mut replay = replay;
+            replay.set_profiling_enabled(profiling_enabled);
+            replay
+        };
 
         Ok(Self {
             replay,
@@ -347,7 +353,7 @@ impl HistoricalSignalDumpRun {
             if let Some(replay_start) = replay_start {
                 self.data_capture
                     .profile
-                    .replay_load
+                    .replay_load_total
                     .record(replay_start.elapsed());
             }
             self.data_capture.profile.packets_loaded = packets.len() as u64;
@@ -406,6 +412,7 @@ impl HistoricalSignalDumpRun {
             return None;
         }
         let mut summary = self.data_capture.profile.summary();
+        summary.push_str(&self.replay.profiling_summary());
         summary.push_str(&self.market_data.profiling_summary());
         Some(summary)
     }
