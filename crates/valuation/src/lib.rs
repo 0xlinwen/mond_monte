@@ -13,20 +13,20 @@
 //! before `on_after_packet`.
 
 use algo_mm_config::SignalConfig;
-use algo_mm_core::{InstrumentId, Side, SignalId};
+use algo_mm_core::{InstrumentId, SignalId};
 use algo_mm_feed::{Feed, FeedBookUpdate, FeedSubscriptions, FeedTradeUpdate};
 use serde_json::Value;
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 #[cfg(feature = "profiling")]
 use std::time::Instant;
 
 mod book_pricing;
+mod context;
 mod profile;
 mod signals;
 
-use book_pricing::BookPricingCache;
+pub use context::{SignalContext, SignalSnapshot, SignalUpdate, SignalValue};
 use profile::ValuationEventKind;
 #[cfg(feature = "profiling")]
 pub use profile::{SignalProfile, TimedCounter, ValuationEventPhaseProfile, ValuationProfile};
@@ -37,139 +37,6 @@ use signals::{
     build_midpoint_signal, build_price_for_notional_signal, build_price_for_size_signal,
     build_trade_attr_impulse_signal, build_trade_packet_accumulator_impulse_signal,
 };
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum SignalValue {
-    Number(f64),
-    Integer(i128),
-    Text(String),
-}
-
-impl SignalValue {
-    pub fn as_f64(&self) -> Option<f64> {
-        match self {
-            Self::Number(value) => Some(*value),
-            Self::Integer(value) => Some(*value as f64),
-            Self::Text(_) => None,
-        }
-    }
-}
-
-impl Default for SignalValue {
-    fn default() -> Self {
-        Self::Number(0.0)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SignalUpdate {
-    /// Marks the signal's value path dirty for downstream consumers.
-    ///
-    /// Most signals set this when their stored value changes. Impulse signals
-    /// may also set it when a same-valued event should still be observed.
-    pub value_dirty: bool,
-    /// Marks the signal's validity path dirty for downstream consumers.
-    pub validity_changed: bool,
-}
-
-impl SignalUpdate {
-    pub fn none() -> Self {
-        Self::default()
-    }
-
-    pub fn combine(&mut self, other: Self) {
-        self.value_dirty |= other.value_dirty;
-        self.validity_changed |= other.validity_changed;
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct SignalSnapshot {
-    pub value: SignalValue,
-    pub is_valid: bool,
-}
-
-#[derive(Debug)]
-pub struct SignalContext {
-    signal_indices: BTreeMap<SignalId, usize>,
-    snapshots: Vec<SignalSnapshot>,
-    book_pricing_cache: RefCell<BookPricingCache>,
-}
-
-impl Clone for SignalContext {
-    fn clone(&self) -> Self {
-        Self {
-            signal_indices: self.signal_indices.clone(),
-            snapshots: self.snapshots.clone(),
-            book_pricing_cache: RefCell::new(BookPricingCache::default()),
-        }
-    }
-}
-
-impl SignalContext {
-    fn new(signal_indices: BTreeMap<SignalId, usize>, snapshots: Vec<SignalSnapshot>) -> Self {
-        Self {
-            signal_indices,
-            snapshots,
-            book_pricing_cache: RefCell::new(BookPricingCache::default()),
-        }
-    }
-
-    fn update_snapshot(&mut self, index: usize, snapshot: SignalSnapshot) {
-        self.snapshots[index] = snapshot;
-    }
-
-    pub fn snapshot(&self, id: &SignalId) -> Option<&SignalSnapshot> {
-        self.signal_indices
-            .get(id)
-            .and_then(|index| self.snapshots.get(*index))
-    }
-
-    pub fn number(&self, id: &SignalId) -> Option<f64> {
-        self.snapshot(id)
-            .and_then(|snapshot| snapshot.value.as_f64())
-    }
-
-    pub fn is_valid(&self, id: &SignalId) -> bool {
-        self.snapshot(id)
-            .map(|snapshot| snapshot.is_valid)
-            .unwrap_or(false)
-    }
-
-    fn clear_book_pricing_cache(&self) {
-        self.book_pricing_cache.borrow_mut().clear();
-    }
-
-    pub fn price_for_size(
-        &self,
-        feed: &Feed,
-        side: Side,
-        target_qty: f64,
-        invalid_if_out_of_size: bool,
-    ) -> Option<f64> {
-        self.book_pricing_cache.borrow_mut().price_for_size(
-            feed,
-            side,
-            target_qty,
-            invalid_if_out_of_size,
-        )
-    }
-
-    pub fn price_for_notional(
-        &self,
-        feed: &Feed,
-        side: Side,
-        target_notional: f64,
-        invalid_if_out_of_size: bool,
-    ) -> Option<f64> {
-        self.book_pricing_cache.borrow_mut().price_for_notional(
-            feed,
-            side,
-            target_notional,
-            invalid_if_out_of_size,
-        )
-    }
-}
 
 pub trait Signal {
     fn id(&self) -> &SignalId;
