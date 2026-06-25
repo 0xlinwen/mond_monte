@@ -1,0 +1,474 @@
+use crate::{
+    Fill, MarketDataEngine, MarketDataEngineCycle, MarketDataPacket, RuntimeBuildOptions,
+    StrategyBuildError, StrategyMetrics, StrategyRuntime,
+};
+use algo_mm_actors::{ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, OrderIntent};
+use algo_mm_config::StrategyConfig;
+use algo_mm_core::{ActorId, BookEvent, InstrumentId, SignalId, Timestamp};
+use algo_mm_execution::{
+    LiveOrder, OrderEvent, OrderManager, OrderManagerError, OrderRequest, OrderStatus,
+};
+use algo_mm_feed::{BookUpdate, TradeUpdate};
+use algo_mm_post_trade::{ActionRecord, DecisionContextRecord, FillRecord, SignalRecord};
+use algo_mm_valuation::{
+    BuildError as ValuationBuildError, SignalNotification, SignalRegistry, SignalSnapshot,
+};
+use std::collections::BTreeMap;
+use std::fmt;
+
+pub struct StrategyEngine {
+    pub market_data: MarketDataEngine,
+    pub strategy: StrategyRuntime,
+    pub order_manager: OrderManager,
+    pub pnl_valuation: SignalId,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StrategyEngineCycle {
+    pub signal_notifications: Vec<SignalNotification>,
+    pub end_of_packet_signal_notifications: Vec<SignalNotification>,
+    pub metrics: Option<StrategyMetrics>,
+    pub order_intents: Vec<OrderIntent>,
+    pub order_requests: Vec<OrderRequest>,
+    pub action_records: Vec<ActionRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StrategyEngineOrderEventCycle {
+    pub applied_order_event: Option<OrderEvent>,
+    pub metrics: Option<StrategyMetrics>,
+    pub order_intents: Vec<OrderIntent>,
+    pub order_requests: Vec<OrderRequest>,
+    pub action_records: Vec<ActionRecord>,
+    pub fill_record: Option<FillRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum StrategyEngineBuildError {
+    Strategy(StrategyBuildError),
+    Valuation(ValuationBuildError),
+    MissingPnlValuation,
+    UnknownPnlValuation(SignalId),
+}
+
+impl fmt::Display for StrategyEngineBuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Strategy(error) => error.fmt(f),
+            Self::Valuation(error) => error.fmt(f),
+            Self::MissingPnlValuation => write!(
+                f,
+                "missing PnL valuation: set RuntimeBuildOptions::pnl_valuation or configure at least one Actor valuation"
+            ),
+            Self::UnknownPnlValuation(signal) => {
+                write!(f, "unknown PnL valuation signal {signal}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StrategyEngineBuildError {}
+
+impl From<StrategyBuildError> for StrategyEngineBuildError {
+    fn from(error: StrategyBuildError) -> Self {
+        Self::Strategy(error)
+    }
+}
+
+impl From<ValuationBuildError> for StrategyEngineBuildError {
+    fn from(error: ValuationBuildError) -> Self {
+        Self::Valuation(error)
+    }
+}
+
+impl StrategyEngine {
+    pub fn from_config(
+        config: &StrategyConfig,
+        options: &RuntimeBuildOptions,
+        signal_registry: &SignalRegistry,
+    ) -> Result<Self, StrategyEngineBuildError> {
+        let market_data = MarketDataEngine::from_signal_configs_and_feeds(
+            &config.signals,
+            &config.feeds,
+            signal_registry,
+        )?;
+        let strategy = StrategyRuntime::from_config(config, options)?;
+        let pnl_valuation = pnl_valuation_for_config(config, options)?;
+        if market_data.signal_snapshot(&pnl_valuation).is_none() {
+            return Err(StrategyEngineBuildError::UnknownPnlValuation(pnl_valuation));
+        }
+
+        Ok(Self {
+            market_data,
+            strategy,
+            order_manager: OrderManager::new(options.strategy_id.clone()),
+            pnl_valuation,
+        })
+    }
+
+    pub fn on_book_update(
+        &mut self,
+        instrument: impl Into<InstrumentId>,
+        update: BookUpdate,
+    ) -> Result<StrategyEngineCycle, OrderManagerError> {
+        self.on_market_data_packet(MarketDataPacket::book_update(instrument, update))
+    }
+
+    pub fn on_trade_update(
+        &mut self,
+        instrument: impl Into<InstrumentId>,
+        update: TradeUpdate,
+    ) -> Result<StrategyEngineCycle, OrderManagerError> {
+        self.on_market_data_packet(MarketDataPacket::trade_update(instrument, update))
+    }
+
+    pub fn on_market_data_packet(
+        &mut self,
+        packet: MarketDataPacket,
+    ) -> Result<StrategyEngineCycle, OrderManagerError> {
+        let timestamp = packet.timestamp();
+        let signal_notifications = flatten_signal_notifications(self.market_data.on_packet(packet));
+        let mut strategy_cycle = self.collect_cycle(signal_notifications, timestamp, false)?;
+        self.collect_end_of_packet_cycle(timestamp, &mut strategy_cycle)?;
+        Ok(strategy_cycle)
+    }
+
+    pub fn warm_up_market_data_packet(&mut self, packet: MarketDataPacket) -> StrategyEngineCycle {
+        let signal_notifications = flatten_signal_notifications(self.market_data.on_packet(packet));
+        let end_of_packet_signal_notifications = self.market_data.on_before_end_of_packet();
+        self.market_data.on_after_packet();
+        StrategyEngineCycle {
+            signal_notifications,
+            end_of_packet_signal_notifications,
+            metrics: None,
+            order_intents: Vec::new(),
+            order_requests: Vec::new(),
+            action_records: Vec::new(),
+        }
+    }
+
+    pub fn on_market_data_packet_with_start_time(
+        &mut self,
+        packet: MarketDataPacket,
+        start_ns: Timestamp,
+    ) -> Result<StrategyEngineCycle, OrderManagerError> {
+        if packet.timestamp() < start_ns {
+            Ok(self.warm_up_market_data_packet(packet))
+        } else {
+            let timestamp = packet.timestamp();
+            let force_actor_evaluation = !self.strategy.state.launch_fair_value_initialized;
+            let signal_notifications =
+                flatten_signal_notifications(self.market_data.on_packet(packet));
+            let mut strategy_cycle =
+                self.collect_cycle(signal_notifications, timestamp, force_actor_evaluation)?;
+            self.collect_end_of_packet_cycle(timestamp, &mut strategy_cycle)?;
+            Ok(strategy_cycle)
+        }
+    }
+
+    pub fn on_order_event(
+        &mut self,
+        event: OrderEvent,
+    ) -> Result<StrategyEngineOrderEventCycle, OrderManagerError> {
+        let timestamp = event.timestamp();
+        let applied_order_event = self.order_manager.apply_order_event(event)?;
+        let mut order_intents = Vec::new();
+        let mut order_requests = Vec::new();
+        let mut action_records = Vec::new();
+        let mut fill_record = None;
+        if let Some(OrderEvent::Filled {
+            side,
+            price,
+            quantity,
+            fee_quote,
+            ..
+        }) = &applied_order_event
+        {
+            self.strategy
+                .state
+                .apply_fill(Fill::new(*side, *price, *quantity, *fee_quote));
+        }
+        self.strategy.sync_resting_orders(&self.order_manager);
+        if let Some(applied_order_event) = &applied_order_event {
+            let client_order_id = applied_order_event.client_order_id();
+            let Some(order) = self.order_manager.live_order(client_order_id) else {
+                return Err(OrderManagerError::UnknownOrder(client_order_id.clone()));
+            };
+            let order = order.clone();
+            fill_record = self.fill_record_for(applied_order_event, &order);
+            let actor_order_event = actor_order_event_from_execution(applied_order_event, &order);
+            let fair_values = self.signal_snapshots();
+            order_intents = self.strategy.collect_actor_intents_from_order_event(
+                &fair_values,
+                &self.aggregate_books(),
+                &actor_order_event,
+            );
+            order_requests = self
+                .order_manager
+                .apply_intents(order_intents.clone(), timestamp)?;
+            action_records = self.action_records_for_requests(&order_requests, &fair_values);
+            self.strategy.sync_resting_orders(&self.order_manager);
+        }
+        let metrics = self.mark_to_fair_value();
+        Ok(StrategyEngineOrderEventCycle {
+            applied_order_event,
+            metrics,
+            order_intents,
+            order_requests,
+            action_records,
+            fill_record,
+        })
+    }
+
+    fn collect_cycle(
+        &mut self,
+        signal_notifications: Vec<SignalNotification>,
+        timestamp: Timestamp,
+        force_actor_evaluation: bool,
+    ) -> Result<StrategyEngineCycle, OrderManagerError> {
+        let prior_mode = self.strategy.state.mode;
+        let fair_values = self.signal_snapshots();
+        let metrics = self.mark_to_fair_value_from(&fair_values);
+        let force_all = force_actor_evaluation || self.strategy.state.mode != prior_mode;
+        self.strategy.sync_resting_orders(&self.order_manager);
+        let order_intents = self.strategy.collect_actor_intents_from_updates(
+            &fair_values,
+            &self.aggregate_books(),
+            &signal_notifications,
+            force_all,
+        );
+        let order_requests = self
+            .order_manager
+            .apply_intents(order_intents.clone(), timestamp)?;
+        let action_records = self.action_records_for_requests(&order_requests, &fair_values);
+        self.strategy.sync_resting_orders(&self.order_manager);
+
+        Ok(StrategyEngineCycle {
+            signal_notifications,
+            end_of_packet_signal_notifications: Vec::new(),
+            metrics,
+            order_intents,
+            order_requests,
+            action_records,
+        })
+    }
+
+    fn collect_end_of_packet_cycle(
+        &mut self,
+        timestamp: Timestamp,
+        cycle: &mut StrategyEngineCycle,
+    ) -> Result<(), OrderManagerError> {
+        let signal_notifications = self.market_data.on_before_end_of_packet();
+        if !signal_notifications.is_empty() {
+            let fair_values = self.signal_snapshots();
+            self.strategy.sync_resting_orders(&self.order_manager);
+            let order_intents = self
+                .strategy
+                .collect_actor_intents_from_end_of_packet_updates(
+                    &fair_values,
+                    &self.aggregate_books(),
+                    &signal_notifications,
+                );
+            let order_requests = self
+                .order_manager
+                .apply_intents(order_intents.clone(), timestamp)?;
+            let action_records = self.action_records_for_requests(&order_requests, &fair_values);
+            self.strategy.sync_resting_orders(&self.order_manager);
+
+            cycle.order_intents.extend(order_intents);
+            cycle.order_requests.extend(order_requests);
+            cycle.action_records.extend(action_records);
+        }
+
+        cycle.end_of_packet_signal_notifications = signal_notifications;
+        self.market_data.on_after_packet();
+        Ok(())
+    }
+
+    fn mark_to_fair_value(&mut self) -> Option<StrategyMetrics> {
+        let fair_values = self.signal_snapshots();
+        self.mark_to_fair_value_from(&fair_values)
+    }
+
+    fn mark_to_fair_value_from(
+        &mut self,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+    ) -> Option<StrategyMetrics> {
+        fair_values
+            .get(&self.pnl_valuation)
+            .and_then(|snapshot| self.strategy.state.mark_to_fair_value(snapshot))
+    }
+
+    fn signal_snapshots(&self) -> BTreeMap<SignalId, SignalSnapshot> {
+        self.market_data.signal_snapshots()
+    }
+
+    fn aggregate_books(&self) -> BTreeMap<InstrumentId, BookEvent> {
+        self.market_data.aggregate_books()
+    }
+
+    fn action_records_for_requests(
+        &self,
+        requests: &[OrderRequest],
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+    ) -> Vec<ActionRecord> {
+        let books = self.aggregate_books();
+        requests
+            .iter()
+            .filter_map(|request| {
+                self.decision_context_for_request(request, fair_values, &books)
+                    .map(|context| ActionRecord::from_order_request(request, context))
+            })
+            .collect()
+    }
+
+    fn fill_record_for(&self, event: &OrderEvent, order: &LiveOrder) -> Option<FillRecord> {
+        let fair_values = self.signal_snapshots();
+        let books = self.aggregate_books();
+        let context = self.decision_context_for_order(order, &fair_values, &books)?;
+        FillRecord::from_order_event(event, order, context)
+    }
+
+    fn decision_context_for_request(
+        &self,
+        request: &OrderRequest,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+    ) -> Option<DecisionContextRecord> {
+        match request {
+            OrderRequest::Submit(request) => self.decision_context_for_actor(
+                &request.actor_id,
+                &request.instrument,
+                fair_values,
+                books,
+            ),
+            OrderRequest::Cancel(request) => self.decision_context_for_actor(
+                &request.actor_id,
+                &request.instrument,
+                fair_values,
+                books,
+            ),
+        }
+    }
+
+    fn decision_context_for_order(
+        &self,
+        order: &LiveOrder,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+    ) -> Option<DecisionContextRecord> {
+        self.decision_context_for_actor(&order.actor_id, &order.instrument, fair_values, books)
+    }
+
+    fn decision_context_for_actor(
+        &self,
+        actor_id: &ActorId,
+        instrument: &InstrumentId,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+    ) -> Option<DecisionContextRecord> {
+        let slot = self.strategy.actor_slot(actor_id, instrument)?;
+        let fair_value = fair_values.get(&slot.valuation)?;
+        let book = books.get(instrument)?;
+        Some(
+            DecisionContextRecord::new(
+                self.order_manager.strategy_id().clone(),
+                slot.actor_type.clone(),
+                self.strategy.state.mode,
+                self.strategy.state.position(),
+                slot.valuation.clone(),
+                fair_value,
+                book,
+            )
+            .with_top_level_signals(vec![SignalRecord::from_snapshot(
+                slot.valuation.clone(),
+                fair_value,
+            )]),
+        )
+    }
+}
+
+fn pnl_valuation_for_config(
+    config: &StrategyConfig,
+    options: &RuntimeBuildOptions,
+) -> Result<SignalId, StrategyEngineBuildError> {
+    if let Some(pnl_valuation) = &options.pnl_valuation {
+        return Ok(pnl_valuation.clone());
+    }
+
+    config
+        .actors
+        .iter()
+        .find_map(|actor| actor.valuation.clone())
+        .ok_or(StrategyEngineBuildError::MissingPnlValuation)
+}
+
+fn actor_order_event_from_execution(event: &OrderEvent, order: &LiveOrder) -> ActorOrderEvent {
+    ActorOrderEvent {
+        timestamp: event.timestamp(),
+        client_order_id: event.client_order_id().clone(),
+        actor_id: order.actor_id.clone(),
+        instrument: order.instrument.clone(),
+        side: order.side,
+        status: actor_order_status(order.status),
+        remaining_quantity: order.remaining_quantity,
+        filled_quantity: order.filled_quantity,
+        event: actor_order_event_kind(event),
+    }
+}
+
+fn actor_order_event_kind(event: &OrderEvent) -> ActorOrderEventKind {
+    match event {
+        OrderEvent::Accepted { .. } => ActorOrderEventKind::Accepted,
+        OrderEvent::Rejected { reason, .. } => ActorOrderEventKind::Rejected {
+            reason: reason.clone(),
+        },
+        OrderEvent::CancelAccepted { .. } => ActorOrderEventKind::CancelAccepted,
+        OrderEvent::CancelRejected { reason, .. } => ActorOrderEventKind::CancelRejected {
+            reason: reason.clone(),
+        },
+        OrderEvent::Filled {
+            fill_id,
+            price,
+            quantity,
+            fee_quote,
+            ..
+        } => ActorOrderEventKind::Filled {
+            fill_id: fill_id.clone(),
+            price: *price,
+            quantity: *quantity,
+            fee_quote: *fee_quote,
+        },
+        OrderEvent::Expired { .. } => ActorOrderEventKind::Expired,
+    }
+}
+
+fn actor_order_status(status: OrderStatus) -> ActorOrderStatus {
+    match status {
+        OrderStatus::PendingSubmit => ActorOrderStatus::PendingSubmit,
+        OrderStatus::Live => ActorOrderStatus::Live,
+        OrderStatus::PartiallyFilled => ActorOrderStatus::PartiallyFilled,
+        OrderStatus::Filled => ActorOrderStatus::Filled,
+        OrderStatus::PendingCancel => ActorOrderStatus::PendingCancel,
+        OrderStatus::Canceled => ActorOrderStatus::Canceled,
+        OrderStatus::Rejected => ActorOrderStatus::Rejected,
+        OrderStatus::Expired => ActorOrderStatus::Expired,
+    }
+}
+
+fn flatten_signal_notifications(cycles: Vec<MarketDataEngineCycle>) -> Vec<SignalNotification> {
+    let mut notifications = Vec::new();
+    for cycle in cycles {
+        match cycle {
+            MarketDataEngineCycle::Book {
+                signal_notifications,
+                ..
+            }
+            | MarketDataEngineCycle::Trade {
+                signal_notifications,
+                ..
+            } => notifications.extend(signal_notifications),
+        }
+    }
+    notifications
+}
