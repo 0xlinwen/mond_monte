@@ -146,7 +146,7 @@ LIVE_SNIPPET = """# Research path and live path both consume the Strategy JSON.
 strategy_json = strategy.to_json()
 
 # Validate or assemble locally before deployment.
-cargo run -q -p algo-mm-bot --bin algo_mm_bot -- \\
+cargo run -q -p algo-mm-runtime --bin algo_mm_bot -- \\
   --config strategy.json --dry-run
 
 # Production target:

@@ -1,10 +1,10 @@
-use algo_mm_bot::{BotBuildError, build_kuru_runner, open_post_trade_sink};
 use algo_mm_config::BotConfig;
-use algo_mm_kuru::{
+use algo_mm_runtime::{RuntimeBuildError, build_kuru_runner, open_post_trade_sink};
+use algo_mm_valuation::SignalRegistry;
+use algo_mm_venues::kuru::{
     KuruCancelOrderRequest, KuruClientError, KuruExecutionClient, KuruIocOrderRequest,
     KuruLimitOrderRequest, KuruOrderEvent,
 };
-use algo_mm_valuation::SignalRegistry;
 use std::env;
 use std::fmt;
 use std::fs;
@@ -123,7 +123,7 @@ enum CliError {
     Usage(String),
     Io(std::io::Error),
     Config(algo_mm_config::ConfigError),
-    Build(BotBuildError),
+    Build(RuntimeBuildError),
 }
 
 impl fmt::Display for CliError {
@@ -149,8 +149,8 @@ impl From<algo_mm_config::ConfigError> for CliError {
     }
 }
 
-impl From<BotBuildError> for CliError {
-    fn from(error: BotBuildError) -> Self {
+impl From<RuntimeBuildError> for CliError {
+    fn from(error: RuntimeBuildError) -> Self {
         Self::Build(error)
     }
 }

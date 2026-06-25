@@ -17,19 +17,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "algo-mm-bot"
-version = "0.1.0"
-dependencies = [
- "algo-mm-config",
- "algo-mm-core",
- "algo-mm-feed",
- "algo-mm-kuru",
- "algo-mm-post-trade",
- "algo-mm-strategy",
- "algo-mm-valuation",
-]
-
-[[package]]
 name = "algo-mm-config"
 version = "0.1.0"
 dependencies = [
@@ -58,21 +45,6 @@ name = "algo-mm-feed"
 version = "0.1.0"
 dependencies = [
  "algo-mm-core",
-]
-
-[[package]]
-name = "algo-mm-kuru"
-version = "0.1.0"
-dependencies = [
- "algo-mm-core",
- "algo-mm-execution",
- "algo-mm-feed",
- "futures-util",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite",
 ]
 
 [[package]]
@@ -114,6 +86,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "algo-mm-runtime"
+version = "0.1.0"
+dependencies = [
+ "algo-mm-config",
+ "algo-mm-core",
+ "algo-mm-feed",
+ "algo-mm-post-trade",
+ "algo-mm-strategy",
+ "algo-mm-valuation",
+ "algo-mm-venues",
+]
+
+[[package]]
 name = "algo-mm-strategy"
 version = "0.1.0"
 dependencies = [
@@ -135,6 +120,21 @@ dependencies = [
  "algo-mm-core",
  "algo-mm-feed",
  "serde_json",
+]
+
+[[package]]
+name = "algo-mm-venues"
+version = "0.1.0"
+dependencies = [
+ "algo-mm-core",
+ "algo-mm-execution",
+ "algo-mm-feed",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

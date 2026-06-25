@@ -1,27 +1,27 @@
 use algo_mm_config::{BotConfig, ConfigError, VenueConfig};
 use algo_mm_core::{InstrumentId, SignalId};
 use algo_mm_feed::Feed;
-use algo_mm_kuru::{
-    KuruBookState, KuruDepthSnapshot, KuruDepthSnapshotRequest, KuruDepthUpdate,
-    KuruMarketDataClient, KuruMarketDataClientError, KuruMarketDataError, KuruOrderBookTradeEvent,
-    KuruTradeSideMode, KuruTradeStreamUpdate,
-};
-use algo_mm_kuru::{KuruExecutionClient, KuruExecutionVenue, KuruMarket, KuruVenueOptions};
 use algo_mm_post_trade::{JsonlPostTradeWriter, PostTradeSink};
 use algo_mm_strategy::{
     RuntimeBuildOptions, StrategyEngine, StrategyEngineBuildError, StrategyEngineCycle,
     StrategyEngineOrderEventCycle, StrategyRunner, StrategyRunnerError,
 };
 use algo_mm_valuation::SignalRegistry;
+use algo_mm_venues::kuru::{
+    KuruBookState, KuruDepthSnapshot, KuruDepthSnapshotRequest, KuruDepthUpdate,
+    KuruExecutionClient, KuruExecutionVenue, KuruMarket, KuruMarketDataClient,
+    KuruMarketDataClientError, KuruMarketDataError, KuruOrderBookTradeEvent, KuruTradeSideMode,
+    KuruTradeStreamUpdate, KuruVenueOptions,
+};
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter};
 use std::path::Path;
 
-pub type BotJsonlPostTradeSink = JsonlPostTradeWriter<BufWriter<File>>;
+pub type RuntimeJsonlPostTradeSink = JsonlPostTradeWriter<BufWriter<File>>;
 
 #[derive(Debug)]
-pub enum BotBuildError {
+pub enum RuntimeBuildError {
     Config(ConfigError),
     Strategy(StrategyEngineBuildError),
     Io(io::Error),
@@ -30,37 +30,37 @@ pub enum BotBuildError {
 }
 
 #[derive(Debug)]
-pub enum KuruBotError<SinkError> {
+pub enum KuruRuntimeError<SinkError> {
     MarketData(KuruMarketDataError),
     MarketDataClient(KuruMarketDataClientError),
     Runner(StrategyRunnerError<SinkError>),
 }
 
-impl<SinkError> From<KuruMarketDataError> for KuruBotError<SinkError> {
+impl<SinkError> From<KuruMarketDataError> for KuruRuntimeError<SinkError> {
     fn from(error: KuruMarketDataError) -> Self {
         Self::MarketData(error)
     }
 }
 
-impl<SinkError> From<StrategyRunnerError<SinkError>> for KuruBotError<SinkError> {
+impl<SinkError> From<StrategyRunnerError<SinkError>> for KuruRuntimeError<SinkError> {
     fn from(error: StrategyRunnerError<SinkError>) -> Self {
         Self::Runner(error)
     }
 }
 
-impl<SinkError> From<KuruMarketDataClientError> for KuruBotError<SinkError> {
+impl<SinkError> From<KuruMarketDataClientError> for KuruRuntimeError<SinkError> {
     fn from(error: KuruMarketDataClientError) -> Self {
         Self::MarketDataClient(error)
     }
 }
 
-pub struct KuruBot<C, S> {
+pub struct KuruRuntime<C, S> {
     pub runner: StrategyRunner<KuruExecutionVenue<C>, S>,
     pub feed: Feed,
     pub trade_side_mode: KuruTradeSideMode,
 }
 
-impl<C, S> KuruBot<C, S>
+impl<C, S> KuruRuntime<C, S>
 where
     C: KuruExecutionClient,
     S: PostTradeSink,
@@ -83,12 +83,12 @@ where
         sink: S,
         signal_registry: &SignalRegistry,
         trade_side_mode: KuruTradeSideMode,
-    ) -> Result<Self, BotBuildError> {
+    ) -> Result<Self, RuntimeBuildError> {
         let instrument = config
             .venue
             .instrument
             .clone()
-            .ok_or(BotBuildError::MissingField("venue.instrument"))?;
+            .ok_or(RuntimeBuildError::MissingField("venue.instrument"))?;
         let runner = build_kuru_runner(config, client, sink, signal_registry)?;
         Ok(Self::new(runner, instrument, trade_side_mode))
     }
@@ -100,7 +100,7 @@ where
     pub fn on_depth_snapshot(
         &mut self,
         snapshot: &KuruDepthSnapshot,
-    ) -> Result<Vec<StrategyEngineCycle>, KuruBotError<S::Error>> {
+    ) -> Result<Vec<StrategyEngineCycle>, KuruRuntimeError<S::Error>> {
         let market = self.market().clone();
         let updates = snapshot.apply_to_feed(&market, &mut self.feed)?;
         self.apply_book_updates(updates)
@@ -111,7 +111,7 @@ where
         market_data: &M,
         limit: u16,
         state: KuruBookState,
-    ) -> Result<Vec<StrategyEngineCycle>, KuruBotError<S::Error>>
+    ) -> Result<Vec<StrategyEngineCycle>, KuruRuntimeError<S::Error>>
     where
         M: KuruMarketDataClient,
     {
@@ -125,7 +125,7 @@ where
     pub fn on_depth_update(
         &mut self,
         update: &KuruDepthUpdate,
-    ) -> Result<Vec<StrategyEngineCycle>, KuruBotError<S::Error>> {
+    ) -> Result<Vec<StrategyEngineCycle>, KuruRuntimeError<S::Error>> {
         let market = self.market().clone();
         let updates = update.apply_to_feed(&market, &mut self.feed)?;
         self.apply_book_updates(updates)
@@ -134,7 +134,7 @@ where
     pub fn on_trade_event(
         &mut self,
         event: &KuruOrderBookTradeEvent,
-    ) -> Result<StrategyEngineCycle, KuruBotError<S::Error>> {
+    ) -> Result<StrategyEngineCycle, KuruRuntimeError<S::Error>> {
         let instrument = self.market().instrument.clone();
         let update = event.to_trade_update(self.trade_side_mode)?;
         Ok(self.runner.on_trade_update(instrument, update)?)
@@ -143,7 +143,7 @@ where
     pub fn on_trade_stream_update(
         &mut self,
         update: &KuruTradeStreamUpdate,
-    ) -> Result<StrategyEngineCycle, KuruBotError<S::Error>> {
+    ) -> Result<StrategyEngineCycle, KuruRuntimeError<S::Error>> {
         let market = self.market().clone();
         let update = update.to_trade_update_for_market(&market, self.trade_side_mode)?;
         Ok(self.runner.on_trade_update(market.instrument, update)?)
@@ -151,14 +151,14 @@ where
 
     pub fn poll_venue(
         &mut self,
-    ) -> Result<Vec<StrategyEngineOrderEventCycle>, KuruBotError<S::Error>> {
+    ) -> Result<Vec<StrategyEngineOrderEventCycle>, KuruRuntimeError<S::Error>> {
         Ok(self.runner.poll_venue()?)
     }
 
     fn apply_book_updates(
         &mut self,
         updates: Vec<algo_mm_feed::BookUpdate>,
-    ) -> Result<Vec<StrategyEngineCycle>, KuruBotError<S::Error>> {
+    ) -> Result<Vec<StrategyEngineCycle>, KuruRuntimeError<S::Error>> {
         let instrument = self.market().instrument.clone();
         let mut cycles = Vec::with_capacity(updates.len());
         for update in updates {
@@ -168,46 +168,46 @@ where
     }
 }
 
-impl fmt::Display for BotBuildError {
+impl fmt::Display for RuntimeBuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Config(error) => error.fmt(f),
             Self::Strategy(error) => write!(f, "{error:?}"),
             Self::Io(error) => error.fmt(f),
-            Self::MissingField(field) => write!(f, "missing bot config field {field}"),
+            Self::MissingField(field) => write!(f, "missing runtime config field {field}"),
             Self::UnsupportedVenue(venue_type) => write!(f, "unsupported venue type {venue_type}"),
         }
     }
 }
 
-impl std::error::Error for BotBuildError {}
+impl std::error::Error for RuntimeBuildError {}
 
-impl From<ConfigError> for BotBuildError {
+impl From<ConfigError> for RuntimeBuildError {
     fn from(error: ConfigError) -> Self {
         Self::Config(error)
     }
 }
 
-impl From<StrategyEngineBuildError> for BotBuildError {
+impl From<StrategyEngineBuildError> for RuntimeBuildError {
     fn from(error: StrategyEngineBuildError) -> Self {
         Self::Strategy(error)
     }
 }
 
-impl From<io::Error> for BotBuildError {
+impl From<io::Error> for RuntimeBuildError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
 }
 
-pub fn build_runtime_options(config: &BotConfig) -> Result<RuntimeBuildOptions, BotBuildError> {
+pub fn build_runtime_options(config: &BotConfig) -> Result<RuntimeBuildOptions, RuntimeBuildError> {
     let strategy_id = config
         .strategy_id
         .clone()
-        .ok_or(BotBuildError::MissingField("strategy_id"))?;
+        .ok_or(RuntimeBuildError::MissingField("strategy_id"))?;
     let default_tick_size = config
         .default_tick_size
-        .ok_or(BotBuildError::MissingField("default_tick_size"))?;
+        .ok_or(RuntimeBuildError::MissingField("default_tick_size"))?;
 
     let mut options = RuntimeBuildOptions::new(default_tick_size).with_strategy_id(strategy_id);
     if let Some(pnl_valuation) = &config.pnl_valuation {
@@ -216,25 +216,25 @@ pub fn build_runtime_options(config: &BotConfig) -> Result<RuntimeBuildOptions, 
     Ok(options)
 }
 
-pub fn build_kuru_market(venue: &VenueConfig) -> Result<KuruMarket, BotBuildError> {
+pub fn build_kuru_market(venue: &VenueConfig) -> Result<KuruMarket, RuntimeBuildError> {
     ensure_kuru_venue(venue)?;
     Ok(KuruMarket::with_symbol(
         venue
             .instrument
             .clone()
-            .ok_or(BotBuildError::MissingField("venue.instrument"))?,
+            .ok_or(RuntimeBuildError::MissingField("venue.instrument"))?,
         venue
             .market_address
             .clone()
-            .ok_or(BotBuildError::MissingField("venue.market_address"))?,
+            .ok_or(RuntimeBuildError::MissingField("venue.market_address"))?,
         venue
             .symbol
             .clone()
-            .ok_or(BotBuildError::MissingField("venue.symbol"))?,
+            .ok_or(RuntimeBuildError::MissingField("venue.symbol"))?,
     ))
 }
 
-pub fn build_kuru_options(venue: &VenueConfig) -> Result<KuruVenueOptions, BotBuildError> {
+pub fn build_kuru_options(venue: &VenueConfig) -> Result<KuruVenueOptions, RuntimeBuildError> {
     ensure_kuru_venue(venue)?;
     let defaults = KuruVenueOptions::default();
     Ok(KuruVenueOptions {
@@ -247,7 +247,7 @@ pub fn build_kuru_options(venue: &VenueConfig) -> Result<KuruVenueOptions, BotBu
 pub fn build_strategy_engine(
     config: &BotConfig,
     signal_registry: &SignalRegistry,
-) -> Result<StrategyEngine, BotBuildError> {
+) -> Result<StrategyEngine, RuntimeBuildError> {
     config.validate()?;
     let options = build_runtime_options(config)?;
     Ok(StrategyEngine::from_config(
@@ -262,7 +262,7 @@ pub fn build_kuru_runner<C, S>(
     client: C,
     sink: S,
     signal_registry: &SignalRegistry,
-) -> Result<StrategyRunner<KuruExecutionVenue<C>, S>, BotBuildError>
+) -> Result<StrategyRunner<KuruExecutionVenue<C>, S>, RuntimeBuildError>
 where
     C: KuruExecutionClient,
     S: PostTradeSink,
@@ -274,20 +274,22 @@ where
     Ok(StrategyRunner::new(engine, venue, sink))
 }
 
-pub fn open_post_trade_sink(config: &BotConfig) -> Result<BotJsonlPostTradeSink, BotBuildError> {
+pub fn open_post_trade_sink(
+    config: &BotConfig,
+) -> Result<RuntimeJsonlPostTradeSink, RuntimeBuildError> {
     let path = config
         .post_trade
         .as_ref()
-        .ok_or(BotBuildError::MissingField("post_trade"))?
+        .ok_or(RuntimeBuildError::MissingField("post_trade"))?
         .jsonl_path
         .as_ref()
-        .ok_or(BotBuildError::MissingField("post_trade.jsonl_path"))?;
+        .ok_or(RuntimeBuildError::MissingField("post_trade.jsonl_path"))?;
     open_jsonl_post_trade_sink(path)
 }
 
 pub fn open_jsonl_post_trade_sink(
     path: impl AsRef<Path>,
-) -> Result<BotJsonlPostTradeSink, BotBuildError> {
+) -> Result<RuntimeJsonlPostTradeSink, RuntimeBuildError> {
     let path = path.as_ref();
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -298,11 +300,11 @@ pub fn open_jsonl_post_trade_sink(
     Ok(JsonlPostTradeWriter::new(BufWriter::new(file)))
 }
 
-fn ensure_kuru_venue(venue: &VenueConfig) -> Result<(), BotBuildError> {
+fn ensure_kuru_venue(venue: &VenueConfig) -> Result<(), RuntimeBuildError> {
     match venue.venue_type.as_deref() {
         Some("Kuru") => Ok(()),
-        Some(venue_type) => Err(BotBuildError::UnsupportedVenue(venue_type.to_owned())),
-        None => Err(BotBuildError::MissingField("venue.type")),
+        Some(venue_type) => Err(RuntimeBuildError::UnsupportedVenue(venue_type.to_owned())),
+        None => Err(RuntimeBuildError::MissingField("venue.type")),
     }
 }
 
@@ -314,11 +316,11 @@ pub fn configured_pnl_valuation(config: &BotConfig) -> Option<&SignalId> {
 mod tests {
     use super::*;
     use algo_mm_core::{ClientOrderId, VenueOrderId};
-    use algo_mm_kuru::{
+    use algo_mm_post_trade::InMemoryPostTradeSink;
+    use algo_mm_venues::kuru::{
         KuruCancelOrderRequest, KuruClientError, KuruIocOrderRequest, KuruLimitOrderRequest,
         KuruOrderEvent,
     };
-    use algo_mm_post_trade::InMemoryPostTradeSink;
     use std::cell::RefCell;
     use std::collections::VecDeque;
 
@@ -381,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_runtime_options_from_bot_config() {
+    fn builds_runtime_options_from_runtime_config() {
         let config = valid_config();
 
         let options = build_runtime_options(&config).unwrap();
@@ -472,9 +474,9 @@ mod tests {
     }
 
     #[test]
-    fn kuru_bot_routes_depth_snapshot_to_strategy_and_venue_orders() {
+    fn kuru_runtime_routes_depth_snapshot_to_strategy_and_venue_orders() {
         let config = valid_config();
-        let mut bot = KuruBot::from_config(
+        let mut bot = KuruRuntime::from_config(
             &config,
             FakeKuruClient::default(),
             InMemoryPostTradeSink::new(),
@@ -507,9 +509,9 @@ mod tests {
     }
 
     #[test]
-    fn kuru_bot_loads_initial_snapshot_from_market_data_client() {
+    fn kuru_runtime_loads_initial_snapshot_from_market_data_client() {
         let config = valid_config();
-        let mut bot = KuruBot::from_config(
+        let mut bot = KuruRuntime::from_config(
             &config,
             FakeKuruClient::default(),
             InMemoryPostTradeSink::new(),
@@ -536,9 +538,9 @@ mod tests {
     }
 
     #[test]
-    fn kuru_bot_routes_websocket_trade_updates() {
+    fn kuru_runtime_routes_websocket_trade_updates() {
         let config = valid_config();
-        let mut bot = KuruBot::from_config(
+        let mut bot = KuruRuntime::from_config(
             &config,
             FakeKuruClient::default(),
             InMemoryPostTradeSink::new(),
