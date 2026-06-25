@@ -22,7 +22,7 @@
 //!   a non-empty side is treated as having all remaining notional.
 
 use algo_mm_config::SignalConfig;
-use algo_mm_core::{BookLevel, InstrumentId, SignalId};
+use algo_mm_core::{InstrumentId, Side, SignalId};
 use algo_mm_feed::FeedBookUpdate;
 
 use crate::{
@@ -62,17 +62,19 @@ impl Signal for PriceForNotionalSignal {
         &self.book_update_subscriptions
     }
 
-    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
+    fn on_book_update(&mut self, ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
         let bid_price = || {
-            price_for_notional(
-                &event.feed.buy_book().aggregate_levels(),
+            ctx.price_for_notional(
+                &event.feed,
+                Side::Buy,
                 self.target_notional,
                 self.invalid_if_out_of_size,
             )
         };
         let ask_price = || {
-            price_for_notional(
-                &event.feed.sell_book().aggregate_levels(),
+            ctx.price_for_notional(
+                &event.feed,
+                Side::Sell,
                 self.target_notional,
                 self.invalid_if_out_of_size,
             )
@@ -152,31 +154,6 @@ fn price_for_notional_metric(config: &SignalConfig) -> Result<PriceForNotionalMe
             field: "metric".to_owned(),
             message: "must be 'bid', 'ask', or 'mean'".to_owned(),
         }),
-    }
-}
-
-fn price_for_notional(
-    levels: &[BookLevel],
-    target_notional: f64,
-    invalid_if_out_of_size: bool,
-) -> Option<f64> {
-    let mut remaining = target_notional;
-    let mut filled_qty = 0.0;
-    let mut outermost_price = None;
-    for level in levels {
-        outermost_price = Some(level.price);
-        let level_notional = level.price * level.quantity;
-        let filled_notional = remaining.min(level_notional);
-        filled_qty += filled_notional / level.price;
-        remaining -= filled_notional;
-        if remaining <= 0.0 {
-            return Some(target_notional / filled_qty);
-        }
-    }
-    if invalid_if_out_of_size {
-        None
-    } else {
-        outermost_price.map(|price| target_notional / (filled_qty + remaining / price))
     }
 }
 

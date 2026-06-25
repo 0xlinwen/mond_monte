@@ -20,7 +20,7 @@
 //!   a non-empty side is treated as having all remaining size.
 
 use algo_mm_config::SignalConfig;
-use algo_mm_core::{BookLevel, InstrumentId, SignalId};
+use algo_mm_core::{InstrumentId, Side, SignalId};
 use algo_mm_feed::FeedBookUpdate;
 
 use crate::{
@@ -60,17 +60,19 @@ impl Signal for PriceForSizeSignal {
         &self.book_update_subscriptions
     }
 
-    fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
+    fn on_book_update(&mut self, ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
         let bid_price = || {
-            price_for_size(
-                &event.feed.buy_book().aggregate_levels(),
+            ctx.price_for_size(
+                &event.feed,
+                Side::Buy,
                 self.target_qty,
                 self.invalid_if_out_of_size,
             )
         };
         let ask_price = || {
-            price_for_size(
-                &event.feed.sell_book().aggregate_levels(),
+            ctx.price_for_size(
+                &event.feed,
+                Side::Sell,
                 self.target_qty,
                 self.invalid_if_out_of_size,
             )
@@ -150,30 +152,6 @@ fn price_for_size_metric(config: &SignalConfig) -> Result<PriceForSizeMetric, Bu
             field: "metric".to_owned(),
             message: "must be 'bid', 'ask', or 'mean'".to_owned(),
         }),
-    }
-}
-
-fn price_for_size(
-    levels: &[BookLevel],
-    target_qty: f64,
-    invalid_if_out_of_size: bool,
-) -> Option<f64> {
-    let mut remaining = target_qty;
-    let mut notional = 0.0;
-    let mut outermost_price = None;
-    for level in levels {
-        outermost_price = Some(level.price);
-        let filled_qty = remaining.min(level.quantity);
-        notional += filled_qty * level.price;
-        remaining -= filled_qty;
-        if remaining <= 0.0 {
-            return Some(notional / target_qty);
-        }
-    }
-    if invalid_if_out_of_size {
-        None
-    } else {
-        outermost_price.map(|price| (notional + remaining * price) / target_qty)
     }
 }
 
