@@ -14,7 +14,7 @@ use validation::{
 pub use validation::{ConfigError, ValidationError, ValidationRegistry};
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct BotConfig {
+pub struct RuntimeConfig {
     #[serde(default)]
     pub strategy_id: Option<StrategyId>,
     #[serde(default)]
@@ -27,7 +27,7 @@ pub struct BotConfig {
     pub post_trade: Option<PostTradeConfig>,
 }
 
-impl BotConfig {
+impl RuntimeConfig {
     pub fn from_json(input: &str) -> Result<Self, ConfigError> {
         let config = serde_json::from_str(input)?;
         Self::validate_and_return(config, &ValidationRegistry::default())
@@ -63,9 +63,33 @@ impl BotConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct VenueConfig {
-    #[serde(default, rename = "type")]
-    pub venue_type: Option<String>,
+#[serde(tag = "type")]
+pub enum VenueConfig {
+    Kuru(KuruVenueConfig),
+}
+
+impl VenueConfig {
+    pub fn venue_type(&self) -> &'static str {
+        match self {
+            Self::Kuru(_) => "Kuru",
+        }
+    }
+
+    pub fn instrument(&self) -> Option<&InstrumentId> {
+        match self {
+            Self::Kuru(config) => config.instrument.as_ref(),
+        }
+    }
+
+    pub fn as_kuru(&self) -> Option<&KuruVenueConfig> {
+        match self {
+            Self::Kuru(config) => Some(config),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct KuruVenueConfig {
     #[serde(default)]
     pub instrument: Option<InstrumentId>,
     #[serde(default)]

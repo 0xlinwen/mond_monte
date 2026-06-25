@@ -1,6 +1,6 @@
 use crate::{
-    ActorConfig, FeedConfig, LookaheadConfig, PnlMonitorParams, PostTradeConfig, SamplerConfig,
-    SignalConfig, StrategyConfig, VenueConfig,
+    ActorConfig, FeedConfig, KuruVenueConfig, LookaheadConfig, PnlMonitorParams, PostTradeConfig,
+    SamplerConfig, SignalConfig, StrategyConfig, VenueConfig,
 };
 use algo_mm_core::{SignalId, StrategyId};
 use serde_json::{Map, Value};
@@ -671,15 +671,12 @@ pub(crate) fn validate_strategy_id(
 }
 
 pub(crate) fn validate_venue(venue: &VenueConfig, errors: &mut Vec<ValidationError>) {
-    match venue.venue_type.as_deref() {
-        Some("Kuru") => {}
-        Some(venue_type) => errors.push(ValidationError::new(
-            "venue.type",
-            format!("unknown venue type {venue_type}"),
-        )),
-        None => errors.push(ValidationError::new("venue.type", "missing venue type")),
+    match venue {
+        VenueConfig::Kuru(config) => validate_kuru_venue(config, errors),
     }
+}
 
+fn validate_kuru_venue(venue: &KuruVenueConfig, errors: &mut Vec<ValidationError>) {
     if venue.instrument.is_none() {
         errors.push(ValidationError::new(
             "venue.instrument",
@@ -726,7 +723,7 @@ pub(crate) fn validate_strategy_venue_compatibility(
     venue: &VenueConfig,
     errors: &mut Vec<ValidationError>,
 ) {
-    let Some(venue_instrument) = &venue.instrument else {
+    let Some(venue_instrument) = venue.instrument() else {
         return;
     };
     for (index, actor) in strategy.actors.iter().enumerate() {

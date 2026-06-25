@@ -1,4 +1,4 @@
-use algo_mm_config::{BotConfig, ConfigError, VenueConfig};
+use algo_mm_config::{ConfigError, KuruVenueConfig, RuntimeConfig, VenueConfig};
 use algo_mm_core::{InstrumentId, SignalId};
 use algo_mm_feed::Feed;
 use algo_mm_post_trade::{JsonlPostTradeWriter, PostTradeSink};
@@ -78,7 +78,7 @@ where
     }
 
     pub fn from_config(
-        config: &BotConfig,
+        config: &RuntimeConfig,
         client: C,
         sink: S,
         signal_registry: &SignalRegistry,
@@ -86,8 +86,8 @@ where
     ) -> Result<Self, RuntimeBuildError> {
         let instrument = config
             .venue
-            .instrument
-            .clone()
+            .instrument()
+            .cloned()
             .ok_or(RuntimeBuildError::MissingField("venue.instrument"))?;
         let runner = build_kuru_runner(config, client, sink, signal_registry)?;
         Ok(Self::new(runner, instrument, trade_side_mode))
@@ -200,7 +200,9 @@ impl From<io::Error> for RuntimeBuildError {
     }
 }
 
-pub fn build_runtime_options(config: &BotConfig) -> Result<RuntimeBuildOptions, RuntimeBuildError> {
+pub fn build_runtime_options(
+    config: &RuntimeConfig,
+) -> Result<RuntimeBuildOptions, RuntimeBuildError> {
     let strategy_id = config
         .strategy_id
         .clone()
@@ -217,7 +219,7 @@ pub fn build_runtime_options(config: &BotConfig) -> Result<RuntimeBuildOptions, 
 }
 
 pub fn build_kuru_market(venue: &VenueConfig) -> Result<KuruMarket, RuntimeBuildError> {
-    ensure_kuru_venue(venue)?;
+    let venue = ensure_kuru_venue(venue)?;
     Ok(KuruMarket::with_symbol(
         venue
             .instrument
@@ -235,7 +237,7 @@ pub fn build_kuru_market(venue: &VenueConfig) -> Result<KuruMarket, RuntimeBuild
 }
 
 pub fn build_kuru_options(venue: &VenueConfig) -> Result<KuruVenueOptions, RuntimeBuildError> {
-    ensure_kuru_venue(venue)?;
+    let venue = ensure_kuru_venue(venue)?;
     let defaults = KuruVenueOptions::default();
     Ok(KuruVenueOptions {
         limit_post_only: venue.limit_post_only.unwrap_or(defaults.limit_post_only),
@@ -245,7 +247,7 @@ pub fn build_kuru_options(venue: &VenueConfig) -> Result<KuruVenueOptions, Runti
 }
 
 pub fn build_strategy_engine(
-    config: &BotConfig,
+    config: &RuntimeConfig,
     signal_registry: &SignalRegistry,
 ) -> Result<StrategyEngine, RuntimeBuildError> {
     config.validate()?;
@@ -258,7 +260,7 @@ pub fn build_strategy_engine(
 }
 
 pub fn build_kuru_runner<C, S>(
-    config: &BotConfig,
+    config: &RuntimeConfig,
     client: C,
     sink: S,
     signal_registry: &SignalRegistry,
@@ -275,7 +277,7 @@ where
 }
 
 pub fn open_post_trade_sink(
-    config: &BotConfig,
+    config: &RuntimeConfig,
 ) -> Result<RuntimeJsonlPostTradeSink, RuntimeBuildError> {
     let path = config
         .post_trade
@@ -300,15 +302,13 @@ pub fn open_jsonl_post_trade_sink(
     Ok(JsonlPostTradeWriter::new(BufWriter::new(file)))
 }
 
-fn ensure_kuru_venue(venue: &VenueConfig) -> Result<(), RuntimeBuildError> {
-    match venue.venue_type.as_deref() {
-        Some("Kuru") => Ok(()),
-        Some(venue_type) => Err(RuntimeBuildError::UnsupportedVenue(venue_type.to_owned())),
-        None => Err(RuntimeBuildError::MissingField("venue.type")),
+fn ensure_kuru_venue(venue: &VenueConfig) -> Result<&KuruVenueConfig, RuntimeBuildError> {
+    match venue {
+        VenueConfig::Kuru(config) => Ok(config),
     }
 }
 
-pub fn configured_pnl_valuation(config: &BotConfig) -> Option<&SignalId> {
+pub fn configured_pnl_valuation(config: &RuntimeConfig) -> Option<&SignalId> {
     config.pnl_valuation.as_ref()
 }
 
@@ -567,8 +567,8 @@ mod tests {
         assert!(cycle.order_requests.is_empty());
     }
 
-    fn valid_config() -> BotConfig {
-        BotConfig::from_json(
+    fn valid_config() -> RuntimeConfig {
+        RuntimeConfig::from_json(
             r#"
             {
               "strategy_id": "Strategy:test",

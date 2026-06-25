@@ -108,8 +108,8 @@ fn parses_valid_strategy_run_json() {
 }
 
 #[test]
-fn parses_valid_bot_json() {
-    let config = BotConfig::from_json(&valid_bot_json()).unwrap();
+fn parses_valid_runtime_json() {
+    let config = RuntimeConfig::from_json(&valid_runtime_json()).unwrap();
 
     assert_eq!(config.strategy_id, Some(StrategyId::from("Strategy:test")));
     assert_eq!(config.default_tick_size, Some(0.01));
@@ -117,14 +117,12 @@ fn parses_valid_bot_json() {
         config.pnl_valuation,
         Some(SignalId::from("LinearCombination:fair"))
     );
-    assert_eq!(config.venue.venue_type.as_deref(), Some("Kuru"));
-    assert_eq!(
-        config.venue.instrument,
-        Some(InstrumentId::from("KURU.MONUSDC"))
-    );
-    assert_eq!(config.venue.market_address.as_deref(), Some("0xmarket"));
-    assert_eq!(config.venue.symbol.as_deref(), Some("MON_USDC"));
-    assert_eq!(config.venue.limit_post_only, Some(true));
+    assert_eq!(config.venue.venue_type(), "Kuru");
+    let venue = config.venue.as_kuru().unwrap();
+    assert_eq!(venue.instrument, Some(InstrumentId::from("KURU.MONUSDC")));
+    assert_eq!(venue.market_address.as_deref(), Some("0xmarket"));
+    assert_eq!(venue.symbol.as_deref(), Some("MON_USDC"));
+    assert_eq!(venue.limit_post_only, Some(true));
     assert_eq!(
         config.post_trade.unwrap().jsonl_path.as_deref(),
         Some("logs/post_trade.jsonl")
@@ -132,56 +130,53 @@ fn parses_valid_bot_json() {
 }
 
 #[test]
-fn rejects_bot_without_strategy_id() {
-    let json = valid_bot_json().replace("  \"strategy_id\": \"Strategy:test\",\n", "");
+fn rejects_runtime_without_strategy_id() {
+    let json = valid_runtime_json().replace("  \"strategy_id\": \"Strategy:test\",\n", "");
 
-    assert_validation_message_contains(BotConfig::from_json(&json), "strategy_id");
+    assert_validation_message_contains(RuntimeConfig::from_json(&json), "strategy_id");
 }
 
 #[test]
-fn rejects_bot_without_default_tick_size() {
-    let json = valid_bot_json().replace("  \"default_tick_size\": 0.01,\n", "");
+fn rejects_runtime_without_default_tick_size() {
+    let json = valid_runtime_json().replace("  \"default_tick_size\": 0.01,\n", "");
 
     assert_validation_message_contains(
-        BotConfig::from_json(&json),
+        RuntimeConfig::from_json(&json),
         "default_tick_size: missing numeric field",
     );
 }
 
 #[test]
 fn rejects_unknown_venue_type() {
-    let json = valid_bot_json().replace("\"type\": \"Kuru\"", "\"type\": \"OtherVenue\"");
+    let json = valid_runtime_json().replace("\"type\": \"Kuru\"", "\"type\": \"OtherVenue\"");
 
-    assert_validation_message_contains(
-        BotConfig::from_json(&json),
-        "unknown venue type OtherVenue",
-    );
+    assert_json_error_contains(RuntimeConfig::from_json(&json), "OtherVenue");
 }
 
 #[test]
-fn rejects_unknown_bot_pnl_valuation() {
-    let json = valid_bot_json().replace(
+fn rejects_unknown_runtime_pnl_valuation() {
+    let json = valid_runtime_json().replace(
         "\"pnl_valuation\": \"LinearCombination:fair\"",
         "\"pnl_valuation\": \"Midpoint:missing\"",
     );
 
     assert_validation_message_contains(
-        BotConfig::from_json(&json),
+        RuntimeConfig::from_json(&json),
         "unknown PnL valuation signal Midpoint:missing",
     );
 }
 
 #[test]
-fn rejects_bot_actor_instrument_that_does_not_match_single_venue() {
+fn rejects_runtime_actor_instrument_that_does_not_match_single_venue() {
     let strategy = VALID_STRATEGY.replacen(
         "\"instrument\": \"KURU.MONUSDC\",\n          \"quantity\": 1000",
         "\"instrument\": \"KURU.OTHER\",\n          \"quantity\": 1000",
         1,
     );
-    let json = valid_bot_json_with_strategy(&strategy);
+    let json = valid_runtime_json_with_strategy(&strategy);
 
     assert_validation_message_contains(
-        BotConfig::from_json(&json),
+        RuntimeConfig::from_json(&json),
         "actor instrument KURU.OTHER does not match venue instrument KURU.MONUSDC",
     );
 }
@@ -795,11 +790,22 @@ fn assert_validation_message_contains<T>(result: Result<T, ConfigError>, expecte
     );
 }
 
-fn valid_bot_json() -> String {
-    valid_bot_json_with_strategy(VALID_STRATEGY)
+fn assert_json_error_contains<T>(result: Result<T, ConfigError>, expected: &str) {
+    let Err(ConfigError::Json(error)) = result else {
+        panic!("expected JSON parse error");
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains(expected),
+        "expected JSON error to contain {expected:?}, got:\n{message}"
+    );
 }
 
-fn valid_bot_json_with_strategy(strategy: &str) -> String {
+fn valid_runtime_json() -> String {
+    valid_runtime_json_with_strategy(VALID_STRATEGY)
+}
+
+fn valid_runtime_json_with_strategy(strategy: &str) -> String {
     format!(
         r#"{{
   "strategy_id": "Strategy:test",

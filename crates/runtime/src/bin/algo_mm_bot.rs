@@ -1,4 +1,4 @@
-use algo_mm_config::BotConfig;
+use algo_mm_config::RuntimeConfig;
 use algo_mm_runtime::{RuntimeBuildError, build_kuru_runner, open_post_trade_sink};
 use algo_mm_valuation::SignalRegistry;
 use algo_mm_venues::kuru::{
@@ -30,7 +30,7 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<String, CliError> {
 
     match args.mode {
         CliMode::ValidateOnly => Ok(format!(
-            "valid bot config: {}",
+            "valid runtime config: {}",
             args.config_path.to_string_lossy()
         )),
         CliMode::DryRun => {
@@ -42,16 +42,16 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<String, CliError> {
                 &SignalRegistry::with_builtins(),
             )?;
             Ok(format!(
-                "dry-run bot assembled: {}",
+                "dry-run runtime assembled: {}",
                 args.config_path.to_string_lossy()
             ))
         }
     }
 }
 
-fn read_config(path: &PathBuf) -> Result<BotConfig, CliError> {
+fn read_config(path: &PathBuf) -> Result<RuntimeConfig, CliError> {
     let input = fs::read_to_string(path)?;
-    Ok(BotConfig::from_json(&input)?)
+    Ok(RuntimeConfig::from_json(&input)?)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
