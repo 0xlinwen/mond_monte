@@ -182,13 +182,24 @@ class HistoricalResearchTests(unittest.TestCase):
                     uploaded_spec = json.loads(Path(argv[-2]).read_text(encoding="utf-8"))
                 return subprocess.CompletedProcess(argv, 0, "", "")
 
-            result = client.capture_data(
-                spec,
-                output_path=output_path,
-                runner=fake_runner,
-            )
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                result = client.capture_data(
+                    spec,
+                    output_path=output_path,
+                    runner=fake_runner,
+                )
 
             self.assertEqual(result.returncode, 0)
+            progress = stdout.getvalue()
+            self.assertRegex(
+                progress,
+                r"remote capture completed at .+ in \d+\.\d{3}s",
+            )
+            self.assertRegex(
+                progress,
+                rf"remote capture copied back to {output_path} in \d+\.\d{{3}}s",
+            )
             self.assertEqual(
                 output_path.read_text(encoding="utf-8"),
                 "timestamp,mid\n1,2\n",
@@ -202,13 +213,18 @@ class HistoricalResearchTests(unittest.TestCase):
 
             ssh_commands = [command[-1] for command in commands if command[0] == "ssh"]
             self.assertTrue(any("mkdir -p /data/historical_outputs/coinbase_demo" in command for command in ssh_commands))
+            prefetch_run = next(
+                command
+                for command in ssh_commands
+                if "scripts/historical_research.py prefetch" in command
+            )
+            self.assertIn("--market-data-root /data/market_data", prefetch_run)
+            self.assertIn("--catalog-root /data/algo-mm-catalog", prefetch_run)
+            self.assertIn("--remote hetzner:algo-trading", prefetch_run)
+            self.assertIn("RCLONE_CONFIG=/etc/algo-mm/rclone.conf", prefetch_run)
+            self.assertIn("--instrument COINBASE.MONUSD", prefetch_run)
             remote_run = next(command for command in ssh_commands if "signal_dump" in command)
-            self.assertIn("scripts/historical_research.py prefetch", remote_run)
-            self.assertIn("--market-data-root /data/market_data", remote_run)
-            self.assertIn("--catalog-root /data/algo-mm-catalog", remote_run)
-            self.assertIn("--remote hetzner:algo-trading", remote_run)
-            self.assertIn("RCLONE_CONFIG=/etc/algo-mm/rclone.conf", remote_run)
-            self.assertIn("--instrument COINBASE.MONUSD", remote_run)
+            self.assertNotIn("scripts/historical_research.py prefetch", remote_run)
             self.assertIn(
                 "MARKET_DATA_ROOT=/data/market_data target/release/signal_dump --spec /data/historical_outputs/coinbase_demo/spec.json",
                 remote_run,
@@ -248,14 +264,18 @@ class HistoricalResearchTests(unittest.TestCase):
                     Path(argv[-1]).write_text("timestamp,mid\n1,2\n", encoding="utf-8")
                 return subprocess.CompletedProcess(argv, 0, "", "")
 
-            result = client.capture_data(
-                spec,
-                output_path=output_path,
-                prefetch=False,
-                runner=fake_runner,
-            )
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                result = client.capture_data(
+                    spec,
+                    output_path=output_path,
+                    prefetch=False,
+                    runner=fake_runner,
+                )
 
             self.assertEqual(result.returncode, 0)
+            self.assertIn("remote capture completed at ", stdout.getvalue())
+            self.assertIn("remote capture copied back to ", stdout.getvalue())
             ssh_commands = [command[-1] for command in commands if command[0] == "ssh"]
             remote_run = next(command for command in ssh_commands if "signal_dump" in command)
             self.assertNotIn("scripts/historical_research.py prefetch", remote_run)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import hashlib
 import json
 import posixpath
@@ -9,6 +10,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import tempfile
+import time
 from typing import Any, Callable, Sequence
 
 from data_capture import Capturer, DataCaptureSpec
@@ -297,28 +299,51 @@ class RemoteHistoricalResearchClient:
             runner(self._ssh_argv(f"mkdir -p {shlex.quote(remote_dir)}"))
             runner(self._scp_to_argv(spec_path, remote_spec_path))
 
-        remote_commands = []
         if prefetch:
-            remote_commands.append(
-                self._remote_prefetch_command(
-                    instruments=instruments,
-                    start=str(start),
-                    end=str(end),
-                    channel=channel,
-                    refresh_manifest=refresh_manifest,
+            runner(
+                self._ssh_argv(
+                    _join_remote_commands_in_dir(
+                        str(self.config.repo_path),
+                        [
+                            self._remote_prefetch_command(
+                                instruments=instruments,
+                                start=str(start),
+                                end=str(end),
+                                channel=channel,
+                                refresh_manifest=refresh_manifest,
+                            )
+                        ],
+                    )
                 )
             )
-        remote_commands.append(self._remote_signal_dump_command(remote_spec_path))
 
+        remote_start = time.perf_counter()
         runner(
             self._ssh_argv(
                 _join_remote_commands_in_dir(
                     str(self.config.repo_path),
-                    remote_commands,
+                    [self._remote_signal_dump_command(remote_spec_path)],
                 )
             )
         )
+        remote_elapsed = time.perf_counter() - remote_start
+        remote_completed_at = datetime.now(timezone.utc).isoformat(
+            timespec="seconds"
+        )
+        print(
+            "remote capture completed at "
+            f"{remote_completed_at} in {remote_elapsed:.3f}s",
+            flush=True,
+        )
+
+        copy_start = time.perf_counter()
         runner(self._scp_from_argv(remote_output_path, local_output_path))
+        copy_elapsed = time.perf_counter() - copy_start
+        print(
+            f"remote capture copied back to {local_output_path} "
+            f"in {copy_elapsed:.3f}s",
+            flush=True,
+        )
         return subprocess.CompletedProcess(
             args=self._ssh_argv(self._remote_signal_dump_command(remote_spec_path)),
             returncode=0,
@@ -382,14 +407,14 @@ class RemoteHistoricalResearchClient:
         return argv
 
     def _scp_to_argv(self, local_path: str | Path, remote_path: str) -> list[str]:
-        argv = ["scp", *self.config.ssh_args]
+        argv = ["scp", "-C", *self.config.ssh_args]
         if self.config.ssh_port != 22:
             argv.extend(["-P", str(self.config.ssh_port)])
         argv.extend([str(local_path), f"{self.config.ssh_target}:{remote_path}"])
         return argv
 
     def _scp_from_argv(self, remote_path: str, local_path: str | Path) -> list[str]:
-        argv = ["scp", *self.config.ssh_args]
+        argv = ["scp", "-C", *self.config.ssh_args]
         if self.config.ssh_port != 22:
             argv.extend(["-P", str(self.config.ssh_port)])
         argv.extend([f"{self.config.ssh_target}:{remote_path}", str(local_path)])
