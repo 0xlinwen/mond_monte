@@ -1,22 +1,49 @@
-# Market Data Writer Specification
+# Market Data Storage and Replay Specification
 
 This document is the durable implementation contract for the
 `algo-mm-market-data` crate: Avro storage layouts, replay semantics, and the
-exchange parser/normalization behavior used by archive and backfill binaries.
+exchange parser/normalization behavior used by the
+`algo-mm-market-data-archive` and `algo-mm-market-data-backfill` binaries.
 Operational setup for live-only websocket capture is kept in
 [LIVE_CAPTURE_SETUP.md](LIVE_CAPTURE_SETUP.md).
 
-Document map:
+## Table of Contents
 
-- Hyperliquid and Coinbase sections describe exchange-specific public feed
-  semantics that matter during replay.
+- [Hyperliquid Public Market Data](#hyperliquid-public-market-data)
+- [Coinbase Advanced Trade Public Market Data](#coinbase-advanced-trade-public-market-data)
+- [Replay Contract](#replay-contract)
+- [Kuru Market Data Writer Behavior](#kuru-market-data-writer-behavior)
+  - [Purpose](#purpose)
+  - [Scope](#scope)
+  - [Event Source](#event-source)
+  - [Avro Files](#avro-files)
+  - [Incremental Event Schema](#incremental-event-schema)
+  - [Snapshot Schema](#snapshot-schema)
+  - [Live Order Book](#live-order-book)
+  - [Snapshot Emission](#snapshot-emission)
+  - [File Rotation](#file-rotation)
+  - [Persistence and Resume](#persistence-and-resume)
+  - [Reorg Handling](#reorg-handling)
+  - [Configuration](#configuration)
+  - [Consumer Contract](#consumer-contract)
+- [Perpl Market Data Writer Behavior](#perpl-market-data-writer-behavior)
+  - [Purpose](#purpose-1)
+  - [Event Source](#event-source-1)
+  - [Avro Files](#avro-files-1)
+  - [Order Event Schema](#order-event-schema)
+  - [Snapshot Schema](#snapshot-schema-1)
+  - [File Rotation](#file-rotation-1)
+  - [Persistence and Resume](#persistence-and-resume-1)
+  - [Configuration](#configuration-1)
+
+Related documents:
+
 - Live-only writer setup and output path summaries for Binance, Bybit, Lighter,
   OKX, Hyperliquid, and Coinbase live in
   [LIVE_CAPTURE_SETUP.md](LIVE_CAPTURE_SETUP.md).
-- The replay contract describes the common reader and deterministic packet
-  merge behavior.
-- Kuru and Perpl sections describe the chain/RPC archive/backfill behavior used
-  by the `algo-mm-market-data-backfill` binaries.
+- Kuru and Perpl sections below describe the chain/RPC writer behavior
+  implemented by `algo-mm-market-data-backfill` binaries using schemas and
+  helpers from this crate.
 
 ## Hyperliquid Public Market Data
 
@@ -133,11 +160,12 @@ the lowest-timestamp stream head, using the configured feed order to break ties.
 This keeps multi-feed historical runs deterministic without changing the
 authoritative order of events inside a feed.
 
-## Kuru Market Data Writer Specification
+## Kuru Market Data Writer Behavior
 
 ### Purpose
 
-This crate contains the Kuru market data writer. It:
+The Kuru writer behavior is implemented by `algo-mm-market-data-backfill`
+entrypoints. It:
 
 1. Reads Kuru order book events from Monad JSON-RPC logs.
 2. Writes an append-only order-by-order market event feed to disk.
@@ -608,11 +636,12 @@ position.
 The snapshot feed is derived from the same in-memory book as the incremental
 feed, so both feeds must agree at every snapshot boundary.
 
-## Perpl Market Data Writer Specification
+## Perpl Market Data Writer Behavior
 
 ### Purpose
 
-The Perpl market data writer:
+The Perpl writer behavior is implemented by `algo-mm-market-data-backfill`
+entrypoints. It:
 
 1. Reads Perpl exchange events from Monad JSON-RPC logs.
 2. Writes an append-only normalized order event feed to disk.
