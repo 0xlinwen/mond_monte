@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from hourly_volume import (
+from algo_trading.market_stats.hourly_volume import (
     aggregate_capture_csv,
     arg_parser,
     compute_daily_hourly_volume,

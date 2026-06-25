@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from historical_dispatch import (
+from algo_trading.capture.historical_dispatch import (
     DispatchConfig,
     build_signal_dump_plan,
     main,

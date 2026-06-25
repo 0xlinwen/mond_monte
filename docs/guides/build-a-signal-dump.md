@@ -8,8 +8,8 @@ This guide shows the shape of a small capture job. It samples fixed-notional
 depth once per second for one instrument.
 
 ```python
-from data_capture import ClockSampler, DataCaptureSpec
-from signals import PriceForNotional
+from algo_trading.capture import ClockSampler, DataCaptureSpec
+from algo_trading.signals import PriceForNotional
 
 instrument = "KURU.MONUSDC"
 
@@ -34,7 +34,7 @@ Run through the Python capture wrapper, or serialize the spec and pass it to
 For direct Rust execution, the spec JSON is consumed by:
 
 ```sh
-cargo run -p algo-mm-market-data --bin signal_dump -- \
+cargo run -p algo-mm-signal-dump --bin signal_dump -- \
   --spec /path/to/spec.json \
   --output-path /tmp/kuru-depth.csv
 ```

@@ -14,9 +14,9 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable
 
-from historical_dispatch import parse_timestamp_ns
-from market_data_catalog import CatalogBuildSummary, build_catalog
-from market_data_sync import ObjectStore, build_upload_plan, execute_upload_plan
+from algo_trading.capture.historical_dispatch import parse_timestamp_ns
+from algo_trading.market_data.catalog import CatalogBuildSummary, build_catalog
+from algo_trading.market_data.sync import ObjectStore, build_upload_plan, execute_upload_plan
 
 JsonObject = dict[str, Any]
 Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]

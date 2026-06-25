@@ -448,7 +448,7 @@ def _catalog_config_paths(
 
 
 def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[1]
+    return Path(__file__).resolve().parents[3]
 
 
 def _markets(data: JsonObject) -> list[JsonObject]:

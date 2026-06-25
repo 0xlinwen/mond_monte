@@ -8,7 +8,7 @@ import time
 def find_repo_root(start: Path) -> Path:
     current = start.resolve()
     for candidate in [current, *current.parents]:
-        if (candidate / "src" / "data_capture.py").exists():
+        if (candidate / "src" / "algo_trading" / "capture" / "data_capture.py").exists():
             return candidate
     raise RuntimeError("Run this script from inside the algo-mm repo.")
 
@@ -18,9 +18,9 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from data_capture import BookSampler, DataCaptureSpec, TimeLookahead, TradeSampler
-from historical_research import RemoteHistoricalResearchClient, RemoteHistoricalResearchConfig
-from signals import Constant, EMA, Expression, Midpoint, PriceForSize, TradeAttrImpulse
+from algo_trading.capture import BookSampler, DataCaptureSpec, TimeLookahead, TradeSampler
+from algo_trading.capture.historical_research import RemoteHistoricalResearchClient, RemoteHistoricalResearchConfig
+from algo_trading.signals import Constant, EMA, Expression, Midpoint, PriceForSize, TradeAttrImpulse
 
 
 REFERENCE_INSTRUMENTS = {

@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 import unittest
 
-from actors import Aggressor, Quoter
-from signals import LinearCombination, Midpoint, PriceForSize
-from strategy import Strategy, StrategyRun
+from algo_trading.strategy import Aggressor, Quoter
+from algo_trading.signals import LinearCombination, Midpoint, PriceForSize
+from algo_trading.strategy import Strategy, StrategyRun
 
 
 class StrategyDefinitionTests(unittest.TestCase):

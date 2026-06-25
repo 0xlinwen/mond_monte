@@ -5,97 +5,83 @@ import csv
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 import json
-import math
 from pathlib import Path
 import shlex
 import subprocess
 import tempfile
 from typing import Any, Callable, Sequence
 
-from data_capture import ClockSampler, DataCaptureSpec
-from historical_research import HistoricalResearchClient, HistoricalResearchConfig
-from signals import Expression, PriceForSize
+from algo_trading.capture import DataCaptureSpec, TradeSampler
+from algo_trading.capture.historical_research import HistoricalResearchClient, HistoricalResearchConfig
+from algo_trading.signals import TradeAttrImpulse
 
 JsonObject = dict[str, Any]
 Runner = Callable[[list[str]], object]
 HOUR_NS = 60 * 60 * 1_000_000_000
 DAY_HOURS = 24
 DEFAULT_CHANNEL = "default"
-DEFAULT_LOT_SIZE = 10_000
-DEFAULT_SAMPLE_INTERVAL_MS = 60_000
-SPREAD_EXPRESSION = "(s1-s0)/((s1+s0)/2)"
 
 
 @dataclass(frozen=True)
-class HourlySpreadRow:
+class HourlyVolumeRow:
     instrument: str
-    lot_size: int | float
     hour_start_ns: int
     hour_start: str
-    sample_count: int
-    average_spread: float | None
+    trade_count: int
+    base_volume: float
+    notional_volume: float
 
-    def to_dict(self, *, spread_decimals: int | None = None) -> JsonObject:
+    def to_dict(self, *, volume_decimals: int | None = None) -> JsonObject:
         return {
             "instrument": self.instrument,
-            "lot_size": self.lot_size,
             "hour_start_ns": self.hour_start_ns,
             "hour_start": self.hour_start,
-            "sample_count": self.sample_count,
-            "average_spread": rounded_spread(self.average_spread, spread_decimals),
+            "trade_count": self.trade_count,
+            "base_volume": rounded_volume(self.base_volume, volume_decimals),
+            "notional_volume": rounded_volume(self.notional_volume, volume_decimals),
         }
 
 
 @dataclass(frozen=True)
-class InstrumentSpreadSummary:
+class InstrumentVolumeSummary:
     instrument: str
-    lot_size: int | float
-    sample_count: int
-    average_spread: float | None
+    trade_count: int
+    base_volume: float
+    notional_volume: float
 
-    def to_dict(self, *, spread_decimals: int | None = None) -> JsonObject:
+    def to_dict(self, *, volume_decimals: int | None = None) -> JsonObject:
         return {
             "instrument": self.instrument,
-            "lot_size": self.lot_size,
-            "sample_count": self.sample_count,
-            "average_spread": rounded_spread(self.average_spread, spread_decimals),
+            "trade_count": self.trade_count,
+            "base_volume": rounded_volume(self.base_volume, volume_decimals),
+            "notional_volume": rounded_volume(self.notional_volume, volume_decimals),
         }
 
 
 @dataclass(frozen=True)
-class DailyHourlySpreadResult:
+class DailyHourlyVolumeResult:
     date: date
     start_ns: int
     end_ns: int
     instruments: tuple[str, ...]
-    lot_size: int | float
-    sample_interval_ms: int
-    rows: tuple[HourlySpreadRow, ...]
+    rows: tuple[HourlyVolumeRow, ...]
 
     @property
-    def daily(self) -> tuple[InstrumentSpreadSummary, ...]:
+    def daily(self) -> tuple[InstrumentVolumeSummary, ...]:
         summaries = []
         for instrument in self.instruments:
             rows = [row for row in self.rows if row.instrument == instrument]
-            sample_count = sum(row.sample_count for row in rows)
-            spread_sum = sum(
-                (row.average_spread or 0.0) * row.sample_count
-                for row in rows
-                if row.average_spread is not None
-            )
             summaries.append(
-                InstrumentSpreadSummary(
+                InstrumentVolumeSummary(
                     instrument=instrument,
-                    lot_size=self.lot_size,
-                    sample_count=sample_count,
-                    average_spread=(
-                        spread_sum / sample_count if sample_count > 0 else None
-                    ),
+                    trade_count=sum(row.trade_count for row in rows),
+                    base_volume=sum(row.base_volume for row in rows),
+                    notional_volume=sum(row.notional_volume for row in rows),
                 )
             )
         return tuple(summaries)
 
-    def to_dict(self, *, spread_decimals: int | None = None) -> JsonObject:
+    def to_dict(self, *, volume_decimals: int | None = None) -> JsonObject:
         return {
             "date": self.date.isoformat(),
             "start_ns": self.start_ns,
@@ -104,19 +90,17 @@ class DailyHourlySpreadResult:
             "end": ns_to_iso(self.end_ns),
             "instrument_count": len(self.instruments),
             "instruments": list(self.instruments),
-            "lot_size": self.lot_size,
-            "sample_interval_ms": self.sample_interval_ms,
             "daily": [
-                summary.to_dict(spread_decimals=spread_decimals)
+                summary.to_dict(volume_decimals=volume_decimals)
                 for summary in self.daily
             ],
             "hourly": [
-                row.to_dict(spread_decimals=spread_decimals) for row in self.rows
+                row.to_dict(volume_decimals=volume_decimals) for row in self.rows
             ],
         }
 
 
-def compute_daily_hourly_spread(
+def compute_daily_hourly_volume(
     *,
     day: date,
     instruments: Sequence[str] | None = None,
@@ -130,12 +114,7 @@ def compute_daily_hourly_spread(
     fetch: bool = False,
     refresh_manifest: bool = False,
     fetch_runner: Runner | None = None,
-    lot_size: int | float = DEFAULT_LOT_SIZE,
-    sample_interval_ms: int = DEFAULT_SAMPLE_INTERVAL_MS,
-) -> DailyHourlySpreadResult:
-    if sample_interval_ms <= 0:
-        raise ValueError("sample_interval_ms must be positive")
-    lot_size = normalized_lot_size(lot_size)
+) -> DailyHourlyVolumeResult:
     market_data_root = Path(market_data_root)
     catalog_root_path = Path(catalog_root) if catalog_root is not None else None
     selected_instruments = tuple(
@@ -165,25 +144,16 @@ def compute_daily_hourly_spread(
         )
     )
 
-    rows: list[HourlySpreadRow] = []
-    with tempfile.TemporaryDirectory(prefix="algo-mm-hourly-spread-") as tmpdir:
+    rows: list[HourlyVolumeRow] = []
+    with tempfile.TemporaryDirectory(prefix="algo-mm-hourly-volume-") as tmpdir:
         tmpdir_path = Path(tmpdir)
         for instrument in selected_instruments:
             output_path = tmpdir_path / f"{safe_name(instrument)}.csv"
-            bid, ask, spread = lot_spread_signals(
-                instrument=instrument,
-                lot_size=lot_size,
-            )
-            spec = spread_signal_dump_spec(
+            spec = volume_signal_dump_spec(
                 instrument=instrument,
                 start_ns=start_ns,
                 end_ns=end_ns,
                 output_path=output_path,
-                lot_size=lot_size,
-                sample_interval_ms=sample_interval_ms,
-                bid=bid,
-                ask=ask,
-                spread=spread,
             )
             client.signal_dump(
                 spec,
@@ -198,58 +168,31 @@ def compute_daily_hourly_spread(
                     instrument=instrument,
                     day=day,
                     start_ns=start_ns,
-                    lot_size=lot_size,
-                    spread_column=spread.id,
                 )
             )
 
-    return DailyHourlySpreadResult(
+    return DailyHourlyVolumeResult(
         date=day,
         start_ns=start_ns,
         end_ns=end_ns,
         instruments=selected_instruments,
-        lot_size=lot_size,
-        sample_interval_ms=sample_interval_ms,
         rows=tuple(rows),
     )
 
 
-def lot_spread_signals(
-    *,
-    instrument: str,
-    lot_size: int | float,
-) -> tuple[PriceForSize, PriceForSize, Expression]:
-    bid = PriceForSize(instrument=instrument, target_qty=lot_size, metric="bid")
-    ask = PriceForSize(instrument=instrument, target_qty=lot_size, metric="ask")
-    spread = Expression(SPREAD_EXPRESSION, [bid, ask])
-    return bid, ask, spread
-
-
-def spread_signal_dump_spec(
+def volume_signal_dump_spec(
     *,
     instrument: str,
     start_ns: int,
     end_ns: int,
     output_path: str | Path,
-    lot_size: int | float = DEFAULT_LOT_SIZE,
-    sample_interval_ms: int = DEFAULT_SAMPLE_INTERVAL_MS,
-    bid: PriceForSize | None = None,
-    ask: PriceForSize | None = None,
-    spread: Expression | None = None,
 ) -> DataCaptureSpec:
-    if spread is None:
-        bid, ask, spread = lot_spread_signals(
-            instrument=instrument,
-            lot_size=lot_size,
-        )
-    else:
-        if bid is None or ask is None:
-            raise ValueError("bid and ask must be provided with spread")
+    trade_quantity = TradeAttrImpulse(instrument, "quantity")
+    trade_price = TradeAttrImpulse(instrument, "price")
     return DataCaptureSpec(
-        signals=[bid, ask, spread],
-        capture_signals=[spread],
-        samplers=[ClockSampler(sample_interval_ms)],
-        init_ts=start_ns,
+        signals=[trade_quantity, trade_price],
+        capture_signals=[trade_quantity, trade_price],
+        samplers=[TradeSampler(instrument)],
         start_ts=start_ns,
         end_ts=end_ns,
         output_path=output_path,
@@ -263,49 +206,72 @@ def aggregate_capture_csv(
     instrument: str,
     day: date,
     start_ns: int,
-    lot_size: int | float,
-    spread_column: str,
-) -> list[HourlySpreadRow]:
+) -> list[HourlyVolumeRow]:
     buckets = [
-        {"sample_count": 0, "spread_sum": 0.0}
+        {"trade_count": 0, "base_volume": 0.0, "notional_volume": 0.0}
         for _ in range(DAY_HOURS)
     ]
     with Path(path).open(newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle)
         for row in reader:
             timestamp_raw = row.get("timestamp")
-            spread_raw = row.get(spread_column)
-            if not timestamp_raw or not spread_raw:
+            quantity_raw = row.get("trade_quantity")
+            price_raw = row.get("trade_price")
+            if not timestamp_raw or not quantity_raw:
                 continue
             timestamp_ns = int(timestamp_raw)
             bucket_index = (timestamp_ns - start_ns) // HOUR_NS
             if bucket_index < 0 or bucket_index >= DAY_HOURS:
                 continue
-            spread = float(spread_raw)
+            quantity = float(quantity_raw)
+            price = float(price_raw) if price_raw else 0.0
             bucket = buckets[int(bucket_index)]
-            bucket["sample_count"] += 1
-            bucket["spread_sum"] += spread
+            bucket["trade_count"] += 1
+            bucket["base_volume"] += quantity
+            bucket["notional_volume"] += quantity * price
 
     return [
-        HourlySpreadRow(
+        HourlyVolumeRow(
             instrument=instrument,
-            lot_size=lot_size,
             hour_start_ns=start_ns + hour * HOUR_NS,
             hour_start=hour_start_iso(day, hour),
-            sample_count=int(bucket["sample_count"]),
-            average_spread=(
-                float(bucket["spread_sum"]) / int(bucket["sample_count"])
-                if int(bucket["sample_count"]) > 0
-                else None
-            ),
+            trade_count=int(bucket["trade_count"]),
+            base_volume=float(bucket["base_volume"]),
+            notional_volume=float(bucket["notional_volume"]),
         )
         for hour, bucket in enumerate(buckets)
     ]
 
 
-def render_csv(result: DailyHourlySpreadResult, *, spread_decimals: int | None) -> str:
+def discover_instruments(
+    catalog_root: Path | None,
+    day: date,
+    *,
+    channel: str,
+) -> list[str]:
+    if catalog_root is None:
+        return []
+    date_text = day.isoformat()
+    instruments: list[str] = []
+    for manifest_path in sorted(catalog_root.glob(f"*/*/{channel}/{date_text}/manifest.json")):
+        try:
+            with manifest_path.open(encoding="utf-8") as handle:
+                manifest = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            continue
+        instrument_id = manifest.get("instrument_id")
+        if isinstance(instrument_id, str) and instrument_id:
+            instruments.append(normalize_instrument(instrument_id))
+            continue
+        parts = manifest_path.parts
+        if len(parts) >= 5:
+            instruments.append(normalize_instrument(f"{parts[-5]}.{parts[-4]}"))
+    return sorted(dict.fromkeys(instruments))
+
+
+def render_csv(result: DailyHourlyVolumeResult, *, volume_decimals: int | None) -> str:
     lines = [
-        "date,hour_start,hour_start_ns,instrument,lot_size,sample_count,average_spread"
+        "date,hour_start,hour_start_ns,instrument,trade_count,base_volume,notional_volume"
     ]
     for row in result.rows:
         lines.append(
@@ -315,12 +281,9 @@ def render_csv(result: DailyHourlySpreadResult, *, spread_decimals: int | None) 
                     row.hour_start,
                     str(row.hour_start_ns),
                     row.instrument,
-                    number_to_text(row.lot_size),
-                    str(row.sample_count),
-                    optional_float_to_text(
-                        row.average_spread,
-                        spread_decimals=spread_decimals,
-                    ),
+                    str(row.trade_count),
+                    float_to_text(row.base_volume, volume_decimals=volume_decimals),
+                    float_to_text(row.notional_volume, volume_decimals=volume_decimals),
                 ]
             )
         )
@@ -333,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.remote_host:
         return run_remote(args, day)
 
-    result = compute_daily_hourly_spread(
+    result = compute_daily_hourly_volume(
         day=day,
         instruments=args.instrument,
         market_data_root=args.market_data_root,
@@ -345,13 +308,11 @@ def main(argv: list[str] | None = None) -> int:
         signal_dump_binary_path=args.signal_dump_binary,
         fetch=args.fetch,
         refresh_manifest=args.refresh_manifest,
-        lot_size=args.lot_size,
-        sample_interval_ms=args.sample_interval_ms,
     )
     output = (
-        render_csv(result, spread_decimals=args.spread_decimals)
+        render_csv(result, volume_decimals=args.volume_decimals)
         if args.format == "csv"
-        else f"{json.dumps(result.to_dict(spread_decimals=args.spread_decimals), indent=2, sort_keys=True)}\n"
+        else f"{json.dumps(result.to_dict(volume_decimals=args.volume_decimals), indent=2, sort_keys=True)}\n"
     )
     if args.output:
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
@@ -363,10 +324,10 @@ def main(argv: list[str] | None = None) -> int:
 
 def arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="hourly-spread",
+        prog="hourly-volume",
         description=(
-            "Compute hourly average lot-size spread by running SignalDump over "
-            "bid/ask PriceForSize signals sampled by ClockSampler."
+            "Compute hourly trade volume for a UTC day by running SignalDump "
+            "over TradeAttrImpulse price/quantity signals."
         ),
     )
     parser.add_argument(
@@ -380,18 +341,6 @@ def arg_parser() -> argparse.ArgumentParser:
             "instrument to compute, e.g. COINBASE.MONUSD. Repeat for multiple; "
             "if omitted, instruments are discovered from catalog manifests."
         ),
-    )
-    parser.add_argument(
-        "--lot-size",
-        type=float,
-        default=DEFAULT_LOT_SIZE,
-        help="base quantity to walk on each side; defaults to 10000",
-    )
-    parser.add_argument(
-        "--sample-interval-ms",
-        type=int,
-        default=DEFAULT_SAMPLE_INTERVAL_MS,
-        help="ClockSampler interval in milliseconds; defaults to 60000",
     )
     parser.add_argument(
         "--market-data-root",
@@ -427,14 +376,14 @@ def arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", help="write results to this file instead of stdout")
     parser.add_argument("--format", choices=["json", "csv"], default="json")
     parser.add_argument(
-        "--spread-decimals",
+        "--volume-decimals",
         type=int,
-        default=8,
-        help="decimal places for printed average_spread; use -1 for unrounded",
+        default=0,
+        help="decimal places for printed base_volume and notional_volume; use -1 for unrounded",
     )
     parser.add_argument(
         "--remote-host",
-        help="SSH host on which to run the spread job, e.g. hetzner",
+        help="SSH host on which to run the volume job, e.g. hetzner",
     )
     parser.add_argument(
         "--remote-user",
@@ -473,7 +422,7 @@ def arg_parser() -> argparse.ArgumentParser:
 
 
 def run_remote(args: argparse.Namespace, day: date) -> int:
-    command = remote_hourly_spread_command(args, day)
+    command = remote_hourly_volume_command(args, day)
     result = subprocess.run(command, text=True, capture_output=True, check=False)
     if result.returncode != 0:
         if result.stdout:
@@ -491,13 +440,13 @@ def run_remote(args: argparse.Namespace, day: date) -> int:
     return 0
 
 
-def remote_hourly_spread_command(args: argparse.Namespace, day: date) -> list[str]:
+def remote_hourly_volume_command(args: argparse.Namespace, day: date) -> list[str]:
     target = str(args.remote_host)
     if args.remote_user:
         target = f"{args.remote_user}@{target}"
     remote_args = [
         str(args.remote_python_bin),
-        "scripts/hourly_spread.py",
+        "scripts/hourly_volume.py",
         "--date",
         day.isoformat(),
         "--market-data-root",
@@ -508,12 +457,8 @@ def remote_hourly_spread_command(args: argparse.Namespace, day: date) -> list[st
         str(args.remote_signal_dump_binary),
         "--format",
         str(args.format),
-        "--lot-size",
-        number_to_text(args.lot_size),
-        "--sample-interval-ms",
-        str(args.sample_interval_ms),
-        "--spread-decimals",
-        str(args.spread_decimals),
+        "--volume-decimals",
+        str(args.volume_decimals),
     ]
     for instrument in args.instrument or []:
         remote_args.extend(["--instrument", instrument])
@@ -548,32 +493,6 @@ def parse_date_arg(value: str | None) -> date:
     return date.fromisoformat(value)
 
 
-def discover_instruments(
-    catalog_root: Path | None,
-    day: date,
-    *,
-    channel: str,
-) -> list[str]:
-    if catalog_root is None:
-        return []
-    date_text = day.isoformat()
-    instruments: list[str] = []
-    for manifest_path in sorted(catalog_root.glob(f"*/*/{channel}/{date_text}/manifest.json")):
-        try:
-            with manifest_path.open(encoding="utf-8") as handle:
-                manifest = json.load(handle)
-        except (OSError, json.JSONDecodeError):
-            continue
-        instrument_id = manifest.get("instrument_id")
-        if isinstance(instrument_id, str) and instrument_id:
-            instruments.append(normalize_instrument(instrument_id))
-            continue
-        parts = manifest_path.parts
-        if len(parts) >= 5:
-            instruments.append(normalize_instrument(f"{parts[-5]}.{parts[-4]}"))
-    return sorted(dict.fromkeys(instruments))
-
-
 def day_start_ns(day: date) -> int:
     return int(datetime.combine(day, time.min, tzinfo=UTC).timestamp() * 1_000_000_000)
 
@@ -598,50 +517,22 @@ def safe_name(value: str) -> str:
     return "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in value)
 
 
-def normalized_lot_size(value: int | float) -> int | float:
-    numeric = float(value)
-    if numeric <= 0 or not math.isfinite(numeric):
-        raise ValueError("lot_size must be positive and finite")
-    if numeric.is_integer():
-        return int(numeric)
-    return numeric
-
-
-def rounded_spread(
-    value: float | None,
-    spread_decimals: int | None,
-) -> float | int | None:
-    if value is None:
-        return None
-    if spread_decimals is None or spread_decimals < 0:
+def rounded_volume(value: float, volume_decimals: int | None) -> float | int:
+    if volume_decimals is None or volume_decimals < 0:
         return value
-    rounded = round(value, spread_decimals)
-    if spread_decimals == 0:
+    rounded = round(value, volume_decimals)
+    if volume_decimals == 0:
         return int(rounded)
     return rounded
 
 
-def optional_float_to_text(
-    value: float | None,
-    *,
-    spread_decimals: int | None,
-) -> str:
-    if value is None:
-        return ""
-    rounded = rounded_spread(value, spread_decimals)
+def float_to_text(value: float, *, volume_decimals: int | None) -> str:
+    rounded = rounded_volume(value, volume_decimals)
     if isinstance(rounded, int):
         return str(rounded)
-    if spread_decimals is not None and spread_decimals >= 0:
-        return f"{rounded:.{spread_decimals}f}"
+    if volume_decimals is not None and volume_decimals >= 0:
+        return f"{rounded:.{volume_decimals}f}"
     return f"{rounded:.12g}"
-
-
-def number_to_text(value: int | float) -> str:
-    if isinstance(value, int):
-        return str(value)
-    if float(value).is_integer():
-        return str(int(value))
-    return f"{value:.12g}"
 
 
 def default_market_data_root() -> str:

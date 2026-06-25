@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from data_capture import (
+from algo_trading.capture import (
     BookSampler,
     ClockSampler,
     Capturer,
@@ -24,7 +24,7 @@ from data_capture import (
     TradeSampler,
     VolumeLookahead,
 )
-from signals import (
+from algo_trading.signals import (
     Accumulator,
     BlockchainAttr,
     BookField,

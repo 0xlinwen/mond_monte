@@ -620,7 +620,7 @@ Example config:
 {
   "catalog_root": "/srv/algo-mm-catalog",
   "default_channel": "default",
-  "signal_dump_command": "cargo run -q -p algo-mm-market-data --bin signal_dump --",
+  "signal_dump_command": "cargo run -q -p algo-mm-signal-dump --bin signal_dump --",
   "ssh_args": ["-o", "BatchMode=yes"],
   "servers": [
     {
@@ -687,9 +687,9 @@ The helper can:
 Minimal notebook example:
 
 ```python
-from data_capture import BookSampler, DataCaptureSpec, TimeLookahead
-from historical_research import HistoricalResearchClient, HistoricalResearchConfig
-from signals import Midpoint
+from algo_trading.capture import BookSampler, DataCaptureSpec, TimeLookahead
+from algo_trading.capture.historical_research import HistoricalResearchClient, HistoricalResearchConfig
+from algo_trading.signals import Midpoint
 
 client = HistoricalResearchClient(
     HistoricalResearchConfig(

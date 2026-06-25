@@ -9,7 +9,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from market_data_sync import (
+from algo_trading.market_data.sync import (
     ObjectStore,
     UploadState,
     build_fetch_partition_plan,

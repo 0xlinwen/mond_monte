@@ -45,7 +45,7 @@ def main() -> int:
     if not SIGNAL_DUMP_BINARY.exists():
         raise FileNotFoundError(
             f"{SIGNAL_DUMP_BINARY} does not exist; run "
-            "`cargo build -p algo-mm-market-data --bin signal_dump` first."
+            "`cargo build -p algo-mm-signal-dump --bin signal_dump` first."
         )
 
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)

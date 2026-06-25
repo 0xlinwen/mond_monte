@@ -9,8 +9,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from data_capture import BookSampler, DataCaptureSpec
-from historical_research import (
+from algo_trading.capture import BookSampler, DataCaptureSpec
+from algo_trading.capture.historical_research import (
     HistoricalResearchClient,
     HistoricalResearchConfig,
     RemoteHistoricalResearchClient,
@@ -18,7 +18,7 @@ from historical_research import (
     main,
     partitions_for_range,
 )
-from signals import Midpoint
+from algo_trading.signals import Midpoint
 
 
 class HistoricalResearchTests(unittest.TestCase):

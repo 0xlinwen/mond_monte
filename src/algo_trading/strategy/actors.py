@@ -5,7 +5,7 @@ import hashlib
 import json
 from typing import Any, Mapping, Sequence
 
-from signals import Signal
+from algo_trading.signals import Signal
 
 JsonObject = dict[str, Any]
 
@@ -113,4 +113,3 @@ class Aggressor(Actor):
         object.__setattr__(self, "baseline_edge_bps", baseline_edge_bps)
         object.__setattr__(self, "prop_skew_entry", prop_skew_entry)
         object.__setattr__(self, "prop_skew_exit", prop_skew_exit)
-

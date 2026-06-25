@@ -29,7 +29,7 @@ The generated bundle can include:
 - install instructions.
 
 For host bootstrapping and installation, see the deployment host helpers in
-`src/deployment_hosts.py`.
+`src/algo_trading/deployment/hosts.py`.
 
 For deeper production architecture, see
 [Live Deployment Design](../architecture/live-deployment-design.md).

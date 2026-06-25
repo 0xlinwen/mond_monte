@@ -12,9 +12,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from signals import Constant, Signal
+from algo_trading.capture._spec import (
+    JsonObject,
+    json_value as _json_value,
+    lookahead_id as _lookahead_id,
+    sampler_id as _sampler_id,
+)
+from algo_trading.capture.lookaheads import Lookahead
+from algo_trading.capture.samplers import Sampler
+from algo_trading.signals import Signal
 
-JsonObject = dict[str, Any]
 SIGNAL_CAPTURE_ROOT_ENV = "SIGNAL_CAPTURE_ROOT"
 CAPTURE_OUTPUT_FILENAME = "capture.csv"
 CAPTURE_METADATA_FILENAME = "capture_metadata.json"
@@ -28,38 +35,6 @@ CAPTURE_PARAMETER_ENV_KEYS = {
 CAPTURE_ID_ENV_KEYS = CAPTURE_PARAMETER_ENV_KEYS - {SIGNAL_CAPTURE_ROOT_ENV}
 
 
-def _json_value(value: Any, *, signal_refs: bool = False) -> Any:
-    if isinstance(value, Signal):
-        return value.id if signal_refs else value.to_json()
-    if hasattr(value, "to_json"):
-        return value.to_json()
-    if isinstance(value, Mapping):
-        return {
-            str(key): _json_value(item, signal_refs=signal_refs)
-            for key, item in value.items()
-        }
-    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
-        return [_json_value(item, signal_refs=signal_refs) for item in value]
-    return value
-
-
-def _find_instruments(value: Any) -> set[str]:
-    instruments: set[str] = set()
-    required_instruments = getattr(value, "required_instruments", None)
-    if required_instruments is not None:
-        return set(required_instruments)
-    if isinstance(value, Mapping):
-        instrument = value.get("instrument")
-        if isinstance(instrument, str):
-            instruments.add(instrument)
-        for item in value.values():
-            instruments.update(_find_instruments(item))
-    elif isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
-        for item in value:
-            instruments.update(_find_instruments(item))
-    return instruments
-
-
 def _required_instruments(value: Any, value_type: str) -> set[str]:
     try:
         return set(value.required_instruments)
@@ -67,22 +42,6 @@ def _required_instruments(value: Any, value_type: str) -> set[str]:
         raise TypeError(
             f"DataCaptureSpec {value_type}s must expose required_instruments"
         ) from error
-
-
-def _sampler_id(sampler_type: str, params: Mapping[str, Any]) -> str:
-    identity = {"type": sampler_type, **_json_value(params, signal_refs=True)}
-    digest = hashlib.sha256(
-        json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()[:16]
-    return f"{sampler_type}:{digest}"
-
-
-def _lookahead_id(lookahead_type: str, params: Mapping[str, Any]) -> str:
-    identity = {"type": lookahead_type, **_json_value(params, signal_refs=True)}
-    digest = hashlib.sha256(
-        json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()[:16]
-    return f"{lookahead_type}:{digest}"
 
 
 def _sampler_json(sampler: Any) -> Any:
@@ -140,278 +99,6 @@ def _signal_ref(signal: Any) -> str:
     raise ValueError(
         "capture_signals entries must be Signal objects, signal ids, or mappings with id"
     )
-
-
-@dataclass(frozen=True)
-class Sampler:
-    """Generic Sampler definition used to generate DataCapture JSON specs."""
-
-    type: str
-    params: Mapping[str, Any] = field(default_factory=dict)
-
-    @property
-    def id(self) -> str:
-        return _sampler_id(self.type, self.params)
-
-    def to_json(self) -> JsonObject:
-        return {
-            "id": self.id,
-            "type": self.type,
-            **_json_value(self.params, signal_refs=True),
-        }
-
-    @property
-    def required_instruments(self) -> set[str]:
-        return _find_instruments(self.params)
-
-    def instruments(self) -> set[str]:
-        return self.required_instruments
-
-
-@dataclass(frozen=True)
-class Lookahead:
-    """Generic Lookahead definition used to generate DataCapture JSON specs."""
-
-    type: str
-    params: Mapping[str, Any] = field(default_factory=dict)
-
-    @property
-    def id(self) -> str:
-        return _lookahead_id(self.type, self.params)
-
-    def to_json(self) -> JsonObject:
-        return {
-            "id": self.id,
-            "type": self.type,
-            **_json_value(self.params, signal_refs=True),
-        }
-
-    @property
-    def required_instruments(self) -> set[str]:
-        return _find_instruments(self.params)
-
-    def instruments(self) -> set[str]:
-        return self.required_instruments
-
-
-@dataclass(frozen=True)
-class TimeLookahead(Lookahead):
-    def __init__(self, signal: Signal | Mapping[str, Any], seconds: int | float) -> None:
-        if isinstance(seconds, bool) or seconds <= 0:
-            raise ValueError("seconds must be positive")
-        super().__init__(
-            type="TimeLookahead",
-            params={"signal": signal, "seconds": seconds},
-        )
-
-    @property
-    def signal(self) -> Signal | Mapping[str, Any]:
-        return self.params["signal"]
-
-
-@dataclass(frozen=True)
-class MarketUpdateLookahead(Lookahead):
-    def __init__(
-        self,
-        signal: Signal | Mapping[str, Any],
-        length: int,
-        *,
-        trades: bool,
-        bbo_updates: bool,
-        book_updates: bool,
-    ) -> None:
-        if not isinstance(length, int) or isinstance(length, bool) or length <= 0:
-            raise ValueError("length must be a positive integer")
-        for field_name, value in {
-            "trades": trades,
-            "bbo_updates": bbo_updates,
-            "book_updates": book_updates,
-        }.items():
-            if not isinstance(value, bool):
-                raise ValueError(f"{field_name} must be a bool")
-        if not any([trades, bbo_updates, book_updates]):
-            raise ValueError(
-                "at least one of trades, bbo_updates, or book_updates must be true"
-            )
-        super().__init__(
-            type="MarketUpdateLookahead",
-            params={
-                "signal": signal,
-                "length": length,
-                "trades": trades,
-                "bbo_updates": bbo_updates,
-                "book_updates": book_updates,
-            },
-        )
-
-    @property
-    def signal(self) -> Signal | Mapping[str, Any]:
-        return self.params["signal"]
-
-
-@dataclass(frozen=True)
-class VolumeLookahead(Lookahead):
-    def __init__(
-        self,
-        signal: Signal | Mapping[str, Any],
-        instrument: str,
-        volume: int | float,
-    ) -> None:
-        if isinstance(volume, bool) or volume <= 0:
-            raise ValueError("volume must be positive")
-        super().__init__(
-            type="VolumeLookahead",
-            params={"signal": signal, "instrument": instrument, "volume": volume},
-        )
-
-    @property
-    def signal(self) -> Signal | Mapping[str, Any]:
-        return self.params["signal"]
-
-    @property
-    def required_instruments(self) -> set[str]:
-        return _find_instruments(self.params) | {str(self.params["instrument"])}
-
-
-@dataclass(frozen=True)
-class SignalLookahead(Lookahead):
-    def __init__(
-        self,
-        observation_signal: Signal | Mapping[str, Any],
-        clock_signal: Signal | Mapping[str, Any],
-        threshold_signal: Signal | Mapping[str, Any],
-    ) -> None:
-        super().__init__(
-            type="SignalLookahead",
-            params={
-                "observation_signal": observation_signal,
-                "clock_signal": clock_signal,
-                "threshold_signal": threshold_signal,
-            },
-        )
-
-    @property
-    def observation_signal(self) -> Signal | Mapping[str, Any]:
-        return self.params["observation_signal"]
-
-
-@dataclass(frozen=True)
-class BookSampler(Sampler):
-    def __init__(
-        self,
-        instrument: str,
-        bbo_price_only: bool = False,
-        bbo_quantity_only: bool = False,
-    ) -> None:
-        super().__init__(
-            type="BookSampler",
-            params={
-                "instrument": instrument,
-                "bbo_price_only": bbo_price_only,
-                "bbo_quantity_only": bbo_quantity_only,
-            },
-        )
-
-    @property
-    def required_instruments(self) -> set[str]:
-        return {str(self.params["instrument"])}
-
-
-@dataclass(frozen=True)
-class TradeSampler(Sampler):
-    def __init__(
-        self,
-        instrument: str,
-        min_quantity: int | float = 0,
-        end_of_packet: bool = False,
-    ) -> None:
-        if not isinstance(end_of_packet, bool):
-            raise ValueError("end_of_packet must be a bool")
-        params: dict[str, Any] = {"instrument": instrument, "min_quantity": min_quantity}
-        if end_of_packet:
-            params["end_of_packet"] = True
-        super().__init__(
-            type="TradeSampler",
-            params=params,
-        )
-
-    @property
-    def required_instruments(self) -> set[str]:
-        return {str(self.params["instrument"])}
-
-    @property
-    def end_of_packet(self) -> bool:
-        return bool(self.params.get("end_of_packet", False))
-
-
-@dataclass(frozen=True)
-class ClockSampler(Sampler):
-    def __init__(self, interval_ms: int) -> None:
-        if interval_ms <= 0:
-            raise ValueError("interval_ms must be positive")
-        super().__init__(type="ClockSampler", params={"interval_ms": interval_ms})
-
-    @property
-    def required_instruments(self) -> set[str]:
-        return set()
-
-
-@dataclass(frozen=True)
-class EOPSignalSampler(Sampler):
-    def __init__(
-        self,
-        input_signal: Signal | Mapping[str, Any],
-        threshold: Signal | Mapping[str, Any] | int | float,
-        mode: str,
-    ) -> None:
-        if mode not in {"absolute", "relative"}:
-            raise ValueError("mode must be 'absolute' or 'relative'")
-        threshold_signal = (
-            Constant(threshold)
-            if isinstance(threshold, int | float) and not isinstance(threshold, bool)
-            else threshold
-        )
-        super().__init__(
-            type="EOPSignalSampler",
-            params={
-                "input_signal": input_signal,
-                "threshold": threshold_signal,
-                "mode": mode,
-            },
-        )
-
-    @property
-    def input_signal(self) -> Signal | Mapping[str, Any]:
-        return self.params["input_signal"]
-
-    @property
-    def threshold(self) -> Signal | Mapping[str, Any]:
-        return self.params["threshold"]
-
-    @property
-    def mode(self) -> str:
-        return str(self.params["mode"])
-
-    @property
-    def required_instruments(self) -> set[str]:
-        return _find_instruments([self.input_signal, self.threshold])
-
-
-@dataclass(frozen=True)
-class ImpulseSampler(Sampler):
-    def __init__(self, input_signal: Signal | Mapping[str, Any]) -> None:
-        super().__init__(
-            type="ImpulseSampler",
-            params={"input_signal": input_signal},
-        )
-
-    @property
-    def input_signal(self) -> Signal | Mapping[str, Any]:
-        return self.params["input_signal"]
-
-    @property
-    def required_instruments(self) -> set[str]:
-        return _find_instruments(self.input_signal)
 
 
 @dataclass(frozen=True, init=False)
@@ -784,7 +471,7 @@ def _capture_env(env: Mapping[str, str | Path] | None) -> dict[str, str]:
 
 
 def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[1]
+    return Path(__file__).resolve().parents[3]
 
 
 def _write_capture_spec(

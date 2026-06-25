@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from data_capture import BookSampler, DataCaptureSpec, TimeLookahead
-from historical_research import HistoricalResearchClient, HistoricalResearchConfig
-from signals import Midpoint
+from algo_trading.capture import BookSampler, DataCaptureSpec, TimeLookahead
+from algo_trading.capture.historical_research import HistoricalResearchClient, HistoricalResearchConfig
+from algo_trading.signals import Midpoint
 
 
 client = HistoricalResearchClient(

@@ -11,9 +11,9 @@ import subprocess
 import tempfile
 from typing import Any, Mapping, Sequence
 
-from data_capture import BookSampler, ClockSampler, DataCaptureSpec, TradeSampler
-from historical_research import HistoricalResearchClient, HistoricalResearchConfig
-from hourly_volume import (
+from algo_trading.capture import BookSampler, ClockSampler, DataCaptureSpec, TradeSampler
+from algo_trading.capture.historical_research import HistoricalResearchClient, HistoricalResearchConfig
+from algo_trading.market_stats.hourly_volume import (
     DAY_HOURS,
     DEFAULT_CHANNEL,
     HOUR_NS,
@@ -27,7 +27,7 @@ from hourly_volume import (
     parse_date_arg,
     safe_name,
 )
-from signals import (
+from algo_trading.signals import (
     BookField,
     Expression,
     MarketDataCounter,

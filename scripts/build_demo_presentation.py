@@ -40,7 +40,7 @@ EMA_SIGNAL_SNIPPET = """impl EmaSignal {
 }"""
 
 
-EMA_PYTHON_SNIPPET = """from signals import Constant, EMA, Expression, TradeAttrImpulse
+EMA_PYTHON_SNIPPET = """from algo_trading.signals import Constant, EMA, Expression, TradeAttrImpulse
 
 kuru = "KURU.MONUSDC"
 
@@ -57,8 +57,8 @@ trade_price_ema = EMA(
 )"""
 
 
-FEATURE_CAPTURE_SNIPPET = """from data_capture import DataCaptureSpec, BookSampler, TradeSampler
-from signals import Constant, EMA, Expression, PriceForSize, TradeAttrImpulse
+FEATURE_CAPTURE_SNIPPET = """from algo_trading.capture import DataCaptureSpec, BookSampler, TradeSampler
+from algo_trading.signals import Constant, EMA, Expression, PriceForSize, TradeAttrImpulse
 
 kuru = "KURU.MONUSDC"
 sizes = [1_000, 5_000, 10_000, 25_000]
@@ -114,9 +114,9 @@ weights = model.coef_
 intercept = model.intercept_"""
 
 
-ACTOR_SNIPPET = """from actors import Quoter
-from signals import LinearCombination, PriceForSize
-from strategy import Strategy
+ACTOR_SNIPPET = """from algo_trading.strategy import Quoter
+from algo_trading.signals import LinearCombination, PriceForSize
+from algo_trading.strategy import Strategy
 
 kuru = "KURU.MONUSDC"
 sizes = [1_000, 5_000, 10_000]

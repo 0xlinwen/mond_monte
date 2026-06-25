@@ -8,7 +8,7 @@ import shlex
 import subprocess
 from typing import Any, Callable
 
-from deployment_services import DeploymentConfig
+from algo_trading.deployment.services import DeploymentConfig
 
 JsonObject = dict[str, Any]
 Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]

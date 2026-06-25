@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from market_data_catalog import build_catalog, main
+from algo_trading.market_data.catalog import build_catalog, main
 
 
 class MarketDataCatalogTests(unittest.TestCase):

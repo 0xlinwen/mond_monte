@@ -13,7 +13,7 @@ from build_strategy_capture_5min import (
     REPO_ROOT,
     build_combined_capture_spec,
 )
-from historical_research import (
+from algo_trading.capture.historical_research import (
     RemoteHistoricalResearchClient,
     RemoteHistoricalResearchConfig,
     _join_remote_commands_in_dir,

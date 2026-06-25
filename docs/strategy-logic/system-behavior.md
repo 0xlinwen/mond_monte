@@ -645,8 +645,8 @@ There is also a python library for preparing jsons for DataCapture or for Strate
 DataCapture:
 
 ```python
-from data_capture import DataCaptureSpec, Capturer
-from signals import PriceForSize
+from algo_trading.capture import DataCaptureSpec, Capturer
+from algo_trading.signals import PriceForSize
 
 sizes = [1000, 5000, 10000]
 pfss = [PriceForSize(instrument='COINBASE.MONUSD', target_qty=x) for x in sizes]
@@ -703,8 +703,8 @@ The generated DataCapture JSON includes deterministic Signal IDs:
 Strategy formulation:
 
 ```python
-from actors import Quoter, Aggressor
-from signals import PriceForSize, Midpoint, LinearCombination
+from algo_trading.strategy import Quoter, Aggressor
+from algo_trading.signals import PriceForSize, Midpoint, LinearCombination
 
 instr = 'KURU.MONUSDC'
 

@@ -19,9 +19,9 @@ Important top-level config families:
 
 Python helpers generate JSON for these Rust configs:
 
-- `src/signals.py`
-- `src/data_capture.py`
-- strategy helper modules under `src/`
+- `src/algo_trading/signals.py`
+- `src/algo_trading/capture/data_capture.py`
+- strategy helper modules under `src/algo_trading/strategy/`
 
 For behavior-level meaning, see
 [Strategy Logic](../strategy-logic/system-behavior.md).

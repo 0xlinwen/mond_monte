@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from hourly_spread import (
+from algo_trading.market_stats.hourly_spread import (
     SPREAD_EXPRESSION,
     aggregate_capture_csv,
     arg_parser,

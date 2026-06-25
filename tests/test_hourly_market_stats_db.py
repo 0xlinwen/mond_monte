@@ -5,7 +5,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from hourly_market_stats_db import (
+from algo_trading.market_stats.hourly_market_stats_db import (
     EXPECTED_COLUMNS,
     build_upsert_script,
     quote_table_name,

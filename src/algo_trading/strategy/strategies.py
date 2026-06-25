@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import json
 from typing import Any, Mapping, Sequence
 
-from actors import Actor
+from .actors import Actor
 
 JsonObject = dict[str, Any]
 
@@ -34,7 +34,7 @@ class Strategy:
         return json.dumps(self.to_dict(), indent=indent)
 
     def _signal_closure(self) -> list[Signal]:
-        from signals import Signal
+        from algo_trading.signals import Signal
 
         signals: dict[str, Signal] = {}
         for actor in self.actors:

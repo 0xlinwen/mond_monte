@@ -9,7 +9,7 @@ They are the core feature layer used by SignalDump, replay, and live actors.
 
 The detailed signal reference lives in
 [Valuation Signals](../../crates/valuation/SIGNALS.md). Python wrappers live in
-`src/signals.py`.
+`src/algo_trading/signals.py`.
 
 ## Price And Depth Signals
 

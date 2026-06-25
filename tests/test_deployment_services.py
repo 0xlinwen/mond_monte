@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from deployment_services import (
+from algo_trading.deployment.services import (
     DeploymentConfig,
     generate_deployment,
     main,

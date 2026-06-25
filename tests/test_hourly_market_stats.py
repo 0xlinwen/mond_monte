@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from hourly_market_stats import (
+from algo_trading.market_stats.hourly_market_stats import (
     MIDPOINT_EXPRESSION,
     SPREAD_EXPRESSION,
     MarketStatsColumns,
@@ -19,7 +19,7 @@ from hourly_market_stats import (
     remote_hourly_market_stats_command,
     render_csv,
 )
-from data_capture import BookSampler, ClockSampler, TradeSampler
+from algo_trading.capture import BookSampler, ClockSampler, TradeSampler
 
 
 class HourlyMarketStatsTests(unittest.TestCase):

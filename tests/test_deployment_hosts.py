@@ -8,13 +8,13 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from deployment_hosts import (
+from algo_trading.deployment.hosts import (
     HostDeployConfig,
     build_host_deploy_plan,
     execute_host_deploy_plan,
     main,
 )
-from deployment_services import DeploymentConfig
+from algo_trading.deployment.services import DeploymentConfig
 
 
 class DeploymentHostsTests(unittest.TestCase):

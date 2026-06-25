@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 sys.path.insert(0, str(SRC))
 
-from historical_research import main
+from algo_trading.capture.historical_research import main
 
 
 if __name__ == "__main__":
