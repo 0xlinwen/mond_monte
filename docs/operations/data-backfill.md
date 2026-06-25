@@ -12,7 +12,7 @@ Useful entry points:
 - `scripts/market_data_backfill.py`
 - `scripts/market_data_sync.py`
 - `scripts/market_data_catalog.py`
-- exchange-specific Rust writer binaries under `crates/historical_data/src/bin`
+- exchange-specific Rust writer binaries under `crates/market_data/src/bin`
 
 Common flow:
 

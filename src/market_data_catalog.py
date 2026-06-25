@@ -424,7 +424,7 @@ def _arg_parser() -> argparse.ArgumentParser:
     build.add_argument(
         "--no-default-configs",
         action="store_true",
-        help="do not load checked-in crates/historical_data/config/*.json files",
+        help="do not load checked-in crates/market_data/config/*.json files",
     )
     build.add_argument(
         "--closed-only",
@@ -441,7 +441,7 @@ def _catalog_config_paths(
 ) -> list[Path]:
     paths: list[Path] = []
     if include_default_configs:
-        config_dir = _repo_root() / "crates" / "historical_data" / "config"
+        config_dir = _repo_root() / "crates" / "market_data" / "config"
         paths.extend(sorted(config_dir.glob("*-market-data.json")))
     paths.extend(Path(path) for path in config_paths)
     return paths

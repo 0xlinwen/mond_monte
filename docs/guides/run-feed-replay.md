@@ -17,7 +17,7 @@ Use it when:
 Example:
 
 ```sh
-cargo run -p algo-mm-historical-data --bin feed_replay -- \
+cargo run -p algo-mm-market-data --bin feed_replay -- \
   --instrument KURU.MONUSDC \
   --start "2026-06-21T19:00:00Z" \
   --end "2026-06-21T19:01:00Z"

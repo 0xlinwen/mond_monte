@@ -1,4 +1,4 @@
-use algo_mm_historical_data::avro_files::finalize_avro_file;
+use algo_mm_market_data::avro_files::finalize_avro_file;
 use anyhow::{Context, Result, bail};
 use apache_avro::{Reader, types::Value as AvroValue};
 use dotenvy::dotenv;

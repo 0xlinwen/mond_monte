@@ -168,7 +168,7 @@ class DeploymentServicesTests(unittest.TestCase):
                         "name": "bad",
                         "binary": "missing_writer",
                         "config_env": "MISSING_CONFIG",
-                        "config_path": "/srv/algo-mm/crates/historical_data/config/missing.json",
+                        "config_path": "/srv/algo-mm/crates/market_data/config/missing.json",
                     },
                     {
                         "name": "bad",

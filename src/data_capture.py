@@ -710,7 +710,7 @@ def _build_default_capture_binary(env: Mapping[str, str]) -> JsonObject:
         "build",
         "--message-format=json",
         "-p",
-        "algo-mm-historical-data",
+        "algo-mm-market-data",
         "--bin",
         "signal_dump",
     ]
@@ -768,7 +768,7 @@ def _default_capture_command() -> list[str]:
         "run",
         "-q",
         "-p",
-        "algo-mm-historical-data",
+        "algo-mm-market-data",
         "--bin",
         "signal_dump",
         "--",

@@ -9,7 +9,7 @@ members = [
     "crates/execution",
     "crates/post_trade",
     "crates/kuru",
-    "crates/historical_data",
+    "crates/market_data",
     "crates/bot",
 ]
 resolver = "3"
@@ -30,7 +30,7 @@ algo-mm-execution = { path = "crates/execution" }
 algo-mm-strategy = { path = "crates/strategy" }
 algo-mm-post-trade = { path = "crates/post_trade" }
 algo-mm-kuru = { path = "crates/kuru" }
-algo-mm-historical-data = { path = "crates/historical_data" }
+algo-mm-market-data = { path = "crates/market_data" }
 algo-mm-bot = { path = "crates/bot" }
 anyhow = "1"
 apache-avro = { version = "0.18", features = ["zstandard"] }

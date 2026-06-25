@@ -620,7 +620,7 @@ Example config:
 {
   "catalog_root": "/srv/algo-mm-catalog",
   "default_channel": "default",
-  "signal_dump_command": "cargo run -q -p algo-mm-historical-data --bin signal_dump --",
+  "signal_dump_command": "cargo run -q -p algo-mm-market-data --bin signal_dump --",
   "ssh_args": ["-o", "BatchMode=yes"],
   "servers": [
     {
@@ -629,7 +629,7 @@ Example config:
       "user": "algo",
       "repo_path": "/srv/algo-mm",
       "market_data_root": "/data/market_data",
-      "market_data_config": "/srv/algo-mm/crates/historical_data/config/kuru-market-data.json",
+      "market_data_config": "/srv/algo-mm/crates/market_data/config/kuru-market-data.json",
       "output_root": "/data/historical_outputs",
       "cached_partitions": [
         "KURU.MONUSDC/default/2026-06-20"

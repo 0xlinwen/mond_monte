@@ -5,7 +5,7 @@ mod samplers;
 
 use algo_mm_config::DataCaptureConfig;
 use algo_mm_core::{InstrumentId, SignalId, Timestamp};
-use algo_mm_historical_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
+use algo_mm_market_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
 use algo_mm_strategy::{MarketDataEngine, MarketDataEngineCycle, MarketDataPacket};
 #[cfg(feature = "profiling")]
 use algo_mm_valuation::TimedCounter;

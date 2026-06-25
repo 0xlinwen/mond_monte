@@ -44,5 +44,5 @@ PERPL.MONAUSDP
 PERPL.SOLAUSDP
 ```
 
-Check the exchange config files in `crates/historical_data/config/` if this list
+Check the exchange config files in `crates/market_data/config/` if this list
 needs to be refreshed.

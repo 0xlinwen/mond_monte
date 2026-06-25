@@ -1,7 +1,7 @@
 use algo_mm_config::StrategyConfig;
 use algo_mm_core::{InstrumentId, OrderType, Side, TimeInForce};
 use algo_mm_execution::OrderRequest;
-use algo_mm_historical_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
+use algo_mm_market_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
 use algo_mm_strategy::{RuntimeBuildOptions, StrategyEngine};
 use algo_mm_valuation::SignalRegistry;
 use anyhow::Result;

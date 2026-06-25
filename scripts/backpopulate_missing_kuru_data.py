@@ -37,7 +37,7 @@ DEFAULT_MARKET_SYMBOL = "MON/USDC"
 DEFAULT_MARKET_ADDRESS = "0x065c9d28e428a0db40191a54d33d5b7c71a9c394"
 DEFAULT_RPC_URL = "https://rpc.monad.xyz"
 DEFAULT_MARKET_DATA_CONFIG = (
-    PROJECT_ROOT / "crates/historical_data/config/kuru-market-data.json"
+    PROJECT_ROOT / "crates/market_data/config/kuru-market-data.json"
 )
 KURU_LOG_TOPICS = [
     "0xf16924fba1c18c108912fcacaac7450c98eb3f2d8c0a3cdf3df7066c08f21581",
@@ -466,7 +466,7 @@ def run_writer(
         "run",
         "-q",
         "-p",
-        "algo-mm-historical-data",
+        "algo-mm-market-data",
         "--bin",
         "kuru_historical_market_data_writer",
     ]

@@ -34,7 +34,7 @@ Run through the Python capture wrapper, or serialize the spec and pass it to
 For direct Rust execution, the spec JSON is consumed by:
 
 ```sh
-cargo run -p algo-mm-historical-data --bin signal_dump -- \
+cargo run -p algo-mm-market-data --bin signal_dump -- \
   --spec /path/to/spec.json \
   --output-path /tmp/kuru-depth.csv
 ```

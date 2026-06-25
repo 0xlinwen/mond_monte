@@ -81,6 +81,6 @@ Production Rust paths for the same flow:
 - Kuru feed and book reconstruction — `crates/kuru`, `crates/feed`.
 - Signals (`Midpoint`, `PriceForSize`, `LinearCombination`) — `crates/valuation`.
 - Quoter actor + `skewed_edges` + `ReducePosition` mode — `crates/actors`, `crates/strategy`.
-- Canonical replay test driving the same signal stack and Quoter on a historical fixture — `crates/historical_data/tests/simple_strategy_replay.rs`.
+- Canonical replay test driving the same signal stack and Quoter on a historical fixture — `crates/market_data/tests/simple_strategy_replay.rs`.
 
 This page is a stripped JS port that talks to the same Kuru ws endpoint as the Rust client and computes the same signal/quoter math, omitting order management, drawdown-driven mode transitions, and onchain submission.

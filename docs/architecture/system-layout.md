@@ -4,7 +4,7 @@ Audience: quant researchers, strategy engineers, operators, and contributors.
 
 Status: mixed current behavior and target architecture.
 
-This document describes the target process layout for the market-making system. The current codebase covers part of the Strategy Runner, implements Signal Dump Mode over normalized historical files, includes a Kuru Historical Market Data Writer for Monad log backpopulation, and includes standalone normalized live-capture writers for Coinbase and Hyperliquid. The full Market Data Publisher fanout process and additional non-Kuru historical backpopulation integrations are planned additions.
+This document describes the target process layout for the market-making system. The current codebase covers part of the Strategy Runner, implements Signal Dump Mode over normalized historical files, includes Kuru and Perpl market data writers for Monad log backpopulation and live tailing, and includes standalone normalized live-capture writers for several CEX feeds. The full Market Data Publisher fanout process is a planned addition.
 
 For the target production deployment model, including live feed fanout, archiver
 durability, strategy subscription lifecycle, and historical server data movement,
@@ -13,7 +13,7 @@ see [Live Deployment Design](live-deployment-design.md).
 The system has four major architecture sections:
 
 1. Market Data Publisher
-2. Historical Market Data Writer
+2. Market Data Backfill Writer
 3. Strategy Runner
 4. Signal Dump Mode
 
@@ -55,7 +55,7 @@ Live and historical market data enter the system through different writers, but 
                                     |
                                     v
                     +-------------------------------+
-                    | Historical Market Data Writer |
+                    | Market Data Backfill Writer   |
                     +---------------+---------------+
                                     |
                                     v
@@ -72,8 +72,7 @@ Historical Strategy Runner mode and Signal Dump Mode consume normalized market d
                     |                               |
                     | produced by either:           |
                     | - Market Data Publisher       |
-                    | - Historical Market Data      |
-                    |   Writer                      |
+                    | - Market Data Backfill Writer |
                     +---------------+---------------+
                                     |
                   +-----------------+-----------------+
@@ -100,7 +99,7 @@ The Market Data Publisher is the only process that should connect directly to li
 
 Live market data has two outputs: normalized market data files for future replay, and Strategy Runner live mode through the live market data bus. Signal Dump Mode does not consume live market data directly.
 
-Historical data follows the same contract. The Historical Market Data Writer writes old exchange data into the same normalized on-disk format that the Market Data Publisher would have produced from the live feed. Historical Strategy Runner mode and Signal Dump Mode then read those files instead of consuming the live bus. They should not branch on whether a file was produced by live capture or historical backfill.
+Backfilled historical data follows the same contract. The Market Data Backfill Writer writes old exchange data into the same normalized on-disk format that the Market Data Publisher would have produced from the live feed. Historical Strategy Runner mode and Signal Dump Mode then read those files instead of consuming the live bus. They should not branch on whether a file was produced by live capture or historical backfill.
 
 Current implementation note: Coinbase and Hyperliquid have standalone live-capture writer binaries that persist normalized files from websocket streams. They cover part of the publisher persistence path, but they are not yet the full production Market Data Publisher because they do not provide centralized fanout to live Strategy Runner processes.
 
@@ -126,7 +125,7 @@ The normalized live stream has two outputs:
 
 The persisted format should be append-only and segmentable by exchange, instrument, feed, and time. Live-captured files and historically backpopulated files must be interchangeable from the point of view of historical Strategy Runner mode and Signal Dump Mode.
 
-Historical Strategy Runner mode and Signal Dump Mode consume the normalized on-disk format, not a writer-specific API. They may surface provenance metadata for auditing and debugging, but their runtime behavior should not depend on whether the file came from the Market Data Publisher or the Historical Market Data Writer.
+Historical Strategy Runner mode and Signal Dump Mode consume the normalized on-disk format, not a writer-specific API. They may surface provenance metadata for auditing and debugging, but their runtime behavior should not depend on whether the file came from the Market Data Publisher or the Market Data Backfill Writer.
 
 ### Shared Signal Infrastructure
 
@@ -168,9 +167,9 @@ The publisher should not contain strategy-specific logic. It does not compute fa
 
 The live publish transport is an implementation detail. It may be a local IPC channel, TCP service, pub/sub system, or another transport. The contract that matters is ordered delivery of normalized market data updates per exchange, instrument, and feed.
 
-## 4. Historical Market Data Writer
+## 4. Market Data Backfill Writer
 
-The Historical Market Data Writer is an offline or batch tool for backpopulating old market data. It calls exchange-specific historical market data endpoints and writes the results into the same normalized on-disk format used by the Market Data Publisher.
+The Market Data Backfill Writer is an offline or batch tool for backpopulating old market data. It calls exchange-specific historical market data endpoints and writes the results into the same normalized on-disk format used by the Market Data Publisher.
 
 Responsibilities:
 
@@ -182,7 +181,7 @@ Responsibilities:
 - Support resumable backfills over large time ranges.
 - Validate output enough that replay can fail early on missing intervals, duplicate segments, or inconsistent ordering.
 
-The Historical Market Data Writer should not produce a second replay-only format. Backpopulated data is useful precisely because historical runs and live-captured replay runs read the same data shape.
+The Market Data Backfill Writer should not produce a second replay-only format. Backpopulated data is useful precisely because historical runs and live-captured replay runs read the same data shape.
 
 ## 5. Strategy Runner
 
@@ -289,7 +288,7 @@ Historical backpopulation:
 
 ```text
 exchange historical endpoints
-  -> Historical Market Data Writer
+  -> Market Data Backfill Writer
   -> normalized market data files
 ```
 
@@ -361,7 +360,7 @@ Current code covers part of the Strategy Runner path, Signal Dump Mode, Kuru his
 - Actor-driven order intent generation.
 - Execution boundaries.
 - Kuru-specific market data and execution adapter boundaries.
-- Kuru Historical Market Data Writer for normalized on-disk market data.
+- Kuru and Perpl market data writers for normalized on-disk market data.
 - Coinbase and Hyperliquid live market-data writer binaries for normalized on-disk files.
 - `HistoricalMarketDataReader` and `HistoricalReplayRun` used by Signal Dump Mode, historical strategy replay tests, and feed replay diagnostics.
 - CSV Signal Dump output over normalized Kuru, Coinbase, and Hyperliquid files.

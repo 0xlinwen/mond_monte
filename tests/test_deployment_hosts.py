@@ -37,7 +37,7 @@ class DeploymentHostsTests(unittest.TestCase):
                         "name": "coinbase",
                         "binary": "coinbase_market_data_writer",
                         "config_env": "COINBASE_MARKET_DATA_CONFIG",
-                        "config_path": "/srv/algo-mm/crates/historical_data/config/coinbase-market-data.json",
+                        "config_path": "/srv/algo-mm/crates/market_data/config/coinbase-market-data.json",
                     }
                 ],
             }
@@ -95,7 +95,7 @@ class DeploymentHostsTests(unittest.TestCase):
 
         build = plan.actions[6].argv[-1]
         self.assertIn("cd /srv/algo-mm &&", build)
-        self.assertIn("$HOME/.cargo/bin/cargo build --release -p algo-mm-historical-data --bins", build)
+        self.assertIn("$HOME/.cargo/bin/cargo build --release -p algo-mm-market-data --bins", build)
 
         install = plan.actions[7].argv[-1]
         self.assertIn("cd /srv/algo-mm &&", install)

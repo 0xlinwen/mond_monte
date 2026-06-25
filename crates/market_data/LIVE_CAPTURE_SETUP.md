@@ -12,9 +12,9 @@ Live-only exchanges:
 - Lighter
 - OKX
 
-Kuru and Perpl are not covered here because they have chain/RPC historical
-backfill paths. For the exchanges above, missed runtime means missed data unless
-another independent capture process was running.
+Kuru and Perpl are covered in [SPEC.md](SPEC.md) because they have chain/RPC
+historical backfill paths. For the exchanges above, missed runtime means missed
+data unless another independent capture process was running.
 
 ## Capture Contract
 
@@ -337,7 +337,7 @@ MARKET_DATA_ROOT/okx/<category>/events/<inst_id>/YYYY/MM/DD/START_STOP.avro
 Build the writer binaries:
 
 ```sh
-cargo build -p algo-mm-historical-data --release \
+cargo build -p algo-mm-market-data --release \
   --bin binance_market_data_writer \
   --bin bybit_market_data_writer \
   --bin coinbase_market_data_writer \
@@ -352,8 +352,8 @@ Smoke-test one exchange with a short capture:
 MARKET_DATA_ROOT=/tmp/market_data-smoke \
 AVRO_CODEC=null \
 RUN_SECONDS=60 \
-HYPERLIQUID_MARKET_DATA_CONFIG=crates/historical_data/config/hyperliquid-market-data.json \
-cargo run -q -p algo-mm-historical-data --bin hyperliquid_market_data_writer
+HYPERLIQUID_MARKET_DATA_CONFIG=crates/market_data/config/hyperliquid-market-data.json \
+cargo run -q -p algo-mm-market-data --bin hyperliquid_market_data_writer
 ```
 
 Then confirm files were written and finalized:
@@ -386,11 +386,12 @@ For each live-only exchange:
 8. Alert on active `STARTNS.avro` files that are older than the current UTC day
    unless a writer still has them open.
 
-For Kuru and Perpl, live capture is selected by omitting `END_BLOCK`. A bounded
-historical backfill sets `START_BLOCK` and `END_BLOCK` and exits after
-finalizing the requested range; `START_BLOCK` without `END_BLOCK` is rejected.
-In live mode, both writers subscribe to websocket `newHeads` as the wakeup
-signal, then fetch confirmed logs through HTTP RPC before applying updates.
+For Kuru and Perpl, see [SPEC.md](SPEC.md). Live capture is selected by
+omitting `END_BLOCK`. A bounded historical backfill sets `START_BLOCK` and
+`END_BLOCK` and exits after finalizing the requested range; `START_BLOCK`
+without `END_BLOCK` is rejected. In live mode, both writers subscribe to
+websocket `newHeads` as the wakeup signal, then fetch confirmed logs through
+HTTP RPC before applying updates.
 
 ## Finalizer And Repair
 

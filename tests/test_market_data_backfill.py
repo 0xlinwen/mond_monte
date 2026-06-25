@@ -66,7 +66,7 @@ class MarketDataBackfillTests(unittest.TestCase):
                 ),
             )
             self.assertEqual(plan.writer_env["MARKET_DATA_ROOT"], str(plan.staging_market_data_root))
-            self.assertEqual(plan.writer_env["KURU_MARKET_DATA_CONFIG"], "/repo/crates/historical_data/config/kuru-market-data.json")
+            self.assertEqual(plan.writer_env["KURU_MARKET_DATA_CONFIG"], "/repo/crates/market_data/config/kuru-market-data.json")
             self.assertEqual(plan.writer_env["MARKET_DATA_CONFIG"], plan.writer_env["KURU_MARKET_DATA_CONFIG"])
             self.assertEqual(plan.writer_env["START_BLOCK"], "10")
             self.assertEqual(plan.writer_env["END_BLOCK"], "20")
@@ -97,12 +97,12 @@ class MarketDataBackfillTests(unittest.TestCase):
                     "run",
                     "-q",
                     "-p",
-                    "algo-mm-historical-data",
+                    "algo-mm-market-data",
                     "--bin",
                     "perpl_backfill",
                 ),
             )
-            self.assertEqual(plan.writer_env["PERPL_MARKET_DATA_CONFIG"], "/repo/crates/historical_data/config/perpl-market-data.json")
+            self.assertEqual(plan.writer_env["PERPL_MARKET_DATA_CONFIG"], "/repo/crates/market_data/config/perpl-market-data.json")
             self.assertNotIn("FOLLOW", plan.writer_env)
 
     def test_execute_promotes_closed_segments_from_staging(self) -> None:

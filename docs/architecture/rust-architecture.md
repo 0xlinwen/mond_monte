@@ -40,7 +40,7 @@ crates/
   config/
   execution/
   feed/
-  historical_data/
+  market_data/
   kuru/
   post_trade/
   strategy/
@@ -48,15 +48,15 @@ crates/
 
 current binaries:
   crates/bot/src/bin/algo_mm_bot.rs
-  crates/historical_data/src/bin/kuru_historical_market_data_writer.rs
-  crates/historical_data/src/bin/coinbase_market_data_writer.rs
-  crates/historical_data/src/bin/hyperliquid_market_data_writer.rs
-  crates/historical_data/src/bin/lighter_market_data_writer.rs
-  crates/historical_data/src/bin/signal_dump.rs
-  crates/historical_data/src/bin/feed_replay.rs
+  crates/market_data/src/bin/kuru_historical_market_data_writer.rs
+  crates/market_data/src/bin/coinbase_market_data_writer.rs
+  crates/market_data/src/bin/hyperliquid_market_data_writer.rs
+  crates/market_data/src/bin/lighter_market_data_writer.rs
+  crates/market_data/src/bin/signal_dump.rs
+  crates/market_data/src/bin/feed_replay.rs
 ```
 
-Future publisher or dedicated data-capture processes may move into separate crates or binaries, but the current shipped implementation keeps normalized file writers, SignalDump, and replay inspection in `historical_data`.
+Future publisher or dedicated data-capture processes may move into separate crates or binaries, but the current shipped implementation keeps normalized file writers, SignalDump, and replay inspection in `market_data`.
 
 ### `core`
 
@@ -210,7 +210,7 @@ Responsibilities:
 - Provide the `algo_mm_bot` CLI for config validation and dry-run assembly until live Kuru transport is implemented.
 - Keep process setup separate from Strategy logic and Kuru transport implementation.
 
-### `historical_data`
+### `market_data`
 
 Normalized market-data persistence, historical backpopulation, replay inspection, and SignalDump runtime.
 

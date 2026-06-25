@@ -1,4 +1,4 @@
-//! Historical market data writers.
+//! Market data capture, persistence, and replay.
 //!
 //! Exchange-specific writers live in their own modules. Shared on-disk
 //! contracts should stay exchange-agnostic at the crate boundary so additional

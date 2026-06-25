@@ -38,7 +38,7 @@ EXCHANGES: dict[str, ExchangeBackfillDefinition] = {
         exchange="kuru",
         binary="kuru_historical_market_data_writer",
         config_env="KURU_MARKET_DATA_CONFIG",
-        default_config_path="crates/historical_data/config/kuru-market-data.json",
+        default_config_path="crates/market_data/config/kuru-market-data.json",
         data_subdir="kuru",
         extra_env={},
     ),
@@ -46,7 +46,7 @@ EXCHANGES: dict[str, ExchangeBackfillDefinition] = {
         exchange="perpl",
         binary="perpl_backfill",
         config_env="PERPL_MARKET_DATA_CONFIG",
-        default_config_path="crates/historical_data/config/perpl-market-data.json",
+        default_config_path="crates/market_data/config/perpl-market-data.json",
         data_subdir="perpl",
         extra_env={},
     ),
@@ -544,7 +544,7 @@ def _rust_command(
     args = args or []
     if binary_dir is not None:
         return tuple([str(binary_dir / binary), *args])
-    command = ["cargo", "run", "-q", "-p", "algo-mm-historical-data", "--bin", binary]
+    command = ["cargo", "run", "-q", "-p", "algo-mm-market-data", "--bin", binary]
     if args:
         command.extend(["--", *args])
     return tuple(command)

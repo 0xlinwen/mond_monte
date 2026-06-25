@@ -7,8 +7,8 @@ Status: current command index.
 ## Research And Replay
 
 ```sh
-cargo run -p algo-mm-historical-data --bin signal_dump -- --help
-cargo run -p algo-mm-historical-data --bin feed_replay -- --help
+cargo run -p algo-mm-market-data --bin signal_dump -- --help
+cargo run -p algo-mm-market-data --bin feed_replay -- --help
 PYTHONPATH=src python3 scripts/hourly_market_stats.py --help
 ```
 

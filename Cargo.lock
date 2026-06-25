@@ -61,7 +61,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "algo-mm-historical-data"
+name = "algo-mm-kuru"
+version = "0.1.0"
+dependencies = [
+ "algo-mm-core",
+ "algo-mm-execution",
+ "algo-mm-feed",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
+name = "algo-mm-market-data"
 version = "0.1.0"
 dependencies = [
  "algo-mm-config",
@@ -79,21 +94,6 @@ dependencies = [
  "num-bigint",
  "num-traits",
  "rand",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite",
-]
-
-[[package]]
-name = "algo-mm-kuru"
-version = "0.1.0"
-dependencies = [
- "algo-mm-core",
- "algo-mm-execution",
- "algo-mm-feed",
- "futures-util",
  "reqwest",
  "serde",
  "serde_json",

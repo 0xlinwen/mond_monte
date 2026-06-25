@@ -1,4 +1,21 @@
-# Historical Market Data Writer Specification
+# Market Data Writer Specification
+
+This document is the durable implementation contract for the
+`algo-mm-market-data` crate: Avro storage layouts, replay semantics, and
+chain/RPC writer behavior. Operational setup for live-only websocket capture is
+kept in [LIVE_CAPTURE_SETUP.md](LIVE_CAPTURE_SETUP.md).
+
+Document map:
+
+- Hyperliquid and Coinbase sections describe exchange-specific public feed
+  semantics that matter during replay.
+- Live-only writer setup and output path summaries for Binance, Bybit, Lighter,
+  OKX, Hyperliquid, and Coinbase live in
+  [LIVE_CAPTURE_SETUP.md](LIVE_CAPTURE_SETUP.md).
+- The replay contract describes the common reader and deterministic packet
+  merge behavior.
+- Kuru and Perpl sections describe the chain/RPC writers, which support both
+  bounded historical backfill and live capture.
 
 ## Hyperliquid Public Market Data
 
@@ -115,22 +132,22 @@ the lowest-timestamp stream head, using the configured feed order to break ties.
 This keeps multi-feed historical runs deterministic without changing the
 authoritative order of events inside a feed.
 
-# Kuru Historical Market Data Writer Specification
+## Kuru Market Data Writer Specification
 
-## Purpose
+### Purpose
 
-This crate contains the Kuru historical market data writer. It:
+This crate contains the Kuru market data writer. It:
 
 1. Reads Kuru order book events from Monad JSON-RPC logs.
 2. Writes an append-only order-by-order market event feed to disk.
 3. Maintains a live in-memory order book.
 4. Writes full order-by-order book snapshots at one-minute granularity.
 
-The on-disk format is Avro Object Container Files. The incremental event field
-set should stay aligned with the current prototype, but row-level fields that
-are constant for an entire file should be omitted from the datastore.
+The on-disk format is Avro Object Container Files. Row-level fields that are
+constant for an entire file are omitted from the datastore and carried by file
+partitioning plus Avro OCF metadata.
 
-## Scope
+### Scope
 
 The Rust program is responsible for:
 
@@ -155,7 +172,7 @@ The Rust program is not responsible for:
 - Writing the redundant batch `OrdersCanceled` event into the default
   incremental feed.
 
-## Event Source
+### Event Source
 
 Required event classes:
 
@@ -182,9 +199,9 @@ Events must be processed in canonical chain order:
 
 This ordering is canonical for both book mutation and feed output.
 
-## Avro Files
+### Avro Files
 
-Recommended path layout:
+Implemented path layout:
 
 ```text
 data/
@@ -231,7 +248,7 @@ Rows omit fields that are constant for an entire per-market file:
 
 Those values should be conveyed by file partitioning and Avro OCF metadata.
 
-Recommended OCF metadata keys:
+OCF metadata keys:
 
 - `dataset_kind`: `incremental` or `snapshot`
 - `market_symbol`: for example `MON/USDC`
@@ -240,7 +257,7 @@ Recommended OCF metadata keys:
 - `window_start_ns`: inclusive UTC window start in epoch nanoseconds
 - `window_end_ns`: exclusive UTC window end in epoch nanoseconds
 
-## Incremental Event Schema
+### Incremental Event Schema
 
 Each incremental row uses:
 
@@ -248,7 +265,7 @@ Each incremental row uses:
 - common block/log/timestamp fields
 - one event-specific payload union
 
-### Common Fields
+#### Common Fields
 
 | Field | Type | Notes |
 | --- | --- | --- |
@@ -261,7 +278,7 @@ Each incremental row uses:
 | `transactionHash` | `fixed(32)` | 32-byte transaction hash. |
 | `payload` | Avro union | One of `OrderCreatedPayload`, `OrderCanceledPayload`, or `TradePayload`. |
 
-### Event Type Encoding
+#### Event Type Encoding
 
 The Avro schema uses reserved-zero enums so the binary enum indexes match the
 requested numeric values:
@@ -279,7 +296,7 @@ The same pattern is used for side:
 
 `Reserved0` must never be written in valid persisted rows.
 
-### OrderCreated Payload
+#### OrderCreated Payload
 
 | Field | Type | Notes |
 | --- | --- | --- |
@@ -294,12 +311,12 @@ The same pattern is used for side:
 | `flippedPriceRaw` | `long` | Raw paired flip price for `FlipOrderCreated` or `FlippedOrderCreated`; zero for regular `OrderCreated`. |
 | `flippedPrice` | decimal(scale=6) | Display paired flip price formatted with `pricePrecision`; zero for regular `OrderCreated`. |
 
-### OrderCanceled Payload
+#### OrderCanceled Payload
 
 `OrderCanceledPayload` uses the same field set and types as
 `OrderCreatedPayload`.
 
-### Trade Payload
+#### Trade Payload
 
 | Field | Type | Notes |
 | --- | --- | --- |
@@ -317,7 +334,7 @@ The same pattern is used for side:
 
 `origin` is intentionally omitted from the datastore.
 
-### Numeric Representation
+#### Numeric Representation
 
 The datastore should not use JSON strings for numeric values.
 
@@ -335,7 +352,7 @@ Fixed-width raw types are used where practical:
 
 This keeps the datastore compact while preserving exact numeric values.
 
-## Snapshot Schema
+### Snapshot Schema
 
 The snapshot feed contains the full derived order book once per minute with
 order-by-order granularity.
@@ -365,7 +382,7 @@ Each `BookOrder` contains:
 As with incremental files, per-market constants should live in the file path and
 OCF metadata rather than each row.
 
-## Live Order Book
+### Live Order Book
 
 The live book is maintained independently per market.
 
@@ -391,7 +408,7 @@ At minimum that state should include:
 - `last_log_index`
 - `last_timestamp_ns`
 
-### Applying Events
+#### Applying Events
 
 When an `OrderCreated` event is received:
 
@@ -425,7 +442,7 @@ When an `OrderCanceled` event is received:
 If a cancellation references an unknown order, the program should still write
 the cancellation row and log the anomaly.
 
-## Snapshot Emission
+### Snapshot Emission
 
 Snapshots are emitted on UTC minute boundaries.
 
@@ -433,9 +450,10 @@ A snapshot represents book state after all events processed up to that minute
 boundary. If no events are received during a minute, the program should still
 write a snapshot so downstream consumers have a regular time series.
 
-## 3-Hour File Rotation
+### File Rotation
 
-Both feed writers rotate files on fixed 3-hour UTC windows aligned to `00:00`.
+By default, both feed writers rotate files on fixed 3-hour UTC windows aligned
+to `00:00`.
 
 Valid windows are:
 
@@ -461,10 +479,13 @@ valid Avro OCF output.
 
 This 3-hour partitioning is the intended backfill unit.
 
+When `SEGMENT_SECONDS` is set, that duration replaces the default 3-hour window
+and files are aligned to even Unix-epoch segment boundaries.
+
 Late events whose timestamps belong to an earlier 3-hour window are written to
 that earlier window file. Book mutation still follows canonical event order.
 
-## Persistence and Resume
+### Persistence and Resume
 
 The Rust program stores a checkpoint after records are flushed. The checkpoint
 contains:
@@ -498,7 +519,7 @@ state needed to resume every configured market. Do not put a market address in
 the checkpoint path unless the writer run is intentionally scoped to that one
 market.
 
-## Reorg Handling
+### Reorg Handling
 
 The program should support a configurable confirmation depth.
 
@@ -513,7 +534,7 @@ Recommended behavior:
 If the deployment accepts near-realtime unconfirmed logs, reorg handling must be
 documented as best-effort and downstream consumers must tolerate corrections.
 
-## Configuration
+### Configuration
 
 Market selection belongs in the checked-in canonical market data config file:
 [config/kuru-market-data.json](config/kuru-market-data.json).
@@ -537,17 +558,40 @@ For Kuru:
 
 Historical replay reads the checked-in canonical config file directly.
 
-The environment variable name for the root market data folder remains
+The market data config path is read from `MARKET_DATA_CONFIG` or
+`KURU_MARKET_DATA_CONFIG`. Because `MARKET_DATA_CONFIG` is checked first,
+supervised multi-writer deployments should avoid setting the generic variable
+globally for Kuru. If no config path is set, the writer falls back to
+`MARKET_SYMBOL` / `MARKET_ADDRESS`, then to the built-in MON/USDC default.
+
+The environment variable name for the root market data folder is
 `MARKET_DATA_ROOT`. `DATA_DIR` is accepted as a legacy fallback. Kuru data is
 stored under `MARKET_DATA_ROOT/kuru`.
 
-Runtime controls such as `CONFIRMATIONS`, `END_BLOCK`, `SEGMENT_SECONDS`,
-`AVRO_CODEC`, and `CHECKPOINT_PATH` are not market selection and should be
-configured separately from the checked-in market data config.
+Runtime controls are not market selection and should be configured separately
+from the checked-in market data config:
+
+- `RPC_URL` / `HTTP_RPC_URL`: HTTP JSON-RPC endpoint override.
+- `RPC_WEBSOCKET_URL` / `WS_RPC_URL`: websocket endpoint override for live
+  wakeups.
+- `CONFIRMATIONS`: confirmation depth before logs are processed.
+- `START_BLOCK`: first block for a bounded backfill; valid only with
+  `END_BLOCK`.
+- `END_BLOCK`: final block for a bounded backfill. When omitted, the writer
+  runs in live mode from its checkpoint.
+- `WRITE_START_NS`: optional inclusive persisted timestamp lower bound.
+- `WRITE_END_NS`: optional exclusive persisted timestamp upper bound.
+- `SEGMENT_SECONDS`: optional file rotation interval; defaults to 3-hour
+  windows.
+- `AVRO_CODEC`: Avro OCF codec.
+- `CHECKPOINT_PATH`: override for the checkpoint path. The default is
+  `MARKET_DATA_ROOT/kuru/checkpoints/kuru-market-data.checkpoint.json`.
+- `RPC_TIMEOUT_SECS`: HTTP/websocket RPC timeout.
+- `CLICKHOUSE_URL`: optional historical log source for bounded backfills.
 
 All timestamps are UTC.
 
-## Consumer Contract
+### Consumer Contract
 
 Consumers can reconstruct book state by reading the incremental feed in
 canonical order and applying:
@@ -562,3 +606,204 @@ position.
 
 The snapshot feed is derived from the same in-memory book as the incremental
 feed, so both feeds must agree at every snapshot boundary.
+
+## Perpl Market Data Writer Specification
+
+### Purpose
+
+The Perpl market data writer:
+
+1. Reads Perpl exchange events from Monad JSON-RPC logs.
+2. Writes an append-only normalized order event feed to disk.
+3. Maintains a derived order-by-order book per configured market.
+4. Writes full order-by-order book snapshots at one-minute granularity.
+5. Resumes from the last processed position without duplicating output.
+
+Like Kuru, Perpl has two modes. If `END_BLOCK` is set, the writer performs a
+bounded historical backfill and exits after finalizing files through that block.
+If `END_BLOCK` is omitted, it resumes from its checkpoint, catches up to the
+confirmed head, subscribes to websocket `newHeads`, and keeps running.
+`START_BLOCK` is only valid together with `END_BLOCK`.
+
+### Event Source
+
+Perpl market selection belongs in
+[config/perpl-market-data.json](config/perpl-market-data.json). The config
+contains the chain id, the exchange instance address, and the configured market
+ids, symbols, price decimals, and size decimals.
+
+The writer fetches logs for the configured exchange instance address and decodes
+the Perpl exchange events needed to reconstruct the book and persisted event
+feed:
+
+- `OrderRequest`
+- `OrderPlaced`
+- `OrderChanged`
+- `OrderCancelled`
+- `OrderCancelledByAuthority`
+- `MakerOrderFilled`
+- `TakerOrderFilled`
+- `ClearingOrder`
+- `OrderPostFailed`
+- `UnableToCancelOrder`
+- `MakerOrderSettlementFailed`
+- `OrderBatchCompleted`
+- `PositionClosed`
+
+Events are processed in canonical chain order:
+
+1. `block_number`
+2. `transaction_index`
+3. `log_index`
+
+Within a transaction, `OrderRequest` context is used to normalize later order
+events that do not carry the full market/order context on their own.
+
+### Avro Files
+
+Implemented path layout:
+
+```text
+data/
+  perpl/
+    order_events/
+      <market_id>/
+        YYYY/
+          MM/
+            DD/
+              <window_start_ns>.avro
+              <window_start_ns>_<last_timestamp_ns>.avro
+    orderbook_snapshots/
+      <market_id>/
+        YYYY/
+          MM/
+            DD/
+              <window_start_ns>.avro
+              <window_start_ns>_<last_timestamp_ns>.avro
+    checkpoints/
+      perpl.checkpoint.json
+```
+
+Where:
+
+- `<market_id>` is the numeric Perpl market id from the config.
+- `YYYY/MM/DD` is derived from the window start in UTC.
+- `<window_start_ns>` is the inclusive window start in Unix epoch nanoseconds.
+- Files are created as `<window_start_ns>.avro`; when a file stops being
+  written, the writer reads the Avro rows and renames it to
+  `<window_start_ns>_<last_timestamp_ns>.avro` when a final row timestamp exists.
+
+The authoritative Avro schemas are:
+
+- [schemas/perpl_order_event.avsc](schemas/perpl_order_event.avsc)
+- [schemas/perpl_snapshot.avsc](schemas/perpl_snapshot.avsc)
+
+OCF metadata keys:
+
+- `dataset_kind`: `order_events` or `orderbook_snapshots`
+- `exchange`: `perpl`
+- `market_id`: numeric Perpl market id
+- `symbol`: configured market symbol, for example `MONAUSDP`
+- `instrument`: canonical replay instrument, for example `PERPL.MONAUSDP`
+- `instance_address`: lowercase hex exchange instance address with `0x` prefix
+- `schema_version`: for example `v1`
+- `window_start_ns`: inclusive UTC window start in epoch nanoseconds
+- `window_end_ns`: exclusive UTC window end in epoch nanoseconds
+
+### Order Event Schema
+
+Each order event row uses:
+
+- one top-level `eventType` enum
+- common block/log/timestamp fields
+- `marketId` and `symbol`
+- one event-specific payload union
+
+The persisted event feed includes both book-mutating events and auxiliary order
+lifecycle events. Consumers that only need order book state should apply
+`OrderPlaced`, `OrderChanged`, `OrderCancelled`,
+`OrderCancelledByAuthority`, `MakerOrderFilled`, relevant `ClearingOrder` rows,
+and `MakerOrderSettlementFailed`, then treat the other rows as diagnostics or
+trade/position context.
+
+### Snapshot Schema
+
+The snapshot feed contains the full derived order book once per minute with
+order-by-order granularity.
+
+Each snapshot row contains:
+
+- `snapshotTimestampNs`
+- `marketId`
+- `symbol`
+- last included block/log position fields
+- `bids`
+- `asks`
+
+Each bid/ask order includes `orderId`, `accountId`, `orderType`, raw and display
+price, raw and display lot size, optional expiry block, queue sequence, and the
+last block/log position that updated the order.
+
+### File Rotation
+
+Perpl uses the same rotation contract as Kuru. By default, files rotate on fixed
+3-hour UTC windows aligned to `00:00`. When `SEGMENT_SECONDS` is set, that
+duration replaces the default 3-hour window and files are aligned to even
+Unix-epoch segment boundaries.
+
+Order event rows are assigned by `timestampNs`; snapshot rows are assigned by
+`snapshotTimestampNs`. Book mutation still follows canonical event order, even
+when a persisted row's timestamp places it in an earlier window file.
+
+### Persistence and Resume
+
+The Perpl checkpoint contains:
+
+- `next_block`
+- per-market `last_snapshot_minute_ns`
+- per-market `next_queue_sequence`
+- per-market last processed position
+- active order state per market
+- current order-event and snapshot file append state per market, including sync
+  markers
+
+Checkpoint writes are atomic: write to a temporary JSON file, flush it, then
+rename it into place. The default checkpoint path is
+`MARKET_DATA_ROOT/perpl/checkpoints/perpl.checkpoint.json`.
+
+### Configuration
+
+Market selection belongs in the checked-in canonical market data config file:
+[config/perpl-market-data.json](config/perpl-market-data.json).
+
+The market data config path is read from `PERPL_MARKET_DATA_CONFIG` or
+`MARKET_DATA_CONFIG`. If no config path is set, the writer uses the built-in
+default instance address and market list. The configured `instance_address` may
+be overridden with `PERPL_INSTANCE_ADDRESS` or `INSTANCE_ADDRESS`.
+
+The environment variable name for the root market data folder is
+`MARKET_DATA_ROOT`. `DATA_DIR` is accepted as a legacy fallback. Perpl data is
+stored under `MARKET_DATA_ROOT/perpl`.
+
+Runtime controls are not market selection and should be configured separately
+from the checked-in market data config:
+
+- `RPC_URL` / `HTTP_RPC_URL`: HTTP JSON-RPC endpoint override.
+- `RPC_WEBSOCKET_URL` / `WS_RPC_URL`: websocket endpoint override for live
+  wakeups.
+- `CONFIRMATIONS`: confirmation depth before logs are processed.
+- `START_BLOCK`: first block for a bounded backfill; valid only with
+  `END_BLOCK`.
+- `END_BLOCK`: final block for a bounded backfill. When omitted, the writer
+  runs in live mode from its checkpoint.
+- `WRITE_START_NS`: optional inclusive persisted timestamp lower bound.
+- `WRITE_END_NS`: optional exclusive persisted timestamp upper bound.
+- `SEGMENT_SECONDS`: optional file rotation interval; defaults to 3-hour
+  windows.
+- `AVRO_CODEC`: Avro OCF codec.
+- `CHECKPOINT_PATH`: override for the checkpoint path.
+- `RPC_TIMEOUT_SECS`: HTTP/websocket RPC timeout.
+- `RPC_LOG_BLOCK_SPAN`: maximum block span per RPC log request.
+- `CLICKHOUSE_URL`: optional historical log source for bounded backfills.
+
+All timestamps are UTC.

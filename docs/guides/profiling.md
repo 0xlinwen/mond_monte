@@ -13,7 +13,7 @@ Build with the feature and set `ALGO_MM_PROFILE=1`:
 
 ```sh
 ALGO_MM_PROFILE=1 cargo run \
-  -p algo-mm-historical-data \
+  -p algo-mm-market-data \
   --features profiling \
   --bin signal_dump -- \
   --spec /path/to/spec.json \
