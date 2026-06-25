@@ -514,8 +514,28 @@ fn field<'a>(fields: &'a [(String, AvroValue)], name: &str) -> Result<&'a AvroVa
         .ok_or_else(|| anyhow!("missing field {name}"))
 }
 
+fn field_at<'a>(
+    fields: &'a [(String, AvroValue)],
+    index: usize,
+    name: &str,
+) -> Result<&'a AvroValue> {
+    if let Some((field_name, value)) = fields.get(index) {
+        if field_name == name {
+            return Ok(value);
+        }
+    }
+    field(fields, name)
+}
+
 fn long_field(fields: &[(String, AvroValue)], name: &str) -> Result<i64> {
     match field(fields, name)? {
+        AvroValue::Long(value) => Ok(*value),
+        other => bail!("field {name} expected long, got {other:?}"),
+    }
+}
+
+fn long_field_at(fields: &[(String, AvroValue)], index: usize, name: &str) -> Result<i64> {
+    match field_at(fields, index, name)? {
         AvroValue::Long(value) => Ok(*value),
         other => bail!("field {name} expected long, got {other:?}"),
     }
@@ -528,8 +548,8 @@ fn fixed_hex_field(fields: &[(String, AvroValue)], name: &str) -> Result<String>
     }
 }
 
-fn double_field(fields: &[(String, AvroValue)], name: &str) -> Result<f64> {
-    match field(fields, name)? {
+fn double_field_at(fields: &[(String, AvroValue)], index: usize, name: &str) -> Result<f64> {
+    match field_at(fields, index, name)? {
         AvroValue::Double(value) => Ok(*value),
         other => bail!("field {name} expected double, got {other:?}"),
     }
@@ -553,6 +573,17 @@ fn array_field<'a>(fields: &'a [(String, AvroValue)], name: &str) -> Result<&'a 
     }
 }
 
+fn array_field_at<'a>(
+    fields: &'a [(String, AvroValue)],
+    index: usize,
+    name: &str,
+) -> Result<&'a [AvroValue]> {
+    match field_at(fields, index, name)? {
+        AvroValue::Array(values) => Ok(values),
+        other => bail!("field {name} expected array, got {other:?}"),
+    }
+}
+
 fn union_record_field<'a>(
     fields: &'a [(String, AvroValue)],
     name: &str,
@@ -563,8 +594,27 @@ fn union_record_field<'a>(
     }
 }
 
+fn union_record_field_at<'a>(
+    fields: &'a [(String, AvroValue)],
+    index: usize,
+    name: &str,
+) -> Result<(u32, &'a [(String, AvroValue)])> {
+    match field_at(fields, index, name)? {
+        AvroValue::Union(index, value) => Ok((*index, record_fields(value)?)),
+        other => bail!("field {name} expected union record, got {other:?}"),
+    }
+}
+
 fn side_field(fields: &[(String, AvroValue)], name: &str) -> Result<Side> {
     match field(fields, name)? {
+        AvroValue::Enum(_, value) if value == "Buy" => Ok(Side::Buy),
+        AvroValue::Enum(_, value) if value == "Sell" => Ok(Side::Sell),
+        other => bail!("field {name} expected Buy/Sell enum, got {other:?}"),
+    }
+}
+
+fn side_field_at(fields: &[(String, AvroValue)], index: usize, name: &str) -> Result<Side> {
+    match field_at(fields, index, name)? {
         AvroValue::Enum(_, value) if value == "Buy" => Ok(Side::Buy),
         AvroValue::Enum(_, value) if value == "Sell" => Ok(Side::Sell),
         other => bail!("field {name} expected Buy/Sell enum, got {other:?}"),

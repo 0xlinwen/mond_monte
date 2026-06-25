@@ -13,8 +13,8 @@ use std::{
 #[cfg(feature = "profiling")]
 use super::{HistoricalReplayProfile, record_replay_avro_read, replay_profile_start};
 use super::{
-    THREE_HOURS_NS, array_field, canonical_market_data_config_path, collect_packets, double_field,
-    long_field, record_fields, side_field, union_record_field,
+    THREE_HOURS_NS, array_field_at, canonical_market_data_config_path, collect_packets,
+    double_field_at, long_field_at, record_fields, side_field_at, union_record_field_at,
 };
 
 pub(crate) struct CoinbaseHistoricalSource {
@@ -345,7 +345,7 @@ fn read_event_file(
     for value in reader {
         let value = value.with_context(|| format!("failed to decode {}", path.display()))?;
         let fields = record_fields(&value)?;
-        let timestamp_ns = long_field(fields, "timestampNs")?;
+        let timestamp_ns = long_field_at(fields, 3, "timestampNs")?;
         if timestamp_ns < start_ns || timestamp_ns >= end_ns {
             continue;
         }
@@ -358,19 +358,19 @@ fn read_event_file(
 }
 
 fn event_kind(fields: &[(String, AvroValue)]) -> Result<CoinbaseRawEventKind> {
-    let (payload_index, payload_fields) = union_record_field(fields, "payload")?;
+    let (payload_index, payload_fields) = union_record_field_at(fields, 6, "payload")?;
     match payload_index {
         0 => Ok(CoinbaseRawEventKind::Snapshot {
-            bids: levels(array_field(payload_fields, "bids")?)?,
-            asks: levels(array_field(payload_fields, "asks")?)?,
+            bids: levels(array_field_at(payload_fields, 0, "bids")?)?,
+            asks: levels(array_field_at(payload_fields, 1, "asks")?)?,
         }),
         1 => Ok(CoinbaseRawEventKind::L2Update {
-            changes: level_changes(array_field(payload_fields, "changes")?)?,
+            changes: level_changes(array_field_at(payload_fields, 0, "changes")?)?,
         }),
         2 => Ok(CoinbaseRawEventKind::Trade {
-            maker_side: side_field(payload_fields, "side")?,
-            price: double_field(payload_fields, "price")?,
-            size: double_field(payload_fields, "size")?,
+            maker_side: side_field_at(payload_fields, 0, "side")?,
+            price: double_field_at(payload_fields, 1, "price")?,
+            size: double_field_at(payload_fields, 2, "size")?,
         }),
         other => bail!("unsupported Coinbase payload union index {other}"),
     }
@@ -385,8 +385,8 @@ fn levels(values: &[AvroValue]) -> Result<Vec<CoinbaseLevel>> {
 
 fn level(fields: &[(String, AvroValue)]) -> Result<CoinbaseLevel> {
     Ok(CoinbaseLevel {
-        price: double_field(fields, "price")?,
-        size: double_field(fields, "size")?,
+        price: double_field_at(fields, 0, "price")?,
+        size: double_field_at(fields, 1, "size")?,
     })
 }
 
@@ -399,9 +399,9 @@ fn level_changes(values: &[AvroValue]) -> Result<Vec<CoinbaseLevelChange>> {
 
 fn level_change(fields: &[(String, AvroValue)]) -> Result<CoinbaseLevelChange> {
     Ok(CoinbaseLevelChange {
-        side: side_field(fields, "side")?,
-        price: double_field(fields, "price")?,
-        size: double_field(fields, "size")?,
+        side: side_field_at(fields, 0, "side")?,
+        price: double_field_at(fields, 1, "price")?,
+        size: double_field_at(fields, 2, "size")?,
     })
 }
 
