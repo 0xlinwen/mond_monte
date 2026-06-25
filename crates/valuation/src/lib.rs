@@ -366,18 +366,13 @@ pub struct ValuationRuntime {
     signals: BTreeMap<SignalId, Box<dyn Signal>>,
     context: SignalContext,
     order: Vec<SignalId>,
-    dependency_order: Vec<SignalDependencyNode>,
+    signal_indices: BTreeMap<SignalId, usize>,
+    dependents_by_index: Vec<Vec<usize>>,
     after_packet_subscribers: Vec<SignalId>,
     before_end_of_packet_subscribers: Vec<SignalId>,
     feed_subscriptions: BTreeMap<InstrumentId, FeedSubscriptions>,
     #[cfg(feature = "profiling")]
     profile: ValuationProfile,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct SignalDependencyNode {
-    id: SignalId,
-    dependencies: Vec<SignalId>,
 }
 
 impl fmt::Debug for ValuationRuntime {
@@ -421,7 +416,9 @@ impl ValuationRuntime {
         }
 
         let order = topological_order(&dependencies)?;
-        let dependency_order = Self::build_dependency_order(&dependencies, &order);
+        let signal_indices = Self::build_signal_indices(&order);
+        let dependents_by_index =
+            Self::build_dependents_by_index(&dependencies, &signal_indices, order.len());
         let after_packet_subscribers = Self::build_after_packet_subscribers(&signals, &order);
         let before_end_of_packet_subscribers =
             Self::build_before_end_of_packet_subscribers(&signals, &order);
@@ -431,7 +428,8 @@ impl ValuationRuntime {
             signals,
             context,
             order,
-            dependency_order,
+            signal_indices,
+            dependents_by_index,
             after_packet_subscribers,
             before_end_of_packet_subscribers,
             feed_subscriptions,
@@ -688,21 +686,18 @@ impl ValuationRuntime {
     ) {
         // Signal dependency phase. For each node, value callbacks run before
         // validity callbacks, and any mutation marks that node dirty immediately
-        // for downstream nodes later in this same topological walk.
-        for index in 0..self.dependency_order.len() {
+        // for downstream nodes later in this same topological propagation.
+        let mut value_pending = BTreeSet::new();
+        let mut validity_pending = BTreeSet::new();
+        self.schedule_dependents_from_dirty_set(value_dirty, &mut value_pending);
+        self.schedule_dependents_from_dirty_set(validity_dirty, &mut validity_pending);
+
+        while !value_pending.is_empty() || !validity_pending.is_empty() {
             #[cfg(feature = "profiling")]
             let phase_start = self.profile.enabled().then(Instant::now);
-            let (dependency_value_dirty, dependency_validity_changed) = {
-                let dependencies = &self.dependency_order[index].dependencies;
-                (
-                    dependencies
-                        .iter()
-                        .any(|dependency| value_dirty.contains(dependency)),
-                    dependencies
-                        .iter()
-                        .any(|dependency| validity_dirty.contains(dependency)),
-                )
-            };
+            let (index, dependency_value_dirty, dependency_validity_changed) =
+                Self::pop_next_dependency(&mut value_pending, &mut validity_pending)
+                    .expect("pending dependency exists");
             #[cfg(feature = "profiling")]
             if let (Some(event_kind), Some(phase_start)) = (_event_kind, phase_start) {
                 self.profile
@@ -711,11 +706,7 @@ impl ValuationRuntime {
                     .record(phase_start.elapsed());
             }
 
-            if !dependency_value_dirty && !dependency_validity_changed {
-                continue;
-            }
-
-            let id = self.dependency_order[index].id.clone();
+            let id = self.order[index].clone();
 
             if dependency_value_dirty {
                 let signal = self.signals.get_mut(&id).expect("topological id exists");
@@ -742,6 +733,12 @@ impl ValuationRuntime {
                     notifications,
                     id.clone(),
                     update,
+                );
+                self.schedule_dependents_for_update(
+                    index,
+                    update,
+                    &mut value_pending,
+                    &mut validity_pending,
                 );
                 #[cfg(feature = "profiling")]
                 if let (Some(event_kind), Some(phase_start)) = (_event_kind, phase_start) {
@@ -772,6 +769,12 @@ impl ValuationRuntime {
                 #[cfg(feature = "profiling")]
                 let phase_start = self.profile.enabled().then(Instant::now);
                 Self::record_update(value_dirty, validity_dirty, notifications, id, update);
+                self.schedule_dependents_for_update(
+                    index,
+                    update,
+                    &mut value_pending,
+                    &mut validity_pending,
+                );
                 #[cfg(feature = "profiling")]
                 if let (Some(event_kind), Some(phase_start)) = (_event_kind, phase_start) {
                     self.profile
@@ -789,22 +792,12 @@ impl ValuationRuntime {
         validity_dirty: &mut BTreeSet<SignalId>,
         notifications: &mut Vec<SignalNotification>,
     ) {
-        for index in 0..self.dependency_order.len() {
-            let dependency_changed = {
-                let dependencies = &self.dependency_order[index].dependencies;
-                dependencies
-                    .iter()
-                    .any(|dependency| value_dirty.contains(dependency))
-                    || dependencies
-                        .iter()
-                        .any(|dependency| validity_dirty.contains(dependency))
-            };
+        let mut pending = BTreeSet::new();
+        self.schedule_dependents_from_dirty_set(value_dirty, &mut pending);
+        self.schedule_dependents_from_dirty_set(validity_dirty, &mut pending);
 
-            if !dependency_changed {
-                continue;
-            }
-
-            let id = self.dependency_order[index].id.clone();
+        while let Some(index) = Self::pop_next_pending(&mut pending) {
+            let id = self.order[index].clone();
             let signal = self.signals.get_mut(&id).expect("topological id exists");
             #[cfg(feature = "profiling")]
             let callback_start = self.profile.enabled().then(Instant::now);
@@ -816,20 +809,40 @@ impl ValuationRuntime {
             }
             self.refresh_context_snapshot(&id);
             Self::record_update(value_dirty, validity_dirty, notifications, id, update);
+            if update.value_dirty || update.validity_changed {
+                self.schedule_dependents_for_index(index, &mut pending);
+            }
         }
     }
 
-    fn build_dependency_order(
-        dependencies: &BTreeMap<SignalId, Vec<SignalId>>,
-        order: &[SignalId],
-    ) -> Vec<SignalDependencyNode> {
+    fn build_signal_indices(order: &[SignalId]) -> BTreeMap<SignalId, usize> {
         order
             .iter()
-            .map(|id| SignalDependencyNode {
-                id: id.clone(),
-                dependencies: dependencies.get(id).cloned().unwrap_or_default(),
-            })
+            .enumerate()
+            .map(|(index, id)| (id.clone(), index))
             .collect()
+    }
+
+    fn build_dependents_by_index(
+        dependencies: &BTreeMap<SignalId, Vec<SignalId>>,
+        signal_indices: &BTreeMap<SignalId, usize>,
+        signal_count: usize,
+    ) -> Vec<Vec<usize>> {
+        let mut dependents_by_index = vec![Vec::new(); signal_count];
+        for (id, dependencies) in dependencies {
+            let dependent_index = *signal_indices.get(id).expect("topological id exists");
+            for dependency in dependencies {
+                let dependency_index = *signal_indices
+                    .get(dependency)
+                    .expect("dependency id exists");
+                dependents_by_index[dependency_index].push(dependent_index);
+            }
+        }
+        for dependents in &mut dependents_by_index {
+            dependents.sort_unstable();
+            dependents.dedup();
+        }
+        dependents_by_index
     }
 
     fn build_after_packet_subscribers(
@@ -862,6 +875,60 @@ impl ValuationRuntime {
             })
             .cloned()
             .collect()
+    }
+
+    fn schedule_dependents_from_dirty_set(
+        &self,
+        dirty: &BTreeSet<SignalId>,
+        pending: &mut BTreeSet<usize>,
+    ) {
+        for id in dirty {
+            if let Some(index) = self.signal_indices.get(id) {
+                self.schedule_dependents_for_index(*index, pending);
+            }
+        }
+    }
+
+    fn schedule_dependents_for_update(
+        &self,
+        index: usize,
+        update: SignalUpdate,
+        value_pending: &mut BTreeSet<usize>,
+        validity_pending: &mut BTreeSet<usize>,
+    ) {
+        if update.value_dirty {
+            self.schedule_dependents_for_index(index, value_pending);
+        }
+        if update.validity_changed {
+            self.schedule_dependents_for_index(index, validity_pending);
+        }
+    }
+
+    fn schedule_dependents_for_index(&self, index: usize, pending: &mut BTreeSet<usize>) {
+        for dependent in &self.dependents_by_index[index] {
+            pending.insert(*dependent);
+        }
+    }
+
+    fn pop_next_dependency(
+        value_pending: &mut BTreeSet<usize>,
+        validity_pending: &mut BTreeSet<usize>,
+    ) -> Option<(usize, bool, bool)> {
+        let next = match (value_pending.first(), validity_pending.first()) {
+            (Some(value), Some(validity)) => Some((*value).min(*validity)),
+            (Some(value), None) => Some(*value),
+            (None, Some(validity)) => Some(*validity),
+            (None, None) => None,
+        }?;
+        let value_dirty = value_pending.remove(&next);
+        let validity_changed = validity_pending.remove(&next);
+        Some((next, value_dirty, validity_changed))
+    }
+
+    fn pop_next_pending(pending: &mut BTreeSet<usize>) -> Option<usize> {
+        let next = *pending.first()?;
+        pending.remove(&next);
+        Some(next)
     }
 
     fn build_feed_subscriptions(
