@@ -930,6 +930,8 @@ pub struct MarketDataEngineProfile {
     pub trade_updates: TimedCounter,
     pub after_packets: TimedCounter,
     pub feed_apply: TimedCounter,
+    pub feed_mutate: TimedCounter,
+    pub feed_clone: TimedCounter,
     pub valuation_book: TimedCounter,
     pub valuation_trade: TimedCounter,
     pub valuation_after_packet: TimedCounter,
@@ -962,6 +964,8 @@ impl MarketDataEngineProfile {
         write_counter_line(&mut output, "trade_updates", &self.trade_updates);
         write_counter_line(&mut output, "after_packets", &self.after_packets);
         write_counter_line(&mut output, "feed_apply", &self.feed_apply);
+        write_counter_line(&mut output, "feed_mutate", &self.feed_mutate);
+        write_counter_line(&mut output, "feed_clone", &self.feed_clone);
         write_counter_line(&mut output, "valuation_book", &self.valuation_book);
         write_counter_line(&mut output, "valuation_trade", &self.valuation_trade);
         write_counter_line(
@@ -1337,15 +1341,42 @@ impl MarketDataEngine {
     ) -> Vec<MarketDataEngineCycle> {
         let instrument = instrument.into();
         #[cfg(feature = "profiling")]
-        let update_start = self.profile.enabled().then(Instant::now);
+        let profiling_enabled = self.profile.enabled();
         #[cfg(feature = "profiling")]
-        let feed_start = self.profile.enabled().then(Instant::now);
+        let update_start = profiling_enabled.then(Instant::now);
+        #[cfg(feature = "profiling")]
+        let feed_start = profiling_enabled.then(Instant::now);
+        #[cfg(feature = "profiling")]
+        let mut feed_mutate_elapsed: Option<Duration> = None;
+        #[cfg(feature = "profiling")]
+        let mut feed_clone_elapsed: Option<Duration> = None;
         let (feed, book_cleaned) = {
             let clean_book = trade_update_cleans_book(&instrument);
             let feed = self.feed_mut(instrument);
+            #[cfg(feature = "profiling")]
+            let mutate_start = profiling_enabled.then(Instant::now);
             let book_cleaned = clean_book && feed.apply_trade_impact(&update);
-            (feed.clone(), book_cleaned)
+            #[cfg(feature = "profiling")]
+            if let Some(mutate_start) = mutate_start {
+                feed_mutate_elapsed = Some(mutate_start.elapsed());
+            }
+            #[cfg(feature = "profiling")]
+            let clone_start = profiling_enabled.then(Instant::now);
+            let feed = feed.clone();
+            #[cfg(feature = "profiling")]
+            if let Some(clone_start) = clone_start {
+                feed_clone_elapsed = Some(clone_start.elapsed());
+            }
+            (feed, book_cleaned)
         };
+        #[cfg(feature = "profiling")]
+        if let Some(elapsed) = feed_mutate_elapsed {
+            self.profile.feed_mutate.record(elapsed);
+        }
+        #[cfg(feature = "profiling")]
+        if let Some(elapsed) = feed_clone_elapsed {
+            self.profile.feed_clone.record(elapsed);
+        }
         #[cfg(feature = "profiling")]
         if let Some(feed_start) = feed_start {
             let elapsed = feed_start.elapsed();
@@ -1401,10 +1432,22 @@ impl MarketDataEngine {
             self.feeds.contains_key(&instrument),
             "market data feed {instrument} must be constructed at startup"
         );
+        #[cfg(feature = "profiling")]
+        let mutate_start = self.profile.enabled().then(Instant::now);
         let mut feed = Feed::from_levels(instrument, snapshot.bids, snapshot.asks);
         self.valuation.apply_feed_subscriptions(&mut feed);
         let update = BookUpdate::new(timestamp, Side::Buy, 0.0, 0.0, 0.0);
+        #[cfg(feature = "profiling")]
+        if let Some(mutate_start) = mutate_start {
+            self.profile.feed_mutate.record(mutate_start.elapsed());
+        }
+        #[cfg(feature = "profiling")]
+        let clone_start = self.profile.enabled().then(Instant::now);
         let feed_update = FeedBookUpdate::new(feed.clone(), update);
+        #[cfg(feature = "profiling")]
+        if let Some(clone_start) = clone_start {
+            self.profile.feed_clone.record(clone_start.elapsed());
+        }
         self.feeds.insert(feed.instrument().clone(), feed);
         #[cfg(feature = "profiling")]
         if let Some(feed_start) = feed_start {
@@ -1437,14 +1480,41 @@ impl MarketDataEngine {
     ) -> MarketDataEngineCycle {
         let instrument = instrument.into();
         #[cfg(feature = "profiling")]
-        let update_start = self.profile.enabled().then(Instant::now);
+        let profiling_enabled = self.profile.enabled();
         #[cfg(feature = "profiling")]
-        let feed_start = self.profile.enabled().then(Instant::now);
+        let update_start = profiling_enabled.then(Instant::now);
+        #[cfg(feature = "profiling")]
+        let feed_start = profiling_enabled.then(Instant::now);
+        #[cfg(feature = "profiling")]
+        let mut feed_mutate_elapsed: Option<Duration> = None;
+        #[cfg(feature = "profiling")]
+        let mut feed_clone_elapsed: Option<Duration> = None;
         let feed = {
             let feed = self.feed_mut(instrument);
+            #[cfg(feature = "profiling")]
+            let mutate_start = profiling_enabled.then(Instant::now);
             feed.apply_book_update(&update);
-            feed.clone()
+            #[cfg(feature = "profiling")]
+            if let Some(mutate_start) = mutate_start {
+                feed_mutate_elapsed = Some(mutate_start.elapsed());
+            }
+            #[cfg(feature = "profiling")]
+            let clone_start = profiling_enabled.then(Instant::now);
+            let feed = feed.clone();
+            #[cfg(feature = "profiling")]
+            if let Some(clone_start) = clone_start {
+                feed_clone_elapsed = Some(clone_start.elapsed());
+            }
+            feed
         };
+        #[cfg(feature = "profiling")]
+        if let Some(elapsed) = feed_mutate_elapsed {
+            self.profile.feed_mutate.record(elapsed);
+        }
+        #[cfg(feature = "profiling")]
+        if let Some(elapsed) = feed_clone_elapsed {
+            self.profile.feed_clone.record(elapsed);
+        }
         #[cfg(feature = "profiling")]
         if let Some(feed_start) = feed_start {
             let elapsed = feed_start.elapsed();
@@ -1478,14 +1548,41 @@ impl MarketDataEngine {
         let instrument = instrument.into();
         let book_update = update.book_update.clone();
         #[cfg(feature = "profiling")]
-        let update_start = self.profile.enabled().then(Instant::now);
+        let profiling_enabled = self.profile.enabled();
         #[cfg(feature = "profiling")]
-        let feed_start = self.profile.enabled().then(Instant::now);
+        let update_start = profiling_enabled.then(Instant::now);
+        #[cfg(feature = "profiling")]
+        let feed_start = profiling_enabled.then(Instant::now);
+        #[cfg(feature = "profiling")]
+        let mut feed_mutate_elapsed: Option<Duration> = None;
+        #[cfg(feature = "profiling")]
+        let mut feed_clone_elapsed: Option<Duration> = None;
         let feed = {
             let feed = self.feed_mut(instrument);
+            #[cfg(feature = "profiling")]
+            let mutate_start = profiling_enabled.then(Instant::now);
             feed.apply_order_book_update(&update);
-            feed.clone()
+            #[cfg(feature = "profiling")]
+            if let Some(mutate_start) = mutate_start {
+                feed_mutate_elapsed = Some(mutate_start.elapsed());
+            }
+            #[cfg(feature = "profiling")]
+            let clone_start = profiling_enabled.then(Instant::now);
+            let feed = feed.clone();
+            #[cfg(feature = "profiling")]
+            if let Some(clone_start) = clone_start {
+                feed_clone_elapsed = Some(clone_start.elapsed());
+            }
+            feed
         };
+        #[cfg(feature = "profiling")]
+        if let Some(elapsed) = feed_mutate_elapsed {
+            self.profile.feed_mutate.record(elapsed);
+        }
+        #[cfg(feature = "profiling")]
+        if let Some(elapsed) = feed_clone_elapsed {
+            self.profile.feed_clone.record(elapsed);
+        }
         #[cfg(feature = "profiling")]
         if let Some(feed_start) = feed_start {
             let elapsed = feed_start.elapsed();

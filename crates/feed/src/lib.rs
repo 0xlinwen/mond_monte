@@ -2,6 +2,7 @@ use algo_mm_core::{
     BookEvent, BookLevel as AggregateBookLevel, InstrumentId, OrderId, Side, SignalId, Timestamp,
 };
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 const TRADE_IMPACT_QTY_EPSILON: f64 = 1e-9;
 
@@ -62,20 +63,20 @@ impl From<AggregateBookLevel> for FeedBookLevel {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BuyBook {
-    levels: Vec<FeedBookLevel>,
+    levels: Arc<Vec<FeedBookLevel>>,
 }
 
 impl BuyBook {
     pub fn new(levels: impl Into<Vec<FeedBookLevel>>) -> Self {
         let mut book = Self {
-            levels: levels.into(),
+            levels: Arc::new(levels.into()),
         };
         book.sort();
         book
     }
 
     pub fn levels(&self) -> &[FeedBookLevel] {
-        &self.levels
+        self.levels.as_slice()
     }
 
     pub fn best(&self) -> Option<&FeedBookLevel> {
@@ -88,7 +89,7 @@ impl BuyBook {
 
     pub fn set_level_quantity(&mut self, price: f64, quantity: f64) -> (f64, f64) {
         let before = self.quantity_at(price);
-        set_level_quantity(&mut self.levels, price, quantity);
+        set_level_quantity(Arc::make_mut(&mut self.levels), price, quantity);
         self.sort();
         (before, quantity.max(0.0))
     }
@@ -100,7 +101,7 @@ impl BuyBook {
         quantity: f64,
     ) -> (f64, f64) {
         let before = self.quantity_at(price);
-        set_order_quantity(&mut self.levels, price, order_id, quantity);
+        set_order_quantity(Arc::make_mut(&mut self.levels), price, order_id, quantity);
         self.sort();
         (before, self.quantity_at(price))
     }
@@ -113,7 +114,7 @@ impl BuyBook {
     }
 
     fn sort(&mut self) {
-        self.levels.sort_by(|left, right| {
+        Arc::make_mut(&mut self.levels).sort_by(|left, right| {
             right
                 .price
                 .partial_cmp(&left.price)
@@ -124,20 +125,20 @@ impl BuyBook {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SellBook {
-    levels: Vec<FeedBookLevel>,
+    levels: Arc<Vec<FeedBookLevel>>,
 }
 
 impl SellBook {
     pub fn new(levels: impl Into<Vec<FeedBookLevel>>) -> Self {
         let mut book = Self {
-            levels: levels.into(),
+            levels: Arc::new(levels.into()),
         };
         book.sort();
         book
     }
 
     pub fn levels(&self) -> &[FeedBookLevel] {
-        &self.levels
+        self.levels.as_slice()
     }
 
     pub fn best(&self) -> Option<&FeedBookLevel> {
@@ -150,7 +151,7 @@ impl SellBook {
 
     pub fn set_level_quantity(&mut self, price: f64, quantity: f64) -> (f64, f64) {
         let before = self.quantity_at(price);
-        set_level_quantity(&mut self.levels, price, quantity);
+        set_level_quantity(Arc::make_mut(&mut self.levels), price, quantity);
         self.sort();
         (before, quantity.max(0.0))
     }
@@ -162,7 +163,7 @@ impl SellBook {
         quantity: f64,
     ) -> (f64, f64) {
         let before = self.quantity_at(price);
-        set_order_quantity(&mut self.levels, price, order_id, quantity);
+        set_order_quantity(Arc::make_mut(&mut self.levels), price, order_id, quantity);
         self.sort();
         (before, self.quantity_at(price))
     }
@@ -175,7 +176,7 @@ impl SellBook {
     }
 
     fn sort(&mut self) {
-        self.levels.sort_by(|left, right| {
+        Arc::make_mut(&mut self.levels).sort_by(|left, right| {
             left.price
                 .partial_cmp(&right.price)
                 .unwrap_or(Ordering::Equal)
@@ -767,6 +768,24 @@ mod tests {
             BookUpdate::new(2, Side::Buy, 100.0, 5.0, 7.0)
         );
         assert_eq!(feed.buy_book().quantity_at(100.0), 7.0);
+    }
+
+    #[test]
+    fn cloned_feeds_keep_independent_book_snapshots() {
+        let mut feed = Feed::from_levels(
+            "BINANCE.MONUSDTP",
+            vec![FeedBookLevel::aggregate(100.0, 2.0)],
+            vec![FeedBookLevel::aggregate(101.0, 3.0)],
+        );
+        let snapshot = feed.clone();
+
+        feed.apply_book_update(&BookUpdate::new(2, Side::Buy, 100.0, 2.0, 5.0));
+        feed.apply_book_update(&BookUpdate::new(3, Side::Sell, 101.0, 3.0, 0.0));
+
+        assert_eq!(snapshot.buy_book().quantity_at(100.0), 2.0);
+        assert_eq!(snapshot.sell_book().quantity_at(101.0), 3.0);
+        assert_eq!(feed.buy_book().quantity_at(100.0), 5.0);
+        assert!(feed.sell_book().levels().is_empty());
     }
 
     #[test]
