@@ -214,6 +214,56 @@ class HistoricalResearchTests(unittest.TestCase):
                 remote_run,
             )
 
+    def test_remote_capture_can_skip_prefetch(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output_path = root / "capture.csv"
+            instrument = "COINBASE.MONUSD"
+            mid = Midpoint(instrument)
+            spec = DataCaptureSpec(
+                name="coinbase_demo",
+                signals=[mid],
+                capture_signals=[mid],
+                samplers=[BookSampler(instrument, bbo_price_only=True)],
+                start_ts="2026-06-21T05:45:00Z",
+                end_ts="2026-06-21T05:49:00Z",
+            )
+            client = RemoteHistoricalResearchClient(
+                RemoteHistoricalResearchConfig(
+                    host="hetzner",
+                    user="algo",
+                    repo_path="/srv/algo-mm",
+                    market_data_root="/data/market_data",
+                    catalog_root="/data/algo-mm-catalog",
+                    remote="hetzner:algo-trading",
+                    remote_rclone_config_path="/etc/algo-mm/rclone.conf",
+                    remote_output_root="/data/historical_outputs",
+                )
+            )
+            commands: list[list[str]] = []
+
+            def fake_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+                commands.append(argv)
+                if argv[0] == "scp" and not str(argv[-1]).startswith("algo@"):
+                    Path(argv[-1]).write_text("timestamp,mid\n1,2\n", encoding="utf-8")
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            result = client.capture_data(
+                spec,
+                output_path=output_path,
+                prefetch=False,
+                runner=fake_runner,
+            )
+
+            self.assertEqual(result.returncode, 0)
+            ssh_commands = [command[-1] for command in commands if command[0] == "ssh"]
+            remote_run = next(command for command in ssh_commands if "signal_dump" in command)
+            self.assertNotIn("scripts/historical_research.py prefetch", remote_run)
+            self.assertIn(
+                "MARKET_DATA_ROOT=/data/market_data target/release/signal_dump --spec /data/historical_outputs/coinbase_demo/spec.json",
+                remote_run,
+            )
+
     def test_cli_partitions_prints_needed_partitions(self) -> None:
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):

@@ -267,6 +267,7 @@ class RemoteHistoricalResearchClient:
         *,
         output_path: str | Path | None = None,
         channel: str = DEFAULT_CHANNEL,
+        prefetch: bool = True,
         refresh_manifest: bool = True,
         runner: Runner | None = None,
     ) -> subprocess.CompletedProcess[str]:
@@ -296,20 +297,24 @@ class RemoteHistoricalResearchClient:
             runner(self._ssh_argv(f"mkdir -p {shlex.quote(remote_dir)}"))
             runner(self._scp_to_argv(spec_path, remote_spec_path))
 
+        remote_commands = []
+        if prefetch:
+            remote_commands.append(
+                self._remote_prefetch_command(
+                    instruments=instruments,
+                    start=str(start),
+                    end=str(end),
+                    channel=channel,
+                    refresh_manifest=refresh_manifest,
+                )
+            )
+        remote_commands.append(self._remote_signal_dump_command(remote_spec_path))
+
         runner(
             self._ssh_argv(
                 _join_remote_commands_in_dir(
                     str(self.config.repo_path),
-                    [
-                        self._remote_prefetch_command(
-                            instruments=instruments,
-                            start=str(start),
-                            end=str(end),
-                            channel=channel,
-                            refresh_manifest=refresh_manifest,
-                        ),
-                        self._remote_signal_dump_command(remote_spec_path),
-                    ],
+                    remote_commands,
                 )
             )
         )
