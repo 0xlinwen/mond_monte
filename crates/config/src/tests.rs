@@ -1,0 +1,822 @@
+use super::*;
+
+const VALID_STRATEGY: &str = r#"
+    {
+      "actors": [
+        {
+          "id": "Quoter:q1",
+          "type": "Quoter",
+          "valuation": "LinearCombination:fair",
+          "instrument": "KURU.MONUSDC",
+          "quantity": 1000,
+          "max_position": 100000,
+          "baseline_edge_bps": 2,
+          "prop_skew_entry": 0.5,
+          "prop_skew_exit": 0.25,
+          "prop_maintain": 0.3
+        },
+        {
+          "id": "Aggressor:a1",
+          "type": "Aggressor",
+          "valuation": "LinearCombination:fair",
+          "instrument": "KURU.MONUSDC",
+          "quantity": 1000,
+          "max_position": 100000,
+          "baseline_edge_bps": 1,
+          "prop_skew_entry": 0.3,
+          "prop_skew_exit": 0.15
+        }
+      ],
+      "signals": [
+        {
+          "id": "PriceForSize:coinbase",
+          "type": "PriceForSize",
+          "instrument": "COINBASE.MONUSD",
+          "target_qty": 10000
+        },
+        {
+          "id": "Midpoint:okx",
+          "type": "Midpoint",
+          "instrument": "OKX.MONUSDT"
+        },
+        {
+          "id": "LinearCombination:fair",
+          "type": "LinearCombination",
+          "weights": [0.8, 0.2],
+          "signals": ["PriceForSize:coinbase", "Midpoint:okx"]
+        }
+      ],
+      "feeds": [
+        {
+          "instrument": "COINBASE.MONUSD"
+        },
+        {
+          "instrument": "KURU.MONUSDC"
+        },
+        {
+          "instrument": "OKX.MONUSDT"
+        }
+      ],
+      "pnl_monitor_params": {
+        "drawdown_reduce": 500,
+        "drawdown_shutdown": 1500
+      },
+      "starting_position": 0,
+      "max_short_position": 500000
+    }
+    "#;
+
+#[test]
+fn parses_valid_strategy_json() {
+    let config = StrategyConfig::from_json(VALID_STRATEGY).unwrap();
+
+    assert_eq!(config.actors.len(), 2);
+    assert_eq!(config.signals.len(), 3);
+    assert_eq!(config.feeds.len(), 3);
+    assert_eq!(
+        config.signals[2].dependencies(),
+        BTreeSet::from([
+            SignalId::from("Midpoint:okx"),
+            SignalId::from("PriceForSize:coinbase")
+        ])
+    );
+}
+
+#[test]
+fn parses_valid_strategy_run_json() {
+    let json = format!(
+        r#"{{
+              "strategy": {VALID_STRATEGY},
+              "init_ts": "2026-06-03T09:00:00 GMT",
+              "start_ts": "2026-06-03T09:49:48 GMT",
+              "end_ts": "2026-06-03T09:49:58 GMT"
+            }}"#
+    );
+
+    let config = StrategyRunConfig::from_json(&json).unwrap();
+
+    assert_eq!(
+        config.init_ts.as_ref().and_then(Value::as_str),
+        Some("2026-06-03T09:00:00 GMT")
+    );
+    assert_eq!(config.start_ts.as_str(), Some("2026-06-03T09:49:48 GMT"));
+    assert_eq!(config.end_ts.as_str(), Some("2026-06-03T09:49:58 GMT"));
+    assert_eq!(config.strategy.actors.len(), 2);
+    assert_eq!(config.strategy.signals.len(), 3);
+    assert_eq!(config.strategy.feeds.len(), 3);
+}
+
+#[test]
+fn parses_valid_bot_json() {
+    let config = BotConfig::from_json(&valid_bot_json()).unwrap();
+
+    assert_eq!(config.strategy_id, Some(StrategyId::from("Strategy:test")));
+    assert_eq!(config.default_tick_size, Some(0.01));
+    assert_eq!(
+        config.pnl_valuation,
+        Some(SignalId::from("LinearCombination:fair"))
+    );
+    assert_eq!(config.venue.venue_type.as_deref(), Some("Kuru"));
+    assert_eq!(
+        config.venue.instrument,
+        Some(InstrumentId::from("KURU.MONUSDC"))
+    );
+    assert_eq!(config.venue.market_address.as_deref(), Some("0xmarket"));
+    assert_eq!(config.venue.symbol.as_deref(), Some("MON_USDC"));
+    assert_eq!(config.venue.limit_post_only, Some(true));
+    assert_eq!(
+        config.post_trade.unwrap().jsonl_path.as_deref(),
+        Some("logs/post_trade.jsonl")
+    );
+}
+
+#[test]
+fn rejects_bot_without_strategy_id() {
+    let json = valid_bot_json().replace("  \"strategy_id\": \"Strategy:test\",\n", "");
+
+    assert_validation_message_contains(BotConfig::from_json(&json), "strategy_id");
+}
+
+#[test]
+fn rejects_bot_without_default_tick_size() {
+    let json = valid_bot_json().replace("  \"default_tick_size\": 0.01,\n", "");
+
+    assert_validation_message_contains(
+        BotConfig::from_json(&json),
+        "default_tick_size: missing numeric field",
+    );
+}
+
+#[test]
+fn rejects_unknown_venue_type() {
+    let json = valid_bot_json().replace("\"type\": \"Kuru\"", "\"type\": \"OtherVenue\"");
+
+    assert_validation_message_contains(
+        BotConfig::from_json(&json),
+        "unknown venue type OtherVenue",
+    );
+}
+
+#[test]
+fn rejects_unknown_bot_pnl_valuation() {
+    let json = valid_bot_json().replace(
+        "\"pnl_valuation\": \"LinearCombination:fair\"",
+        "\"pnl_valuation\": \"Midpoint:missing\"",
+    );
+
+    assert_validation_message_contains(
+        BotConfig::from_json(&json),
+        "unknown PnL valuation signal Midpoint:missing",
+    );
+}
+
+#[test]
+fn rejects_bot_actor_instrument_that_does_not_match_single_venue() {
+    let strategy = VALID_STRATEGY.replacen(
+        "\"instrument\": \"KURU.MONUSDC\",\n          \"quantity\": 1000",
+        "\"instrument\": \"KURU.OTHER\",\n          \"quantity\": 1000",
+        1,
+    );
+    let json = valid_bot_json_with_strategy(&strategy);
+
+    assert_validation_message_contains(
+        BotConfig::from_json(&json),
+        "actor instrument KURU.OTHER does not match venue instrument KURU.MONUSDC",
+    );
+}
+
+#[test]
+fn rejects_duplicate_signal_ids() {
+    let json = VALID_STRATEGY.replace("Midpoint:okx", "PriceForSize:coinbase");
+
+    assert_validation_message_contains(
+        StrategyConfig::from_json(&json),
+        "duplicate signal id PriceForSize:coinbase",
+    );
+}
+
+#[test]
+fn rejects_unknown_signal_dependency() {
+    let json = VALID_STRATEGY.replace(
+        "\"signals\": [\"PriceForSize:coinbase\", \"Midpoint:okx\"]",
+        "\"signals\": [\"PriceForSize:coinbase\", \"Midpoint:missing\"]",
+    );
+
+    assert_validation_message_contains(
+        StrategyConfig::from_json(&json),
+        "unknown signal dependency Midpoint:missing",
+    );
+}
+
+#[test]
+fn rejects_signal_dependency_cycles() {
+    let json = r#"
+        {
+          "actors": [
+            {
+              "id": "Quoter:q1",
+              "type": "Quoter",
+              "valuation": "LinearCombination:a",
+              "instrument": "KURU.MONUSDC",
+              "quantity": 1000,
+              "max_position": 100000,
+              "baseline_edge_bps": 2,
+              "prop_skew_entry": 0.5,
+              "prop_skew_exit": 0.25,
+              "prop_maintain": 0.3
+            }
+          ],
+          "signals": [
+            {
+              "id": "LinearCombination:a",
+              "type": "LinearCombination",
+              "signals": ["LinearCombination:b"]
+            },
+            {
+              "id": "LinearCombination:b",
+              "type": "LinearCombination",
+              "signals": ["LinearCombination:a"]
+            }
+          ],
+          "pnl_monitor_params": {
+            "drawdown_reduce": 500,
+            "drawdown_shutdown": 1500
+          }
+        }
+        "#;
+
+    assert_validation_message_contains(
+        StrategyConfig::from_json(json),
+        "signal dependency cycle detected",
+    );
+}
+
+#[test]
+fn rejects_actor_with_unknown_valuation_signal() {
+    let json = VALID_STRATEGY.replace(
+        "\"valuation\": \"LinearCombination:fair\"",
+        "\"valuation\": \"LinearCombination:missing\"",
+    );
+
+    assert_validation_message_contains(
+        StrategyConfig::from_json(&json),
+        "unknown valuation signal LinearCombination:missing",
+    );
+}
+
+#[test]
+fn rejects_invalid_drawdown_ordering() {
+    let json = VALID_STRATEGY.replace("\"drawdown_reduce\": 500", "\"drawdown_reduce\": 2000");
+
+    assert_validation_message_contains(
+        StrategyConfig::from_json(&json),
+        "drawdown_reduce must be less than or equal to drawdown_shutdown",
+    );
+}
+
+#[test]
+fn parses_strategy_starting_position_and_max_short_position() {
+    let config = StrategyConfig::from_json(VALID_STRATEGY).unwrap();
+
+    assert_eq!(config.starting_position, Some(0.0));
+    assert_eq!(config.max_short_position, Some(500_000.0));
+}
+
+#[test]
+fn rejects_negative_max_short_position() {
+    let json = VALID_STRATEGY.replace(
+        "\"max_short_position\": 500000",
+        "\"max_short_position\": -1",
+    );
+
+    assert_validation_message_contains(
+        StrategyConfig::from_json(&json),
+        "max_short_position: must be non-negative",
+    );
+}
+
+#[test]
+fn rejects_quoter_without_prop_maintain() {
+    let json = VALID_STRATEGY.replace("\"prop_maintain\": 0.3", "\"ignored\": true");
+
+    assert_validation_message_contains(
+        StrategyConfig::from_json(&json),
+        "Quoter:q1.prop_maintain: missing numeric field",
+    );
+}
+
+#[test]
+fn parses_valid_data_capture_json() {
+    let json = r#"
+        {
+          "samplers": [
+            {
+              "id": "BookSampler:coinbase_bbo",
+              "type": "BookSampler",
+              "instrument": "COINBASE.MONUSD",
+              "bbo_price_only": true,
+              "bbo_quantity_only": false
+            },
+            {
+              "id": "TradeSampler:coinbase_large_trade",
+              "type": "TradeSampler",
+              "instrument": "COINBASE.MONUSD",
+              "min_quantity": 1000
+            },
+            {
+              "id": "ClockSampler:500ms",
+              "type": "ClockSampler",
+              "interval_ms": 500
+            },
+            {
+              "id": "EOPSignalSampler:coinbase_move",
+              "type": "EOPSignalSampler",
+              "input_signal": "PriceForSize:coinbase",
+              "threshold": "Constant:threshold",
+              "mode": "relative"
+            }
+          ],
+          "signals": [
+            {
+              "id": "PriceForSize:coinbase",
+              "type": "PriceForSize",
+              "instrument": "COINBASE.MONUSD",
+              "target_qty": 1000
+            },
+            {
+              "id": "BookField:kuru_best_bid_price",
+              "type": "BookField",
+              "instrument": "KURU.MONUSDC",
+              "side": "bid",
+              "field": "price",
+              "level": 0
+            },
+            {
+              "id": "Constant:threshold",
+              "type": "Constant",
+              "value": 0.01
+            }
+          ],
+          "feeds": [
+            {
+              "instrument": "COINBASE.MONUSD"
+            }
+          ],
+          "capture_signals": ["BookField:kuru_best_bid_price"],
+          "init_ts": 1699999900,
+          "start_ts": 1700000000,
+          "end_ts": 1700003600,
+          "name": "coinbase_mon",
+          "output_path": "capture.csv",
+          "output_format": "csv"
+        }
+        "#;
+
+    let config = DataCaptureConfig::from_json(json).unwrap();
+
+    assert_eq!(config.samplers.len(), 4);
+    assert_eq!(
+        config.samplers[0].id.as_deref(),
+        Some("BookSampler:coinbase_bbo")
+    );
+    assert_eq!(
+        config.signals[0].id,
+        Some(SignalId::from("PriceForSize:coinbase"))
+    );
+    assert_eq!(config.signals.len(), 3);
+    assert_eq!(
+        config.capture_signals,
+        vec![SignalId::from("BookField:kuru_best_bid_price")]
+    );
+    assert_eq!(
+        config.init_ts.as_ref().and_then(Value::as_i64),
+        Some(1699999900)
+    );
+    assert_eq!(config.name.as_deref(), Some("coinbase_mon"));
+    assert_eq!(config.output_path.as_deref(), Some("capture.csv"));
+    assert_eq!(config.output_format.as_deref(), Some("csv"));
+}
+
+#[test]
+fn parses_valid_data_capture_lookahead_json() {
+    let json = r#"
+        {
+          "samplers": [
+            {
+              "id": "ClockSampler:1s",
+              "type": "ClockSampler",
+              "interval_ms": 1000
+            }
+          ],
+          "signals": [
+            {
+              "id": "Midpoint:coinbase",
+              "type": "Midpoint",
+              "instrument": "COINBASE.MONUSD"
+            },
+            {
+              "id": "MarketDataCounter:coinbase_packets",
+              "type": "MarketDataCounter",
+              "instrument": "COINBASE.MONUSD",
+              "mode": "packets"
+            },
+            {
+              "id": "Constant:threshold",
+              "type": "Constant",
+              "value": 2
+            }
+          ],
+          "lookaheads": [
+            {
+              "id": "TimeLookahead:mid_1s",
+              "type": "TimeLookahead",
+              "signal": "Midpoint:coinbase",
+              "seconds": 1
+            },
+            {
+              "id": "MarketUpdateLookahead:mid_5",
+              "type": "MarketUpdateLookahead",
+              "signal": "Midpoint:coinbase",
+              "length": 5,
+              "trades": true,
+              "bbo_updates": true,
+              "book_updates": false
+            },
+            {
+              "id": "VolumeLookahead:mid_1000",
+              "type": "VolumeLookahead",
+              "signal": "Midpoint:coinbase",
+              "instrument": "COINBASE.MONUSD",
+              "volume": 1000
+            },
+            {
+              "id": "SignalLookahead:mid_packets",
+              "type": "SignalLookahead",
+              "observation_signal": "Midpoint:coinbase",
+              "clock_signal": "MarketDataCounter:coinbase_packets",
+              "threshold_signal": "Constant:threshold"
+            }
+          ],
+          "capture_signals": ["Midpoint:coinbase"],
+          "feeds": [
+            {
+              "instrument": "COINBASE.MONUSD"
+            }
+          ]
+        }
+        "#;
+
+    let config = DataCaptureConfig::from_json(json).unwrap();
+
+    assert_eq!(config.lookaheads.len(), 4);
+    assert_eq!(
+        config.lookaheads[3].lookahead_type.as_deref(),
+        Some("SignalLookahead")
+    );
+}
+
+#[test]
+fn rejects_market_update_lookahead_without_update_type() {
+    let json = r#"
+        {
+          "samplers": [
+            {
+              "id": "ClockSampler:1s",
+              "type": "ClockSampler",
+              "interval_ms": 1000
+            }
+          ],
+          "signals": [
+            {
+              "id": "Midpoint:coinbase",
+              "type": "Midpoint",
+              "instrument": "COINBASE.MONUSD"
+            }
+          ],
+          "lookaheads": [
+            {
+              "id": "MarketUpdateLookahead:mid_5",
+              "type": "MarketUpdateLookahead",
+              "signal": "Midpoint:coinbase",
+              "length": 5,
+              "trades": false,
+              "bbo_updates": false,
+              "book_updates": false
+            }
+          ],
+          "capture_signals": ["Midpoint:coinbase"],
+          "feeds": [
+            {
+              "instrument": "COINBASE.MONUSD"
+            }
+          ]
+        }
+        "#;
+
+    assert_validation_message_contains(
+        DataCaptureConfig::from_json(json),
+        "lookaheads[0]: at least one of trades, bbo_updates, or book_updates must be true",
+    );
+}
+
+#[test]
+fn rejects_invalid_eop_signal_sampler_mode() {
+    let json = r#"
+        {
+          "samplers": [
+            {
+              "type": "EOPSignalSampler",
+              "input_signal": "Midpoint:coinbase",
+              "threshold": "Constant:threshold",
+              "mode": "delta"
+            }
+          ],
+          "signals": [
+            {
+              "id": "Midpoint:coinbase",
+              "type": "Midpoint",
+              "instrument": "COINBASE.MONUSD"
+            },
+            {
+              "id": "Constant:threshold",
+              "type": "Constant",
+              "value": 0.01
+            }
+          ],
+          "capture_signals": [],
+          "feeds": []
+        }
+        "#;
+
+    assert_validation_message_contains(
+        DataCaptureConfig::from_json(json),
+        "samplers[0].mode: must be absolute or relative, got delta",
+    );
+}
+
+#[test]
+fn rejects_unknown_eop_signal_sampler_signal_refs() {
+    let json = r#"
+        {
+          "samplers": [
+            {
+              "type": "EOPSignalSampler",
+              "input_signal": "Midpoint:missing",
+              "threshold": "Constant:threshold",
+              "mode": "absolute"
+            }
+          ],
+          "signals": [
+            {
+              "id": "Constant:threshold",
+              "type": "Constant",
+              "value": 0.01
+            }
+          ],
+          "capture_signals": [],
+          "feeds": []
+        }
+        "#;
+
+    assert_validation_message_contains(
+        DataCaptureConfig::from_json(json),
+        "samplers[0].input_signal: unknown signal Midpoint:missing",
+    );
+}
+
+#[test]
+fn rejects_unknown_impulse_sampler_signal_ref() {
+    let json = r#"
+        {
+          "samplers": [
+            {
+              "type": "ImpulseSampler",
+              "input_signal": "TradeAttrImpulse:missing"
+            }
+          ],
+          "signals": [],
+          "capture_signals": [],
+          "feeds": []
+        }
+        "#;
+
+    assert_validation_message_contains(
+        DataCaptureConfig::from_json(json),
+        "samplers[0].input_signal: unknown signal TradeAttrImpulse:missing",
+    );
+}
+
+#[test]
+fn rejects_unknown_data_capture_output_format() {
+    let json = r#"
+        {
+          "samplers": [],
+          "signals": [],
+          "capture_signals": [],
+          "feeds": [],
+          "output_format": "parquet"
+        }
+        "#;
+
+    assert_validation_message_contains(
+        DataCaptureConfig::from_json(json),
+        "unknown output format parquet",
+    );
+}
+
+#[test]
+fn rejects_missing_data_capture_signal_outputs() {
+    let json = r#"
+        {
+          "samplers": [],
+          "signals": [],
+          "feeds": []
+        }
+        "#;
+
+    let Err(ConfigError::Json(error)) = DataCaptureConfig::from_json(json) else {
+        panic!("expected JSON parse error");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("missing field `capture_signals`")
+    );
+}
+
+#[test]
+fn rejects_unknown_data_capture_signal_output() {
+    let json = r#"
+        {
+          "samplers": [],
+          "signals": [],
+          "feeds": [],
+          "capture_signals": ["Midpoint:missing"]
+        }
+        "#;
+
+    assert_validation_message_contains(
+        DataCaptureConfig::from_json(json),
+        "capture_signals[0]: unknown capture signal Midpoint:missing",
+    );
+}
+
+#[test]
+fn rejects_invalid_clock_sampler_interval() {
+    let json = r#"
+        {
+          "samplers": [
+            {
+              "type": "ClockSampler",
+              "interval_ms": 0
+            }
+          ],
+          "signals": [],
+          "capture_signals": [],
+          "feeds": []
+        }
+        "#;
+
+    assert_validation_message_contains(
+        DataCaptureConfig::from_json(json),
+        "samplers[0].interval_ms: must be positive",
+    );
+}
+
+#[test]
+fn rejects_invalid_trade_sampler_end_of_packet() {
+    let json = r#"
+        {
+          "samplers": [
+            {
+              "type": "TradeSampler",
+              "instrument": "COINBASE.MONUSD",
+              "end_of_packet": "true"
+            }
+          ],
+          "signals": [],
+          "capture_signals": [],
+          "feeds": []
+        }
+        "#;
+
+    assert_validation_message_contains(
+        DataCaptureConfig::from_json(json),
+        "samplers[0].end_of_packet: must be a boolean",
+    );
+}
+
+#[test]
+fn rejects_legacy_book_sampler_bbo_only_param() {
+    let json = r#"
+        {
+          "samplers": [
+            {
+              "id": "BookSampler:legacy",
+              "type": "BookSampler",
+              "instrument": "COINBASE.MONUSD",
+              "bbo_only": true
+            }
+          ],
+          "signals": [],
+          "capture_signals": [],
+          "feeds": []
+        }
+        "#;
+
+    assert_validation_message_contains(
+        DataCaptureConfig::from_json(json),
+        "samplers[0].bbo_only: use bbo_price_only or bbo_quantity_only",
+    );
+}
+
+#[test]
+fn rejects_duplicate_sampler_ids() {
+    let json = r#"
+        {
+          "samplers": [
+            {
+              "id": "BookSampler:duplicate",
+              "type": "BookSampler",
+              "instrument": "COINBASE.MONUSD"
+            },
+            {
+              "id": "BookSampler:duplicate",
+              "type": "BookSampler",
+              "instrument": "OKX.MONUSDT"
+            }
+          ],
+          "signals": [],
+          "capture_signals": [],
+          "feeds": []
+        }
+        "#;
+
+    assert_validation_message_contains(
+        DataCaptureConfig::from_json(json),
+        "samplers[1].id: duplicate sampler id BookSampler:duplicate",
+    );
+}
+
+#[test]
+fn rejects_feed_without_instrument() {
+    let json = r#"
+        {
+          "samplers": [],
+          "signals": [],
+          "capture_signals": [],
+          "feeds": [
+            {
+              "exchange": "COINBASE"
+            }
+          ]
+        }
+        "#;
+
+    assert_validation_message_contains(
+        DataCaptureConfig::from_json(json),
+        "feeds[0].instrument: missing string field",
+    );
+}
+
+fn assert_validation_message_contains<T>(result: Result<T, ConfigError>, expected: &str) {
+    let Err(ConfigError::Validation(errors)) = result else {
+        panic!("expected validation error");
+    };
+    let messages = errors
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        messages.contains(expected),
+        "expected validation messages to contain {expected:?}, got:\n{messages}"
+    );
+}
+
+fn valid_bot_json() -> String {
+    valid_bot_json_with_strategy(VALID_STRATEGY)
+}
+
+fn valid_bot_json_with_strategy(strategy: &str) -> String {
+    format!(
+        r#"{{
+  "strategy_id": "Strategy:test",
+  "default_tick_size": 0.01,
+  "pnl_valuation": "LinearCombination:fair",
+  "venue": {{
+    "type": "Kuru",
+    "instrument": "KURU.MONUSDC",
+    "market_address": "0xmarket",
+    "symbol": "MON_USDC",
+    "limit_post_only": true,
+    "ioc_fill_or_kill": false,
+    "ioc_use_margin": false
+  }},
+  "strategy": {strategy},
+  "post_trade": {{
+    "jsonl_path": "logs/post_trade.jsonl"
+  }}
+}}"#
+    )
+}
