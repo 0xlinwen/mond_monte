@@ -1,7 +1,7 @@
 use super::*;
 use algo_mm_core::Side;
+use algo_mm_engine::{BookSnapshot, KuruTradeOrderUpdate, MarketDataUpdate};
 use algo_mm_feed::{BookUpdate, FeedBookLevel, OrderBookUpdate, TradeUpdate};
-use algo_mm_strategy::{BookSnapshot, KuruTradeOrderUpdate, MarketDataUpdate};
 use std::collections::BTreeSet;
 
 #[test]

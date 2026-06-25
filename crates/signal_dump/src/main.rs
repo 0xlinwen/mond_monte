@@ -1,12 +1,10 @@
-#[path = "signal_dump/lookaheads.rs"]
 mod lookaheads;
-#[path = "signal_dump/samplers.rs"]
 mod samplers;
 
 use algo_mm_config::DataCaptureConfig;
 use algo_mm_core::{InstrumentId, SignalId, Timestamp};
+use algo_mm_engine::{MarketDataEngine, MarketDataEngineCycle, MarketDataPacket};
 use algo_mm_market_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
-use algo_mm_strategy::{MarketDataEngine, MarketDataEngineCycle, MarketDataPacket};
 #[cfg(feature = "profiling")]
 use algo_mm_valuation::TimedCounter;
 use algo_mm_valuation::{SignalNotification, SignalRegistry, SignalValue};
@@ -1234,5 +1232,4 @@ fn parse_timestamp_ns(value: &str) -> Result<Timestamp> {
 }
 
 #[cfg(test)]
-#[path = "signal_dump/tests.rs"]
 mod tests;

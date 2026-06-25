@@ -1,6 +1,6 @@
 use algo_mm_config::LookaheadConfig;
 use algo_mm_core::{InstrumentId, SignalId, Timestamp};
-use algo_mm_strategy::{MarketDataEngine, MarketDataEngineCycle};
+use algo_mm_engine::{MarketDataEngine, MarketDataEngineCycle};
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value as JsonValue;
 use std::collections::BTreeSet;

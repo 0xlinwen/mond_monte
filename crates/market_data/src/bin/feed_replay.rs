@@ -1,10 +1,10 @@
 use algo_mm_core::{InstrumentId, Side, Timestamp};
-use algo_mm_feed::{Feed, FeedBookLevel};
-use algo_mm_market_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
-use algo_mm_strategy::{
+use algo_mm_engine::{
     AddOrderUpdate, BookSnapshot, CancelOrderUpdate, MarketDataEngine, MarketDataUpdate,
     MarketDataUpdatePayload, OrderUpdate, TradeOrderUpdate,
 };
+use algo_mm_feed::{Feed, FeedBookLevel};
+use algo_mm_market_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
 use algo_mm_valuation::SignalRegistry;
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Utc};
@@ -682,8 +682,8 @@ fn env_var_any(keys: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use algo_mm_engine::PerplSourceEventType;
     use algo_mm_feed::{BookOrder, BookUpdate, FeedBookLevel, OrderBookUpdate, TradeUpdate};
-    use algo_mm_strategy::PerplSourceEventType;
 
     fn parse_args(extra: &[&str]) -> Args {
         let mut args = vec![

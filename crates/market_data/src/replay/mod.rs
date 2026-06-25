@@ -14,8 +14,8 @@ mod okx;
 mod perpl;
 
 use algo_mm_core::{InstrumentId, Side, Timestamp};
+use algo_mm_engine::{MarketDataPacket, MarketDataUpdate};
 use algo_mm_feed::BlockchainAttrs;
-use algo_mm_strategy::{MarketDataPacket, MarketDataUpdate};
 #[cfg(feature = "profiling")]
 use algo_mm_valuation::TimedCounter;
 use anyhow::{Context, Result, anyhow, bail};

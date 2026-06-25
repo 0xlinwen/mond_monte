@@ -33,6 +33,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "algo-mm-engine"
+version = "0.1.0"
+dependencies = [
+ "algo-mm-config",
+ "algo-mm-core",
+ "algo-mm-feed",
+ "algo-mm-valuation",
+ "serde_json",
+]
+
+[[package]]
 name = "algo-mm-execution"
 version = "0.1.0"
 dependencies = [
@@ -53,6 +64,7 @@ version = "0.1.0"
 dependencies = [
  "algo-mm-config",
  "algo-mm-core",
+ "algo-mm-engine",
  "algo-mm-execution",
  "algo-mm-feed",
  "algo-mm-strategy",
@@ -99,12 +111,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "algo-mm-signal-dump"
+version = "0.1.0"
+dependencies = [
+ "algo-mm-config",
+ "algo-mm-core",
+ "algo-mm-engine",
+ "algo-mm-feed",
+ "algo-mm-market-data",
+ "algo-mm-valuation",
+ "anyhow",
+ "chrono",
+ "dotenvy",
+ "serde_json",
+]
+
+[[package]]
 name = "algo-mm-strategy"
 version = "0.1.0"
 dependencies = [
  "algo-mm-actors",
  "algo-mm-config",
  "algo-mm-core",
+ "algo-mm-engine",
  "algo-mm-execution",
  "algo-mm-feed",
  "algo-mm-post-trade",

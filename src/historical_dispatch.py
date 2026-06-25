@@ -15,7 +15,7 @@ JsonObject = dict[str, Any]
 NS_PER_SECOND = 1_000_000_000
 NS_PER_DAY = 86_400 * NS_PER_SECOND
 DEFAULT_CHANNEL = "default"
-DEFAULT_SIGNAL_DUMP_COMMAND = "cargo run -q -p algo-mm-market-data --bin signal_dump --"
+DEFAULT_SIGNAL_DUMP_COMMAND = "cargo run -q -p algo-mm-signal-dump --bin signal_dump --"
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 RFC3339_RE = re.compile(
     r"^(?P<head>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})"

@@ -1,11 +1,11 @@
 use crate::avro_files::discover_avro_files;
 use algo_mm_core::{InstrumentId, Side, Timestamp};
-use algo_mm_feed::{
-    BlockchainAttrs, BookOrder, BookUpdate, FeedBookLevel, OrderBookUpdate, TradeUpdate,
-};
-use algo_mm_strategy::{
+use algo_mm_engine::{
     BookSnapshot, KuruAddOrderUpdate, KuruCancelOrderUpdate, KuruSourceEventType,
     KuruTradeOrderUpdate, MarketDataPacket, MarketDataUpdate,
+};
+use algo_mm_feed::{
+    BlockchainAttrs, BookOrder, BookUpdate, FeedBookLevel, OrderBookUpdate, TradeUpdate,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Reader, types::Value as AvroValue};
@@ -731,7 +731,7 @@ fn normalize_address(value: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use algo_mm_strategy::{MarketDataUpdatePayload, TradeOrderUpdate};
+    use algo_mm_engine::{MarketDataUpdatePayload, TradeOrderUpdate};
 
     #[test]
     fn trade_preserves_active_order_side_when_event_side_is_taker_side() {

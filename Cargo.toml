@@ -4,12 +4,14 @@ members = [
     "crates/config",
     "crates/feed",
     "crates/valuation",
+    "crates/engine",
     "crates/actors",
     "crates/strategy",
     "crates/execution",
     "crates/post_trade",
     "crates/venues",
     "crates/market_data",
+    "crates/signal_dump",
     "crates/runtime",
 ]
 resolver = "3"
@@ -25,12 +27,14 @@ algo-mm-core = { path = "crates/core" }
 algo-mm-config = { path = "crates/config" }
 algo-mm-feed = { path = "crates/feed" }
 algo-mm-valuation = { path = "crates/valuation" }
+algo-mm-engine = { path = "crates/engine" }
 algo-mm-actors = { path = "crates/actors" }
 algo-mm-execution = { path = "crates/execution" }
 algo-mm-strategy = { path = "crates/strategy" }
 algo-mm-post-trade = { path = "crates/post_trade" }
 algo-mm-venues = { path = "crates/venues" }
 algo-mm-market-data = { path = "crates/market_data" }
+algo-mm-signal-dump = { path = "crates/signal_dump" }
 algo-mm-runtime = { path = "crates/runtime" }
 anyhow = "1"
 apache-avro = { version = "0.18", features = ["zstandard"] }

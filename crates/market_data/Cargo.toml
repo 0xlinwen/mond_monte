@@ -6,13 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-profiling = ["algo-mm-strategy/profiling", "algo-mm-valuation/profiling"]
+profiling = ["algo-mm-engine/profiling", "algo-mm-valuation/profiling"]
 
 [dependencies]
 algo-mm-config.workspace = true
 algo-mm-core.workspace = true
+algo-mm-engine.workspace = true
 algo-mm-feed.workspace = true
-algo-mm-strategy.workspace = true
 algo-mm-valuation.workspace = true
 anyhow.workspace = true
 apache-avro.workspace = true
@@ -31,3 +31,4 @@ tokio-tungstenite.workspace = true
 
 [dev-dependencies]
 algo-mm-execution.workspace = true
+algo-mm-strategy.workspace = true

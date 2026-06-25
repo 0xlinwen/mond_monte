@@ -95,7 +95,10 @@ class DeploymentHostsTests(unittest.TestCase):
 
         build = plan.actions[6].argv[-1]
         self.assertIn("cd /srv/algo-mm &&", build)
-        self.assertIn("$HOME/.cargo/bin/cargo build --release -p algo-mm-market-data --bins", build)
+        self.assertIn(
+            "$HOME/.cargo/bin/cargo build --release -p algo-mm-market-data -p algo-mm-signal-dump --bins",
+            build,
+        )
 
         install = plan.actions[7].argv[-1]
         self.assertIn("cd /srv/algo-mm &&", install)

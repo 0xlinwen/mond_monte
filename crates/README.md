@@ -1,21 +1,39 @@
 # Crate Layout
 
 This workspace is organized around dependency direction: small domain crates at
-the bottom, venue and market-data integrations at the edge, and runtime assembly
-at the top.
+the bottom, exchange/data integrations at the edge, reusable processing in the
+middle, and runtime assembly at the top.
 
 ## Dependency Shape
 
 ```text
 core, config, feed
-  -> valuation, actors, execution, post_trade
+  -> valuation, engine, actors, execution, post_trade
   -> strategy
   -> venues, market_data
+  -> signal_dump
   -> runtime
 ```
 
 Crates should generally depend "down" this stack. Lower-level crates should stay
 free of live venue APIs, process wiring, file formats, and binary concerns.
+
+## Target Boundaries
+
+These are the boundaries this workspace should move toward as it grows:
+
+- `market_data` contains exchange-specific parsers, persisted schemas, replay
+  readers, live archive writers, and historical backfill writers.
+- `signal_dump` contains sampling and lookahead logic for turning market-data
+  packets plus signals into research rows.
+- `engine` owns normalized market-data packets, subscriptions, callbacks, and
+  the central market-data processing loop shared by historical replay, signal
+  dumping, and live trading.
+- `actors` and `strategy` contain trading behavior: actor definitions, strategy
+  logic, risk gates, PnL, and drawdown controls.
+- `runtime` turns config into running processes. It should assemble the engine,
+  data source, strategy, venue adapter, and sinks, but should not own domain
+  logic.
 
 ## Domain Crates
 
@@ -41,7 +59,15 @@ events.
 
 Signal runtime and signal implementations. Despite the crate name, this is the
 home for computed market signals, signal dependency management, signal
-registries, and signal profiling.
+registries, and signal profiling. A future rename to `signals` would better
+match what this crate now does.
+
+### `engine`
+
+Central market-data packet processing. It defines normalized market-data
+updates/packets, owns feed and signal callback dispatch, applies packet updates
+to feed state, and exposes signal snapshots/notifications to consumers such as
+strategy runtime, replay tools, or `signal_dump`.
 
 ### `actors`
 
@@ -65,7 +91,9 @@ actions, fills, BBO context, signal snapshots, and JSONL output.
 
 The strategy engine and runner. This crate wires valuation, actors, execution,
 market-data updates, risk gates, order events, and post-trade records into the
-venue-agnostic strategy loop.
+venue-agnostic strategy loop. The generic market-data packet/callback engine
+lives in `engine`; this crate owns strategy-specific state, PnL/drawdown
+controls, actor execution, and order-flow orchestration.
 
 ### `runtime`
 
@@ -84,17 +112,26 @@ should fit beside it.
 
 ### `market_data`
 
-Historical and live market-data capture/replay tooling. This crate owns exchange
-writers, Avro schemas and files, replay readers, signal-dump tooling, and
-market-data binaries. Chain/RPC writers for venues such as Kuru and Perpl belong
-here when they are about persisted market data rather than live order execution.
+Exchange-specific persisted market-data tooling. This crate owns parsers,
+writers, Avro schemas and files, replay readers, archive binaries, and backfill
+binaries. Chain/RPC writers for venues such as Kuru and Perpl belong here when
+they are about persisted market data rather than live order execution.
+
+### `signal_dump`
+
+Research row generation over historical market data. This crate owns sampler and
+lookahead evaluation and the `signal_dump` binary. It reads packets through
+`market_data::replay` and evaluates signals through the current market-data
+engine, but the sampling/lookahead policy lives here.
 
 ## Boundary Rules
 
 - Keep `core`, `feed`, and `execution` venue-agnostic.
+- Put normalized packet processing and signal callback dispatch in `engine`.
 - Put live exchange protocol adapters in `venues`.
 - Put persisted market-data formats, backfills, and replay readers in
   `market_data`.
+- Put signal sampling and lookahead logic in `signal_dump`.
 - Put strategy decision logic in `actors` and `strategy`, not in `runtime`.
 - Put process assembly, config-to-runtime wiring, and operator binaries in
   `runtime`.
