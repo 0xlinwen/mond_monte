@@ -7,12 +7,18 @@ use algo_mm_config::DataCaptureConfig;
 use algo_mm_core::{InstrumentId, SignalId, Timestamp};
 use algo_mm_historical_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
 use algo_mm_strategy::{MarketDataEngine, MarketDataEngineCycle, MarketDataPacket};
+#[cfg(feature = "profiling")]
+use algo_mm_valuation::TimedCounter;
 use algo_mm_valuation::{SignalNotification, SignalRegistry, SignalValue};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::DateTime;
 use lookaheads::{LookaheadInstance, LookaheadNode, MarketUpdateMatch};
 use samplers::SamplerNode;
 use serde_json::Value as JsonValue;
+#[cfg(feature = "profiling")]
+use std::fmt::Write as _;
+#[cfg(feature = "profiling")]
+use std::time::{Duration, Instant};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
@@ -171,6 +177,110 @@ struct HistoricalSignalDumpRun {
     data_capture: DataCaptureProcess,
 }
 
+#[cfg(feature = "profiling")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SignalDumpProfile {
+    enabled: bool,
+    replay_load: TimedCounter,
+    packet_apply: TimedCounter,
+    market_data_update: TimedCounter,
+    capture_update: TimedCounter,
+    before_end_packet: TimedCounter,
+    capture_before_end_packet: TimedCounter,
+    end_of_packet: TimedCounter,
+    after_packet: TimedCounter,
+    capture_after_packet: TimedCounter,
+    clock_samples: TimedCounter,
+    time_lookaheads: TimedCounter,
+    market_update_lookaheads: TimedCounter,
+    signal_lookaheads: TimedCounter,
+    sampler_cycle: TimedCounter,
+    sampler_end_of_packet: TimedCounter,
+    append_rows: TimedCounter,
+    row_signal_snapshots: TimedCounter,
+    lookahead_instantiate: TimedCounter,
+    csv_total: TimedCounter,
+    csv_rows: TimedCounter,
+    packets_loaded: u64,
+    updates_loaded: u64,
+    cycles_seen: u64,
+    rows_emitted: u64,
+    lookahead_instances_created: u64,
+}
+
+#[cfg(feature = "profiling")]
+impl SignalDumpProfile {
+    fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    fn summary(&self) -> String {
+        let mut output = String::new();
+        writeln!(&mut output, "signal_dump:").expect("write to string");
+        writeln!(&mut output, "  packets_loaded: {}", self.packets_loaded)
+            .expect("write to string");
+        writeln!(&mut output, "  updates_loaded: {}", self.updates_loaded)
+            .expect("write to string");
+        writeln!(&mut output, "  cycles_seen: {}", self.cycles_seen).expect("write to string");
+        writeln!(&mut output, "  rows_emitted: {}", self.rows_emitted).expect("write to string");
+        writeln!(
+            &mut output,
+            "  lookahead_instances_created: {}",
+            self.lookahead_instances_created
+        )
+        .expect("write to string");
+        write_profile_counter_line(&mut output, "replay_load", &self.replay_load);
+        write_profile_counter_line(&mut output, "packet_apply", &self.packet_apply);
+        write_profile_counter_line(&mut output, "market_data_update", &self.market_data_update);
+        write_profile_counter_line(&mut output, "capture_update", &self.capture_update);
+        write_profile_counter_line(&mut output, "before_end_packet", &self.before_end_packet);
+        write_profile_counter_line(
+            &mut output,
+            "capture_before_end_packet",
+            &self.capture_before_end_packet,
+        );
+        write_profile_counter_line(&mut output, "end_of_packet", &self.end_of_packet);
+        write_profile_counter_line(&mut output, "after_packet", &self.after_packet);
+        write_profile_counter_line(
+            &mut output,
+            "capture_after_packet",
+            &self.capture_after_packet,
+        );
+        write_profile_counter_line(&mut output, "clock_samples", &self.clock_samples);
+        write_profile_counter_line(&mut output, "time_lookaheads", &self.time_lookaheads);
+        write_profile_counter_line(
+            &mut output,
+            "market_update_lookaheads",
+            &self.market_update_lookaheads,
+        );
+        write_profile_counter_line(&mut output, "signal_lookaheads", &self.signal_lookaheads);
+        write_profile_counter_line(&mut output, "sampler_cycle", &self.sampler_cycle);
+        write_profile_counter_line(
+            &mut output,
+            "sampler_end_of_packet",
+            &self.sampler_end_of_packet,
+        );
+        write_profile_counter_line(&mut output, "append_rows", &self.append_rows);
+        write_profile_counter_line(
+            &mut output,
+            "row_signal_snapshots",
+            &self.row_signal_snapshots,
+        );
+        write_profile_counter_line(
+            &mut output,
+            "lookahead_instantiate",
+            &self.lookahead_instantiate,
+        );
+        write_profile_counter_line(&mut output, "csv_total", &self.csv_total);
+        write_profile_counter_line(&mut output, "csv_rows", &self.csv_rows);
+        output
+    }
+}
+
 impl HistoricalSignalDumpRun {
     fn new(
         config: DataCaptureConfig,
@@ -197,15 +307,23 @@ impl HistoricalSignalDumpRun {
 
         let registry = SignalRegistry::with_builtins();
         let instruments = feed_instruments_from_config(&config)?;
+        #[cfg(feature = "profiling")]
+        let profiling_enabled = profiling_enabled_from_env();
         let market_data =
             MarketDataEngine::from_signal_configs(&config.signals, instruments.clone(), &registry)?;
         #[cfg(feature = "profiling")]
         let market_data = {
             let mut market_data = market_data;
-            market_data.set_profiling_enabled(profiling_enabled_from_env());
+            market_data.set_profiling_enabled(profiling_enabled);
             market_data
         };
         let data_capture = DataCaptureProcess::new(&config, start_ns, end_ns)?;
+        #[cfg(feature = "profiling")]
+        let data_capture = {
+            let mut data_capture = data_capture;
+            data_capture.set_profiling_enabled(profiling_enabled);
+            data_capture
+        };
         let replay = HistoricalReplayRun::new(
             HistoricalMarketDataReader::new(market_data_root, market_data_config)?,
             instruments,
@@ -221,7 +339,21 @@ impl HistoricalSignalDumpRun {
     }
 
     fn run_csv(&mut self) -> Result<String> {
+        #[cfg(feature = "profiling")]
+        let replay_start = self.data_capture.profile.enabled().then(Instant::now);
         let packets = self.replay.load_packets()?;
+        #[cfg(feature = "profiling")]
+        {
+            if let Some(replay_start) = replay_start {
+                self.data_capture
+                    .profile
+                    .replay_load
+                    .record(replay_start.elapsed());
+            }
+            self.data_capture.profile.packets_loaded = packets.len() as u64;
+            self.data_capture.profile.updates_loaded =
+                packets.iter().map(|packet| packet.len() as u64).sum();
+        }
         let mut iter = packets.into_iter().peekable();
         while let Some(packet) = iter.next() {
             let packet_timestamp = packet.timestamp();
@@ -230,14 +362,11 @@ impl HistoricalSignalDumpRun {
             self.data_capture
                 .fulfill_time_lookaheads_before(packet_timestamp, &self.market_data);
             apply_packet_to_capture(packet, &mut self.market_data, &mut self.data_capture);
-            let notifications = self.market_data.on_before_end_of_packet();
-            self.data_capture
-                .on_market_data_before_end_of_packet(&notifications, &self.market_data);
-            self.data_capture
-                .on_end_of_packet(packet_timestamp, &self.market_data);
-            let notifications = self.market_data.on_after_packet();
-            self.data_capture
-                .on_market_data_after_packet(&notifications, &self.market_data);
+            finish_packet_capture(
+                packet_timestamp,
+                &mut self.market_data,
+                &mut self.data_capture,
+            );
 
             while iter
                 .peek()
@@ -245,14 +374,11 @@ impl HistoricalSignalDumpRun {
             {
                 let packet = iter.next().expect("peeked packet is present");
                 apply_packet_to_capture(packet, &mut self.market_data, &mut self.data_capture);
-                let notifications = self.market_data.on_before_end_of_packet();
-                self.data_capture
-                    .on_market_data_before_end_of_packet(&notifications, &self.market_data);
-                self.data_capture
-                    .on_end_of_packet(packet_timestamp, &self.market_data);
-                let notifications = self.market_data.on_after_packet();
-                self.data_capture
-                    .on_market_data_after_packet(&notifications, &self.market_data);
+                finish_packet_capture(
+                    packet_timestamp,
+                    &mut self.market_data,
+                    &mut self.data_capture,
+                );
             }
             self.data_capture
                 .emit_clock_samples_at(packet_timestamp, &self.market_data);
@@ -264,14 +390,24 @@ impl HistoricalSignalDumpRun {
         self.data_capture
             .fulfill_remaining_time_lookaheads(&self.market_data);
 
-        Ok(self.data_capture.to_csv())
+        #[cfg(feature = "profiling")]
+        {
+            Ok(self.data_capture.to_csv_profiled())
+        }
+        #[cfg(not(feature = "profiling"))]
+        {
+            Ok(self.data_capture.to_csv())
+        }
     }
 
     #[cfg(feature = "profiling")]
     fn profiling_summary(&self) -> Option<String> {
-        self.market_data
-            .profiling_enabled()
-            .then(|| self.market_data.profiling_summary())
+        if !self.market_data.profiling_enabled() {
+            return None;
+        }
+        let mut summary = self.data_capture.profile.summary();
+        summary.push_str(&self.market_data.profiling_summary());
+        Some(summary)
     }
 }
 
@@ -280,9 +416,100 @@ fn apply_packet_to_capture(
     market_data: &mut MarketDataEngine,
     data_capture: &mut DataCaptureProcess,
 ) {
+    #[cfg(feature = "profiling")]
+    let packet_start = data_capture.profile.enabled().then(Instant::now);
     for update in packet.into_updates() {
+        #[cfg(feature = "profiling")]
+        let market_data_start = data_capture.profile.enabled().then(Instant::now);
         let cycles = market_data.on_update(update);
+        #[cfg(feature = "profiling")]
+        {
+            if let Some(market_data_start) = market_data_start {
+                data_capture
+                    .profile
+                    .market_data_update
+                    .record(market_data_start.elapsed());
+            }
+            data_capture.profile.cycles_seen += cycles.len() as u64;
+        }
+        #[cfg(feature = "profiling")]
+        let capture_start = data_capture.profile.enabled().then(Instant::now);
         data_capture.on_market_data_update(&cycles, market_data);
+        #[cfg(feature = "profiling")]
+        if let Some(capture_start) = capture_start {
+            data_capture
+                .profile
+                .capture_update
+                .record(capture_start.elapsed());
+        }
+    }
+    #[cfg(feature = "profiling")]
+    if let Some(packet_start) = packet_start {
+        data_capture
+            .profile
+            .packet_apply
+            .record(packet_start.elapsed());
+    }
+}
+
+fn finish_packet_capture(
+    packet_timestamp: Timestamp,
+    market_data: &mut MarketDataEngine,
+    data_capture: &mut DataCaptureProcess,
+) {
+    #[cfg(feature = "profiling")]
+    let before_start = data_capture.profile.enabled().then(Instant::now);
+    let notifications = market_data.on_before_end_of_packet();
+    #[cfg(feature = "profiling")]
+    if let Some(before_start) = before_start {
+        data_capture
+            .profile
+            .before_end_packet
+            .record(before_start.elapsed());
+    }
+
+    #[cfg(feature = "profiling")]
+    let capture_before_start = data_capture.profile.enabled().then(Instant::now);
+    data_capture.on_market_data_before_end_of_packet(&notifications, market_data);
+    #[cfg(feature = "profiling")]
+    if let Some(capture_before_start) = capture_before_start {
+        data_capture
+            .profile
+            .capture_before_end_packet
+            .record(capture_before_start.elapsed());
+    }
+
+    #[cfg(feature = "profiling")]
+    let end_start = data_capture.profile.enabled().then(Instant::now);
+    data_capture.on_end_of_packet(packet_timestamp, market_data);
+    #[cfg(feature = "profiling")]
+    if let Some(end_start) = end_start {
+        data_capture
+            .profile
+            .end_of_packet
+            .record(end_start.elapsed());
+    }
+
+    #[cfg(feature = "profiling")]
+    let after_start = data_capture.profile.enabled().then(Instant::now);
+    let notifications = market_data.on_after_packet();
+    #[cfg(feature = "profiling")]
+    if let Some(after_start) = after_start {
+        data_capture
+            .profile
+            .after_packet
+            .record(after_start.elapsed());
+    }
+
+    #[cfg(feature = "profiling")]
+    let capture_after_start = data_capture.profile.enabled().then(Instant::now);
+    data_capture.on_market_data_after_packet(&notifications, market_data);
+    #[cfg(feature = "profiling")]
+    if let Some(capture_after_start) = capture_after_start {
+        data_capture
+            .profile
+            .capture_after_packet
+            .record(capture_after_start.elapsed());
     }
 }
 
@@ -296,6 +523,37 @@ fn profiling_enabled_from_env() -> bool {
         value.trim().to_ascii_lowercase().as_str(),
         "" | "0" | "false" | "off" | "no"
     )
+}
+
+#[cfg(feature = "profiling")]
+fn write_profile_counter_line(output: &mut String, label: &str, counter: &TimedCounter) {
+    writeln!(
+        output,
+        "  {label}: count={} total={} avg={}",
+        counter.count,
+        format_profile_duration(counter.total),
+        counter
+            .average_ns()
+            .map(format_profile_ns)
+            .unwrap_or_else(|| "n/a".to_owned())
+    )
+    .expect("write to string");
+}
+
+#[cfg(feature = "profiling")]
+fn format_profile_duration(duration: Duration) -> String {
+    format!("{:.3}ms", duration.as_secs_f64() * 1_000.0)
+}
+
+#[cfg(feature = "profiling")]
+fn format_profile_ns(ns: u128) -> String {
+    if ns >= 1_000_000 {
+        format!("{:.3}ms", ns as f64 / 1_000_000.0)
+    } else if ns >= 1_000 {
+        format!("{:.3}us", ns as f64 / 1_000.0)
+    } else {
+        format!("{ns}ns")
+    }
 }
 
 fn feed_instruments_from_config(
@@ -329,6 +587,8 @@ struct DataCaptureProcess {
     signal_ids: Vec<SignalId>,
     columns: Vec<String>,
     rows: Vec<CaptureRow>,
+    #[cfg(feature = "profiling")]
+    profile: SignalDumpProfile,
 }
 
 struct ClockSamplerRuntime {
@@ -413,7 +673,14 @@ impl DataCaptureProcess {
             signal_ids,
             columns,
             rows: Vec::new(),
+            #[cfg(feature = "profiling")]
+            profile: SignalDumpProfile::default(),
         })
+    }
+
+    #[cfg(feature = "profiling")]
+    fn set_profiling_enabled(&mut self, enabled: bool) {
+        self.profile.set_enabled(enabled);
     }
 
     fn on_market_data_update(
@@ -426,21 +693,41 @@ impl DataCaptureProcess {
         };
         let timestamp_ns = first_cycle.timestamp();
         self.record_cycle_signal_notifications(cycles);
+        #[cfg(feature = "profiling")]
+        let lookahead_start = self.profile.enabled().then(Instant::now);
         self.fulfill_market_update_lookaheads(cycles, engine);
+        #[cfg(feature = "profiling")]
+        if let Some(lookahead_start) = lookahead_start {
+            self.profile
+                .market_update_lookaheads
+                .record(lookahead_start.elapsed());
+        }
         if timestamp_ns < self.start_ns || timestamp_ns >= self.end_ns {
+            #[cfg(feature = "profiling")]
+            let sampler_start = self.profile.enabled().then(Instant::now);
             for cycle in cycles {
                 for sampler in &mut self.samplers {
                     sampler.on_market_data_cycle(cycle);
                 }
             }
+            #[cfg(feature = "profiling")]
+            if let Some(sampler_start) = sampler_start {
+                self.profile.sampler_cycle.record(sampler_start.elapsed());
+            }
             return;
         }
 
         let mut sampler_fired = vec![false; self.samplers.len()];
+        #[cfg(feature = "profiling")]
+        let sampler_start = self.profile.enabled().then(Instant::now);
         for cycle in cycles {
             for (fired, sampler) in sampler_fired.iter_mut().zip(&mut self.samplers) {
                 *fired |= sampler.on_market_data_cycle(cycle);
             }
+        }
+        #[cfg(feature = "profiling")]
+        if let Some(sampler_start) = sampler_start {
+            self.profile.sampler_cycle.record(sampler_start.elapsed());
         }
         if sampler_fired.iter().any(|fired| *fired) {
             self.append_row(timestamp_ns, sampler_fired, engine);
@@ -448,10 +735,26 @@ impl DataCaptureProcess {
     }
 
     fn on_end_of_packet(&mut self, timestamp_ns: Timestamp, engine: &MarketDataEngine) {
+        #[cfg(feature = "profiling")]
+        let lookahead_start = self.profile.enabled().then(Instant::now);
         self.fulfill_signal_lookaheads(engine);
+        #[cfg(feature = "profiling")]
+        if let Some(lookahead_start) = lookahead_start {
+            self.profile
+                .signal_lookaheads
+                .record(lookahead_start.elapsed());
+        }
         let mut sampler_fired = Vec::with_capacity(self.samplers.len());
+        #[cfg(feature = "profiling")]
+        let sampler_start = self.profile.enabled().then(Instant::now);
         for sampler in &mut self.samplers {
             sampler_fired.push(sampler.on_end_of_packet(engine));
+        }
+        #[cfg(feature = "profiling")]
+        if let Some(sampler_start) = sampler_start {
+            self.profile
+                .sampler_end_of_packet
+                .record(sampler_start.elapsed());
         }
         if timestamp_ns < self.start_ns || timestamp_ns >= self.end_ns {
             return;
@@ -467,7 +770,15 @@ impl DataCaptureProcess {
         engine: &MarketDataEngine,
     ) {
         self.record_signal_notifications(notifications);
+        #[cfg(feature = "profiling")]
+        let lookahead_start = self.profile.enabled().then(Instant::now);
         self.fulfill_signal_lookaheads(engine);
+        #[cfg(feature = "profiling")]
+        if let Some(lookahead_start) = lookahead_start {
+            self.profile
+                .signal_lookaheads
+                .record(lookahead_start.elapsed());
+        }
     }
 
     fn on_market_data_after_packet(
@@ -476,7 +787,15 @@ impl DataCaptureProcess {
         engine: &MarketDataEngine,
     ) {
         self.record_signal_notifications(notifications);
+        #[cfg(feature = "profiling")]
+        let lookahead_start = self.profile.enabled().then(Instant::now);
         self.fulfill_signal_lookaheads(engine);
+        #[cfg(feature = "profiling")]
+        if let Some(lookahead_start) = lookahead_start {
+            self.profile
+                .signal_lookaheads
+                .record(lookahead_start.elapsed());
+        }
         self.packet_dirty_signals.clear();
     }
 
@@ -498,6 +817,8 @@ impl DataCaptureProcess {
         include_cutoff: bool,
         engine: &MarketDataEngine,
     ) {
+        #[cfg(feature = "profiling")]
+        let start = self.profile.enabled().then(Instant::now);
         loop {
             let Some(next_timestamp_ns) =
                 self.next_clock_timestamp_before(cutoff_ns, include_cutoff)
@@ -514,6 +835,10 @@ impl DataCaptureProcess {
                 }
             }
             self.append_row(next_timestamp_ns, sampler_fired, engine);
+        }
+        #[cfg(feature = "profiling")]
+        if let Some(start) = start {
+            self.profile.clock_samples.record(start.elapsed());
         }
     }
 
@@ -558,6 +883,8 @@ impl DataCaptureProcess {
         include_cutoff: bool,
         engine: &MarketDataEngine,
     ) {
+        #[cfg(feature = "profiling")]
+        let start = self.profile.enabled().then(Instant::now);
         self.fulfill_matching_lookaheads(
             |instance| {
                 instance.time_target().is_some_and(|target_ns| {
@@ -570,6 +897,10 @@ impl DataCaptureProcess {
             },
             engine,
         );
+        #[cfg(feature = "profiling")]
+        if let Some(start) = start {
+            self.profile.time_lookaheads.record(start.elapsed());
+        }
     }
 
     fn fulfill_market_update_lookaheads(
@@ -676,17 +1007,30 @@ impl DataCaptureProcess {
         sampler_fired: Vec<bool>,
         engine: &MarketDataEngine,
     ) {
+        #[cfg(feature = "profiling")]
+        let start = self.profile.enabled().then(Instant::now);
         let row_index = self.rows.len();
+        #[cfg(feature = "profiling")]
+        let signal_start = self.profile.enabled().then(Instant::now);
+        let signal_values = self
+            .signal_ids
+            .iter()
+            .map(|id| formatted_signal_snapshot(engine, id))
+            .collect();
+        #[cfg(feature = "profiling")]
+        if let Some(signal_start) = signal_start {
+            self.profile
+                .row_signal_snapshots
+                .record(signal_start.elapsed());
+        }
         self.rows.push(CaptureRow {
             timestamp_ns,
             sampler_fired,
-            signal_values: self
-                .signal_ids
-                .iter()
-                .map(|id| formatted_signal_snapshot(engine, id))
-                .collect(),
+            signal_values,
             lookahead_values: vec![None; self.lookaheads.len()],
         });
+        #[cfg(feature = "profiling")]
+        let instantiate_start = self.profile.enabled().then(Instant::now);
         for (lookahead_index, lookahead) in self.lookaheads.iter().enumerate() {
             if let Some(instance) = lookahead.instantiate(
                 row_index,
@@ -695,16 +1039,53 @@ impl DataCaptureProcess {
                 engine,
                 self.end_ns,
             ) {
+                #[cfg(feature = "profiling")]
+                {
+                    self.profile.lookahead_instances_created += 1;
+                }
                 self.lookahead_instances.push(instance);
+            }
+        }
+        #[cfg(feature = "profiling")]
+        if let Some(instantiate_start) = instantiate_start {
+            self.profile
+                .lookahead_instantiate
+                .record(instantiate_start.elapsed());
+        }
+        #[cfg(feature = "profiling")]
+        {
+            self.profile.rows_emitted += 1;
+            if let Some(start) = start {
+                self.profile.append_rows.record(start.elapsed());
             }
         }
     }
 
+    #[cfg_attr(feature = "profiling", allow(dead_code))]
     fn to_csv(&self) -> String {
         let mut rows = Vec::with_capacity(self.rows.len() + 1);
         rows.push(self.columns.join(","));
         rows.extend(self.rows.iter().map(CaptureRow::to_csv));
         rows.join("\n") + "\n"
+    }
+
+    #[cfg(feature = "profiling")]
+    fn to_csv_profiled(&mut self) -> String {
+        let start = self.profile.enabled().then(Instant::now);
+        let mut rows = Vec::with_capacity(self.rows.len() + 1);
+        rows.push(self.columns.join(","));
+        for row in &self.rows {
+            let row_start = self.profile.enabled().then(Instant::now);
+            rows.push(row.to_csv());
+            if let Some(row_start) = row_start {
+                self.profile.csv_rows.record(row_start.elapsed());
+            }
+        }
+        let csv = rows.join("\n") + "\n";
+        if let Some(start) = start {
+            self.profile.csv_total.record(start.elapsed());
+        }
+        csv
     }
 }
 
