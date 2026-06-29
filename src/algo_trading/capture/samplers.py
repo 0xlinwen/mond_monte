@@ -51,8 +51,20 @@ class BookSampler(Sampler):
         )
 
     @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def bbo_price_only(self) -> bool:
+        return bool(self.params["bbo_price_only"])
+
+    @property
+    def bbo_quantity_only(self) -> bool:
+        return bool(self.params["bbo_quantity_only"])
+
+    @property
     def required_instruments(self) -> set[str]:
-        return {str(self.params["instrument"])}
+        return {self.instrument}
 
 
 @dataclass(frozen=True)
@@ -75,7 +87,15 @@ class TradeSampler(Sampler):
 
     @property
     def required_instruments(self) -> set[str]:
-        return {str(self.params["instrument"])}
+        return {self.instrument}
+
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def min_quantity(self) -> int | float:
+        return self.params["min_quantity"]
 
     @property
     def end_of_packet(self) -> bool:
@@ -88,6 +108,10 @@ class ClockSampler(Sampler):
         if interval_ms <= 0:
             raise ValueError("interval_ms must be positive")
         super().__init__(type="ClockSampler", params={"interval_ms": interval_ms})
+
+    @property
+    def interval_ms(self) -> int:
+        return int(self.params["interval_ms"])
 
     @property
     def required_instruments(self) -> set[str]:
@@ -150,4 +174,3 @@ class ImpulseSampler(Sampler):
     @property
     def required_instruments(self) -> set[str]:
         return find_instruments(self.input_signal)
-

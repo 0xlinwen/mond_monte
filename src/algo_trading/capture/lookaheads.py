@@ -47,6 +47,10 @@ class TimeLookahead(Lookahead):
     def signal(self) -> Signal | Mapping[str, Any]:
         return self.params["signal"]
 
+    @property
+    def seconds(self) -> int | float:
+        return self.params["seconds"]
+
 
 @dataclass(frozen=True)
 class MarketUpdateLookahead(Lookahead):
@@ -87,6 +91,22 @@ class MarketUpdateLookahead(Lookahead):
     def signal(self) -> Signal | Mapping[str, Any]:
         return self.params["signal"]
 
+    @property
+    def length(self) -> int:
+        return int(self.params["length"])
+
+    @property
+    def trades(self) -> bool:
+        return bool(self.params["trades"])
+
+    @property
+    def bbo_updates(self) -> bool:
+        return bool(self.params["bbo_updates"])
+
+    @property
+    def book_updates(self) -> bool:
+        return bool(self.params["book_updates"])
+
 
 @dataclass(frozen=True)
 class VolumeLookahead(Lookahead):
@@ -108,8 +128,16 @@ class VolumeLookahead(Lookahead):
         return self.params["signal"]
 
     @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def volume(self) -> int | float:
+        return self.params["volume"]
+
+    @property
     def required_instruments(self) -> set[str]:
-        return find_instruments(self.params) | {str(self.params["instrument"])}
+        return find_instruments(self.params) | {self.instrument}
 
 
 @dataclass(frozen=True)
@@ -133,3 +161,10 @@ class SignalLookahead(Lookahead):
     def observation_signal(self) -> Signal | Mapping[str, Any]:
         return self.params["observation_signal"]
 
+    @property
+    def clock_signal(self) -> Signal | Mapping[str, Any]:
+        return self.params["clock_signal"]
+
+    @property
+    def threshold_signal(self) -> Signal | Mapping[str, Any]:
+        return self.params["threshold_signal"]

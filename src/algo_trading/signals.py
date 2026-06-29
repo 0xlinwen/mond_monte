@@ -92,6 +92,10 @@ class PriceForSize(Signal):
         return str(self.params["instrument"])
 
     @property
+    def target_qty(self) -> int | float:
+        return self.params["target_qty"]
+
+    @property
     def metric(self) -> str:
         return str(self.params["metric"])
 
@@ -130,6 +134,10 @@ class PriceForNotional(Signal):
     @property
     def instrument(self) -> str:
         return str(self.params["instrument"])
+
+    @property
+    def target_notional(self) -> int | float:
+        return self.params["target_notional"]
 
     @property
     def metric(self) -> str:
@@ -187,6 +195,18 @@ class BookField(Signal):
     @property
     def instrument(self) -> str:
         return str(self.params["instrument"])
+
+    @property
+    def side(self) -> str:
+        return str(self.params["side"])
+
+    @property
+    def field(self) -> str:
+        return str(self.params["field"])
+
+    @property
+    def level(self) -> int:
+        return int(self.params["level"])
 
     @property
     def required_instruments(self) -> set[str]:

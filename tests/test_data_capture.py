@@ -217,12 +217,17 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(first.id, second.id)
         self.assertNotEqual(first.id, different.id)
         self.assertTrue(first.id.startswith("BookSampler:"))
+        self.assertEqual(first.instrument, "COINBASE.MONUSD")
+        self.assertTrue(first.bbo_price_only)
+        self.assertFalse(first.bbo_quantity_only)
         self.assertEqual(first.required_instruments, {"COINBASE.MONUSD"})
         self.assertEqual(
             TradeSampler("COINBASE.MONUSD", min_quantity=1000).required_instruments,
             {"COINBASE.MONUSD"},
         )
         default_trade_sampler = TradeSampler("COINBASE.MONUSD")
+        self.assertEqual(default_trade_sampler.instrument, "COINBASE.MONUSD")
+        self.assertEqual(default_trade_sampler.min_quantity, 0)
         self.assertFalse(default_trade_sampler.end_of_packet)
         self.assertNotIn("end_of_packet", default_trade_sampler.to_json())
         eop_trade_sampler = TradeSampler("COINBASE.MONUSD", end_of_packet=True)
@@ -239,6 +244,43 @@ class DataCaptureSpecTests(unittest.TestCase):
             ).required_instruments,
             {"COINBASE.MONUSD"},
         )
+
+    def test_constructor_backed_properties_are_available(self) -> None:
+        price_for_size = PriceForSize("COINBASE.MONUSD", 1000, metric="ask")
+        price_for_notional = PriceForNotional("COINBASE.MONUSD", 5000, metric="bid")
+        book_field = BookField("KURU.MONUSDC", "ask", "quantity", level=2)
+        clock = ClockSampler(interval_ms=250)
+        midpoint = Midpoint("COINBASE.MONUSD")
+        time_lookahead = TimeLookahead(midpoint, seconds=1.5)
+        market_update_lookahead = MarketUpdateLookahead(
+            midpoint,
+            length=3,
+            trades=True,
+            bbo_updates=False,
+            book_updates=True,
+        )
+        volume_lookahead = VolumeLookahead(midpoint, "KURU.MONUSDC", 10_000)
+        clock_signal = Constant(1.0)
+        threshold = Constant(0.01)
+        signal_lookahead = SignalLookahead(midpoint, clock_signal, threshold)
+
+        self.assertEqual(price_for_size.target_qty, 1000)
+        self.assertEqual(price_for_notional.target_notional, 5000)
+        self.assertEqual(book_field.side, "ask")
+        self.assertEqual(book_field.field, "quantity")
+        self.assertEqual(book_field.level, 2)
+        self.assertEqual(clock.interval_ms, 250)
+        self.assertEqual(time_lookahead.signal, midpoint)
+        self.assertEqual(time_lookahead.seconds, 1.5)
+        self.assertEqual(market_update_lookahead.length, 3)
+        self.assertTrue(market_update_lookahead.trades)
+        self.assertFalse(market_update_lookahead.bbo_updates)
+        self.assertTrue(market_update_lookahead.book_updates)
+        self.assertEqual(volume_lookahead.instrument, "KURU.MONUSDC")
+        self.assertEqual(volume_lookahead.volume, 10_000)
+        self.assertEqual(signal_lookahead.observation_signal, midpoint)
+        self.assertEqual(signal_lookahead.clock_signal, clock_signal)
+        self.assertEqual(signal_lookahead.threshold_signal, threshold)
 
     def test_signal_dependencies_are_referenced_by_id(self) -> None:
         coinbase = PriceForSize("COINBASE.MONUSD", 10000)
