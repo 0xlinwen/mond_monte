@@ -37,6 +37,7 @@ use signals::{
     build_midpoint_signal, build_price_for_notional_signal,
     build_price_for_resting_quantity_signal, build_price_for_size_signal,
     build_trade_attr_impulse_signal, build_trade_packet_accumulator_impulse_signal,
+    build_weighted_ema_signal,
 };
 
 pub trait Signal {
@@ -116,6 +117,7 @@ impl SignalRegistry {
         registry.register("Constant", build_constant_signal);
         registry.register("Cond", build_cond_signal);
         registry.register("EMA", build_ema_signal);
+        registry.register("WeightedEMA", build_weighted_ema_signal);
         registry.register("Expression", build_expression_signal);
         registry.register("Accumulator", build_accumulator_signal);
         registry.register("Hold", build_hold_signal);

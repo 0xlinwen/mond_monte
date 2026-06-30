@@ -62,6 +62,7 @@ impl Default for ValidationRegistry {
                 "Constant",
                 "Cond",
                 "EMA",
+                "WeightedEMA",
                 "Expression",
                 "Accumulator",
                 "Hold",

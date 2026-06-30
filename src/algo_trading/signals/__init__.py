@@ -15,6 +15,7 @@ from .component import (
     Expression,
     Hold,
     LinearCombination,
+    WeightedEMA,
 )
 from .market_update import BlockchainAttr, MarketDataCounter
 from .signal import JsonObject, Signal
@@ -39,4 +40,5 @@ __all__ = [
     "Signal",
     "TradeAttrImpulse",
     "TradePacketAccumulatorImpulse",
+    "WeightedEMA",
 ]

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from collections import OrderedDict
 
-from algo_trading.signals import Constant, EMA, Expression, Signal, TradeAttrImpulse
+from algo_trading.signals import Constant, Expression, Signal, TradeAttrImpulse, WeightedEMA
 
 
 def get_trade_ew_vwap_signals(
@@ -20,7 +20,6 @@ def get_trade_ew_vwap_signals(
     trade_price = TradeAttrImpulse(instrument, "price")
     trade_quantity = TradeAttrImpulse(instrument, "quantity")
     trade_clock = Expression("s0 != 0", [trade_quantity])
-    trade_notional = Expression("s0 * s1", [trade_price, trade_quantity])
 
     signals: OrderedDict[str, Signal] = OrderedDict()
     for length in lengths:
@@ -31,9 +30,12 @@ def get_trade_ew_vwap_signals(
         ):
             raise ValueError("lengths must contain positive numbers")
         length_signal = Constant(length)
-        ema_notional = EMA(input=trade_notional, clock=trade_clock, length=length_signal)
-        ema_quantity = EMA(input=trade_quantity, clock=trade_clock, length=length_signal)
-        average_price = Expression("s0 / s1", [ema_notional, ema_quantity])
+        average_price = WeightedEMA(
+            input=trade_price,
+            weight=trade_quantity,
+            clock=trade_clock,
+            length=length_signal,
+        )
         length_key = str(length)
         signals["trade_ew_vwap_l%s_%s" % (length_key, instrument)] = average_price
 

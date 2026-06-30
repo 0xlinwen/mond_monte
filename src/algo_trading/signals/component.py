@@ -176,6 +176,51 @@ class EMA(Signal):
 
 
 @dataclass(frozen=True)
+class WeightedEMA(Signal):
+    def __init__(
+        self,
+        input: Signal | Mapping[str, Any],
+        weight: Signal | Mapping[str, Any],
+        clock: Signal | Mapping[str, Any],
+        length: Signal | Mapping[str, Any],
+    ) -> None:
+        super().__init__(
+            name="WeightedEMA",
+            params={
+                "input": input,
+                "weight": weight,
+                "clock": clock,
+                "length": length,
+            },
+        )
+
+    @property
+    def input(self) -> Signal:
+        return self.params["input"]
+
+    @property
+    def weight(self) -> Signal:
+        return self.params["weight"]
+
+    @property
+    def clock(self) -> Signal:
+        return self.params["clock"]
+
+    @property
+    def length(self) -> Signal:
+        return self.params["length"]
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return set.union(
+            *[
+                signal.required_instruments
+                for signal in [self.input, self.weight, self.clock, self.length]
+            ]
+        )
+
+
+@dataclass(frozen=True)
 class LinearCombination(Signal):
     def __init__(
         self,
@@ -210,4 +255,5 @@ __all__ = [
     "Expression",
     "Hold",
     "LinearCombination",
+    "WeightedEMA",
 ]

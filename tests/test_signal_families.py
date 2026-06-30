@@ -11,12 +11,12 @@ from algo_trading.signal_families.book import (
 from algo_trading.signal_families.trade import get_trade_ew_vwap_signals
 from algo_trading.signals import (
     Constant,
-    EMA,
     Expression,
     Midpoint,
     PriceForNotional,
     PriceForRestingQuantity,
     TradeAttrImpulse,
+    WeightedEMA,
 )
 
 
@@ -80,15 +80,20 @@ class SignalFamiliesTests(unittest.TestCase):
         trade_price = TradeAttrImpulse("BINANCE.MONUSDTP", "price")
         trade_quantity = TradeAttrImpulse("BINANCE.MONUSDTP", "quantity")
         trade_clock = Expression("s0 != 0", [trade_quantity])
-        trade_notional = Expression("s0 * s1", [trade_price, trade_quantity])
         length_5 = Constant(5)
-        ema_notional_5 = EMA(input=trade_notional, clock=trade_clock, length=length_5)
-        ema_quantity_5 = EMA(input=trade_quantity, clock=trade_clock, length=length_5)
-        average_price_5 = Expression("s0 / s1", [ema_notional_5, ema_quantity_5])
+        average_price_5 = WeightedEMA(
+            input=trade_price,
+            weight=trade_quantity,
+            clock=trade_clock,
+            length=length_5,
+        )
         length_20 = Constant(20)
-        ema_notional_20 = EMA(input=trade_notional, clock=trade_clock, length=length_20)
-        ema_quantity_20 = EMA(input=trade_quantity, clock=trade_clock, length=length_20)
-        average_price_20 = Expression("s0 / s1", [ema_notional_20, ema_quantity_20])
+        average_price_20 = WeightedEMA(
+            input=trade_price,
+            weight=trade_quantity,
+            clock=trade_clock,
+            length=length_20,
+        )
 
         self.assertIsInstance(signals, OrderedDict)
         self.assertEqual(

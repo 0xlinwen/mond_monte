@@ -4,8 +4,8 @@ This crate builds and runs signal graphs from `SignalConfig` entries. Every
 signal config has an `id` and a `type`; the parameters below are the additional
 fields used by each signal type.
 
-Python signal wrappers live in `src/signals.py`. They compute deterministic
-signal ids as:
+Python signal wrappers live in `src/algo_trading/signals`. They compute
+deterministic signal ids as:
 
 ```text
 {SignalType}:{first_16_hex_chars_of_sha256(sorted_json_params)}
@@ -47,6 +47,7 @@ the hash and when serializing the Rust config.
 | `Hold` | `input_signal`, `update_signal` | parameters are signal ids; `update_signal` must be numeric to trigger | Holds the most recent valid `input_signal` value observed when `update_signal` is valid, finite, and nonzero. Starts invalid. Keeps the prior held value when `update_signal` is zero or invalid, and becomes invalid if a triggered update occurs while `input_signal` is invalid. |
 | `Expression` | `expression`, `signals` | `signals` is an ordered list of signal ids | Evaluates `expression` using `s0`, `s1`, ... as variables for the listed signals. Valid only when every referenced signal needed for evaluation is valid. |
 | `EMA` | `input`, `clock`, `length` | parameters are signal ids | Updates only when `clock` is valid and nonzero. Uses `length = max(length, 2.0)` and `alpha = 2.0 / (length + 1.0)`. The first valid clocked input initializes the EMA. Later updates emit `alpha * input + (1.0 - alpha) * previous`. |
+| `WeightedEMA` | `input`, `weight`, `clock`, `length` | parameters are signal ids; `weight` must be non-negative when sampled | Updates only when `clock` is valid and nonzero. Maintains decayed `input * weight` and decayed `weight` using the same EMA alpha as `EMA`, then emits their ratio. Useful for size-weighted recent trade price, e.g. `input=trade_price`, `weight=trade_quantity`. |
 | `LinearCombination` | `weights`, `signals` | `weights` and `signals` must have the same length | Emits `sum(weights[i] * signals[i])`. Invalid if any dependency is invalid. |
 
 ## Expression Syntax
@@ -98,6 +99,7 @@ Signals that depend on other signals declare signal dependencies:
 - `Hold`
 - `Expression`
 - `EMA`
+- `WeightedEMA`
 - `LinearCombination`
 
 The runtime invokes feed callbacks and dependency callbacks in topological
