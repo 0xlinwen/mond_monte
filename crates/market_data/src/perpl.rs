@@ -271,7 +271,9 @@ impl App {
                     let now_ns = Utc::now()
                         .timestamp_nanos_opt()
                         .context("system clock returned no nanos")?;
-                    self.emit_snapshots_through(floor_to_minute(now_ns))?;
+                    // Snapshot boundaries are advanced by confirmed block processing.
+                    // Advancing them from wall-clock time can write snapshots ahead of
+                    // the confirmed event stream when confirmations lag the clock.
                     self.close_expired_writers(now_ns)?;
                     self.flush_and_checkpoint().await?;
                 }
