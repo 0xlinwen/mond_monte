@@ -17,13 +17,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(feature = "profiling")]
-use super::{HistoricalReplayProfile, record_replay_avro_read, replay_profile_start};
 use super::{
-    THREE_HOURS_NS, array_field, blockchain_attrs, canonical_market_data_config_path,
-    collect_packets, decimal_field, decimal_to_f64, long_field, record_fields,
+    ChainPosition, THREE_HOURS_NS, array_field, blockchain_attrs,
+    canonical_market_data_config_path, collect_packets, decimal_field, decimal_to_f64,
+    is_after_seed_position, long_field, optional_chain_position, record_fields,
     scaled_decimal_to_f64, side_field, union_record_field,
 };
+#[cfg(feature = "profiling")]
+use super::{HistoricalReplayProfile, record_replay_avro_read, replay_profile_start};
 
 pub(crate) struct PerplHistoricalSource {
     markets: Vec<PerplMarketConfig>,
@@ -77,10 +78,17 @@ impl PerplHistoricalSource {
             snapshot_read_start,
             usize::from(seed_snapshot.is_some()),
         );
-        let event_start_ns = seed_snapshot
+        let seed_position = seed_snapshot
             .as_ref()
-            .map(|snapshot| snapshot.timestamp_ns)
-            .unwrap_or(seed_start_ns);
+            .and_then(|snapshot| snapshot.chain_position);
+        let event_start_ns = if seed_position.is_some() {
+            seed_start_ns
+        } else {
+            seed_snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.timestamp_ns)
+                .unwrap_or(seed_start_ns)
+        };
 
         let mut book = PerplOrderBookState::default();
         let mut packets = Vec::new();
@@ -112,6 +120,8 @@ impl PerplHistoricalSource {
             end_ns_i64,
             &mut raw_events,
         )?;
+        raw_events
+            .retain(|event| is_after_seed_position(seed_position, event.blockchain_attrs.as_ref()));
         #[cfg(feature = "profiling")]
         record_replay_avro_read(
             profile.as_deref_mut(),
@@ -182,6 +192,7 @@ impl PerplMarketConfig {
 struct PerplRawEvent {
     timestamp_ns: i64,
     blockchain_attrs: Option<BlockchainAttrs>,
+    chain_position: Option<ChainPosition>,
     kind: PerplRawEventKind,
 }
 
@@ -509,6 +520,7 @@ fn read_latest_snapshot_file(
         *latest = Some(PerplRawEvent {
             timestamp_ns,
             blockchain_attrs: None,
+            chain_position: optional_chain_position(fields)?,
             kind: PerplRawEventKind::Snapshot {
                 bids: snapshot_orders(array_field(fields, "bids")?, Side::Buy)?,
                 asks: snapshot_orders(array_field(fields, "asks")?, Side::Sell)?,
@@ -570,9 +582,11 @@ fn read_order_event_file(
         let Some(kind) = order_event_kind(fields, size_decimals)? else {
             continue;
         };
+        let blockchain_attrs = blockchain_attrs(fields)?;
         events.push(PerplRawEvent {
             timestamp_ns,
-            blockchain_attrs: Some(blockchain_attrs(fields)?),
+            chain_position: Some(ChainPosition::from_attrs(&blockchain_attrs)),
+            blockchain_attrs: Some(blockchain_attrs),
             kind,
         });
     }
@@ -739,6 +753,7 @@ mod tests {
         let placed = PerplRawEvent {
             timestamp_ns: 1,
             blockchain_attrs: Some(attrs.clone()),
+            chain_position: None,
             kind: PerplRawEventKind::OrderPlaced(PerplOrder {
                 account_id: 25,
                 order_id: 42,
@@ -761,6 +776,7 @@ mod tests {
         let cancelled = PerplRawEvent {
             timestamp_ns: 2,
             blockchain_attrs: Some(attrs),
+            chain_position: None,
             kind: PerplRawEventKind::OrderCancelled {
                 account_id: 25,
                 order_id: 42,
@@ -786,6 +802,7 @@ mod tests {
             PerplRawEvent {
                 timestamp_ns: 1,
                 blockchain_attrs: None,
+                chain_position: None,
                 kind: PerplRawEventKind::OrderPlaced(PerplOrder {
                     account_id: 25,
                     order_id: 42,
@@ -803,6 +820,7 @@ mod tests {
                 PerplRawEvent {
                     timestamp_ns: 2,
                     blockchain_attrs: None,
+                    chain_position: None,
                     kind: PerplRawEventKind::MakerOrderFilled {
                         account_id: 25,
                         order_id: 42,
@@ -837,6 +855,7 @@ mod tests {
             PerplRawEvent {
                 timestamp_ns: 1,
                 blockchain_attrs: None,
+                chain_position: None,
                 kind: PerplRawEventKind::OrderPlaced(PerplOrder {
                     account_id: 900,
                     order_id: 12,
@@ -854,6 +873,7 @@ mod tests {
                 PerplRawEvent {
                     timestamp_ns: 2,
                     blockchain_attrs: None,
+                    chain_position: None,
                     kind: PerplRawEventKind::MakerOrderFilled {
                         account_id: 900,
                         order_id: 12,
@@ -891,6 +911,7 @@ mod tests {
                 PerplRawEvent {
                     timestamp_ns: 1,
                     blockchain_attrs: None,
+                    chain_position: None,
                     kind: PerplRawEventKind::OrderPlaced(PerplOrder {
                         account_id,
                         order_id: 69,
@@ -912,6 +933,7 @@ mod tests {
                 PerplRawEvent {
                     timestamp_ns: 2,
                     blockchain_attrs: None,
+                    chain_position: None,
                     kind: PerplRawEventKind::OrderCancelled {
                         account_id: 927,
                         order_id: 69,

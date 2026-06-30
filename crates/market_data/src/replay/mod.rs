@@ -40,6 +40,25 @@ use std::{env, path::PathBuf};
 
 const THREE_HOURS_NS: i64 = 3 * 60 * 60 * 1_000_000_000;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ChainPosition {
+    block_number: u64,
+    log_index: u64,
+}
+
+impl ChainPosition {
+    fn from_attrs(attrs: &BlockchainAttrs) -> Self {
+        Self {
+            block_number: attrs.block_number,
+            log_index: attrs.log_index,
+        }
+    }
+
+    fn is_after(self, other: Self) -> bool {
+        (self.block_number, self.log_index) > (other.block_number, other.log_index)
+    }
+}
+
 pub(crate) fn canonical_market_data_config_path(file_name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("config")
@@ -500,6 +519,33 @@ fn blockchain_attrs(fields: &[(String, AvroValue)]) -> Result<BlockchainAttrs> {
     .map(|attrs| attrs.with_transaction_hash(transaction_hash))
 }
 
+fn optional_chain_position(fields: &[(String, AvroValue)]) -> Result<Option<ChainPosition>> {
+    let Some(block_number) = optional_long_field(fields, "lastBlockNumber")? else {
+        return Ok(None);
+    };
+    let Some(log_index) = optional_long_field(fields, "lastLogIndex")? else {
+        return Ok(None);
+    };
+    Ok(Some(ChainPosition {
+        block_number: u64::try_from(block_number)
+            .context("lastBlockNumber must be non-negative")?,
+        log_index: u64::try_from(log_index).context("lastLogIndex must be non-negative")?,
+    }))
+}
+
+fn is_after_seed_position(
+    seed_position: Option<ChainPosition>,
+    attrs: Option<&BlockchainAttrs>,
+) -> bool {
+    let Some(seed_position) = seed_position else {
+        return true;
+    };
+    attrs
+        .map(ChainPosition::from_attrs)
+        .map(|event_position| event_position.is_after(seed_position))
+        .unwrap_or(true)
+}
+
 fn record_fields(value: &AvroValue) -> Result<&[(String, AvroValue)]> {
     match value {
         AvroValue::Record(fields) => Ok(fields),
@@ -561,6 +607,11 @@ fn optional_long_field(fields: &[(String, AvroValue)], name: &str) -> Result<Opt
         .find_map(|(field_name, value)| (field_name == name).then_some(value))
     {
         Some(AvroValue::Long(value)) => Ok(Some(*value)),
+        Some(AvroValue::Union(_, value)) if matches!(value.as_ref(), AvroValue::Null) => Ok(None),
+        Some(AvroValue::Union(_, value)) => match value.as_ref() {
+            AvroValue::Long(value) => Ok(Some(*value)),
+            other => bail!("field {name} expected optional long, got {other:?}"),
+        },
         Some(other) => bail!("field {name} expected long, got {other:?}"),
         None => Ok(None),
     }
@@ -766,6 +817,24 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![1, 5, 12]
         );
+    }
+
+    #[test]
+    fn seed_position_filters_included_blockchain_events() {
+        let seed = Some(ChainPosition {
+            block_number: 10,
+            log_index: 7,
+        });
+
+        let before = BlockchainAttrs::new(10, 1, 6);
+        let same = BlockchainAttrs::new(10, 2, 7);
+        let after_same_timestamp = BlockchainAttrs::new(10, 2, 8);
+        let later_block = BlockchainAttrs::new(11, 0, 0);
+
+        assert!(!is_after_seed_position(seed, Some(&before)));
+        assert!(!is_after_seed_position(seed, Some(&same)));
+        assert!(is_after_seed_position(seed, Some(&after_same_timestamp)));
+        assert!(is_after_seed_position(seed, Some(&later_block)));
     }
 
     #[test]

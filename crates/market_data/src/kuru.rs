@@ -175,6 +175,10 @@ impl App {
                     config: market_cfg.clone(),
                     params,
                     orders,
+                    last_position: cp_market
+                        .and_then(|market| market.last_position.clone())
+                        .map(|position| position.to_position())
+                        .transpose()?,
                     last_snapshot_minute_ns: cp_market.and_then(|m| m.last_snapshot_minute_ns),
                     incremental_writer,
                     snapshot_writer,
@@ -345,6 +349,10 @@ impl App {
                 config: market_cfg,
                 params,
                 orders,
+                last_position: cp_market
+                    .and_then(|market| market.last_position.clone())
+                    .map(|position| position.to_position())
+                    .transpose()?,
                 last_snapshot_minute_ns: cp_market.and_then(|m| m.last_snapshot_minute_ns),
                 incremental_writer,
                 snapshot_writer,
@@ -503,6 +511,7 @@ impl App {
         } else {
             None
         };
+        market.last_position = Some(PersistedPosition::from_event(&event));
 
         match &event.payload {
             EventPayload::OrderCreated {
@@ -610,6 +619,7 @@ impl App {
                     symbol: market.config.symbol.clone(),
                     address_hex: address_hex(&market.config.address),
                     last_snapshot_minute_ns: market.last_snapshot_minute_ns,
+                    last_position: market.last_position.clone(),
                     orders: market
                         .orders
                         .values()
@@ -722,6 +732,7 @@ struct MarketRuntime {
     config: MarketConfig,
     params: MarketParams,
     orders: HashMap<u64, ActiveOrder>,
+    last_position: Option<PersistedPosition>,
     last_snapshot_minute_ns: Option<i64>,
     incremental_writer: RotatingAvroWriter,
     snapshot_writer: RotatingAvroWriter,
@@ -1396,6 +1407,7 @@ struct PersistedMarketState {
     symbol: String,
     address_hex: String,
     last_snapshot_minute_ns: Option<i64>,
+    last_position: Option<PersistedPosition>,
     orders: Vec<PersistedOrder>,
     incremental_file: Option<PersistedOpenFile>,
     snapshot_file: Option<PersistedOpenFile>,
@@ -1457,7 +1469,7 @@ impl PersistedOrder {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct PersistedPosition {
     block_number: u64,
     transaction_index: u64,
@@ -1475,6 +1487,14 @@ impl PersistedPosition {
             transaction_hash_hex: hash_hex(&event.transaction_hash),
             block_hash_hex: event.block_hash.map(|hash| hash_hex(&hash)),
         }
+    }
+
+    fn to_position(&self) -> Result<Self> {
+        parse_hash32(&self.transaction_hash_hex)?;
+        if let Some(hash) = &self.block_hash_hex {
+            parse_hash32(hash)?;
+        }
+        Ok(self.clone())
     }
 }
 
@@ -1677,10 +1697,7 @@ fn build_snapshot_avro(snapshot_timestamp_ns: i64, market: &MarketRuntime) -> Re
         .map(|order| snapshot_order_value(order, &market.params))
         .collect::<Result<Vec<_>>>()?;
 
-    let last_position = market
-        .orders
-        .values()
-        .max_by_key(|order| (order.last_block_number, order.last_log_index));
+    let last_position = market.last_position.as_ref();
 
     Ok(Value::Record(vec![
         (
@@ -1690,8 +1707,8 @@ fn build_snapshot_avro(snapshot_timestamp_ns: i64, market: &MarketRuntime) -> Re
         (
             "lastBlockNumber".to_string(),
             match last_position {
-                Some(order) => {
-                    Value::Union(1, Box::new(Value::Long(order.last_block_number as i64)))
+                Some(position) => {
+                    Value::Union(1, Box::new(Value::Long(position.block_number as i64)))
                 }
                 None => Value::Union(0, Box::new(Value::Null)),
             },
@@ -1699,9 +1716,12 @@ fn build_snapshot_avro(snapshot_timestamp_ns: i64, market: &MarketRuntime) -> Re
         (
             "lastTransactionHash".to_string(),
             match last_position {
-                Some(order) => Value::Union(
+                Some(position) => Value::Union(
                     1,
-                    Box::new(Value::Fixed(32, order.last_transaction_hash.to_vec())),
+                    Box::new(Value::Fixed(
+                        32,
+                        parse_hash32(&position.transaction_hash_hex)?.to_vec(),
+                    )),
                 ),
                 None => Value::Union(0, Box::new(Value::Null)),
             },
@@ -1709,7 +1729,7 @@ fn build_snapshot_avro(snapshot_timestamp_ns: i64, market: &MarketRuntime) -> Re
         (
             "lastLogIndex".to_string(),
             match last_position {
-                Some(order) => Value::Union(1, Box::new(Value::Long(order.last_log_index as i64))),
+                Some(position) => Value::Union(1, Box::new(Value::Long(position.log_index as i64))),
                 None => Value::Union(0, Box::new(Value::Null)),
             },
         ),
@@ -2089,6 +2109,76 @@ mod tests {
                 assert_eq!(flipped_price_raw, 2_420_000);
             }
             _ => panic!("expected normalized OrderCreated payload"),
+        }
+    }
+
+    #[test]
+    fn snapshot_metadata_uses_last_applied_market_position() {
+        let market_cfg = MarketConfig {
+            symbol: "MON/USDC".to_string(),
+            address: [0; 20],
+        };
+        let schema: &'static Schema = Box::leak(Box::new(
+            Schema::parse_str(include_str!("../schemas/kuru_orderbook_snapshot.avsc")).unwrap(),
+        ));
+        let incremental_writer = RotatingAvroWriter::new(
+            DatasetKind::Snapshot,
+            schema,
+            Codec::Null,
+            PathBuf::from("unused"),
+            &market_cfg,
+            None,
+            None,
+        );
+        let snapshot_writer = RotatingAvroWriter::new(
+            DatasetKind::Snapshot,
+            schema,
+            Codec::Null,
+            PathBuf::from("unused"),
+            &market_cfg,
+            None,
+            None,
+        );
+        let market = MarketRuntime {
+            config: market_cfg,
+            params: MarketParams {
+                price_precision: 100_000_000,
+                size_precision: BigUint::from(1_000_000_000u64),
+            },
+            orders: HashMap::new(),
+            last_position: Some(PersistedPosition {
+                block_number: 82779718,
+                transaction_index: 2,
+                log_index: 2,
+                transaction_hash_hex: format!("0x{}", "11".repeat(32)),
+                block_hash_hex: None,
+            }),
+            last_snapshot_minute_ns: Some(1_782_061_500_000_000_000),
+            incremental_writer,
+            snapshot_writer,
+        };
+
+        let value = build_snapshot_avro(1_782_061_500_000_000_000, &market).unwrap();
+        let fields = match value {
+            Value::Record(fields) => fields,
+            other => panic!("expected snapshot record, got {other:?}"),
+        };
+
+        assert_eq!(optional_long(&fields, "lastBlockNumber"), Some(82779718));
+        assert_eq!(optional_long(&fields, "lastLogIndex"), Some(2));
+    }
+
+    fn optional_long(fields: &[(String, Value)], name: &str) -> Option<i64> {
+        let value = fields
+            .iter()
+            .find_map(|(field_name, value)| (field_name == name).then_some(value))?;
+        match value {
+            Value::Union(_, value) => match value.as_ref() {
+                Value::Long(value) => Some(*value),
+                Value::Null => None,
+                other => panic!("expected optional long for {name}, got {other:?}"),
+            },
+            other => panic!("expected optional long for {name}, got {other:?}"),
         }
     }
 }

@@ -16,13 +16,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(feature = "profiling")]
-use super::{HistoricalReplayProfile, record_replay_avro_read, replay_profile_start};
 use super::{
-    THREE_HOURS_NS, array_field, blockchain_attrs, canonical_market_data_config_path,
-    collect_packets, decimal_field, decimal_to_f64, fixed_hex_field, long_field,
+    ChainPosition, THREE_HOURS_NS, array_field, blockchain_attrs,
+    canonical_market_data_config_path, collect_packets, decimal_field, decimal_to_f64,
+    fixed_hex_field, is_after_seed_position, long_field, optional_chain_position,
     optional_long_field, record_fields, side_field, union_record_field,
 };
+#[cfg(feature = "profiling")]
+use super::{HistoricalReplayProfile, record_replay_avro_read, replay_profile_start};
 
 pub(crate) struct KuruHistoricalSource {
     markets: Vec<KuruMarketConfig>,
@@ -76,10 +77,17 @@ impl KuruHistoricalSource {
             snapshot_read_start,
             usize::from(seed_snapshot.is_some()),
         );
-        let incremental_start_ns = seed_snapshot
+        let seed_position = seed_snapshot
             .as_ref()
-            .map(|snapshot| snapshot.timestamp_ns)
-            .unwrap_or(seed_start_ns);
+            .and_then(|snapshot| snapshot.chain_position);
+        let incremental_start_ns = if seed_position.is_some() {
+            seed_start_ns
+        } else {
+            seed_snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.timestamp_ns)
+                .unwrap_or(seed_start_ns)
+        };
 
         let mut book = KuruBookState::default();
         let mut packets = Vec::new();
@@ -115,6 +123,8 @@ impl KuruHistoricalSource {
             end_ns_i64,
             &mut raw_events,
         )?;
+        raw_events
+            .retain(|event| is_after_seed_position(seed_position, event.blockchain_attrs.as_ref()));
         #[cfg(feature = "profiling")]
         record_replay_avro_read(
             profile.as_deref_mut(),
@@ -217,6 +227,7 @@ impl KuruMarketConfig {
 struct KuruRawBookEvent {
     timestamp_ns: i64,
     blockchain_attrs: Option<BlockchainAttrs>,
+    chain_position: Option<ChainPosition>,
     kind: KuruBookEventKind,
 }
 
@@ -558,6 +569,7 @@ fn read_latest_snapshot_file(
         *latest = Some(KuruRawBookEvent {
             timestamp_ns,
             blockchain_attrs: None,
+            chain_position: optional_chain_position(fields)?,
             kind: KuruBookEventKind::Snapshot { orders },
         });
     }
@@ -593,9 +605,11 @@ fn read_incremental_file(
         if timestamp_ns < start_ns || timestamp_ns >= end_ns {
             continue;
         }
+        let blockchain_attrs = blockchain_attrs(fields)?;
         events.push(KuruRawBookEvent {
             timestamp_ns,
-            blockchain_attrs: Some(blockchain_attrs(fields)?),
+            chain_position: Some(ChainPosition::from_attrs(&blockchain_attrs)),
+            blockchain_attrs: Some(blockchain_attrs),
             kind: KuruBookEventKind::Incremental {
                 action: incremental_action(fields)?,
             },
