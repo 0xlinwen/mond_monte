@@ -67,6 +67,20 @@ impl BookPricingCache {
         }
     }
 
+    pub(crate) fn resting_quantity(
+        &mut self,
+        feed: &Feed,
+        side: Side,
+        levels: usize,
+    ) -> Option<f64> {
+        self.ensure_feed(feed);
+        let feed_levels = match side {
+            Side::Buy => feed.buy_book().levels(),
+            Side::Sell => feed.sell_book().levels(),
+        };
+        resting_quantity(feed_levels, levels)
+    }
+
     fn ensure_feed(&mut self, feed: &Feed) {
         if self.instrument.as_ref() != Some(feed.instrument()) {
             self.instrument = Some(feed.instrument().clone());
@@ -172,4 +186,16 @@ struct BookPricingLevel {
     price: f64,
     cumulative_qty: f64,
     cumulative_notional: f64,
+}
+
+fn resting_quantity(feed_levels: &[FeedBookLevel], levels: usize) -> Option<f64> {
+    if levels == 0 || feed_levels.len() < levels {
+        return None;
+    }
+    let quantity = feed_levels
+        .iter()
+        .take(levels)
+        .map(FeedBookLevel::quantity)
+        .sum::<f64>();
+    (quantity > 0.0).then_some(quantity)
 }

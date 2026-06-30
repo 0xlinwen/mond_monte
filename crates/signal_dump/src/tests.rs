@@ -246,6 +246,87 @@ fn book_sampler_snapshots_signals_at_callback_time() {
 }
 
 #[test]
+fn book_sampler_captures_price_for_resting_quantity_signals() {
+    let json = r#"{
+          "samplers": [
+            {
+              "id": "BookSampler:any",
+              "type": "BookSampler",
+              "instrument": "KURU.MONUSDC"
+            }
+          ],
+          "signals": [
+            {
+              "id": "PriceForRestingQuantity:bid_l2",
+              "type": "PriceForRestingQuantity",
+              "instrument": "KURU.MONUSDC",
+              "metric": "bid",
+              "levels": 2
+            },
+            {
+              "id": "PriceForRestingQuantity:ask_l2",
+              "type": "PriceForRestingQuantity",
+              "instrument": "KURU.MONUSDC",
+              "metric": "ask",
+              "levels": 2
+            },
+            {
+              "id": "PriceForRestingQuantity:mean_l2",
+              "type": "PriceForRestingQuantity",
+              "instrument": "KURU.MONUSDC",
+              "levels": 2
+            },
+            {
+              "id": "PriceForRestingQuantity:ask_l1",
+              "type": "PriceForRestingQuantity",
+              "instrument": "KURU.MONUSDC",
+              "metric": "ask"
+            }
+          ],
+          "capture_signals": [
+            "PriceForRestingQuantity:bid_l2",
+            "PriceForRestingQuantity:ask_l2",
+            "PriceForRestingQuantity:mean_l2",
+            "PriceForRestingQuantity:ask_l1"
+          ],
+          "feeds": [{ "instrument": "KURU.MONUSDC" }],
+          "start_ts": 0,
+          "end_ts": 1000,
+          "output_format": "csv"
+        }"#;
+    let config = DataCaptureConfig::from_json(json).unwrap();
+    let mut market_data = MarketDataEngine::from_signal_configs(
+        &config.signals,
+        BTreeSet::from([InstrumentId::from("KURU.MONUSDC")]),
+        &SignalRegistry::with_builtins(),
+    )
+    .unwrap();
+    let mut data_capture = DataCaptureProcess::new(&config, 0, 1000).unwrap();
+
+    apply_packet_to_capture(
+        MarketDataPacket::book_snapshot(BookSnapshot::new(
+            100,
+            "KURU.MONUSDC",
+            vec![
+                FeedBookLevel::aggregate(9.0, 5.0),
+                FeedBookLevel::aggregate(8.0, 3.0),
+            ],
+            vec![
+                FeedBookLevel::aggregate(10.0, 2.0),
+                FeedBookLevel::aggregate(11.0, 6.0),
+            ],
+        )),
+        &mut market_data,
+        &mut data_capture,
+    );
+
+    assert_eq!(
+        data_capture.to_csv(),
+        "timestamp,BookSampler:any,PriceForRestingQuantity:bid_l2,PriceForRestingQuantity:ask_l2,PriceForRestingQuantity:mean_l2,PriceForRestingQuantity:ask_l1\n100,1,8.625000,10.750000,9.687500,10.600000\n"
+    );
+}
+
+#[test]
 fn trade_order_update_samples_once_after_all_emitted_cycles() {
     let json = r#"{
           "samplers": [

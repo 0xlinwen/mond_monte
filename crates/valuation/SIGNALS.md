@@ -21,6 +21,7 @@ the hash and when serializing the Rust config.
 | `Midpoint` | `instrument` | | Subscribes to book updates for `instrument` and emits `(best_bid_price + best_ask_price) / 2`. Invalid if either side is missing or the book is crossed. |
 | `PriceForSize` | `instrument`, `target_qty`, `metric`, `invalid_if_out_of_size` | `target_qty` must be positive; `metric`: `bid`, `ask`, `mean`; defaults to `mean`; `invalid_if_out_of_size` defaults to `true` | Subscribes to book updates for `instrument`. `bid` walks aggregate bid depth and emits the average fill price to sell `target_qty`; `ask` walks aggregate ask depth and emits the average fill price to buy `target_qty`; `mean` emits the average of those two VWAP prices. Invalid when the required side lacks enough displayed quantity and `invalid_if_out_of_size=true`; otherwise the outermost available level on each non-empty side is treated as having all remaining size. |
 | `PriceForNotional` | `instrument`, `target_notional`, `metric`, `invalid_if_out_of_size` | `target_notional` must be positive; `metric`: `bid`, `ask`, `mean`; defaults to `mean`; `invalid_if_out_of_size` defaults to `true` | Subscribes to book updates for `instrument`. `bid` walks aggregate bid depth by cumulative `price * quantity` and emits the average fill price for a sale receiving `target_notional`; `ask` walks aggregate ask depth and emits the average fill price for a purchase spending `target_notional`; `mean` emits the average of those two VWAP prices. Invalid when the required side lacks enough displayed notional and `invalid_if_out_of_size=true`; otherwise the outermost available level on each non-empty side is treated as having all remaining notional. |
+| `PriceForRestingQuantity` | `instrument`, `metric`, `levels` | `metric`: `bid`, `ask`, `mean`; defaults to `mean`; `levels` must be positive and defaults to `1` | Subscribes to book updates for `instrument`. `ask` sums quantity resting on the inside `levels` bids, then walks ask depth and emits the average fill price to buy that quantity. `bid` sums quantity resting on the inside `levels` asks, then walks bid depth and emits the average fill price to sell that quantity. `mean` emits the average of those two prices. Invalid when the resting side has fewer than `levels` levels or the opposite side lacks enough displayed depth. |
 
 ## Attribute Signals
 
@@ -84,8 +85,9 @@ invalid signal in the unselected branch does not make the expression invalid.
 
 Signals that read directly from market data explicitly subscribe to a feed:
 
-- book-update subscribers: `PriceForSize`, `PriceForNotional`, `Midpoint`,
-  `BookField`, `BlockchainAttr`, `MarketDataCounter`
+- book-update subscribers: `PriceForSize`, `PriceForNotional`,
+  `PriceForRestingQuantity`, `Midpoint`, `BookField`, `BlockchainAttr`,
+  `MarketDataCounter`
 - trade-update subscribers: `TradeAttrImpulse`,
   `TradePacketAccumulatorImpulse`, `MarketDataCounter`
 

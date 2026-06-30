@@ -56,6 +56,7 @@ impl Default for ValidationRegistry {
             [
                 "PriceForSize",
                 "PriceForNotional",
+                "PriceForRestingQuantity",
                 "Midpoint",
                 "LinearCombination",
                 "Constant",

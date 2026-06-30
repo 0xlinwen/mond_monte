@@ -3,8 +3,12 @@ from __future__ import annotations
 from collections import OrderedDict
 import unittest
 
-from algo_trading.signal_families.book import get_midpoint_signal, get_pfn_signals
-from algo_trading.signals import Midpoint, PriceForNotional
+from algo_trading.signal_families.book import (
+    get_midpoint_signal,
+    get_pfn_signals,
+    get_pfrq_signals,
+)
+from algo_trading.signals import Midpoint, PriceForNotional, PriceForRestingQuantity
 
 
 class SignalFamiliesTests(unittest.TestCase):
@@ -37,6 +41,29 @@ class SignalFamiliesTests(unittest.TestCase):
                 PriceForNotional("OKX.MONUSDT", 50000),
             ],
         )
+
+    def test_get_pfrq_signals_returns_ordered_metric_options(self) -> None:
+        signals = get_pfrq_signals("OKX.MONUSDT", max_levels=3, metric="ask")
+
+        self.assertIsInstance(signals, OrderedDict)
+        self.assertEqual(
+            list(signals),
+            [
+                "pfrq_ask_l1_OKX.MONUSDT",
+                "pfrq_ask_l2_OKX.MONUSDT",
+                "pfrq_ask_l3_OKX.MONUSDT",
+            ],
+        )
+        self.assertEqual(
+            list(signals.values()),
+            [
+                PriceForRestingQuantity("OKX.MONUSDT", metric="ask", levels=1),
+                PriceForRestingQuantity("OKX.MONUSDT", metric="ask", levels=2),
+                PriceForRestingQuantity("OKX.MONUSDT", metric="ask", levels=3),
+            ],
+        )
+        with self.assertRaisesRegex(ValueError, "max_levels"):
+            get_pfrq_signals("OKX.MONUSDT", max_levels=0)
 
 
 if __name__ == "__main__":

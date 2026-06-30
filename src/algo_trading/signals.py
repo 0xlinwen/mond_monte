@@ -153,6 +153,44 @@ class PriceForNotional(Signal):
 
 
 @dataclass(frozen=True)
+class PriceForRestingQuantity(Signal):
+    def __init__(
+        self,
+        instrument: str,
+        metric: str = "mean",
+        levels: int = 1,
+    ) -> None:
+        if metric not in {"bid", "ask", "mean"}:
+            raise ValueError("metric must be 'bid', 'ask', or 'mean'")
+        if not isinstance(levels, int) or isinstance(levels, bool) or levels <= 0:
+            raise ValueError("levels must be a positive integer")
+        super().__init__(
+            name="PriceForRestingQuantity",
+            params={
+                "instrument": instrument,
+                "metric": metric,
+                "levels": levels,
+            },
+        )
+
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def metric(self) -> str:
+        return str(self.params["metric"])
+
+    @property
+    def levels(self) -> int:
+        return int(self.params["levels"])
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return {self.instrument}
+
+
+@dataclass(frozen=True)
 class Midpoint(Signal):
     def __init__(self, instrument: str) -> None:
         super().__init__(name="Midpoint", params={"instrument": instrument})

@@ -138,4 +138,10 @@ impl SignalContext {
             invalid_if_out_of_size,
         )
     }
+
+    pub fn resting_quantity(&self, feed: &Feed, side: Side, levels: usize) -> Option<f64> {
+        self.book_pricing_cache
+            .borrow_mut()
+            .resting_quantity(feed, side, levels)
+    }
 }

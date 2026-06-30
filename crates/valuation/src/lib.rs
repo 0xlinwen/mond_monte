@@ -34,7 +34,8 @@ use signals::{
     build_accumulator_signal, build_blockchain_attr_signal, build_book_field_signal,
     build_cond_signal, build_constant_signal, build_ema_signal, build_expression_signal,
     build_hold_signal, build_linear_combination_signal, build_market_data_counter_signal,
-    build_midpoint_signal, build_price_for_notional_signal, build_price_for_size_signal,
+    build_midpoint_signal, build_price_for_notional_signal,
+    build_price_for_resting_quantity_signal, build_price_for_size_signal,
     build_trade_attr_impulse_signal, build_trade_packet_accumulator_impulse_signal,
 };
 
@@ -107,6 +108,10 @@ impl SignalRegistry {
         registry.register("Midpoint", build_midpoint_signal);
         registry.register("PriceForSize", build_price_for_size_signal);
         registry.register("PriceForNotional", build_price_for_notional_signal);
+        registry.register(
+            "PriceForRestingQuantity",
+            build_price_for_resting_quantity_signal,
+        );
         registry.register("LinearCombination", build_linear_combination_signal);
         registry.register("Constant", build_constant_signal);
         registry.register("Cond", build_cond_signal);
@@ -910,6 +915,26 @@ pub(crate) fn optional_bool_param(
             signal: config.id.clone(),
             field: field.to_owned(),
             message: "must be a boolean".to_owned(),
+        }),
+        None => Ok(default),
+    }
+}
+
+pub(crate) fn optional_usize_param(
+    config: &SignalConfig,
+    field: &str,
+    default: usize,
+) -> Result<usize, BuildError> {
+    match config.params.get(field).and_then(Value::as_u64) {
+        Some(value) => usize::try_from(value).map_err(|_| BuildError::InvalidField {
+            signal: config.id.clone(),
+            field: field.to_owned(),
+            message: "must fit in usize".to_owned(),
+        }),
+        None if config.params.contains_key(field) => Err(BuildError::InvalidField {
+            signal: config.id.clone(),
+            field: field.to_owned(),
+            message: "must be a non-negative integer".to_owned(),
         }),
         None => Ok(default),
     }

@@ -37,6 +37,7 @@ from algo_trading.signals import (
     MarketDataCounter,
     Midpoint,
     PriceForNotional,
+    PriceForRestingQuantity,
     PriceForSize,
     Signal,
     TradeAttrImpulse,
@@ -114,6 +115,34 @@ class DataCaptureSpecTests(unittest.TestCase):
                 "COINBASE.MONUSD",
                 1000,
                 invalid_if_out_of_size="false",
+            )
+
+    def test_price_for_resting_quantity_serializes_metric_and_levels(self) -> None:
+        signal = PriceForRestingQuantity(
+            instrument="COINBASE.MONUSD",
+            metric="ask",
+            levels=3,
+        )
+
+        payload = signal.to_json()
+
+        self.assertEqual(payload["id"], signal.id)
+        self.assertTrue(payload["id"].startswith("PriceForRestingQuantity:"))
+        self.assertEqual(payload["type"], "PriceForRestingQuantity")
+        self.assertEqual(payload["instrument"], "COINBASE.MONUSD")
+        self.assertEqual(payload["metric"], "ask")
+        self.assertEqual(payload["levels"], 3)
+        self.assertEqual(signal.required_instruments, {"COINBASE.MONUSD"})
+        self.assertEqual(PriceForRestingQuantity("COINBASE.MONUSD").metric, "mean")
+        self.assertEqual(PriceForRestingQuantity("COINBASE.MONUSD").levels, 1)
+        with self.assertRaisesRegex(ValueError, "metric"):
+            PriceForRestingQuantity("COINBASE.MONUSD", metric="mid")
+        with self.assertRaisesRegex(ValueError, "levels"):
+            PriceForRestingQuantity("COINBASE.MONUSD", levels=0)
+        with self.assertRaisesRegex(ValueError, "levels"):
+            PriceForRestingQuantity(  # type: ignore[arg-type]
+                "COINBASE.MONUSD",
+                levels="1",
             )
 
     def test_market_data_counter_serializes_mode_and_instrument(self) -> None:
@@ -869,6 +898,59 @@ output_path.write_text("timestamp,value\\n1,2\\n")
         self.assertGreater(len(rows), 0)
         for row in rows:
             self.assertEqual(row[mid.id], row[mid1.id])
+
+    def test_price_for_resting_quantity_csv_signal_dump_uses_rust_engine(self) -> None:
+        instrument = "KURU.MONUSDC"
+        bid_price = BookField(instrument, "bid", "price", 0)
+        bid_quantity = BookField(instrument, "bid", "quantity", 0)
+        ask_price = BookField(instrument, "ask", "price", 0)
+        ask_quantity = BookField(instrument, "ask", "quantity", 0)
+        resting_bid = PriceForRestingQuantity(instrument, metric="bid")
+        resting_ask = PriceForRestingQuantity(instrument, metric="ask")
+        resting_mean = PriceForRestingQuantity(instrument)
+        resting_ask_two_levels = PriceForRestingQuantity(
+            instrument,
+            metric="ask",
+            levels=2,
+        )
+        signals = [
+            bid_price,
+            bid_quantity,
+            ask_price,
+            ask_quantity,
+            resting_bid,
+            resting_ask,
+            resting_mean,
+            resting_ask_two_levels,
+        ]
+        fixture_stem = "kuru_monusdc_price_for_resting_quantity_2026-05-26_000000_000005"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=signals,
+                capture_signals=signals,
+                samplers=[
+                    BookSampler(instrument=instrument, bbo_price_only=True),
+                    BookSampler(instrument=instrument, bbo_quantity_only=True),
+                ],
+                start_ts="2026-05-26T00:00:00 GMT",
+                end_ts="2026-05-26T00:00:05 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                },
+            )
+
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
 
     def test_hyperliquid_mon_bbo_csv_signal_dump_uses_rust_engine(self) -> None:
         instrument = "HYPERLIQUID.MONUSDCP"
