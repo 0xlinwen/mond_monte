@@ -52,6 +52,10 @@ class SignalViewerTests(unittest.TestCase):
                     "market_update",
                     "end_of_packet",
                 ])
+                self.assertEqual(
+                    trace["frames"][1]["update"]["packet_exchanges"],
+                    ["KURU"],
+                )
 
                 with urlopen(server.url, timeout=2) as response:
                     html = response.read().decode("utf-8")
@@ -286,6 +290,10 @@ trace = {
             "packet_update_count": 1,
             "timestamp_ns": 1782694800000000000,
             "timestamp": spec["start_ts"],
+            "update": {
+                "update_type": "end_of_packet",
+                "packet_exchanges": ["KURU"],
+            },
             "book": {
                 "instrument": args.viewer_instrument,
                 "bids": [{"price": 1.0, "quantity": 10000.0}],

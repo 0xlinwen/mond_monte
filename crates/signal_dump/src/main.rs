@@ -3,7 +3,9 @@ mod samplers;
 
 use algo_mm_config::DataCaptureConfig;
 use algo_mm_core::{BookEvent, BookLevel, InstrumentId, Side, SignalId, Timestamp};
-use algo_mm_engine::{MarketDataEngine, MarketDataEngineCycle, MarketDataPacket, MarketDataUpdate};
+use algo_mm_engine::{
+    MarketDataEngine, MarketDataEngineCycle, MarketDataPacket, MarketDataUpdate, SourceExchange,
+};
 use algo_mm_market_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
 #[cfg(feature = "profiling")]
 use algo_mm_valuation::TimedCounter;
@@ -341,8 +343,11 @@ impl HistoricalSignalDumpRun {
         let instruments = feed_instruments_from_config(&config)?;
         #[cfg(feature = "profiling")]
         let profiling_enabled = profiling_enabled_from_env();
-        let market_data =
-            MarketDataEngine::from_signal_configs(&config.signals, instruments.clone(), &registry)?;
+        let market_data = MarketDataEngine::from_signal_configs(
+            &config.signals,
+            instruments.clone(),
+            &registry,
+        )?;
         #[cfg(feature = "profiling")]
         let market_data = {
             let mut market_data = market_data;
@@ -453,6 +458,7 @@ impl HistoricalSignalDumpRun {
 struct HistoricalSignalTraceRun {
     replay: HistoricalReplayRun,
     market_data: MarketDataEngine,
+    clock_runtime: TraceClockRuntime,
     start_ns: Timestamp,
     end_ns: Timestamp,
     viewer_instrument: InstrumentId,
@@ -499,8 +505,12 @@ struct TraceFrame {
 #[derive(Serialize)]
 struct TraceUpdate {
     update_type: String,
-    instrument: String,
-    source_event_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instrument: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_event_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    packet_exchanges: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     side: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -554,6 +564,55 @@ struct TraceNotification {
     validity_changed: bool,
 }
 
+struct TraceClockRuntime {
+    time_clocks: Vec<TimeClockRuntime>,
+    end_ns: Timestamp,
+}
+
+impl TraceClockRuntime {
+    fn new(config: &DataCaptureConfig, start_ns: Timestamp, end_ns: Timestamp) -> Result<Self> {
+        let time_clocks = time_clock_intervals_from_config(config)?
+            .into_iter()
+            .map(|interval_ns| TimeClockRuntime {
+                interval_ns,
+                next_timestamp_ns: first_clock_tick_after(start_ns, interval_ns),
+            })
+            .collect();
+        Ok(Self {
+            time_clocks,
+            end_ns,
+        })
+    }
+
+    fn next_time_clock_timestamp_before(
+        &self,
+        cutoff_ns: Timestamp,
+        include_cutoff: bool,
+    ) -> Option<Timestamp> {
+        self.time_clocks
+            .iter()
+            .map(|clock| clock.next_timestamp_ns)
+            .filter(|timestamp_ns| *timestamp_ns < self.end_ns)
+            .filter(|timestamp_ns| {
+                if include_cutoff {
+                    *timestamp_ns <= cutoff_ns
+                } else {
+                    *timestamp_ns < cutoff_ns
+                }
+            })
+            .min()
+    }
+
+    fn advance_time_clocks_at(&mut self, timestamp_ns: Timestamp) {
+        for clock in &mut self.time_clocks {
+            if clock.next_timestamp_ns == timestamp_ns {
+                clock.next_timestamp_ns =
+                    clock.next_timestamp_ns.saturating_add(clock.interval_ns);
+            }
+        }
+    }
+}
+
 impl HistoricalSignalTraceRun {
     fn new(
         config: DataCaptureConfig,
@@ -586,6 +645,7 @@ impl HistoricalSignalTraceRun {
         instruments.insert(viewer_instrument.clone());
         let signal_labels = signal_labels_from_config(&config);
         let signal_ids = config.capture_signals.clone();
+        let clock_runtime = TraceClockRuntime::new(&config, start_ns, end_ns)?;
         let market_data =
             MarketDataEngine::from_signal_configs(&config.signals, instruments.clone(), &registry)?;
         let replay = HistoricalReplayRun::new(
@@ -598,6 +658,7 @@ impl HistoricalSignalTraceRun {
         Ok(Self {
             replay,
             market_data,
+            clock_runtime,
             start_ns,
             end_ns,
             viewer_instrument,
@@ -608,54 +669,59 @@ impl HistoricalSignalTraceRun {
 
     fn run_json(&mut self, book_depth: usize) -> Result<String> {
         let packets = self.replay.load_packets()?;
+        let mut next_synthetic_packet_index = packets.len();
         let mut frames = Vec::new();
         let mut frame_index = 0usize;
 
-        for (packet_index, packet) in packets.into_iter().enumerate() {
+        let mut iter = packets.into_iter().enumerate().peekable();
+        while let Some((packet_index, packet)) = iter.next() {
             let packet_timestamp = packet.timestamp();
-            let packet_update_count = packet.len();
-            let packet_in_range =
-                packet_timestamp >= self.start_ns && packet_timestamp < self.end_ns;
+            self.emit_time_clock_trace_frames_until(
+                packet_timestamp,
+                false,
+                &mut frames,
+                &mut frame_index,
+                &mut next_synthetic_packet_index,
+                book_depth,
+            );
+            self.apply_packet_to_trace(
+                packet_index,
+                packet,
+                &mut frames,
+                &mut frame_index,
+                book_depth,
+            );
 
-            for (packet_update_index, update) in packet.into_updates().into_iter().enumerate() {
-                let timestamp_ns = update.timestamp();
-                let update_in_range = timestamp_ns >= self.start_ns && timestamp_ns < self.end_ns;
-                let trace_update = trace_update(&update);
-                let cycles = self.market_data.on_update(update);
-                let notifications = trace_cycle_notifications(&cycles);
-                if update_in_range {
-                    frames.push(self.trace_frame(
-                        frame_index,
-                        "market_update",
-                        packet_index,
-                        Some(packet_update_index),
-                        packet_update_count,
-                        timestamp_ns,
-                        Some(trace_update),
-                        notifications,
-                        book_depth,
-                    ));
-                    frame_index += 1;
-                }
-            }
-
-            let notifications = trace_notifications(&self.market_data.on_before_end_of_packet());
-            if packet_in_range {
-                frames.push(self.trace_frame(
-                    frame_index,
-                    "end_of_packet",
+            while iter
+                .peek()
+                .is_some_and(|(_, next)| next.timestamp() == packet_timestamp)
+            {
+                let (packet_index, packet) = iter.next().expect("peeked packet is present");
+                self.apply_packet_to_trace(
                     packet_index,
-                    None,
-                    packet_update_count,
-                    packet_timestamp,
-                    None,
-                    notifications,
+                    packet,
+                    &mut frames,
+                    &mut frame_index,
                     book_depth,
-                ));
-                frame_index += 1;
+                );
             }
-            self.market_data.on_after_packet();
+            self.emit_time_clock_trace_frames_until(
+                packet_timestamp,
+                true,
+                &mut frames,
+                &mut frame_index,
+                &mut next_synthetic_packet_index,
+                book_depth,
+            );
         }
+        self.emit_time_clock_trace_frames_until(
+            self.end_ns,
+            false,
+            &mut frames,
+            &mut frame_index,
+            &mut next_synthetic_packet_index,
+            book_depth,
+        );
 
         let output = SignalTraceOutput {
             schema_version: 1,
@@ -669,6 +735,106 @@ impl HistoricalSignalTraceRun {
             frames,
         };
         serde_json::to_string_pretty(&output).context("failed to serialize signal trace")
+    }
+
+    fn apply_packet_to_trace(
+        &mut self,
+        packet_index: usize,
+        packet: MarketDataPacket,
+        frames: &mut Vec<TraceFrame>,
+        frame_index: &mut usize,
+        book_depth: usize,
+    ) {
+        let packet_timestamp = packet.timestamp();
+        let packet_update_count = packet.len();
+        let packet_exchanges = packet_exchanges(&packet);
+        let packet_in_range =
+            packet_timestamp >= self.start_ns && packet_timestamp < self.end_ns;
+
+        for (packet_update_index, update) in packet.into_updates().into_iter().enumerate() {
+            let timestamp_ns = update.timestamp();
+            let update_in_range = timestamp_ns >= self.start_ns && timestamp_ns < self.end_ns;
+            let trace_update = trace_update(&update);
+            let cycles = self.market_data.on_update(update);
+            let notifications = trace_cycle_notifications(&cycles);
+            if update_in_range {
+                frames.push(self.trace_frame(
+                    *frame_index,
+                    "market_update",
+                    packet_index,
+                    Some(packet_update_index),
+                    packet_update_count,
+                    timestamp_ns,
+                    Some(trace_update),
+                    notifications,
+                    book_depth,
+                ));
+                *frame_index += 1;
+            }
+        }
+
+        let notifications = trace_notifications(&self.market_data.on_before_end_of_packet());
+        if packet_in_range {
+            frames.push(self.trace_frame(
+                *frame_index,
+                "end_of_packet",
+                packet_index,
+                None,
+                packet_update_count,
+                packet_timestamp,
+                Some(trace_end_of_packet_update(packet_exchanges)),
+                notifications,
+                book_depth,
+            ));
+            *frame_index += 1;
+        }
+        self.market_data.on_after_packet();
+    }
+
+    fn emit_time_clock_trace_frames_until(
+        &mut self,
+        cutoff_ns: Timestamp,
+        include_cutoff: bool,
+        frames: &mut Vec<TraceFrame>,
+        frame_index: &mut usize,
+        next_synthetic_packet_index: &mut usize,
+        book_depth: usize,
+    ) {
+        loop {
+            let Some(timestamp_ns) = self
+                .clock_runtime
+                .next_time_clock_timestamp_before(cutoff_ns, include_cutoff)
+            else {
+                break;
+            };
+            self.clock_runtime.advance_time_clocks_at(timestamp_ns);
+
+            let mut notifications =
+                trace_notifications(&self.market_data.on_time_clock(timestamp_ns));
+            notifications.extend(trace_notifications(
+                &self.market_data.on_before_end_of_packet(),
+            ));
+            if timestamp_ns >= self.start_ns && timestamp_ns < self.end_ns {
+                frames.push(self.trace_frame(
+                    *frame_index,
+                    "end_of_packet",
+                    *next_synthetic_packet_index,
+                    None,
+                    0,
+                    timestamp_ns,
+                    Some(trace_time_clock_update()),
+                    notifications,
+                    book_depth,
+                ));
+                *frame_index += 1;
+            }
+            *next_synthetic_packet_index =
+                (*next_synthetic_packet_index).saturating_add(1);
+
+            let mut cleanup_notifications = self.market_data.on_time_clock_cleanup();
+            cleanup_notifications.extend(self.market_data.on_after_packet());
+            drop(cleanup_notifications);
+        }
     }
 
     fn trace_frame(
@@ -1676,8 +1842,9 @@ fn trace_update(update: &MarketDataUpdate) -> TraceUpdate {
 
     TraceUpdate {
         update_type: update_type.to_owned(),
-        instrument: update.instrument().to_string(),
-        source_event_type: format!("{:?}", update.header.source_event_type),
+        instrument: Some(update.instrument().to_string()),
+        source_event_type: Some(format!("{:?}", update.header.source_event_type)),
+        packet_exchanges: None,
         side: book_update.map(|update| side_text(update.side)),
         price: book_update.map(|update| update.price),
         qty_before: book_update.map(|update| update.qty_before),
@@ -1688,6 +1855,69 @@ fn trace_update(update: &MarketDataUpdate) -> TraceUpdate {
         trade_side: trade_update.map(|update| side_text(update.side)),
         trade_price: trade_update.map(|update| update.price),
         trade_quantity: trade_update.map(|update| update.size),
+    }
+}
+
+fn trace_end_of_packet_update(packet_exchanges: Vec<String>) -> TraceUpdate {
+    TraceUpdate {
+        update_type: "end_of_packet".to_owned(),
+        instrument: None,
+        source_event_type: None,
+        packet_exchanges: Some(packet_exchanges),
+        side: None,
+        price: None,
+        qty_before: None,
+        qty_after: None,
+        level: None,
+        order_id: None,
+        order_qty_after: None,
+        trade_side: None,
+        trade_price: None,
+        trade_quantity: None,
+    }
+}
+
+fn trace_time_clock_update() -> TraceUpdate {
+    TraceUpdate {
+        update_type: "time_clock".to_owned(),
+        instrument: None,
+        source_event_type: None,
+        packet_exchanges: None,
+        side: None,
+        price: None,
+        qty_before: None,
+        qty_after: None,
+        level: None,
+        order_id: None,
+        order_qty_after: None,
+        trade_side: None,
+        trade_price: None,
+        trade_quantity: None,
+    }
+}
+
+fn packet_exchanges(packet: &MarketDataPacket) -> Vec<String> {
+    packet
+        .updates()
+        .iter()
+        .map(|update| trace_source_exchange(&update.header.source_exchange))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn trace_source_exchange(exchange: &SourceExchange) -> String {
+    match exchange {
+        SourceExchange::Binance => "BINANCE".to_owned(),
+        SourceExchange::Bybit => "BYBIT".to_owned(),
+        SourceExchange::Coinbase => "COINBASE".to_owned(),
+        SourceExchange::Hyperliquid => "HYPERLIQUID".to_owned(),
+        SourceExchange::Kuru => "KURU".to_owned(),
+        SourceExchange::Lighter => "LIGHTER".to_owned(),
+        SourceExchange::Okx => "OKX".to_owned(),
+        SourceExchange::Perpl => "PERPL".to_owned(),
+        SourceExchange::Other(value) if value.is_empty() => "UNKNOWN".to_owned(),
+        SourceExchange::Other(value) => value.clone(),
     }
 }
 

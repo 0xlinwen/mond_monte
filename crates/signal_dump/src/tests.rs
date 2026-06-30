@@ -189,6 +189,96 @@ fn trade_sampler_can_sample_once_at_end_of_packet() {
 }
 
 #[test]
+fn end_of_packet_trace_update_lists_packet_exchanges() {
+    let packet = MarketDataPacket::new(vec![
+        MarketDataUpdate::trade_update(
+            "KURU.MONUSDC",
+            TradeUpdate::new(100, Side::Buy, 1.0, 7.0),
+        ),
+        MarketDataUpdate::trade_update(
+            "COINBASE.MONUSD",
+            TradeUpdate::new(100, Side::Sell, 1.0, 3.0),
+        ),
+        MarketDataUpdate::book_update(
+            "KURU.MONUSDC",
+            BookUpdate::new(100, Side::Buy, 1.0, 0.0, 2.0),
+        ),
+    ]);
+
+    let update = trace_end_of_packet_update(packet_exchanges(&packet));
+
+    assert_eq!(update.update_type, "end_of_packet");
+    assert_eq!(update.instrument, None);
+    assert_eq!(update.source_event_type, None);
+    assert_eq!(
+        update.packet_exchanges,
+        Some(vec!["COINBASE".to_owned(), "KURU".to_owned()])
+    );
+}
+
+#[test]
+fn trace_clock_runtime_drives_ema_before_cleanup() {
+    let json = r#"{
+          "samplers": [],
+          "signals": [
+            {"id": "Constant:input", "type": "Constant", "value": 10.0},
+            {"id": "Constant:length", "type": "Constant", "value": 3.0},
+            {"id": "TimeClock:1s", "type": "TimeClock", "interval_seconds": 1.0},
+            {
+              "id": "EMA:clocked",
+              "type": "EMA",
+              "input": "Constant:input",
+              "clock": "TimeClock:1s",
+              "length": "Constant:length"
+            }
+          ],
+          "capture_signals": ["TimeClock:1s", "EMA:clocked"],
+          "feeds": [{ "instrument": "KURU.MONUSDC" }],
+          "start_ts": 0,
+          "end_ts": 3000000000,
+          "output_format": "csv"
+        }"#;
+    let config = DataCaptureConfig::from_json(json).unwrap();
+    let mut market_data = MarketDataEngine::from_signal_configs(
+        &config.signals,
+        BTreeSet::from([InstrumentId::from("KURU.MONUSDC")]),
+        &SignalRegistry::with_builtins(),
+    )
+    .unwrap();
+    let mut clock_runtime = TraceClockRuntime::new(&config, 0, 3_000_000_000).unwrap();
+
+    let timestamp_ns = clock_runtime
+        .next_time_clock_timestamp_before(1_000_000_000, true)
+        .unwrap();
+    clock_runtime.advance_time_clocks_at(timestamp_ns);
+    let mut notifications = market_data.on_time_clock(timestamp_ns);
+    notifications.extend(market_data.on_before_end_of_packet());
+
+    let ema = market_data
+        .signal_snapshot(&SignalId::from("EMA:clocked"))
+        .unwrap();
+    assert!(ema.is_valid);
+    assert_eq!(ema.value.as_f64(), Some(10.0));
+    assert!(notifications
+        .iter()
+        .any(|notification| notification.id == SignalId::from("EMA:clocked")));
+
+    let mut cleanup_notifications = market_data.on_time_clock_cleanup();
+    cleanup_notifications.extend(market_data.on_after_packet());
+
+    let clock = market_data
+        .signal_snapshot(&SignalId::from("TimeClock:1s"))
+        .unwrap();
+    assert!(clock.is_valid);
+    assert_eq!(clock.value.as_f64(), Some(0.0));
+    let ema = market_data
+        .signal_snapshot(&SignalId::from("EMA:clocked"))
+        .unwrap();
+    assert!(ema.is_valid);
+    assert_eq!(ema.value.as_f64(), Some(10.0));
+}
+
+#[test]
 fn book_sampler_snapshots_signals_at_callback_time() {
     let json = r#"{
           "samplers": [
