@@ -59,6 +59,15 @@ Useful options:
 - `market_data_config_path`: override `MARKET_DATA_CONFIG` for this run.
 - `binary_path`: use a prebuilt `signal_dump` binary or command.
 - `book_depth`: choose how many book levels the trace records.
+- `source_from_cloud=True`: fetch the required feed partitions from object
+  storage before building the trace. The helper uses the same manifest and
+  rclone-backed fetch path as the historical research tooling.
+- `remote`: rclone remote, for example `hetzner:team-market-data`. If omitted,
+  the helper uses `MARKET_DATA_RCLONE_REMOTE` or builds a temporary rclone S3
+  config from `MARKET_DATA_S3_*` environment variables.
+- `catalog_root`: local cache for fetched partition manifests. If omitted, the
+  helper uses `MARKET_DATA_CATALOG_ROOT` or a sibling `algo-mm-catalog`
+  directory next to `MARKET_DATA_ROOT`.
 - `open_browser=False`: print the URL without opening a browser.
 - `block=False`: return a `SignalViewerServer` instead of blocking the current
   process.

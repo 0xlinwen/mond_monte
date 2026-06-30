@@ -31,6 +31,8 @@ class ObjectStore:
     def remote_path(self, *parts: str) -> str:
         suffix = "/".join(_clean_part(part) for part in parts if _clean_part(part))
         remote = self.remote.rstrip("/")
+        if remote.endswith(":"):
+            return f"{remote}{suffix}" if suffix else remote
         return f"{remote}/{suffix}" if suffix else remote
 
 

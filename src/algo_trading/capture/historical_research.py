@@ -11,20 +11,22 @@ import shlex
 import subprocess
 import tempfile
 import time
-from typing import Any, Callable, Sequence
+from typing import Any, Sequence
 
 from algo_trading.capture import Capturer, DataCaptureSpec
-from algo_trading.capture.historical_dispatch import parse_timestamp_ns, split_by_utc_day, split_instrument
+from algo_trading.capture.cloud_prefetch import (
+    DEFAULT_CHANNEL,
+    Runner,
+    instruments_from_spec,
+    partitions_for_range,
+    prefetch_market_data,
+)
 from algo_trading.market_data.sync import (
     FetchPlan,
     ObjectStore,
-    build_fetch_partition_plan,
-    execute_fetch_plan,
 )
 
 JsonObject = dict[str, Any]
-DEFAULT_CHANNEL = "default"
-Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 
 
 @dataclass(frozen=True)
@@ -105,56 +107,19 @@ class HistoricalResearchClient:
         refresh_manifest: bool = False,
         runner: Runner | None = None,
     ) -> list[FetchPlan]:
-        plans: list[FetchPlan] = []
-        for partition in self.partitions_for_range(
-            instruments,
+        return prefetch_market_data(
+            instruments=instruments,
             start=start,
             end=end,
+            market_data_root=self.config.market_data_root,
+            catalog_root=self.config.catalog_root,
+            store=self.config.object_store,
             channel=channel,
-        ):
-            plan = build_fetch_partition_plan(
-                market_data_root=self.config.market_data_root,
-                catalog_root=self.config.catalog_root,
-                store=self.config.object_store,
-                partition=partition,
-                refresh_manifest=refresh_manifest,
-            )
-            plans.append(plan)
-            if execute:
-                if plan.needs_remote_manifest or refresh_manifest:
-                    manifest_plan = FetchPlan(
-                        actions=tuple(
-                            action
-                            for action in plan.actions
-                            if action.kind == "download_manifest"
-                        ),
-                        needs_remote_manifest=plan.needs_remote_manifest,
-                    )
-                    if manifest_plan.actions:
-                        execute_fetch_plan(
-                            manifest_plan,
-                            rclone_bin=self.config.rclone_bin,
-                            runner=runner,
-                        )
-                    followup = build_fetch_partition_plan(
-                        market_data_root=self.config.market_data_root,
-                        catalog_root=self.config.catalog_root,
-                        store=self.config.object_store,
-                        partition=partition,
-                    )
-                    execute_fetch_plan(
-                        followup,
-                        rclone_bin=self.config.rclone_bin,
-                        runner=runner,
-                    )
-                    plans.append(followup)
-                else:
-                    execute_fetch_plan(
-                        plan,
-                        rclone_bin=self.config.rclone_bin,
-                        runner=runner,
-                    )
-        return plans
+            execute=execute,
+            refresh_manifest=refresh_manifest,
+            rclone_bin=self.config.rclone_bin,
+            runner=runner,
+        )
 
     def signal_dump(
         self,
@@ -460,44 +425,10 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
-def partitions_for_range(
-    instruments: Sequence[str],
-    *,
-    start: str | int,
-    end: str | int,
-    channel: str = DEFAULT_CHANNEL,
-) -> list[str]:
-    start_ns = parse_timestamp_ns(start)
-    end_ns = parse_timestamp_ns(end)
-    partitions: list[str] = []
-    seen: set[str] = set()
-    for instrument in instruments:
-        exchange, market_instrument = split_instrument(instrument)
-        for shard_start, _ in split_by_utc_day(start_ns, end_ns):
-            date = _date_from_ns(shard_start)
-            partition = f"{exchange}/{market_instrument}/{channel}/{date}"
-            if partition not in seen:
-                seen.add(partition)
-                partitions.append(partition)
-    return partitions
-
-
 def data_capture_spec_dict(spec: DataCaptureSpec | JsonObject) -> JsonObject:
     if isinstance(spec, DataCaptureSpec):
         return spec.to_dict()
     return json.loads(json.dumps(spec))
-
-
-def instruments_from_spec(spec: JsonObject) -> list[str]:
-    feeds = spec.get("feeds")
-    instruments: list[str] = []
-    if not isinstance(feeds, list):
-        raise ValueError("spec must include feeds")
-    for feed in feeds:
-        if not isinstance(feed, dict) or not isinstance(feed.get("instrument"), str):
-            raise ValueError("each feed must include an instrument")
-        instruments.append(feed["instrument"])
-    return instruments
 
 
 def _local_output_path(
@@ -555,12 +486,6 @@ def _read_json(path: Path) -> JsonObject:
 
 def _run_checked(argv: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(argv, text=True, capture_output=True, check=True)
-
-
-def _date_from_ns(timestamp_ns: int) -> str:
-    from datetime import UTC, datetime
-
-    return datetime.fromtimestamp(timestamp_ns // 1_000_000_000, UTC).date().isoformat()
 
 
 def _arg_parser() -> argparse.ArgumentParser:

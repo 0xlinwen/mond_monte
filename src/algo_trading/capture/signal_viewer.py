@@ -14,6 +14,13 @@ from typing import Any
 from urllib.parse import urlparse
 import webbrowser
 
+from algo_trading.capture.cloud_prefetch import (
+    Runner,
+    instruments_from_spec,
+    object_store_from_env,
+    prefetch_market_data,
+    runner_with_env,
+)
 from algo_trading.capture.data_capture import (
     DataCaptureSpec,
     _capture_command,
@@ -37,6 +44,16 @@ def build_signal_viewer(
     market_data_config_path: str | Path | None = None,
     binary_path: str | Path | Sequence[str | Path] | None = None,
     book_depth: int = 50,
+    source_from_cloud: bool = False,
+    remote: str | None = None,
+    catalog_root: str | Path | None = None,
+    data_prefix: str | None = None,
+    catalog_prefix: str | None = None,
+    channel: str = "default",
+    refresh_manifest: bool = False,
+    rclone_bin: str = "rclone",
+    rclone_config_path: str | Path | None = None,
+    fetch_runner: Runner | None = None,
     host: str = "127.0.0.1",
     port: int = 0,
     open_browser: bool = True,
@@ -57,18 +74,43 @@ def build_signal_viewer(
         start_ts=_viewer_timestamp(starttime),
         end_ts=_viewer_timestamp(endtime),
     )
-    temp_dir = tempfile.TemporaryDirectory(prefix="algo-mm-signal-viewer-")
-    root = Path(temp_dir.name)
-    spec_path = root / "spec.json"
-    trace_path = root / "trace.json"
-    spec_path.write_text(f"{spec.to_json(indent=2)}\n", encoding="utf-8")
-
     env: dict[str, str | Path] = {}
     if market_data_root is not None:
         env["MARKET_DATA_ROOT"] = market_data_root
     if market_data_config_path is not None:
         env["MARKET_DATA_CONFIG"] = market_data_config_path
     trace_env = _capture_env(env)
+    spec_payload = spec.to_dict()
+
+    temp_dir = tempfile.TemporaryDirectory(prefix="algo-mm-signal-viewer-")
+    root = Path(temp_dir.name)
+    spec_path = root / "spec.json"
+    trace_path = root / "trace.json"
+    try:
+        if source_from_cloud or remote is not None:
+            _prefetch_viewer_market_data(
+                spec_payload,
+                start=spec_payload.get("init_ts") or spec_payload["start_ts"],
+                end=spec_payload["end_ts"],
+                env=trace_env,
+                temp_root=root,
+                remote=remote,
+                catalog_root=catalog_root,
+                data_prefix=data_prefix,
+                catalog_prefix=catalog_prefix,
+                channel=channel,
+                refresh_manifest=refresh_manifest,
+                rclone_bin=rclone_bin,
+                rclone_config_path=rclone_config_path,
+                runner=fetch_runner,
+            )
+        spec_path.write_text(
+            f"{json.dumps(spec_payload, indent=2)}\n",
+            encoding="utf-8",
+        )
+    except Exception:
+        temp_dir.cleanup()
+        raise
 
     command = [
         *_capture_command(binary_path),
@@ -121,6 +163,59 @@ def build_signal_viewer(
         finally:
             server.shutdown()
     return server
+
+
+def _prefetch_viewer_market_data(
+    spec: JsonObject,
+    *,
+    start: int | str,
+    end: int | str,
+    env: dict[str, str],
+    temp_root: Path,
+    remote: str | None,
+    catalog_root: str | Path | None,
+    data_prefix: str | None,
+    catalog_prefix: str | None,
+    channel: str,
+    refresh_manifest: bool,
+    rclone_bin: str,
+    rclone_config_path: str | Path | None,
+    runner: Runner | None,
+) -> None:
+    market_data_root = env.get("MARKET_DATA_ROOT")
+    if not market_data_root:
+        raise ValueError(
+            "source_from_cloud requires market_data_root or MARKET_DATA_ROOT"
+        )
+    catalog_root = Path(
+        catalog_root
+        or env.get("MARKET_DATA_CATALOG_ROOT")
+        or Path(market_data_root).parent / "algo-mm-catalog"
+    )
+    store, fetch_env, _ = object_store_from_env(
+        env=env,
+        remote=remote,
+        data_prefix=data_prefix,
+        catalog_prefix=catalog_prefix,
+        rclone_config_path=rclone_config_path,
+        temp_root=temp_root,
+    )
+    prefetch_market_data(
+        instruments=instruments_from_spec(spec),
+        start=start,
+        end=end,
+        market_data_root=market_data_root,
+        catalog_root=catalog_root,
+        store=store,
+        channel=channel,
+        execute=True,
+        refresh_manifest=refresh_manifest,
+        rclone_bin=rclone_bin,
+        runner=runner
+        or runner_with_env(fetch_env, error_label="signal viewer cloud fetch"),
+        segment_window_start=start,
+        segment_window_end=end,
+    )
 
 
 @dataclass

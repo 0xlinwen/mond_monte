@@ -21,6 +21,18 @@ from algo_trading.market_data.sync import (
 
 
 class MarketDataSyncTests(unittest.TestCase):
+    def test_object_store_supports_bucket_scoped_rclone_remote(self) -> None:
+        store = ObjectStore("market-data-s3:")
+
+        self.assertEqual(
+            store.catalog_path("COINBASE/MONUSD/default/2026-06-30"),
+            "market-data-s3:catalog/v1/COINBASE/MONUSD/default/2026-06-30/manifest.json",
+        )
+        self.assertEqual(
+            store.data_path("coinbase/events/MON-USD/2026/06/30/1_2.avro"),
+            "market-data-s3:market-data/v1/coinbase/events/MON-USD/2026/06/30/1_2.avro",
+        )
+
     def test_upload_plan_filters_active_segments_and_rewrites_manifest(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

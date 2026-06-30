@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -129,6 +131,94 @@ class SignalViewerTests(unittest.TestCase):
                     served_trace = json.loads(response.read())
                 self.assertEqual(served_trace["signals"][0]["id"], signal.id)
                 self.assertIn(server.url, stdout.getvalue())
+            finally:
+                server.shutdown()
+
+    def test_build_signal_viewer_can_prefetch_from_cloud_storage(self) -> None:
+        with TemporaryDirectory() as root:
+            root_path = Path(root)
+            fake_signal_dump = root_path / "fake_signal_dump.py"
+            fake_signal_dump.write_text(_FAKE_SIGNAL_DUMP, encoding="utf-8")
+            fake_signal_dump.chmod(0o755)
+
+            market_data_root = root_path / "market_data"
+            catalog_root = root_path / "catalog"
+            segment_body = b"closed"
+            segment_hash = hashlib.sha256(segment_body).hexdigest()
+            calls: list[list[str]] = []
+
+            def fake_fetch_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+                calls.append(argv)
+                local_path = Path(argv[3])
+                local_path.parent.mkdir(parents=True, exist_ok=True)
+                if argv[2].endswith("/manifest.json"):
+                    local_path.write_text(
+                        json.dumps(
+                            {
+                                "schema_version": 1,
+                                "exchange": "COINBASE",
+                                "instrument": "MONUSD",
+                                "channel": "default",
+                                "date": "2026-06-29",
+                                "segments": [
+                                    {
+                                        "path": "coinbase/events/MON-USD/2026/06/29/1782694800000000000_1782694860000000000.avro",
+                                        "source_stream": "events",
+                                        "start_ns": 1782694800000000000,
+                                        "end_ns": 1782694860000000000,
+                                        "closed": True,
+                                        "byte_size": len(segment_body),
+                                        "sha256": segment_hash,
+                                    },
+                                    {
+                                        "path": "coinbase/events/MON-USD/2026/06/29/1782698400000000000_1782698460000000000.avro",
+                                        "source_stream": "events",
+                                        "start_ns": 1782698400000000000,
+                                        "end_ns": 1782698460000000000,
+                                        "closed": True,
+                                        "byte_size": len(segment_body),
+                                        "sha256": segment_hash,
+                                    }
+                                ],
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                else:
+                    local_path.write_bytes(segment_body)
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            signal = PriceForSize("COINBASE.MONUSD", target_qty=10000, metric="mean")
+            server = build_signal_viewer(
+                "COINBASE.MONUSD",
+                [signal],
+                "2026-06-29 01:00:00Z",
+                "2026-06-29 01:01:00Z",
+                market_data_root=market_data_root,
+                binary_path=[sys.executable, fake_signal_dump],
+                source_from_cloud=True,
+                remote="hetzner:team-bucket",
+                catalog_root=catalog_root,
+                fetch_runner=fake_fetch_runner,
+                open_browser=False,
+                block=False,
+            )
+            try:
+                self.assertEqual([call[1] for call in calls], ["copyto", "copyto"])
+                self.assertEqual(
+                    calls[0][2],
+                    "hetzner:team-bucket/catalog/v1/COINBASE/MONUSD/default/2026-06-29/manifest.json",
+                )
+                self.assertEqual(
+                    calls[1][2],
+                    "hetzner:team-bucket/market-data/v1/coinbase/events/MON-USD/2026/06/29/1782694800000000000_1782694860000000000.avro",
+                )
+                self.assertTrue(
+                    (
+                        market_data_root
+                        / "coinbase/events/MON-USD/2026/06/29/1782694800000000000_1782694860000000000.avro"
+                    ).exists()
+                )
             finally:
                 server.shutdown()
 
