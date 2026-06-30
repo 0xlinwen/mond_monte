@@ -1,0 +1,12 @@
+from __future__ import annotations
+
+from algo_trading.capture import build_signal_viewer
+from algo_trading.signals import PriceForSize
+
+
+instr = "KURU.MONUSDC"
+signal = PriceForSize(instr, target_qty=10000, metric="mean")
+
+starttime = "2026-06-29 01:00:00Z"
+endtime = "2026-06-29 01:01:00Z"
+build_signal_viewer(instr, [signal], starttime, endtime)

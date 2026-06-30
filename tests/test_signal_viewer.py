@@ -1,0 +1,220 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from urllib.request import urlopen
+
+from algo_trading.capture import build_signal_viewer
+from algo_trading.signals import PriceForSize
+
+
+class SignalViewerTests(unittest.TestCase):
+    def test_build_signal_viewer_writes_trace_and_serves_ui(self) -> None:
+        with TemporaryDirectory() as root:
+            fake_signal_dump = Path(root) / "fake_signal_dump.py"
+            fake_signal_dump.write_text(_FAKE_SIGNAL_DUMP, encoding="utf-8")
+            fake_signal_dump.chmod(0o755)
+
+            signal = PriceForSize("KURU.MONUSDC", target_qty=10000, metric="mean")
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                server = build_signal_viewer(
+                    "KURU.MONUSDC",
+                    [signal],
+                    "2026-06-29 01:00:00Z",
+                    "2026-06-29 01:01:00Z",
+                    binary_path=[sys.executable, fake_signal_dump],
+                    book_depth=2,
+                    open_browser=False,
+                    block=False,
+                )
+            try:
+                spec = json.loads(server.trace_path.with_name("spec.json").read_text())
+                price_signal = next(
+                    item for item in spec["signals"] if item["type"] == "PriceForSize"
+                )
+                self.assertEqual(price_signal["target_qty"], 10000)
+                self.assertNotIn("size", price_signal)
+                self.assertEqual(spec["start_ts"], "2026-06-29T01:00:00Z")
+                self.assertEqual(spec["end_ts"], "2026-06-29T01:01:00Z")
+
+                trace = json.loads(server.trace_path.read_text())
+                self.assertEqual(trace["viewer_instrument"], "KURU.MONUSDC")
+                self.assertEqual(trace["book_depth"], 2)
+                self.assertEqual([frame["kind"] for frame in trace["frames"]], [
+                    "market_update",
+                    "end_of_packet",
+                ])
+
+                with urlopen(server.url, timeout=2) as response:
+                    html = response.read().decode("utf-8")
+                self.assertIn("Previous market update", html)
+                self.assertIn("Next end-of-packet", html)
+                self.assertIn("<th>Price</th>", html)
+                self.assertIn("<th class=\"ask\">Ask Qty</th>", html)
+                self.assertNotIn("<th class=\"bid\">Bid</th>", html)
+                self.assertIn("minimumFractionDigits: 8", html)
+                self.assertIn("useGrouping: false", html)
+                self.assertLess(
+                    html.index("id=\"prev-eop\""),
+                    html.index("id=\"prev-update\""),
+                )
+                self.assertLess(
+                    html.index("id=\"next-eop\""),
+                    html.index("id=\"next-update\""),
+                )
+                self.assertIn(
+                    "packet ${packetOrdinal} of ${lastPacketPosition()}",
+                    html,
+                )
+                self.assertIn(
+                    "update ${updatePosition(frame)} of ${frame.packet_update_count}",
+                    html,
+                )
+                self.assertLess(
+                    html.index("packet ${packetOrdinal} of ${lastPacketPosition()}"),
+                    html.index("update ${updatePosition(frame)} of ${frame.packet_update_count}"),
+                )
+                self.assertIn("packetOrdinalByIndex.set(frame.packet_index, packetOrdinalByIndex.size)", html)
+                self.assertIn("function lastPacketPosition()", html)
+                self.assertIn("return frame.packet_update_index", html)
+                self.assertIn("function frameIndexFromUrl()", html)
+                self.assertIn("\"packet\"", html)
+                self.assertIn("\"update\"", html)
+                self.assertNotIn("packet_index\")", html)
+                self.assertNotIn("update_subindex", html)
+                self.assertIn("function updateUrl(frame)", html)
+                self.assertIn("window.history.replaceState", html)
+                self.assertIn("index = frameIndexFromUrl()", html)
+                self.assertIn("function frameTimestamp(frame)", html)
+                self.assertIn("${frame.timestamp_ns} [${frame.timestamp}]", html)
+                self.assertIn("if (event.key === \"ArrowUp\") moveEop(-1)", html)
+                self.assertIn("if (event.key === \"ArrowDown\") moveEop(1)", html)
+                self.assertIn(
+                    "Use down arrow to advance to the next packet, right arrow to advance to the next update.",
+                    html,
+                )
+                self.assertIn("class=\"nav-stack\"", html)
+                self.assertIn("order-book-panel", html)
+                self.assertIn("grid-template-columns: minmax(360px, 0.86fr)", html)
+                self.assertIn("update-value", html)
+                self.assertNotIn("meta-grid", html)
+                self.assertIn("id=\"hide-empty-levels\"", html)
+                self.assertIn("Hide empty levels", html)
+                self.assertIn("let hideEmptyLevels = false", html)
+                self.assertIn("book-scroll", html)
+                self.assertIn("--book-visible-levels: 30", html)
+                self.assertIn("height: var(--book-viewport-height)", html)
+                self.assertIn("function priceCellClass(bidQuantity, askQuantity", html)
+                self.assertIn("function bookRow(bidQuantity, price, askQuantity", html)
+                self.assertIn("cell(bidQuantity, \"bid\")", html)
+                self.assertIn("cell(askQuantity, \"ask\")", html)
+                self.assertIn("const DENSE_LEVEL_LIMIT = 50", html)
+                self.assertIn("function renderDenseBook(book)", html)
+                self.assertIn("function denseBookWindow", html)
+                self.assertIn("function centerBookAtMidpoint(book)", html)
+                self.assertIn("function scrollBookToTop()", html)
+                self.assertIn("scroll.scrollTop = 0", html)
+                self.assertIn("signalPalette", html)
+                self.assertIn("function renderSignalMarkers(frame)", html)
+                self.assertIn("signal-marker", html)
+                self.assertNotIn("signal-marker-label", html)
+
+                with urlopen(f"{server.url}trace.json", timeout=2) as response:
+                    served_trace = json.loads(response.read())
+                self.assertEqual(served_trace["signals"][0]["id"], signal.id)
+                self.assertIn(server.url, stdout.getvalue())
+            finally:
+                server.shutdown()
+
+
+_FAKE_SIGNAL_DUMP = """\
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--trace-json", action="store_true")
+parser.add_argument("--viewer-instrument", required=True)
+parser.add_argument("--book-depth", type=int, required=True)
+parser.add_argument("--spec", required=True)
+parser.add_argument("--output-path", required=True)
+args = parser.parse_args()
+
+spec = json.loads(Path(args.spec).read_text())
+signal_id = spec["capture_signals"][0]
+trace = {
+    "schema_version": 1,
+    "viewer_instrument": args.viewer_instrument,
+    "start_ns": 1782694800000000000,
+    "end_ns": 1782694860000000000,
+    "start": spec["start_ts"],
+    "end": spec["end_ts"],
+    "book_depth": args.book_depth,
+    "signals": [{"id": signal_id, "label": "price_for_size"}],
+    "frames": [
+        {
+            "index": 0,
+            "kind": "market_update",
+            "packet_index": 0,
+            "packet_update_index": 0,
+            "packet_update_count": 1,
+            "timestamp_ns": 1782694800000000000,
+            "timestamp": spec["start_ts"],
+            "update": {
+                "update_type": "book",
+                "instrument": args.viewer_instrument,
+                "source_event_type": "fixture",
+                "side": "buy",
+                "price": 1.0,
+                "qty_after": 10000.0,
+            },
+            "book": {
+                "instrument": args.viewer_instrument,
+                "bids": [{"price": 1.0, "quantity": 10000.0}],
+                "asks": [{"price": 1.1, "quantity": 10000.0}],
+                "best_bid": {"price": 1.0, "quantity": 10000.0},
+                "best_ask": {"price": 1.1, "quantity": 10000.0},
+            },
+            "signals": {
+                signal_id: {"is_valid": True, "formatted": "1.050000", "value": 1.05}
+            },
+            "notifications": [],
+        },
+        {
+            "index": 1,
+            "kind": "end_of_packet",
+            "packet_index": 0,
+            "packet_update_index": None,
+            "packet_update_count": 1,
+            "timestamp_ns": 1782694800000000000,
+            "timestamp": spec["start_ts"],
+            "book": {
+                "instrument": args.viewer_instrument,
+                "bids": [{"price": 1.0, "quantity": 10000.0}],
+                "asks": [{"price": 1.1, "quantity": 10000.0}],
+                "best_bid": {"price": 1.0, "quantity": 10000.0},
+                "best_ask": {"price": 1.1, "quantity": 10000.0},
+            },
+            "signals": {
+                signal_id: {"is_valid": True, "formatted": "1.050000", "value": 1.05}
+            },
+            "notifications": [
+                {"id": signal_id, "value_dirty": True, "validity_changed": False}
+            ],
+        },
+    ],
+}
+Path(args.output_path).write_text(json.dumps(trace), encoding="utf-8")
+"""
+
+
+if __name__ == "__main__":
+    unittest.main()

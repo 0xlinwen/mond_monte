@@ -2,17 +2,18 @@ mod lookaheads;
 mod samplers;
 
 use algo_mm_config::DataCaptureConfig;
-use algo_mm_core::{InstrumentId, SignalId, Timestamp};
-use algo_mm_engine::{MarketDataEngine, MarketDataEngineCycle, MarketDataPacket};
+use algo_mm_core::{BookEvent, BookLevel, InstrumentId, Side, SignalId, Timestamp};
+use algo_mm_engine::{MarketDataEngine, MarketDataEngineCycle, MarketDataPacket, MarketDataUpdate};
 use algo_mm_market_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
 #[cfg(feature = "profiling")]
 use algo_mm_valuation::TimedCounter;
-use algo_mm_valuation::{SignalNotification, SignalRegistry, SignalValue};
+use algo_mm_valuation::{SignalNotification, SignalRegistry, SignalSnapshot, SignalValue};
 use anyhow::{Context, Result, anyhow, bail};
-use chrono::DateTime;
+use chrono::{DateTime, SecondsFormat, Utc};
 use lookaheads::{LookaheadInstance, LookaheadNode, MarketUpdateMatch};
 use samplers::SamplerNode;
-use serde_json::Value as JsonValue;
+use serde::Serialize;
+use serde_json::{Value as JsonValue, json};
 #[cfg(feature = "profiling")]
 use std::fmt::Write as _;
 #[cfg(feature = "profiling")]
@@ -34,15 +35,26 @@ fn main() -> Result<()> {
     let config = DataCaptureConfig::from_json(&spec_json)?;
     let output_path = resolve_output_path(args.output_path, &config)?;
 
-    let mut run =
-        HistoricalSignalDumpRun::new(config, args.market_data_root, args.market_data_config)?;
-    let csv = run.run_csv()?;
-    #[cfg(feature = "profiling")]
-    if let Some(summary) = run.profiling_summary() {
-        eprintln!("{summary}");
-    }
+    let output = if args.trace_json {
+        let mut run = HistoricalSignalTraceRun::new(
+            config,
+            args.market_data_root,
+            args.market_data_config,
+            args.viewer_instrument,
+        )?;
+        run.run_json(args.book_depth)?
+    } else {
+        let mut run =
+            HistoricalSignalDumpRun::new(config, args.market_data_root, args.market_data_config)?;
+        let csv = run.run_csv()?;
+        #[cfg(feature = "profiling")]
+        if let Some(summary) = run.profiling_summary() {
+            eprintln!("{summary}");
+        }
+        csv
+    };
     create_output_parent(&output_path)?;
-    fs::write(&output_path, csv)
+    fs::write(&output_path, output)
         .with_context(|| format!("failed to write {}", output_path.display()))?;
     Ok(())
 }
@@ -100,6 +112,9 @@ struct Args {
     output_path: Option<PathBuf>,
     market_data_root: Option<PathBuf>,
     market_data_config: Option<PathBuf>,
+    trace_json: bool,
+    viewer_instrument: Option<InstrumentId>,
+    book_depth: usize,
 }
 
 impl Args {
@@ -130,6 +145,22 @@ impl Args {
                         "--market-data-config",
                     )?))
                 }
+                "--trace-json" => parsed.trace_json = true,
+                "--viewer-instrument" => {
+                    parsed.viewer_instrument = Some(InstrumentId::from(required_arg(
+                        &mut args,
+                        "--viewer-instrument",
+                    )?))
+                }
+                "--book-depth" => {
+                    let value = required_arg(&mut args, "--book-depth")?;
+                    parsed.book_depth = value
+                        .parse::<usize>()
+                        .with_context(|| format!("invalid --book-depth {value}"))?;
+                    if parsed.book_depth == 0 {
+                        bail!("--book-depth must be positive");
+                    }
+                }
                 "--help" | "-h" => {
                     print_usage();
                     std::process::exit(0);
@@ -138,6 +169,9 @@ impl Args {
             }
         }
 
+        if parsed.book_depth == 0 {
+            parsed.book_depth = 10;
+        }
         Ok(parsed)
     }
 
@@ -165,7 +199,7 @@ where
 
 fn print_usage() {
     eprintln!(
-        "usage: signal_dump [--spec <PATH>] [--output-path <PATH>] [--market-data-root <PATH>] [--market-data-config <PATH>]"
+        "usage: signal_dump [--spec <PATH>] [--output-path <PATH>] [--market-data-root <PATH>] [--market-data-config <PATH>] [--trace-json --viewer-instrument <INSTRUMENT> [--book-depth <N>]]"
     );
 }
 
@@ -413,6 +447,269 @@ impl HistoricalSignalDumpRun {
         summary.push_str(&self.replay.profiling_summary());
         summary.push_str(&self.market_data.profiling_summary());
         Some(summary)
+    }
+}
+
+struct HistoricalSignalTraceRun {
+    replay: HistoricalReplayRun,
+    market_data: MarketDataEngine,
+    start_ns: Timestamp,
+    end_ns: Timestamp,
+    viewer_instrument: InstrumentId,
+    signal_ids: Vec<SignalId>,
+    signal_labels: BTreeMap<SignalId, String>,
+}
+
+#[derive(Serialize)]
+struct SignalTraceOutput {
+    schema_version: u8,
+    viewer_instrument: String,
+    start_ns: Timestamp,
+    end_ns: Timestamp,
+    start: String,
+    end: String,
+    book_depth: usize,
+    signals: Vec<TraceSignal>,
+    frames: Vec<TraceFrame>,
+}
+
+#[derive(Serialize)]
+struct TraceSignal {
+    id: String,
+    label: String,
+}
+
+#[derive(Serialize)]
+struct TraceFrame {
+    index: usize,
+    kind: &'static str,
+    packet_index: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    packet_update_index: Option<usize>,
+    packet_update_count: usize,
+    timestamp_ns: Timestamp,
+    timestamp: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    update: Option<TraceUpdate>,
+    book: TraceBook,
+    signals: BTreeMap<String, TraceSignalSnapshot>,
+    notifications: Vec<TraceNotification>,
+}
+
+#[derive(Serialize)]
+struct TraceUpdate {
+    update_type: String,
+    instrument: String,
+    source_event_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    side: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    price: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    qty_before: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    qty_after: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    level: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    order_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    order_qty_after: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trade_side: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trade_price: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trade_quantity: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct TraceBook {
+    instrument: String,
+    bids: Vec<TraceBookLevel>,
+    asks: Vec<TraceBookLevel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    best_bid: Option<TraceBookLevel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    best_ask: Option<TraceBookLevel>,
+}
+
+#[derive(Clone, Serialize)]
+struct TraceBookLevel {
+    price: f64,
+    quantity: f64,
+}
+
+#[derive(Serialize)]
+struct TraceSignalSnapshot {
+    is_valid: bool,
+    formatted: String,
+    value: JsonValue,
+}
+
+#[derive(Serialize)]
+struct TraceNotification {
+    id: String,
+    value_dirty: bool,
+    validity_changed: bool,
+}
+
+impl HistoricalSignalTraceRun {
+    fn new(
+        config: DataCaptureConfig,
+        market_data_root: Option<PathBuf>,
+        market_data_config: Option<PathBuf>,
+        viewer_instrument: Option<InstrumentId>,
+    ) -> Result<Self> {
+        let start_ns = required_timestamp_ns(config.start_ts.as_ref(), "start_ts")?;
+        let end_ns = required_timestamp_ns(config.end_ts.as_ref(), "end_ts")?;
+        let init_ns = match config.init_ts.as_ref() {
+            Some(value) => required_timestamp_ns(Some(value), "init_ts")?,
+            None => start_ns,
+        };
+        if init_ns > start_ns {
+            bail!("init_ts must be <= start_ts");
+        }
+        if start_ns >= end_ns {
+            bail!("start_ts must be < end_ts");
+        }
+
+        let registry = SignalRegistry::with_builtins();
+        let mut instruments = feed_instruments_from_config(&config)?;
+        let viewer_instrument = match viewer_instrument {
+            Some(instrument) => instrument,
+            None if instruments.len() == 1 => {
+                instruments.iter().next().expect("len checked").clone()
+            }
+            None => bail!("--viewer-instrument is required when the spec has multiple feeds"),
+        };
+        instruments.insert(viewer_instrument.clone());
+        let signal_labels = signal_labels_from_config(&config);
+        let signal_ids = config.capture_signals.clone();
+        let market_data =
+            MarketDataEngine::from_signal_configs(&config.signals, instruments.clone(), &registry)?;
+        let replay = HistoricalReplayRun::new(
+            HistoricalMarketDataReader::new(market_data_root, market_data_config)?,
+            instruments,
+            init_ns,
+            end_ns,
+        )?;
+
+        Ok(Self {
+            replay,
+            market_data,
+            start_ns,
+            end_ns,
+            viewer_instrument,
+            signal_ids,
+            signal_labels,
+        })
+    }
+
+    fn run_json(&mut self, book_depth: usize) -> Result<String> {
+        let packets = self.replay.load_packets()?;
+        let mut frames = Vec::new();
+        let mut frame_index = 0usize;
+
+        for (packet_index, packet) in packets.into_iter().enumerate() {
+            let packet_timestamp = packet.timestamp();
+            let packet_update_count = packet.len();
+            let packet_in_range =
+                packet_timestamp >= self.start_ns && packet_timestamp < self.end_ns;
+
+            for (packet_update_index, update) in packet.into_updates().into_iter().enumerate() {
+                let timestamp_ns = update.timestamp();
+                let update_in_range = timestamp_ns >= self.start_ns && timestamp_ns < self.end_ns;
+                let trace_update = trace_update(&update);
+                let cycles = self.market_data.on_update(update);
+                let notifications = trace_cycle_notifications(&cycles);
+                if update_in_range {
+                    frames.push(self.trace_frame(
+                        frame_index,
+                        "market_update",
+                        packet_index,
+                        Some(packet_update_index),
+                        packet_update_count,
+                        timestamp_ns,
+                        Some(trace_update),
+                        notifications,
+                        book_depth,
+                    ));
+                    frame_index += 1;
+                }
+            }
+
+            let notifications = trace_notifications(&self.market_data.on_before_end_of_packet());
+            if packet_in_range {
+                frames.push(self.trace_frame(
+                    frame_index,
+                    "end_of_packet",
+                    packet_index,
+                    None,
+                    packet_update_count,
+                    packet_timestamp,
+                    None,
+                    notifications,
+                    book_depth,
+                ));
+                frame_index += 1;
+            }
+            self.market_data.on_after_packet();
+        }
+
+        let output = SignalTraceOutput {
+            schema_version: 1,
+            viewer_instrument: self.viewer_instrument.to_string(),
+            start_ns: self.start_ns,
+            end_ns: self.end_ns,
+            start: timestamp_iso(self.start_ns),
+            end: timestamp_iso(self.end_ns),
+            book_depth,
+            signals: self.trace_signals(),
+            frames,
+        };
+        serde_json::to_string_pretty(&output).context("failed to serialize signal trace")
+    }
+
+    fn trace_frame(
+        &self,
+        index: usize,
+        kind: &'static str,
+        packet_index: usize,
+        packet_update_index: Option<usize>,
+        packet_update_count: usize,
+        timestamp_ns: Timestamp,
+        update: Option<TraceUpdate>,
+        notifications: Vec<TraceNotification>,
+        book_depth: usize,
+    ) -> TraceFrame {
+        TraceFrame {
+            index,
+            kind,
+            packet_index,
+            packet_update_index,
+            packet_update_count,
+            timestamp_ns,
+            timestamp: timestamp_iso(timestamp_ns),
+            update,
+            book: trace_book(&self.market_data, &self.viewer_instrument, book_depth),
+            signals: trace_signal_snapshots(&self.market_data, &self.signal_ids),
+            notifications,
+        }
+    }
+
+    fn trace_signals(&self) -> Vec<TraceSignal> {
+        self.signal_ids
+            .iter()
+            .map(|id| TraceSignal {
+                id: id.to_string(),
+                label: self
+                    .signal_labels
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| id.to_string()),
+            })
+            .collect()
     }
 }
 
@@ -1181,6 +1478,221 @@ fn signal_column(signal: &algo_mm_config::SignalConfig) -> String {
         .as_ref()
         .map(ToString::to_string)
         .unwrap_or_else(|| "signal".to_owned())
+}
+
+fn signal_labels_from_config(config: &DataCaptureConfig) -> BTreeMap<SignalId, String> {
+    config
+        .signals
+        .iter()
+        .filter_map(|signal| {
+            signal
+                .id
+                .as_ref()
+                .map(|id| (id.clone(), trace_signal_label(signal)))
+        })
+        .collect()
+}
+
+fn trace_signal_label(signal: &algo_mm_config::SignalConfig) -> String {
+    let signal_type = signal.signal_type.as_deref().unwrap_or("Signal");
+    let instrument = signal
+        .params
+        .get("instrument")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("");
+    match signal_type {
+        "PriceForSize" => {
+            let target_qty = signal
+                .params
+                .get("target_qty")
+                .map(json_label_value)
+                .unwrap_or_else(|| "?".to_owned());
+            let metric = signal
+                .params
+                .get("metric")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("mean");
+            format!("PriceForSize({instrument}, target_qty={target_qty}, metric={metric})")
+        }
+        "PriceForNotional" => {
+            let target_notional = signal
+                .params
+                .get("target_notional")
+                .map(json_label_value)
+                .unwrap_or_else(|| "?".to_owned());
+            let metric = signal
+                .params
+                .get("metric")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("mean");
+            format!(
+                "PriceForNotional({instrument}, target_notional={target_notional}, metric={metric})"
+            )
+        }
+        "Midpoint" if !instrument.is_empty() => format!("Midpoint({instrument})"),
+        _ => signal_column(signal),
+    }
+}
+
+fn json_label_value(value: &JsonValue) -> String {
+    match value {
+        JsonValue::String(value) => value.clone(),
+        JsonValue::Number(value) => value.to_string(),
+        JsonValue::Bool(value) => value.to_string(),
+        JsonValue::Null => "null".to_owned(),
+        JsonValue::Array(_) | JsonValue::Object(_) => value.to_string(),
+    }
+}
+
+fn trace_update(update: &MarketDataUpdate) -> TraceUpdate {
+    let book_update = update.as_book_update();
+    let order_update = update.as_order_book_update();
+    let trade_update = update.as_trade_update();
+    let update_type = if update.as_book_snapshot().is_some() {
+        "book_snapshot"
+    } else if trade_update.is_some() && book_update.is_some() {
+        "trade_order"
+    } else if trade_update.is_some() {
+        "trade"
+    } else if order_update.is_some() {
+        "order_book"
+    } else if book_update.is_some() {
+        "book"
+    } else {
+        "other"
+    };
+
+    TraceUpdate {
+        update_type: update_type.to_owned(),
+        instrument: update.instrument().to_string(),
+        source_event_type: format!("{:?}", update.header.source_event_type),
+        side: book_update.map(|update| side_text(update.side)),
+        price: book_update.map(|update| update.price),
+        qty_before: book_update.map(|update| update.qty_before),
+        qty_after: book_update.map(|update| update.qty_after),
+        level: book_update.and_then(|update| update.level),
+        order_id: order_update.map(|update| update.order_id.to_string()),
+        order_qty_after: order_update.map(|update| update.order_qty_after),
+        trade_side: trade_update.map(|update| side_text(update.side)),
+        trade_price: trade_update.map(|update| update.price),
+        trade_quantity: trade_update.map(|update| update.size),
+    }
+}
+
+fn trace_book(engine: &MarketDataEngine, instrument: &InstrumentId, depth: usize) -> TraceBook {
+    let book = engine.aggregate_books().remove(instrument);
+    match book {
+        Some(book) => trace_book_event(book, depth),
+        None => TraceBook {
+            instrument: instrument.to_string(),
+            bids: Vec::new(),
+            asks: Vec::new(),
+            best_bid: None,
+            best_ask: None,
+        },
+    }
+}
+
+fn trace_book_event(book: BookEvent, depth: usize) -> TraceBook {
+    let bids = book
+        .bids
+        .iter()
+        .take(depth)
+        .map(trace_book_level)
+        .collect::<Vec<_>>();
+    let asks = book
+        .asks
+        .iter()
+        .take(depth)
+        .map(trace_book_level)
+        .collect::<Vec<_>>();
+    TraceBook {
+        instrument: book.instrument.to_string(),
+        best_bid: bids.first().cloned(),
+        best_ask: asks.first().cloned(),
+        bids,
+        asks,
+    }
+}
+
+fn trace_book_level(level: &BookLevel) -> TraceBookLevel {
+    TraceBookLevel {
+        price: level.price,
+        quantity: level.quantity,
+    }
+}
+
+fn trace_signal_snapshots(
+    engine: &MarketDataEngine,
+    signal_ids: &[SignalId],
+) -> BTreeMap<String, TraceSignalSnapshot> {
+    signal_ids
+        .iter()
+        .map(|id| {
+            (
+                id.to_string(),
+                trace_signal_snapshot(engine.signal_snapshot(id)),
+            )
+        })
+        .collect()
+}
+
+fn trace_signal_snapshot(snapshot: Option<SignalSnapshot>) -> TraceSignalSnapshot {
+    match snapshot {
+        Some(snapshot) if snapshot.is_valid => TraceSignalSnapshot {
+            is_valid: true,
+            formatted: format_signal_value(&snapshot.value),
+            value: signal_value_json(&snapshot.value),
+        },
+        Some(_) | None => TraceSignalSnapshot {
+            is_valid: false,
+            formatted: String::new(),
+            value: JsonValue::Null,
+        },
+    }
+}
+
+fn signal_value_json(value: &SignalValue) -> JsonValue {
+    match value {
+        SignalValue::Number(value) => json!(value),
+        SignalValue::Integer(value) => json!(value.to_string()),
+        SignalValue::Text(value) => json!(value),
+    }
+}
+
+fn trace_cycle_notifications(cycles: &[MarketDataEngineCycle]) -> Vec<TraceNotification> {
+    cycles
+        .iter()
+        .flat_map(MarketDataEngineCycle::signal_notifications)
+        .map(trace_notification)
+        .collect()
+}
+
+fn trace_notifications(notifications: &[SignalNotification]) -> Vec<TraceNotification> {
+    notifications.iter().map(trace_notification).collect()
+}
+
+fn trace_notification(notification: &SignalNotification) -> TraceNotification {
+    TraceNotification {
+        id: notification.id.to_string(),
+        value_dirty: notification.update.value_dirty,
+        validity_changed: notification.update.validity_changed,
+    }
+}
+
+fn side_text(side: Side) -> &'static str {
+    match side {
+        Side::Buy => "buy",
+        Side::Sell => "sell",
+    }
+}
+
+fn timestamp_iso(timestamp_ns: Timestamp) -> String {
+    let seconds = (timestamp_ns / 1_000_000_000) as i64;
+    let nanos = (timestamp_ns % 1_000_000_000) as u32;
+    DateTime::<Utc>::from_timestamp(seconds, nanos)
+        .map(|timestamp| timestamp.to_rfc3339_opts(SecondsFormat::Nanos, true))
+        .unwrap_or_else(|| timestamp_ns.to_string())
 }
 
 fn format_signal_value(value: &SignalValue) -> String {

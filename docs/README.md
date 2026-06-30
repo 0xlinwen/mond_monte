@@ -23,7 +23,8 @@ Start here if you want to turn an idea into a strategy:
 4. [Sampling And Capture](concepts/sampling-and-capture.md)
 5. [Fair Value And Actors](concepts/fair-value-and-actors.md)
 6. [Build A SignalDump](guides/build-a-signal-dump.md)
-7. [Build A Strategy](guides/build-a-strategy.md)
+7. [Signal Viewer](guides/signal-viewer.md)
+8. [Build A Strategy](guides/build-a-strategy.md)
 
 ## For Strategy Logic
 

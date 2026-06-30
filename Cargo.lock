@@ -143,6 +143,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "dotenvy",
+ "serde",
  "serde_json",
 ]
 

@@ -16,6 +16,7 @@ from .samplers import (
     Sampler,
     TradeSampler,
 )
+from .signal_viewer import SignalViewerServer, build_signal_viewer
 
 __all__ = [
     "BookSampler",
@@ -28,9 +29,10 @@ __all__ = [
     "MarketUpdateLookahead",
     "Sampler",
     "SignalLookahead",
+    "SignalViewerServer",
     "TimeLookahead",
     "TradeSampler",
     "VolumeLookahead",
+    "build_signal_viewer",
     "capture_book_fields_from_market_data_to_csv",
 ]
-
