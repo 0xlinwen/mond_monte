@@ -1,0 +1,200 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .signal import Signal
+
+
+@dataclass(frozen=True)
+class Midpoint(Signal):
+    def __init__(self, instrument: str) -> None:
+        super().__init__(name="Midpoint", params={"instrument": instrument})
+
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return {self.instrument}
+
+
+@dataclass(frozen=True)
+class BookField(Signal):
+    def __init__(
+        self,
+        instrument: str,
+        side: str,
+        field: str,
+        level: int = 0,
+    ) -> None:
+        if side not in {"bid", "ask"}:
+            raise ValueError("side must be 'bid' or 'ask'")
+        if field not in {"price", "quantity"}:
+            raise ValueError("field must be 'price' or 'quantity'")
+        if level < 0:
+            raise ValueError("level must be non-negative")
+        super().__init__(
+            name="BookField",
+            params={
+                "instrument": instrument,
+                "side": side,
+                "field": field,
+                "level": level,
+            },
+        )
+
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def side(self) -> str:
+        return str(self.params["side"])
+
+    @property
+    def field(self) -> str:
+        return str(self.params["field"])
+
+    @property
+    def level(self) -> int:
+        return int(self.params["level"])
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return {self.instrument}
+
+
+@dataclass(frozen=True)
+class PriceForSize(Signal):
+    def __init__(
+        self,
+        instrument: str,
+        target_qty: int | float,
+        metric: str = "mean",
+        invalid_if_out_of_size: bool = True,
+    ) -> None:
+        if metric not in {"bid", "ask", "mean"}:
+            raise ValueError("metric must be 'bid', 'ask', or 'mean'")
+        if not isinstance(invalid_if_out_of_size, bool):
+            raise ValueError("invalid_if_out_of_size must be a bool")
+        super().__init__(
+            name="PriceForSize",
+            params={
+                "instrument": instrument,
+                "target_qty": target_qty,
+                "metric": metric,
+                "invalid_if_out_of_size": invalid_if_out_of_size,
+            },
+        )
+
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def target_qty(self) -> int | float:
+        return self.params["target_qty"]
+
+    @property
+    def metric(self) -> str:
+        return str(self.params["metric"])
+
+    @property
+    def invalid_if_out_of_size(self) -> bool:
+        return bool(self.params["invalid_if_out_of_size"])
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return {self.instrument}
+
+
+@dataclass(frozen=True)
+class PriceForNotional(Signal):
+    def __init__(
+        self,
+        instrument: str,
+        target_notional: int | float,
+        metric: str = "mean",
+        invalid_if_out_of_size: bool = True,
+    ) -> None:
+        if metric not in {"bid", "ask", "mean"}:
+            raise ValueError("metric must be 'bid', 'ask', or 'mean'")
+        if not isinstance(invalid_if_out_of_size, bool):
+            raise ValueError("invalid_if_out_of_size must be a bool")
+        super().__init__(
+            name="PriceForNotional",
+            params={
+                "instrument": instrument,
+                "target_notional": target_notional,
+                "metric": metric,
+                "invalid_if_out_of_size": invalid_if_out_of_size,
+            },
+        )
+
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def target_notional(self) -> int | float:
+        return self.params["target_notional"]
+
+    @property
+    def metric(self) -> str:
+        return str(self.params["metric"])
+
+    @property
+    def invalid_if_out_of_size(self) -> bool:
+        return bool(self.params["invalid_if_out_of_size"])
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return {self.instrument}
+
+
+@dataclass(frozen=True)
+class PriceForRestingQuantity(Signal):
+    def __init__(
+        self,
+        instrument: str,
+        metric: str = "mean",
+        levels: int = 1,
+    ) -> None:
+        if metric not in {"bid", "ask", "mean"}:
+            raise ValueError("metric must be 'bid', 'ask', or 'mean'")
+        if not isinstance(levels, int) or isinstance(levels, bool) or levels <= 0:
+            raise ValueError("levels must be a positive integer")
+        super().__init__(
+            name="PriceForRestingQuantity",
+            params={
+                "instrument": instrument,
+                "metric": metric,
+                "levels": levels,
+            },
+        )
+
+    @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
+    def metric(self) -> str:
+        return str(self.params["metric"])
+
+    @property
+    def levels(self) -> int:
+        return int(self.params["levels"])
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return {self.instrument}
+
+
+__all__ = [
+    "BookField",
+    "Midpoint",
+    "PriceForNotional",
+    "PriceForRestingQuantity",
+    "PriceForSize",
+]
