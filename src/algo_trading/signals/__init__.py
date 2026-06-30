@@ -15,6 +15,7 @@ from .component import (
     Expression,
     Hold,
     LinearCombination,
+    VolumeClockedEMA,
     WeightedEMA,
 )
 from .market_update import BlockchainAttr, MarketDataCounter
@@ -40,5 +41,6 @@ __all__ = [
     "Signal",
     "TradeAttrImpulse",
     "TradePacketAccumulatorImpulse",
+    "VolumeClockedEMA",
     "WeightedEMA",
 ]

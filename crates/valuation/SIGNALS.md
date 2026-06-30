@@ -48,6 +48,7 @@ the hash and when serializing the Rust config.
 | `Expression` | `expression`, `signals` | `signals` is an ordered list of signal ids | Evaluates `expression` using `s0`, `s1`, ... as variables for the listed signals. Valid only when every referenced signal needed for evaluation is valid. |
 | `EMA` | `input`, `clock`, `length` | parameters are signal ids | Updates only when `clock` is valid and nonzero. Uses `length = max(length, 2.0)` and `alpha = 2.0 / (length + 1.0)`. The first valid clocked input initializes the EMA. Later updates emit `alpha * input + (1.0 - alpha) * previous`. |
 | `WeightedEMA` | `input`, `weight`, `clock`, `length` | parameters are signal ids; `weight` must be non-negative when sampled | Updates only when `clock` is valid and nonzero. Maintains decayed `input * weight` and decayed `weight` using the same EMA alpha as `EMA`, then emits their ratio. Useful for size-weighted recent trade price, e.g. `input=trade_price`, `weight=trade_quantity`. |
+| `VolumeClockedEMA` | `input`, `weight`, `half_life` | parameters are signal ids; `weight` must be non-negative and `half_life` must be positive when sampled | Updates only when `weight` is valid, finite, and positive. Uses `alpha = 1.0 - 2.0^(-weight / half_life)`, then emits `alpha * input + (1.0 - alpha) * previous`. `half_life` is measured in the same units as `weight`, so a single large update has the same effect as many same-price smaller updates with the same total volume. |
 | `LinearCombination` | `weights`, `signals` | `weights` and `signals` must have the same length | Emits `sum(weights[i] * signals[i])`. Invalid if any dependency is invalid. |
 
 ## Expression Syntax
@@ -100,6 +101,7 @@ Signals that depend on other signals declare signal dependencies:
 - `Expression`
 - `EMA`
 - `WeightedEMA`
+- `VolumeClockedEMA`
 - `LinearCombination`
 
 The runtime invokes feed callbacks and dependency callbacks in topological

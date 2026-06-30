@@ -8,7 +8,10 @@ from algo_trading.signal_families.book import (
     get_pfn_signals,
     get_pfrq_signals,
 )
-from algo_trading.signal_families.trade import get_trade_ew_vwap_signals
+from algo_trading.signal_families.trade import (
+    get_event_weighted_ema_trade_price_signals,
+    get_volume_clocked_ema_trade_price_signals,
+)
 from algo_trading.signals import (
     Constant,
     Expression,
@@ -16,6 +19,7 @@ from algo_trading.signals import (
     PriceForNotional,
     PriceForRestingQuantity,
     TradeAttrImpulse,
+    VolumeClockedEMA,
     WeightedEMA,
 )
 
@@ -74,8 +78,13 @@ class SignalFamiliesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "max_levels"):
             get_pfrq_signals("OKX.MONUSDT", max_levels=0)
 
-    def test_get_trade_ew_vwap_signals_returns_average_price_signals(self) -> None:
-        signals = get_trade_ew_vwap_signals("BINANCE.MONUSDTP", lengths=[5, 20])
+    def test_get_event_weighted_ema_trade_price_signals_returns_average_price_signals(
+        self,
+    ) -> None:
+        signals = get_event_weighted_ema_trade_price_signals(
+            "BINANCE.MONUSDTP",
+            lengths=[5, 20],
+        )
 
         trade_price = TradeAttrImpulse("BINANCE.MONUSDTP", "price")
         trade_quantity = TradeAttrImpulse("BINANCE.MONUSDTP", "quantity")
@@ -112,9 +121,65 @@ class SignalFamiliesTests(unittest.TestCase):
         )
         self.assertEqual(average_price_5.required_instruments, {"BINANCE.MONUSDTP"})
         with self.assertRaisesRegex(ValueError, "lengths"):
-            get_trade_ew_vwap_signals("BINANCE.MONUSDTP", lengths=[])
+            get_event_weighted_ema_trade_price_signals(
+                "BINANCE.MONUSDTP",
+                lengths=[],
+            )
         with self.assertRaisesRegex(ValueError, "lengths"):
-            get_trade_ew_vwap_signals("BINANCE.MONUSDTP", lengths=[0])
+            get_event_weighted_ema_trade_price_signals(
+                "BINANCE.MONUSDTP",
+                lengths=[0],
+            )
+
+    def test_get_volume_clocked_ema_trade_price_signals_returns_average_price_signals(
+        self,
+    ) -> None:
+        signals = get_volume_clocked_ema_trade_price_signals(
+            "BINANCE.MONUSDTP",
+            half_lives=[1000, 10000],
+        )
+
+        trade_price = TradeAttrImpulse("BINANCE.MONUSDTP", "price")
+        trade_quantity = TradeAttrImpulse("BINANCE.MONUSDTP", "quantity")
+        half_life_1000 = Constant(1000)
+        average_price_1000 = VolumeClockedEMA(
+            input=trade_price,
+            weight=trade_quantity,
+            half_life=half_life_1000,
+        )
+        half_life_10000 = Constant(10000)
+        average_price_10000 = VolumeClockedEMA(
+            input=trade_price,
+            weight=trade_quantity,
+            half_life=half_life_10000,
+        )
+
+        self.assertIsInstance(signals, OrderedDict)
+        self.assertEqual(
+            list(signals),
+            [
+                "trade_volume_clocked_ema_hl1000_BINANCE.MONUSDTP",
+                "trade_volume_clocked_ema_hl10000_BINANCE.MONUSDTP",
+            ],
+        )
+        self.assertEqual(
+            list(signals.values()),
+            [
+                average_price_1000,
+                average_price_10000,
+            ],
+        )
+        self.assertEqual(average_price_1000.required_instruments, {"BINANCE.MONUSDTP"})
+        with self.assertRaisesRegex(ValueError, "half_lives"):
+            get_volume_clocked_ema_trade_price_signals(
+                "BINANCE.MONUSDTP",
+                half_lives=[],
+            )
+        with self.assertRaisesRegex(ValueError, "half_lives"):
+            get_volume_clocked_ema_trade_price_signals(
+                "BINANCE.MONUSDTP",
+                half_lives=[0],
+            )
 
 
 if __name__ == "__main__":

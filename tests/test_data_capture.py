@@ -42,6 +42,7 @@ from algo_trading.signals import (
     Signal,
     TradeAttrImpulse,
     TradePacketAccumulatorImpulse,
+    VolumeClockedEMA,
     WeightedEMA,
 )
 
@@ -352,6 +353,25 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(payload["clock"], clock.id)
         self.assertEqual(payload["length"], length.id)
         self.assertEqual(ema.dependencies(), [input_signal, weight, clock, length])
+        self.assertEqual(ema.required_instruments, {"COINBASE.MONUSD"})
+
+    def test_volume_clocked_ema_signal_serializes_dependencies(self) -> None:
+        input_signal = TradeAttrImpulse("COINBASE.MONUSD", "price")
+        weight = TradeAttrImpulse("COINBASE.MONUSD", "quantity")
+        half_life = Constant(1000.0)
+        ema = VolumeClockedEMA(
+            input=input_signal,
+            weight=weight,
+            half_life=half_life,
+        )
+
+        payload = ema.to_json()
+
+        self.assertEqual(payload["type"], "VolumeClockedEMA")
+        self.assertEqual(payload["input"], input_signal.id)
+        self.assertEqual(payload["weight"], weight.id)
+        self.assertEqual(payload["half_life"], half_life.id)
+        self.assertEqual(ema.dependencies(), [input_signal, weight, half_life])
         self.assertEqual(ema.required_instruments, {"COINBASE.MONUSD"})
 
     def test_eop_signal_sampler_serializes_signal_refs_and_dependencies(self) -> None:
@@ -2135,6 +2155,48 @@ output_path.write_text("timestamp,value\\n1,2\\n")
 
             header = output_path.read_text().splitlines()[0]
             self.assertIn(weighted_ema.id, header)
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
+    def test_kuru_monusdc_volume_clocked_ema_trade_price_csv_signal_dump_uses_rust_engine(
+        self,
+    ) -> None:
+        instrument = "KURU.MONUSDC"
+        trade_price = TradeAttrImpulse(instrument, "price")
+        trade_quantity = TradeAttrImpulse(instrument, "quantity")
+        volume_clocked_ema = VolumeClockedEMA(
+            input=trade_price,
+            weight=trade_quantity,
+            half_life=Constant(1000.0),
+        )
+        fields = [trade_price, trade_quantity, volume_clocked_ema]
+        fixture_stem = "kuru_monusdc_volume_clocked_ema_trade_price_2026-05-26_000000_000005"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=fields,
+                capture_signals=fields,
+                samplers=[
+                    TradeSampler(instrument=instrument),
+                ],
+                start_ts="2026-05-26T00:00:00 GMT",
+                end_ts="2026-05-26T00:00:05 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                },
+            )
+
+            header = output_path.read_text().splitlines()[0]
+            self.assertIn(volume_clocked_ema.id, header)
             self.assertEqual(
                 output_path.read_text(),
                 (self.FIXTURES / f"{fixture_stem}.csv").read_text(),

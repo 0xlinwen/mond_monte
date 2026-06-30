@@ -221,6 +221,45 @@ class WeightedEMA(Signal):
 
 
 @dataclass(frozen=True)
+class VolumeClockedEMA(Signal):
+    def __init__(
+        self,
+        input: Signal | Mapping[str, Any],
+        weight: Signal | Mapping[str, Any],
+        half_life: Signal | Mapping[str, Any],
+    ) -> None:
+        super().__init__(
+            name="VolumeClockedEMA",
+            params={
+                "input": input,
+                "weight": weight,
+                "half_life": half_life,
+            },
+        )
+
+    @property
+    def input(self) -> Signal:
+        return self.params["input"]
+
+    @property
+    def weight(self) -> Signal:
+        return self.params["weight"]
+
+    @property
+    def half_life(self) -> Signal:
+        return self.params["half_life"]
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return set.union(
+            *[
+                signal.required_instruments
+                for signal in [self.input, self.weight, self.half_life]
+            ]
+        )
+
+
+@dataclass(frozen=True)
 class LinearCombination(Signal):
     def __init__(
         self,
@@ -255,5 +294,6 @@ __all__ = [
     "Expression",
     "Hold",
     "LinearCombination",
+    "VolumeClockedEMA",
     "WeightedEMA",
 ]

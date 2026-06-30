@@ -8,12 +8,14 @@ PFN_NOTIONALS = (100, 1000, 10000, 50000)
 
 
 def get_midpoint_signal(instrument: str) -> OrderedDict[str, Signal]:
+    """Return the named midpoint signal for an instrument."""
     return OrderedDict([
         ("midpt_%s" % instrument, Midpoint(instrument)),
     ])
 
 
 def get_pfn_signals(instrument: str) -> OrderedDict[str, Signal]:
+    """Return PriceForNotional signals for the standard notional sizes."""
     return OrderedDict(
         [
             ("pfn_%s_%s" % (notional, instrument), PriceForNotional(instrument, notional))
@@ -27,6 +29,7 @@ def get_pfrq_signals(
     max_levels: int = 1,
     metric: str = "mean",
 ) -> OrderedDict[str, Signal]:
+    """Return PriceForRestingQuantity signals for levels 1 through max_levels."""
     if not isinstance(max_levels, int) or isinstance(max_levels, bool) or max_levels <= 0:
         raise ValueError("max_levels must be a positive integer")
     return OrderedDict(
