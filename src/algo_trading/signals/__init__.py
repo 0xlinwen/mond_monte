@@ -15,6 +15,7 @@ from .component import (
     Expression,
     Hold,
     LinearCombination,
+    TimeClock,
     VolumeClockedEMA,
     WeightedEMA,
 )
@@ -39,6 +40,7 @@ __all__ = [
     "PriceForRestingQuantity",
     "PriceForSize",
     "Signal",
+    "TimeClock",
     "TradeAttrImpulse",
     "TradePacketAccumulatorImpulse",
     "VolumeClockedEMA",

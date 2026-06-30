@@ -61,6 +61,7 @@ impl Default for ValidationRegistry {
                 "LinearCombination",
                 "Constant",
                 "Cond",
+                "TimeClock",
                 "EMA",
                 "WeightedEMA",
                 "VolumeClockedEMA",

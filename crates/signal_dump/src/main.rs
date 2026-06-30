@@ -396,7 +396,7 @@ impl HistoricalSignalDumpRun {
         while let Some(packet) = iter.next() {
             let packet_timestamp = packet.timestamp();
             self.data_capture
-                .emit_clock_samples_before(packet_timestamp, &self.market_data);
+                .emit_clock_samples_before(packet_timestamp, &mut self.market_data);
             self.data_capture
                 .fulfill_time_lookaheads_before(packet_timestamp, &self.market_data);
             apply_packet_to_capture(packet, &mut self.market_data, &mut self.data_capture);
@@ -419,12 +419,12 @@ impl HistoricalSignalDumpRun {
                 );
             }
             self.data_capture
-                .emit_clock_samples_at(packet_timestamp, &self.market_data);
+                .emit_clock_samples_at(packet_timestamp, &mut self.market_data);
             self.data_capture
                 .fulfill_time_lookaheads_at(packet_timestamp, &self.market_data);
         }
         self.data_capture
-            .emit_remaining_clock_samples(&self.market_data);
+            .emit_remaining_clock_samples(&mut self.market_data);
         self.data_capture
             .fulfill_remaining_time_lookaheads(&self.market_data);
 
@@ -759,6 +759,26 @@ fn finish_packet_capture(
     market_data: &mut MarketDataEngine,
     data_capture: &mut DataCaptureProcess,
 ) {
+    run_before_end_of_packet_capture(market_data, data_capture);
+
+    #[cfg(feature = "profiling")]
+    let end_start = data_capture.profile.enabled().then(Instant::now);
+    data_capture.on_end_of_packet(packet_timestamp, market_data);
+    #[cfg(feature = "profiling")]
+    if let Some(end_start) = end_start {
+        data_capture
+            .profile
+            .end_of_packet
+            .record(end_start.elapsed());
+    }
+
+    run_after_packet_capture(market_data, data_capture);
+}
+
+fn run_before_end_of_packet_capture(
+    market_data: &mut MarketDataEngine,
+    data_capture: &mut DataCaptureProcess,
+) {
     #[cfg(feature = "profiling")]
     let before_start = data_capture.profile.enabled().then(Instant::now);
     let notifications = market_data.on_before_end_of_packet();
@@ -780,21 +800,43 @@ fn finish_packet_capture(
             .capture_before_end_packet
             .record(capture_before_start.elapsed());
     }
+}
 
-    #[cfg(feature = "profiling")]
-    let end_start = data_capture.profile.enabled().then(Instant::now);
-    data_capture.on_end_of_packet(packet_timestamp, market_data);
-    #[cfg(feature = "profiling")]
-    if let Some(end_start) = end_start {
-        data_capture
-            .profile
-            .end_of_packet
-            .record(end_start.elapsed());
-    }
-
+fn run_after_packet_capture(
+    market_data: &mut MarketDataEngine,
+    data_capture: &mut DataCaptureProcess,
+) {
     #[cfg(feature = "profiling")]
     let after_start = data_capture.profile.enabled().then(Instant::now);
     let notifications = market_data.on_after_packet();
+    #[cfg(feature = "profiling")]
+    if let Some(after_start) = after_start {
+        data_capture
+            .profile
+            .after_packet
+            .record(after_start.elapsed());
+    }
+
+    #[cfg(feature = "profiling")]
+    let capture_after_start = data_capture.profile.enabled().then(Instant::now);
+    data_capture.on_market_data_after_packet(&notifications, market_data);
+    #[cfg(feature = "profiling")]
+    if let Some(capture_after_start) = capture_after_start {
+        data_capture
+            .profile
+            .capture_after_packet
+            .record(capture_after_start.elapsed());
+    }
+}
+
+fn run_after_packet_capture_with_notifications(
+    market_data: &mut MarketDataEngine,
+    data_capture: &mut DataCaptureProcess,
+    mut notifications: Vec<SignalNotification>,
+) {
+    #[cfg(feature = "profiling")]
+    let after_start = data_capture.profile.enabled().then(Instant::now);
+    notifications.extend(market_data.on_after_packet());
     #[cfg(feature = "profiling")]
     if let Some(after_start) = after_start {
         data_capture
@@ -877,11 +919,35 @@ fn feed_instruments_from_config(
     Ok(instruments)
 }
 
+fn time_clock_intervals_from_config(config: &DataCaptureConfig) -> Result<Vec<Timestamp>> {
+    let mut intervals = BTreeSet::new();
+    for signal in &config.signals {
+        if signal.signal_type.as_deref() != Some("TimeClock") {
+            continue;
+        }
+        let interval_seconds = signal
+            .params
+            .get("interval_seconds")
+            .and_then(JsonValue::as_f64)
+            .ok_or_else(|| anyhow!("TimeClock.interval_seconds must be a positive number"))?;
+        if !interval_seconds.is_finite() || interval_seconds <= 0.0 {
+            bail!("TimeClock.interval_seconds must be positive and finite");
+        }
+        let interval_ns = (interval_seconds * 1_000_000_000.0).round();
+        if !interval_ns.is_finite() || interval_ns < 1.0 || interval_ns > Timestamp::MAX as f64 {
+            bail!("TimeClock.interval_seconds must map to a positive timestamp interval");
+        }
+        intervals.insert(interval_ns as Timestamp);
+    }
+    Ok(intervals.into_iter().collect())
+}
+
 struct DataCaptureProcess {
     start_ns: Timestamp,
     end_ns: Timestamp,
     samplers: Vec<SamplerNode>,
     clock_samplers: Vec<ClockSamplerRuntime>,
+    time_clocks: Vec<TimeClockRuntime>,
     lookaheads: Vec<LookaheadNode>,
     lookahead_instances: Vec<LookaheadInstance>,
     bbo_by_instrument: BTreeMap<InstrumentId, CaptureBbo>,
@@ -895,6 +961,11 @@ struct DataCaptureProcess {
 
 struct ClockSamplerRuntime {
     sampler_index: usize,
+    interval_ns: Timestamp,
+    next_timestamp_ns: Timestamp,
+}
+
+struct TimeClockRuntime {
     interval_ns: Timestamp,
     next_timestamp_ns: Timestamp,
 }
@@ -935,6 +1006,13 @@ impl DataCaptureProcess {
                     })
             })
             .collect::<Vec<_>>();
+        let time_clocks = time_clock_intervals_from_config(config)?
+            .into_iter()
+            .map(|interval_ns| TimeClockRuntime {
+                interval_ns,
+                next_timestamp_ns: first_clock_tick_after(start_ns, interval_ns),
+            })
+            .collect::<Vec<_>>();
 
         let signals_by_id = config
             .signals
@@ -968,6 +1046,7 @@ impl DataCaptureProcess {
             end_ns,
             samplers,
             clock_samplers,
+            time_clocks,
             lookaheads,
             lookahead_instances: Vec::new(),
             bbo_by_instrument: BTreeMap::new(),
@@ -1037,6 +1116,21 @@ impl DataCaptureProcess {
     }
 
     fn on_end_of_packet(&mut self, timestamp_ns: Timestamp, engine: &MarketDataEngine) {
+        let mut sampler_fired = vec![false; self.samplers.len()];
+        self.update_end_of_packet_samplers(&mut sampler_fired, engine);
+        if timestamp_ns < self.start_ns || timestamp_ns >= self.end_ns {
+            return;
+        }
+        if sampler_fired.iter().any(|fired| *fired) {
+            self.append_row(timestamp_ns, sampler_fired, engine);
+        }
+    }
+
+    fn update_end_of_packet_samplers(
+        &mut self,
+        sampler_fired: &mut [bool],
+        engine: &MarketDataEngine,
+    ) {
         #[cfg(feature = "profiling")]
         let lookahead_start = self.profile.enabled().then(Instant::now);
         self.fulfill_signal_lookaheads(engine);
@@ -1046,23 +1140,16 @@ impl DataCaptureProcess {
                 .signal_lookaheads
                 .record(lookahead_start.elapsed());
         }
-        let mut sampler_fired = Vec::with_capacity(self.samplers.len());
         #[cfg(feature = "profiling")]
         let sampler_start = self.profile.enabled().then(Instant::now);
-        for sampler in &mut self.samplers {
-            sampler_fired.push(sampler.on_end_of_packet(engine));
+        for (fired, sampler) in sampler_fired.iter_mut().zip(&mut self.samplers) {
+            *fired |= sampler.on_end_of_packet(engine);
         }
         #[cfg(feature = "profiling")]
         if let Some(sampler_start) = sampler_start {
             self.profile
                 .sampler_end_of_packet
                 .record(sampler_start.elapsed());
-        }
-        if timestamp_ns < self.start_ns || timestamp_ns >= self.end_ns {
-            return;
-        }
-        if sampler_fired.iter().any(|fired| *fired) {
-            self.append_row(timestamp_ns, sampler_fired, engine);
         }
     }
 
@@ -1101,15 +1188,19 @@ impl DataCaptureProcess {
         self.packet_dirty_signals.clear();
     }
 
-    fn emit_clock_samples_before(&mut self, timestamp_ns: Timestamp, engine: &MarketDataEngine) {
+    fn emit_clock_samples_before(
+        &mut self,
+        timestamp_ns: Timestamp,
+        engine: &mut MarketDataEngine,
+    ) {
         self.emit_clock_samples_until(timestamp_ns, false, engine);
     }
 
-    fn emit_clock_samples_at(&mut self, timestamp_ns: Timestamp, engine: &MarketDataEngine) {
+    fn emit_clock_samples_at(&mut self, timestamp_ns: Timestamp, engine: &mut MarketDataEngine) {
         self.emit_clock_samples_until(timestamp_ns, true, engine);
     }
 
-    fn emit_remaining_clock_samples(&mut self, engine: &MarketDataEngine) {
+    fn emit_remaining_clock_samples(&mut self, engine: &mut MarketDataEngine) {
         self.emit_clock_samples_until(self.end_ns, false, engine);
     }
 
@@ -1117,7 +1208,7 @@ impl DataCaptureProcess {
         &mut self,
         cutoff_ns: Timestamp,
         include_cutoff: bool,
-        engine: &MarketDataEngine,
+        engine: &mut MarketDataEngine,
     ) {
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
@@ -1136,7 +1227,27 @@ impl DataCaptureProcess {
                         clock.next_timestamp_ns.saturating_add(clock.interval_ns);
                 }
             }
-            self.append_row(next_timestamp_ns, sampler_fired, engine);
+            let mut time_clock_fired = false;
+            for clock in &mut self.time_clocks {
+                if clock.next_timestamp_ns == next_timestamp_ns {
+                    time_clock_fired = true;
+                    clock.next_timestamp_ns =
+                        clock.next_timestamp_ns.saturating_add(clock.interval_ns);
+                }
+            }
+            if time_clock_fired {
+                let notifications = engine.on_time_clock(next_timestamp_ns);
+                self.record_signal_notifications(&notifications);
+                run_before_end_of_packet_capture(engine, self);
+                self.update_end_of_packet_samplers(&mut sampler_fired, engine);
+            }
+            if sampler_fired.iter().any(|fired| *fired) {
+                self.append_row(next_timestamp_ns, sampler_fired, engine);
+            }
+            if time_clock_fired {
+                let cleanup_notifications = engine.on_time_clock_cleanup();
+                run_after_packet_capture_with_notifications(engine, self, cleanup_notifications);
+            }
         }
         #[cfg(feature = "profiling")]
         if let Some(start) = start {
@@ -1152,6 +1263,7 @@ impl DataCaptureProcess {
         self.clock_samplers
             .iter()
             .map(|clock| clock.next_timestamp_ns)
+            .chain(self.time_clocks.iter().map(|clock| clock.next_timestamp_ns))
             .filter(|timestamp_ns| *timestamp_ns < self.end_ns)
             .filter(|timestamp_ns| {
                 if include_cutoff {

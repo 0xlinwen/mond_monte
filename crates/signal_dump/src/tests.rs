@@ -485,7 +485,7 @@ fn clock_sampler_injects_rows_at_absolute_intervals() {
         Side::Buy,
         1.0,
     );
-    data_capture.emit_remaining_clock_samples(&market_data);
+    data_capture.emit_remaining_clock_samples(&mut market_data);
 
     assert_eq!(
         data_capture.to_csv(),
@@ -511,7 +511,7 @@ fn clock_sampler_injects_rows_when_no_packets_arrive() {
           "output_format": "csv"
         }"#;
     let config = DataCaptureConfig::from_json(json).unwrap();
-    let market_data = MarketDataEngine::from_signal_configs(
+    let mut market_data = MarketDataEngine::from_signal_configs(
         &config.signals,
         BTreeSet::from([InstrumentId::from("KURU.MONUSDC")]),
         &SignalRegistry::with_builtins(),
@@ -519,11 +519,98 @@ fn clock_sampler_injects_rows_when_no_packets_arrive() {
     .unwrap();
     let mut data_capture = DataCaptureProcess::new(&config, 500_000_000, 3_000_000_000).unwrap();
 
-    data_capture.emit_remaining_clock_samples(&market_data);
+    data_capture.emit_remaining_clock_samples(&mut market_data);
 
     assert_eq!(
         data_capture.to_csv(),
         "timestamp,ClockSampler:1s\n1000000000,1\n2000000000,1\n"
+    );
+}
+
+#[test]
+fn time_clock_drives_signals_on_clock_rows() {
+    let json = r#"{
+          "samplers": [
+            {
+              "id": "ClockSampler:1s",
+              "type": "ClockSampler",
+              "interval_ms": 1000
+            }
+          ],
+          "signals": [
+            {"id": "Constant:input", "type": "Constant", "value": 10.0},
+            {"id": "Constant:length", "type": "Constant", "value": 3.0},
+            {"id": "TimeClock:1s", "type": "TimeClock", "interval_seconds": 1.0},
+            {
+              "id": "EMA:clocked",
+              "type": "EMA",
+              "input": "Constant:input",
+              "clock": "TimeClock:1s",
+              "length": "Constant:length"
+            }
+          ],
+          "capture_signals": ["TimeClock:1s", "EMA:clocked"],
+          "feeds": [{ "instrument": "KURU.MONUSDC" }],
+          "start_ts": 0,
+          "end_ts": 3000000000,
+          "output_format": "csv"
+        }"#;
+    let config = DataCaptureConfig::from_json(json).unwrap();
+    let mut market_data = MarketDataEngine::from_signal_configs(
+        &config.signals,
+        BTreeSet::from([InstrumentId::from("KURU.MONUSDC")]),
+        &SignalRegistry::with_builtins(),
+    )
+    .unwrap();
+    let mut data_capture = DataCaptureProcess::new(&config, 0, 3_000_000_000).unwrap();
+
+    data_capture.emit_remaining_clock_samples(&mut market_data);
+
+    assert_eq!(
+        data_capture.to_csv(),
+        "timestamp,ClockSampler:1s,TimeClock:1s,EMA:clocked\n1000000000,1,1.000000,10.000000\n2000000000,1,1.000000,10.000000\n"
+    );
+}
+
+#[test]
+fn time_clock_ticks_run_packet_end_signals_before_sampling() {
+    let json = r#"{
+          "samplers": [
+            {
+              "id": "ClockSampler:500ms",
+              "type": "ClockSampler",
+              "interval_ms": 500
+            }
+          ],
+          "signals": [
+            {"id": "TimeClock:1s", "type": "TimeClock", "interval_seconds": 1.0},
+            {
+              "id": "Accumulator:clock_count",
+              "type": "Accumulator",
+              "input_signal": "TimeClock:1s",
+              "snap_signal": "TimeClock:1s"
+            }
+          ],
+          "capture_signals": ["TimeClock:1s", "Accumulator:clock_count"],
+          "feeds": [{ "instrument": "KURU.MONUSDC" }],
+          "start_ts": 0,
+          "end_ts": 3000000000,
+          "output_format": "csv"
+        }"#;
+    let config = DataCaptureConfig::from_json(json).unwrap();
+    let mut market_data = MarketDataEngine::from_signal_configs(
+        &config.signals,
+        BTreeSet::from([InstrumentId::from("KURU.MONUSDC")]),
+        &SignalRegistry::with_builtins(),
+    )
+    .unwrap();
+    let mut data_capture = DataCaptureProcess::new(&config, 0, 3_000_000_000).unwrap();
+
+    data_capture.emit_remaining_clock_samples(&mut market_data);
+
+    assert_eq!(
+        data_capture.to_csv(),
+        "timestamp,ClockSampler:500ms,TimeClock:1s,Accumulator:clock_count\n500000000,1,0.000000,0.000000\n1000000000,1,1.000000,1.000000\n1500000000,1,0.000000,1.000000\n2000000000,1,1.000000,2.000000\n2500000000,1,0.000000,2.000000\n"
     );
 }
 

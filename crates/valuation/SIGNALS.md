@@ -42,6 +42,7 @@ the hash and when serializing the Rust config.
 | Type | Parameters | Valid values | Behavior |
 | --- | --- | --- | --- |
 | `Constant` | `value` | numeric | Always emits `value`, starts valid, and has no dependencies or feed subscriptions. |
+| `TimeClock` | `interval_seconds` | positive numeric | Starts valid at `0.0`. Emits `1.0` when the runtime receives a time-clock event on the configured interval grid, then resets to `0.0` during time-clock cleanup. Useful as an EMA clock for fixed-time sampling. |
 | `Cond` | `condition`, `signal_if_true`, `signal_if_false` | parameters are signal ids | Emits `signal_if_true` when `condition != 0.0`, otherwise emits `signal_if_false`. Valid only when `condition` and the selected branch are valid. |
 | `Accumulator` | `input_signal`, `snap_signal`, `reset_signal` | parameters are signal ids; `reset_signal` may be omitted or `null` | Maintains a rolling numeric value starting at `0.0`. During the pre-reset end-of-packet phase, a nonzero `reset_signal` resets to `0.0`; otherwise, a nonzero `snap_signal` adds `input_signal`. Invalid if a required dependency is invalid or non-numeric. |
 | `Hold` | `input_signal`, `update_signal` | parameters are signal ids; `update_signal` must be numeric to trigger | Holds the most recent valid `input_signal` value observed when `update_signal` is valid, finite, and nonzero. Starts invalid. Keeps the prior held value when `update_signal` is zero or invalid, and becomes invalid if a triggered update occurs while `input_signal` is invalid. |

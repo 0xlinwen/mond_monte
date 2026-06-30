@@ -8,16 +8,20 @@ from algo_trading.signal_families.book import (
     get_pfn_signals,
     get_pfrq_signals,
 )
-from algo_trading.signal_families.trade import (
+from algo_trading.signal_families.relative_price import get_relative_price_signals
+from algo_trading.signal_families.trade_price import (
     get_event_weighted_ema_trade_price_signals,
     get_volume_clocked_ema_trade_price_signals,
 )
 from algo_trading.signals import (
     Constant,
+    EMA,
     Expression,
+    Hold,
     Midpoint,
     PriceForNotional,
     PriceForRestingQuantity,
+    TimeClock,
     TradeAttrImpulse,
     VolumeClockedEMA,
     WeightedEMA,
@@ -180,6 +184,46 @@ class SignalFamiliesTests(unittest.TestCase):
                 "BINANCE.MONUSDTP",
                 half_lives=[0],
             )
+
+    def test_get_relative_price_signals_returns_adjusted_relative_price_signal(
+        self,
+    ) -> None:
+        signals = get_relative_price_signals(
+            instrument="BINANCE.MONUSDTP",
+            ref_instrument="OKX.MONUSDT",
+            traded_size=1000,
+            ref_size=5000,
+        )
+
+        clock = TimeClock(0.1)
+        short_length = Constant(5)
+        long_length = Constant(20)
+        ref_price = PriceForNotional("OKX.MONUSDT", 5000, "mean")
+        ref_short = EMA(input=ref_price, clock=clock, length=short_length)
+        ref_long = EMA(input=ref_price, clock=clock, length=long_length)
+        ref_delta = Expression("s0 - s1", [ref_short, ref_long])
+        trade_price = PriceForNotional("BINANCE.MONUSDTP", 1000, "mean")
+        trade_short = EMA(input=trade_price, clock=clock, length=short_length)
+        trade_long = EMA(input=trade_price, clock=clock, length=long_length)
+        trade_delta = Expression("s0 - s1", [trade_short, trade_long])
+        ratio = Expression("s0 / s1", [trade_delta, ref_delta])
+        safe_ratio_update = Expression("abs(s0) > s1", [ref_delta, Constant(0.00001)])
+        safe_ratio = Hold(ratio, safe_ratio_update)
+        ref_move = Expression("s0 - s1", [ref_price, ref_short])
+        relative_price = Expression("s0 + s1 * s2", [trade_short, safe_ratio, ref_move])
+
+        self.assertIsInstance(signals, OrderedDict)
+        self.assertEqual(
+            list(signals),
+            ["relative_price_1000_BINANCE.MONUSDTP_vs_5000_OKX.MONUSDT"],
+        )
+        self.assertEqual(list(signals.values()), [relative_price])
+        self.assertEqual(
+            relative_price.required_instruments,
+            {"BINANCE.MONUSDTP", "OKX.MONUSDT"},
+        )
+        with self.assertRaisesRegex(ValueError, "traded_size"):
+            get_relative_price_signals("BINANCE.MONUSDTP", "OKX.MONUSDT", 0, 5000)
 
 
 if __name__ == "__main__":

@@ -83,6 +83,23 @@ class Constant(Signal):
 
 
 @dataclass(frozen=True)
+class TimeClock(Signal):
+    def __init__(self, interval_seconds: int | float) -> None:
+        super().__init__(
+            name="TimeClock",
+            params={"interval_seconds": interval_seconds},
+        )
+
+    @property
+    def interval_seconds(self) -> int | float:
+        return self.params["interval_seconds"]
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return set()
+
+
+@dataclass(frozen=True)
 class Cond(Signal):
     def __init__(
         self,
@@ -294,6 +311,7 @@ __all__ = [
     "Expression",
     "Hold",
     "LinearCombination",
+    "TimeClock",
     "VolumeClockedEMA",
     "WeightedEMA",
 ]

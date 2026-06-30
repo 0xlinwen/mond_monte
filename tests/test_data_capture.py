@@ -40,6 +40,7 @@ from algo_trading.signals import (
     PriceForRestingQuantity,
     PriceForSize,
     Signal,
+    TimeClock,
     TradeAttrImpulse,
     TradePacketAccumulatorImpulse,
     VolumeClockedEMA,
@@ -337,6 +338,16 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(payload["length"], length.id)
         self.assertEqual(ema.dependencies(), [input_signal, clock, length])
         self.assertEqual(ema.required_instruments, {"COINBASE.MONUSD"})
+
+    def test_time_clock_signal_serializes(self) -> None:
+        clock = TimeClock(0.1)
+
+        payload = clock.to_json()
+
+        self.assertEqual(payload["type"], "TimeClock")
+        self.assertEqual(payload["interval_seconds"], 0.1)
+        self.assertEqual(clock.dependencies(), [])
+        self.assertEqual(clock.required_instruments, set())
 
     def test_weighted_ema_signal_serializes_dependencies(self) -> None:
         input_signal = TradeAttrImpulse("COINBASE.MONUSD", "price")
@@ -2197,6 +2208,49 @@ output_path.write_text("timestamp,value\\n1,2\\n")
 
             header = output_path.read_text().splitlines()[0]
             self.assertIn(volume_clocked_ema.id, header)
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
+    def test_kuru_monusdc_time_clock_and_trade_sampler_csv_signal_dump_uses_rust_engine(
+        self,
+    ) -> None:
+        instrument = "KURU.MONUSDC"
+        x = TimeClock(1)
+        doubled_clock = Expression("s0 * 2", [x])
+        accumulator = Accumulator(input_signal=x, snap_signal=x)
+        signed_quantity = TradeAttrImpulse(instrument, "signed_quantity")
+        fields = [x, doubled_clock, accumulator, signed_quantity]
+        fixture_stem = "kuru_monusdc_time_clock_trade_sampler_2026-05-26_000000_000010"
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=fields,
+                capture_signals=fields,
+                samplers=[
+                    ClockSampler(500),
+                    TradeSampler(instrument=instrument),
+                ],
+                start_ts="2026-05-26T00:00:00 GMT",
+                end_ts="2026-05-26T00:00:10 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                },
+            )
+
+            header = output_path.read_text().splitlines()[0]
+            self.assertEqual(
+                header.split(",")[3:],
+                [x.id, doubled_clock.id, accumulator.id, "trade_signed_quantity"],
+            )
             self.assertEqual(
                 output_path.read_text(),
                 (self.FIXTURES / f"{fixture_stem}.csv").read_text(),

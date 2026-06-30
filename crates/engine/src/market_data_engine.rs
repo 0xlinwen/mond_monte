@@ -767,6 +767,14 @@ impl MarketDataEngine {
         self.valuation.on_before_end_of_packet()
     }
 
+    pub fn on_time_clock(&mut self, timestamp_ns: Timestamp) -> Vec<SignalNotification> {
+        self.valuation.on_time_clock(timestamp_ns)
+    }
+
+    pub fn on_time_clock_cleanup(&mut self) -> Vec<SignalNotification> {
+        self.valuation.on_time_clock_cleanup()
+    }
+
     pub fn signal_snapshot(&self, id: &SignalId) -> Option<SignalSnapshot> {
         self.valuation.signal_snapshot(id)
     }

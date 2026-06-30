@@ -41,6 +41,12 @@ Each packet has three runtime regions:
    impulse-style Signals and recomputes Signals that depend on those resets.
    Actors do not run here, and SignalDump does not write sampler rows here.
 
+SignalDump can also create synthetic clock packets from `TimeClock` signals.
+These packets have no market-data update region, but they do run the
+end-of-packet observation and after-packet cleanup regions. That lets
+packet-scoped Signals such as `Accumulator` react to fixed-time clock pulses in
+the same lifecycle phase they use for real market-data packets.
+
 ## Market Update Processing
 
 For each normalized market-data update, `MarketDataEngine` runs this sequence:
@@ -128,11 +134,39 @@ end-of-packet callbacks, so they do not include changes produced by
 
 Clock samples are injected separately at configured absolute intervals. A clock
 row can be emitted even when no market-data packet arrived at that timestamp.
+If the capture spec includes `TimeClock` signals, SignalDump also advances
+those clocks on their configured absolute intervals. A synthetic time-clock
+packet runs in this order:
+
+1. `MarketDataEngine::on_time_clock` sets matching `TimeClock` signals to
+   `1.0` and propagates normal Signal dependencies.
+2. `MarketDataEngine::on_before_end_of_packet` runs pre-reset packet-tail
+   Signals, so `Accumulator(input_signal=TimeClock, snap_signal=TimeClock)`
+   can count the tick.
+3. DataCapture runs end-of-packet samplers and appends a row if any sampler
+   fired. If a `ClockSampler` and an end-of-packet sampler fire at the same
+   timestamp, they are represented in one row with both sampler columns set.
+4. `MarketDataEngine::on_time_clock_cleanup` resets the `TimeClock` signals to
+   `0.0`.
+5. `MarketDataEngine::on_after_packet` runs normal after-packet cleanup and
+   DataCapture clears its per-packet dirty Signal set.
+
+Rows written on the clock timestamp see the pre-cleanup clock state. For
+example, `Expression(TimeClock)` sees `1.0`, while packet-tail Signals updated
+from the clock tick have already run. Rows written between ticks see the
+post-cleanup `TimeClock` value while rolling packet-tail state remains held.
+
+When a market-data packet and a synthetic clock tick have the same timestamp,
+SignalDump processes the market-data packet first, including its EOP and
+after-packet phases, then processes the synthetic clock packet at that same
+timestamp.
 
 ## End-Of-Packet
 
 After a packet's market updates have been processed, the caller invokes
-`MarketDataEngine::on_before_end_of_packet`.
+`MarketDataEngine::on_before_end_of_packet`. For a synthetic time-clock packet,
+SignalDump invokes the same method after `MarketDataEngine::on_time_clock` and
+before sampling the clock row.
 
 Inside `ValuationRuntime`, this phase runs as follows:
 
@@ -162,7 +196,9 @@ Strategy and DataCapture consume this pre-reset state differently:
 ## After-Packet
 
 After terminal EOP consumers have had a chance to read packet-final values, the
-caller invokes `MarketDataEngine::on_after_packet`.
+caller invokes `MarketDataEngine::on_after_packet`. For synthetic time-clock
+packets, SignalDump first calls `MarketDataEngine::on_time_clock_cleanup`, then
+runs normal after-packet cleanup.
 
 Inside `ValuationRuntime`, after-packet cleanup runs as follows:
 

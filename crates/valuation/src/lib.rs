@@ -35,7 +35,7 @@ use signals::{
     build_cond_signal, build_constant_signal, build_ema_signal, build_expression_signal,
     build_hold_signal, build_linear_combination_signal, build_market_data_counter_signal,
     build_midpoint_signal, build_price_for_notional_signal,
-    build_price_for_resting_quantity_signal, build_price_for_size_signal,
+    build_price_for_resting_quantity_signal, build_price_for_size_signal, build_time_clock_signal,
     build_trade_attr_impulse_signal, build_trade_packet_accumulator_impulse_signal,
     build_volume_clocked_ema_signal, build_weighted_ema_signal,
 };
@@ -57,6 +57,10 @@ pub trait Signal {
     }
 
     fn before_end_of_packet_subscribed(&self) -> bool {
+        false
+    }
+
+    fn time_clock_subscribed(&self) -> bool {
         false
     }
 
@@ -88,6 +92,14 @@ pub trait Signal {
         SignalUpdate::none()
     }
 
+    fn on_time_clock(&mut self, _ctx: &SignalContext, _timestamp_ns: u64) -> SignalUpdate {
+        SignalUpdate::none()
+    }
+
+    fn on_time_clock_cleanup(&mut self, _ctx: &SignalContext) -> SignalUpdate {
+        SignalUpdate::none()
+    }
+
     fn value(&self) -> SignalValue;
     fn is_valid(&self) -> bool;
 }
@@ -116,6 +128,7 @@ impl SignalRegistry {
         registry.register("LinearCombination", build_linear_combination_signal);
         registry.register("Constant", build_constant_signal);
         registry.register("Cond", build_cond_signal);
+        registry.register("TimeClock", build_time_clock_signal);
         registry.register("EMA", build_ema_signal);
         registry.register("WeightedEMA", build_weighted_ema_signal);
         registry.register("VolumeClockedEMA", build_volume_clocked_ema_signal);
@@ -160,6 +173,7 @@ pub struct ValuationRuntime {
     dependents_by_index: Vec<Vec<usize>>,
     after_packet_subscribers: Vec<usize>,
     before_end_of_packet_subscribers: Vec<usize>,
+    time_clock_subscribers: Vec<usize>,
     feed_subscriptions: BTreeMap<InstrumentId, FeedSubscriptions>,
     #[cfg(feature = "profiling")]
     profile: ValuationProfile,
@@ -212,6 +226,7 @@ impl ValuationRuntime {
         let after_packet_subscribers = Self::build_after_packet_subscribers(&signals, &order);
         let before_end_of_packet_subscribers =
             Self::build_before_end_of_packet_subscribers(&signals, &order);
+        let time_clock_subscribers = Self::build_time_clock_subscribers(&signals, &order);
         let feed_subscriptions = Self::build_feed_subscriptions(&signals, &order);
         let context = Self::build_context(&signals, &order, &signal_indices);
         let signals = Self::build_ordered_signals(signals, &order);
@@ -223,6 +238,7 @@ impl ValuationRuntime {
             dependents_by_index,
             after_packet_subscribers,
             before_end_of_packet_subscribers,
+            time_clock_subscribers,
             feed_subscriptions,
             #[cfg(feature = "profiling")]
             profile: ValuationProfile::default(),
@@ -363,6 +379,48 @@ impl ValuationRuntime {
             let update = {
                 let signal = self.signals[index].as_mut();
                 signal.on_before_end_of_packet(&self.context)
+            };
+            self.refresh_context_snapshot(index);
+            Self::record_update(&mut notifications, &id, update);
+            self.schedule_dependents_for_update(
+                index,
+                update,
+                &mut value_pending,
+                &mut validity_pending,
+            );
+        }
+
+        self.process_signal_dependency_changes(
+            &mut value_pending,
+            &mut validity_pending,
+            &mut notifications,
+            None,
+        );
+        notifications
+    }
+
+    pub fn on_time_clock(&mut self, timestamp_ns: u64) -> Vec<SignalNotification> {
+        self.process_time_clock_callbacks(|signal, ctx| signal.on_time_clock(ctx, timestamp_ns))
+    }
+
+    pub fn on_time_clock_cleanup(&mut self) -> Vec<SignalNotification> {
+        self.process_time_clock_callbacks(|signal, ctx| signal.on_time_clock_cleanup(ctx))
+    }
+
+    fn process_time_clock_callbacks(
+        &mut self,
+        mut callback: impl FnMut(&mut dyn Signal, &SignalContext) -> SignalUpdate,
+    ) -> Vec<SignalNotification> {
+        let mut value_pending = BTreeSet::new();
+        let mut validity_pending = BTreeSet::new();
+        let mut notifications = Vec::new();
+
+        for subscriber_index in 0..self.time_clock_subscribers.len() {
+            let index = self.time_clock_subscribers[subscriber_index];
+            let id = self.order[index].clone();
+            let update = {
+                let signal = self.signals[index].as_mut();
+                callback(signal, &self.context)
             };
             self.refresh_context_snapshot(index);
             Self::record_update(&mut notifications, &id, update);
@@ -650,6 +708,22 @@ impl ValuationRuntime {
                 signals
                     .get(id)
                     .is_some_and(|signal| signal.before_end_of_packet_subscribed())
+                    .then_some(index)
+            })
+            .collect()
+    }
+
+    fn build_time_clock_subscribers(
+        signals: &BTreeMap<SignalId, Box<dyn Signal>>,
+        order: &[SignalId],
+    ) -> Vec<usize> {
+        order
+            .iter()
+            .enumerate()
+            .filter_map(|(index, id)| {
+                signals
+                    .get(id)
+                    .is_some_and(|signal| signal.time_clock_subscribed())
                     .then_some(index)
             })
             .collect()
