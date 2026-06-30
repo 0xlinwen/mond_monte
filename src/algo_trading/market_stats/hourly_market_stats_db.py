@@ -9,6 +9,9 @@ import re
 import subprocess
 import tempfile
 from typing import Callable
+from urllib.parse import parse_qsl
+from urllib.parse import unquote
+from urllib.parse import urlsplit
 
 EXPECTED_COLUMNS = [
     "instrument",
@@ -34,6 +37,21 @@ DEFAULT_DATABASE_URL_ENV = "MARKET_STATS_DATABASE_URL"
 DEFAULT_TABLE_NAME = "hourly_market_stats"
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 Runner = Callable[..., subprocess.CompletedProcess[str]]
+LIBPQ_QUERY_ENV = {
+    "application_name": "PGAPPNAME",
+    "channel_binding": "PGCHANNELBINDING",
+    "connect_timeout": "PGCONNECT_TIMEOUT",
+    "gssencmode": "PGGSSENCMODE",
+    "krbsrvname": "PGKRBSRVNAME",
+    "requirepeer": "PGREQUIREPEER",
+    "sslcert": "PGSSLCERT",
+    "sslcompression": "PGSSLCOMPRESSION",
+    "sslcrl": "PGSSLCRL",
+    "sslkey": "PGSSLKEY",
+    "sslmode": "PGSSLMODE",
+    "sslrootcert": "PGSSLROOTCERT",
+    "target_session_attrs": "PGTARGETSESSIONATTRS",
+}
 
 
 def upsert_hourly_market_stats_csv(
@@ -54,9 +72,7 @@ def upsert_hourly_market_stats_csv(
     )
     runner = runner or _run_checked
     env = os.environ.copy()
-    # Keep the connection URL out of argv/process listings. libpq accepts a
-    # connection URI through PGDATABASE, and psql will use it by default.
-    env["PGDATABASE"] = database_url
+    env.update(libpq_env_from_database_url(database_url))
     with tempfile.NamedTemporaryFile(
         "w",
         encoding="utf-8",
@@ -73,6 +89,33 @@ def upsert_hourly_market_stats_csv(
         )
     finally:
         script_path.unlink(missing_ok=True)
+
+
+def libpq_env_from_database_url(database_url: str) -> dict[str, str]:
+    """Translate a Postgres URL into libpq env vars without exposing it in argv."""
+    parsed = urlsplit(database_url)
+    if parsed.scheme not in {"postgres", "postgresql"}:
+        return {"PGDATABASE": database_url}
+
+    env: dict[str, str] = {}
+    if parsed.hostname:
+        env["PGHOST"] = parsed.hostname
+    if parsed.port is not None:
+        env["PGPORT"] = str(parsed.port)
+    if parsed.username is not None:
+        env["PGUSER"] = unquote(parsed.username)
+    if parsed.password is not None:
+        env["PGPASSWORD"] = unquote(parsed.password)
+
+    database = parsed.path[1:] if parsed.path.startswith("/") else parsed.path
+    if database:
+        env["PGDATABASE"] = unquote(database)
+
+    for key, value in parse_qsl(parsed.query, keep_blank_values=True):
+        env_name = LIBPQ_QUERY_ENV.get(key)
+        if env_name:
+            env[env_name] = value
+    return env
 
 
 def build_upsert_script(

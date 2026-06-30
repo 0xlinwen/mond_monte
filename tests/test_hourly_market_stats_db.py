@@ -8,6 +8,7 @@ import unittest
 from algo_trading.market_stats.hourly_market_stats_db import (
     EXPECTED_COLUMNS,
     build_upsert_script,
+    libpq_env_from_database_url,
     quote_table_name,
     upsert_hourly_market_stats_csv,
     validate_csv_header,
@@ -83,7 +84,10 @@ class HourlyMarketStatsDbTests(unittest.TestCase):
 
             result = upsert_hourly_market_stats_csv(
                 csv_path=path,
-                database_url="postgresql://user:secret@example.neon.tech/db",
+                database_url=(
+                    "postgresql://user:p%40ss@example.neon.tech:5432/db"
+                    "?sslmode=require&connect_timeout=10"
+                ),
                 table_name="hourly_market_stats",
                 psql_bin="psql-test",
                 runner=fake_runner,
@@ -92,11 +96,20 @@ class HourlyMarketStatsDbTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             argv, env = calls[0]
             self.assertEqual(argv[:3], ["psql-test", "-v", "ON_ERROR_STOP=1"])
-            self.assertNotIn("secret", " ".join(argv))
-            self.assertEqual(
-                env["PGDATABASE"],
-                "postgresql://user:secret@example.neon.tech/db",
-            )
+            self.assertNotIn("p%40ss", " ".join(argv))
+            self.assertEqual(env["PGHOST"], "example.neon.tech")
+            self.assertEqual(env["PGPORT"], "5432")
+            self.assertEqual(env["PGUSER"], "user")
+            self.assertEqual(env["PGPASSWORD"], "p@ss")
+            self.assertEqual(env["PGDATABASE"], "db")
+            self.assertEqual(env["PGSSLMODE"], "require")
+            self.assertEqual(env["PGCONNECT_TIMEOUT"], "10")
+
+    def test_libpq_env_falls_back_to_database_name(self) -> None:
+        self.assertEqual(
+            libpq_env_from_database_url("hourly_market_stats"),
+            {"PGDATABASE": "hourly_market_stats"},
+        )
 
 
 if __name__ == "__main__":
