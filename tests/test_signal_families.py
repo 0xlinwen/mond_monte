@@ -8,7 +8,16 @@ from algo_trading.signal_families.book import (
     get_pfn_signals,
     get_pfrq_signals,
 )
-from algo_trading.signals import Midpoint, PriceForNotional, PriceForRestingQuantity
+from algo_trading.signal_families.trade import get_trade_ew_vwap_signals
+from algo_trading.signals import (
+    Constant,
+    EMA,
+    Expression,
+    Midpoint,
+    PriceForNotional,
+    PriceForRestingQuantity,
+    TradeAttrImpulse,
+)
 
 
 class SignalFamiliesTests(unittest.TestCase):
@@ -64,6 +73,43 @@ class SignalFamiliesTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "max_levels"):
             get_pfrq_signals("OKX.MONUSDT", max_levels=0)
+
+    def test_get_trade_ew_vwap_signals_returns_average_price_signals(self) -> None:
+        signals = get_trade_ew_vwap_signals("BINANCE.MONUSDTP", lengths=[5, 20])
+
+        trade_price = TradeAttrImpulse("BINANCE.MONUSDTP", "price")
+        trade_quantity = TradeAttrImpulse("BINANCE.MONUSDTP", "quantity")
+        trade_clock = Expression("s0 != 0", [trade_quantity])
+        trade_notional = Expression("s0 * s1", [trade_price, trade_quantity])
+        length_5 = Constant(5)
+        ema_notional_5 = EMA(input=trade_notional, clock=trade_clock, length=length_5)
+        ema_quantity_5 = EMA(input=trade_quantity, clock=trade_clock, length=length_5)
+        average_price_5 = Expression("s0 / s1", [ema_notional_5, ema_quantity_5])
+        length_20 = Constant(20)
+        ema_notional_20 = EMA(input=trade_notional, clock=trade_clock, length=length_20)
+        ema_quantity_20 = EMA(input=trade_quantity, clock=trade_clock, length=length_20)
+        average_price_20 = Expression("s0 / s1", [ema_notional_20, ema_quantity_20])
+
+        self.assertIsInstance(signals, OrderedDict)
+        self.assertEqual(
+            list(signals),
+            [
+                "trade_ew_vwap_l5_BINANCE.MONUSDTP",
+                "trade_ew_vwap_l20_BINANCE.MONUSDTP",
+            ],
+        )
+        self.assertEqual(
+            list(signals.values()),
+            [
+                average_price_5,
+                average_price_20,
+            ],
+        )
+        self.assertEqual(average_price_5.required_instruments, {"BINANCE.MONUSDTP"})
+        with self.assertRaisesRegex(ValueError, "lengths"):
+            get_trade_ew_vwap_signals("BINANCE.MONUSDTP", lengths=[])
+        with self.assertRaisesRegex(ValueError, "lengths"):
+            get_trade_ew_vwap_signals("BINANCE.MONUSDTP", lengths=[0])
 
 
 if __name__ == "__main__":
