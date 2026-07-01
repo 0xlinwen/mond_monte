@@ -37,10 +37,20 @@ def get_relative_price_signals_static_ratio(
             for ema_length_value in ema_lengths:
                 short_length = Constant(ema_length_value)
 
-                ref_price = PriceForNotional(ref_instrument, ref_size_value, "mean")
+                ref_price = PriceForNotional(
+                    ref_instrument,
+                    ref_size_value,
+                    "mean",
+                    invalid_if_out_of_size=False,
+                )
                 ref_short = EMA(input=ref_price, clock=clock, length=short_length)
 
-                trade_price = PriceForNotional(instrument, traded_size_value, "mean")
+                trade_price = PriceForNotional(
+                    instrument,
+                    traded_size_value,
+                    "mean",
+                    invalid_if_out_of_size=False,
+                )
                 trade_short = EMA(input=trade_price, clock=clock, length=short_length)
 
                 relative_price = Expression(
@@ -92,12 +102,22 @@ def get_relative_price_signals_auto_ratio(
                 short_length = Constant(ema_length_value)
                 long_length = Constant(ema_length_value + ema_length_benchmark)
 
-                ref_price = PriceForNotional(ref_instrument, ref_size_value, "mean")
+                ref_price = PriceForNotional(
+                    ref_instrument,
+                    ref_size_value,
+                    "mean",
+                    invalid_if_out_of_size=False,
+                )
                 ref_short = EMA(input=ref_price, clock=clock, length=short_length)
                 ref_long = EMA(input=ref_price, clock=clock, length=long_length)
                 ref_delta = Expression("s0 - s1", [ref_short, ref_long])
 
-                trade_price = PriceForNotional(instrument, traded_size_value, "mean")
+                trade_price = PriceForNotional(
+                    instrument,
+                    traded_size_value,
+                    "mean",
+                    invalid_if_out_of_size=False,
+                )
                 trade_short = EMA(input=trade_price, clock=clock, length=short_length)
                 trade_long = EMA(input=trade_price, clock=clock, length=long_length)
                 trade_delta = Expression("s0 - s1", [trade_short, trade_long])

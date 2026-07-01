@@ -204,11 +204,21 @@ class SignalFamiliesTests(unittest.TestCase):
             clock = TimeClock(0.1)
             short_length = Constant(ema_length)
             long_length = Constant(ema_length + 15)
-            ref_price = PriceForNotional("OKX.MONUSDT", 5000, "mean")
+            ref_price = PriceForNotional(
+                "OKX.MONUSDT",
+                5000,
+                "mean",
+                invalid_if_out_of_size=False,
+            )
             ref_short = EMA(input=ref_price, clock=clock, length=short_length)
             ref_long = EMA(input=ref_price, clock=clock, length=long_length)
             ref_delta = Expression("s0 - s1", [ref_short, ref_long])
-            trade_price = PriceForNotional("BINANCE.MONUSDTP", traded_size, "mean")
+            trade_price = PriceForNotional(
+                "BINANCE.MONUSDTP",
+                traded_size,
+                "mean",
+                invalid_if_out_of_size=False,
+            )
             trade_short = EMA(input=trade_price, clock=clock, length=short_length)
             trade_long = EMA(input=trade_price, clock=clock, length=long_length)
             trade_delta = Expression("s0 - s1", [trade_short, trade_long])
@@ -266,9 +276,19 @@ class SignalFamiliesTests(unittest.TestCase):
 
         clock = TimeClock(0.1)
         short_length = Constant(5)
-        ref_price = PriceForNotional("OKX.MONUSDT", 5000, "mean")
+        ref_price = PriceForNotional(
+            "OKX.MONUSDT",
+            5000,
+            "mean",
+            invalid_if_out_of_size=False,
+        )
         ref_short = EMA(input=ref_price, clock=clock, length=short_length)
-        trade_price = PriceForNotional("BINANCE.MONUSDTP", 1000, "mean")
+        trade_price = PriceForNotional(
+            "BINANCE.MONUSDTP",
+            1000,
+            "mean",
+            invalid_if_out_of_size=False,
+        )
         trade_short = EMA(input=trade_price, clock=clock, length=short_length)
         relative_price = Expression(
             "s0 + s1 * (s2 - s3)",
