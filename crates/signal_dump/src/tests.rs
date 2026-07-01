@@ -205,7 +205,10 @@ fn end_of_packet_trace_update_lists_packet_exchanges() {
         ),
     ]);
 
-    let update = trace_end_of_packet_update(packet_exchanges(&packet));
+    let update = trace_end_of_packet_update(
+        packet_exchanges(&packet),
+        packet_instruments(&packet),
+    );
 
     assert_eq!(update.update_type, "end_of_packet");
     assert_eq!(update.instrument, None);
@@ -213,6 +216,10 @@ fn end_of_packet_trace_update_lists_packet_exchanges() {
     assert_eq!(
         update.packet_exchanges,
         Some(vec!["COINBASE".to_owned(), "KURU".to_owned()])
+    );
+    assert_eq!(
+        update.packet_instruments,
+        Some(vec!["COINBASE.MONUSD".to_owned(), "KURU.MONUSDC".to_owned()])
     );
 }
 

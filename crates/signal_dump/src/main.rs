@@ -42,7 +42,7 @@ fn main() -> Result<()> {
             config,
             args.market_data_root,
             args.market_data_config,
-            args.viewer_instrument,
+            args.viewer_instruments,
         )?;
         run.run_json(args.book_depth)?
     } else {
@@ -115,7 +115,7 @@ struct Args {
     market_data_root: Option<PathBuf>,
     market_data_config: Option<PathBuf>,
     trace_json: bool,
-    viewer_instrument: Option<InstrumentId>,
+    viewer_instruments: Vec<InstrumentId>,
     book_depth: usize,
 }
 
@@ -149,10 +149,12 @@ impl Args {
                 }
                 "--trace-json" => parsed.trace_json = true,
                 "--viewer-instrument" => {
-                    parsed.viewer_instrument = Some(InstrumentId::from(required_arg(
-                        &mut args,
-                        "--viewer-instrument",
-                    )?))
+                    parsed
+                        .viewer_instruments
+                        .push(InstrumentId::from(required_arg(
+                            &mut args,
+                            "--viewer-instrument",
+                        )?))
                 }
                 "--book-depth" => {
                     let value = required_arg(&mut args, "--book-depth")?;
@@ -461,7 +463,7 @@ struct HistoricalSignalTraceRun {
     clock_runtime: TraceClockRuntime,
     start_ns: Timestamp,
     end_ns: Timestamp,
-    viewer_instrument: InstrumentId,
+    viewer_instruments: Vec<InstrumentId>,
     signal_ids: Vec<SignalId>,
     signal_labels: BTreeMap<SignalId, String>,
 }
@@ -470,6 +472,7 @@ struct HistoricalSignalTraceRun {
 struct SignalTraceOutput {
     schema_version: u8,
     viewer_instrument: String,
+    viewer_instruments: Vec<String>,
     start_ns: Timestamp,
     end_ns: Timestamp,
     start: String,
@@ -498,6 +501,7 @@ struct TraceFrame {
     #[serde(skip_serializing_if = "Option::is_none")]
     update: Option<TraceUpdate>,
     book: TraceBook,
+    books: Vec<TraceBook>,
     signals: BTreeMap<String, TraceSignalSnapshot>,
     notifications: Vec<TraceNotification>,
 }
@@ -511,6 +515,8 @@ struct TraceUpdate {
     source_event_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     packet_exchanges: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    packet_instruments: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     side: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -533,7 +539,7 @@ struct TraceUpdate {
     trade_quantity: Option<f64>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct TraceBook {
     instrument: String,
     bids: Vec<TraceBookLevel>,
@@ -618,7 +624,7 @@ impl HistoricalSignalTraceRun {
         config: DataCaptureConfig,
         market_data_root: Option<PathBuf>,
         market_data_config: Option<PathBuf>,
-        viewer_instrument: Option<InstrumentId>,
+        viewer_instruments: Vec<InstrumentId>,
     ) -> Result<Self> {
         let start_ns = required_timestamp_ns(config.start_ts.as_ref(), "start_ts")?;
         let end_ns = required_timestamp_ns(config.end_ts.as_ref(), "end_ts")?;
@@ -635,14 +641,17 @@ impl HistoricalSignalTraceRun {
 
         let registry = SignalRegistry::with_builtins();
         let mut instruments = feed_instruments_from_config(&config)?;
-        let viewer_instrument = match viewer_instrument {
-            Some(instrument) => instrument,
-            None if instruments.len() == 1 => {
-                instruments.iter().next().expect("len checked").clone()
-            }
-            None => bail!("--viewer-instrument is required when the spec has multiple feeds"),
+        let viewer_instruments = if viewer_instruments.is_empty() {
+            instruments.iter().cloned().collect::<Vec<_>>()
+        } else {
+            viewer_instruments
         };
-        instruments.insert(viewer_instrument.clone());
+        if viewer_instruments.is_empty() {
+            bail!("--viewer-instrument is required when the spec has no feeds");
+        }
+        for instrument in &viewer_instruments {
+            instruments.insert(instrument.clone());
+        }
         let signal_labels = signal_labels_from_config(&config);
         let signal_ids = config.capture_signals.clone();
         let clock_runtime = TraceClockRuntime::new(&config, start_ns, end_ns)?;
@@ -661,7 +670,7 @@ impl HistoricalSignalTraceRun {
             clock_runtime,
             start_ns,
             end_ns,
-            viewer_instrument,
+            viewer_instruments,
             signal_ids,
             signal_labels,
         })
@@ -725,7 +734,12 @@ impl HistoricalSignalTraceRun {
 
         let output = SignalTraceOutput {
             schema_version: 1,
-            viewer_instrument: self.viewer_instrument.to_string(),
+            viewer_instrument: self.viewer_instruments[0].to_string(),
+            viewer_instruments: self
+                .viewer_instruments
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             start_ns: self.start_ns,
             end_ns: self.end_ns,
             start: timestamp_iso(self.start_ns),
@@ -748,6 +762,7 @@ impl HistoricalSignalTraceRun {
         let packet_timestamp = packet.timestamp();
         let packet_update_count = packet.len();
         let packet_exchanges = packet_exchanges(&packet);
+        let packet_instruments = packet_instruments(&packet);
         let packet_in_range =
             packet_timestamp >= self.start_ns && packet_timestamp < self.end_ns;
 
@@ -782,7 +797,10 @@ impl HistoricalSignalTraceRun {
                 None,
                 packet_update_count,
                 packet_timestamp,
-                Some(trace_end_of_packet_update(packet_exchanges)),
+                Some(trace_end_of_packet_update(
+                    packet_exchanges,
+                    packet_instruments,
+                )),
                 notifications,
                 book_depth,
             ));
@@ -849,6 +867,8 @@ impl HistoricalSignalTraceRun {
         notifications: Vec<TraceNotification>,
         book_depth: usize,
     ) -> TraceFrame {
+        let books = self.trace_books(book_depth);
+        let book = books[0].clone();
         TraceFrame {
             index,
             kind,
@@ -858,10 +878,22 @@ impl HistoricalSignalTraceRun {
             timestamp_ns,
             timestamp: timestamp_iso(timestamp_ns),
             update,
-            book: trace_book(&self.market_data, &self.viewer_instrument, book_depth),
+            book,
+            books,
             signals: trace_signal_snapshots(&self.market_data, &self.signal_ids),
             notifications,
         }
+    }
+
+    fn trace_books(&self, depth: usize) -> Vec<TraceBook> {
+        let mut books_by_instrument = self.market_data.aggregate_books();
+        self.viewer_instruments
+            .iter()
+            .map(|instrument| match books_by_instrument.remove(instrument) {
+                Some(book) => trace_book_event(book, depth),
+                None => empty_trace_book(instrument),
+            })
+            .collect()
     }
 
     fn trace_signals(&self) -> Vec<TraceSignal> {
@@ -1845,6 +1877,7 @@ fn trace_update(update: &MarketDataUpdate) -> TraceUpdate {
         instrument: Some(update.instrument().to_string()),
         source_event_type: Some(format!("{:?}", update.header.source_event_type)),
         packet_exchanges: None,
+        packet_instruments: None,
         side: book_update.map(|update| side_text(update.side)),
         price: book_update.map(|update| update.price),
         qty_before: book_update.map(|update| update.qty_before),
@@ -1858,12 +1891,16 @@ fn trace_update(update: &MarketDataUpdate) -> TraceUpdate {
     }
 }
 
-fn trace_end_of_packet_update(packet_exchanges: Vec<String>) -> TraceUpdate {
+fn trace_end_of_packet_update(
+    packet_exchanges: Vec<String>,
+    packet_instruments: Vec<String>,
+) -> TraceUpdate {
     TraceUpdate {
         update_type: "end_of_packet".to_owned(),
         instrument: None,
         source_event_type: None,
         packet_exchanges: Some(packet_exchanges),
+        packet_instruments: Some(packet_instruments),
         side: None,
         price: None,
         qty_before: None,
@@ -1883,6 +1920,7 @@ fn trace_time_clock_update() -> TraceUpdate {
         instrument: None,
         source_event_type: None,
         packet_exchanges: None,
+        packet_instruments: None,
         side: None,
         price: None,
         qty_before: None,
@@ -1906,6 +1944,16 @@ fn packet_exchanges(packet: &MarketDataPacket) -> Vec<String> {
         .collect()
 }
 
+fn packet_instruments(packet: &MarketDataPacket) -> Vec<String> {
+    packet
+        .updates()
+        .iter()
+        .map(|update| update.instrument().to_string())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 fn trace_source_exchange(exchange: &SourceExchange) -> String {
     match exchange {
         SourceExchange::Binance => "BINANCE".to_owned(),
@@ -1921,17 +1969,13 @@ fn trace_source_exchange(exchange: &SourceExchange) -> String {
     }
 }
 
-fn trace_book(engine: &MarketDataEngine, instrument: &InstrumentId, depth: usize) -> TraceBook {
-    let book = engine.aggregate_books().remove(instrument);
-    match book {
-        Some(book) => trace_book_event(book, depth),
-        None => TraceBook {
-            instrument: instrument.to_string(),
-            bids: Vec::new(),
-            asks: Vec::new(),
-            best_bid: None,
-            best_ask: None,
-        },
+fn empty_trace_book(instrument: &InstrumentId) -> TraceBook {
+    TraceBook {
+        instrument: instrument.to_string(),
+        bids: Vec::new(),
+        asks: Vec::new(),
+        best_bid: None,
+        best_ask: None,
     }
 }
 

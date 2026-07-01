@@ -34,7 +34,7 @@ JsonObject = dict[str, Any]
 
 
 def build_signal_viewer(
-    instrument: str,
+    instrument: str | Sequence[str],
     signals: Sequence[Signal],
     starttime: int | str | datetime,
     endtime: int | str | datetime,
@@ -65,6 +65,7 @@ def build_signal_viewer(
         raise ValueError("book_depth must be positive")
     if not signals:
         raise ValueError("signals must include at least one signal")
+    viewer_instruments = _viewer_instruments(instrument)
 
     spec = DataCaptureSpec(
         signals=list(signals),
@@ -115,8 +116,6 @@ def build_signal_viewer(
     command = [
         *_capture_command(binary_path),
         "--trace-json",
-        "--viewer-instrument",
-        instrument,
         "--book-depth",
         str(book_depth),
         "--spec",
@@ -124,6 +123,8 @@ def build_signal_viewer(
         "--output-path",
         str(trace_path),
     ]
+    for viewer_instrument in viewer_instruments:
+        command.extend(["--viewer-instrument", viewer_instrument])
     result = subprocess.run(
         command,
         text=True,
@@ -149,7 +150,7 @@ def build_signal_viewer(
         trace_path=trace_path,
         host=host,
         port=port,
-        title=f"{instrument} signal viewer",
+        title=f"{', '.join(viewer_instruments)} signal viewer",
     )
     server.start(background=not block)
     if open_browser:
@@ -163,6 +164,18 @@ def build_signal_viewer(
         finally:
             server.shutdown()
     return server
+
+
+def _viewer_instruments(instrument: str | Sequence[str]) -> list[str]:
+    if isinstance(instrument, str):
+        instruments = [instrument]
+    else:
+        instruments = [str(item) for item in instrument]
+    if not instruments:
+        raise ValueError("instrument must include at least one instrument")
+    if any(not item for item in instruments):
+        raise ValueError("instrument entries must be non-empty")
+    return instruments
 
 
 def _prefetch_viewer_market_data(
@@ -405,7 +418,7 @@ button:disabled {{ opacity: 0.35; cursor: default; }}
 }}
 main {{
   display: grid;
-  grid-template-columns: minmax(360px, 0.86fr) minmax(420px, 1.14fr);
+  grid-template-columns: minmax(760px, 1.6fr) minmax(360px, 0.8fr);
   gap: 12px;
   padding: 12px;
   align-items: start;
@@ -416,7 +429,23 @@ section {{
   border-radius: 8px;
   min-width: 0;
 }}
-.order-book-panel {{ grid-row: 1 / span 2; }}
+.order-books {{
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 12px;
+  grid-row: 1 / span 2;
+}}
+.order-book-panel {{
+  overflow: hidden;
+  transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}}
+.order-book-panel.updating {{
+  background: #fffdf0;
+  border-color: #d6b84f;
+  box-shadow: 0 0 0 2px rgba(214, 184, 79, 0.24) inset;
+}}
+.order-book-panel.updating th {{ background: #fffdf0; }}
+.book-instrument {{ overflow-wrap: anywhere; }}
 .section-title {{
   display: flex;
   align-items: center;
@@ -443,6 +472,7 @@ section {{
   font-size: 12px;
   font-weight: 500;
 }}
+.global-book-controls {{ margin-top: 4px; }}
 .toggle {{
   display: inline-flex;
   align-items: center;
@@ -557,10 +587,10 @@ pre {{
   overflow-wrap: anywhere;
   font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }}
-@media (max-width: 900px) {{
+@media (max-width: 1180px) {{
   header {{ align-items: flex-start; flex-direction: column; }}
   main {{ grid-template-columns: 1fr; }}
-  .order-book-panel {{ grid-row: auto; }}
+  .order-books {{ grid-row: auto; }}
   .progress {{ text-align: left; }}
   .update-grid {{ grid-template-columns: minmax(100px, 0.42fr) minmax(0, 1fr); }}
 }}
@@ -572,6 +602,9 @@ pre {{
     <h1 id="title"></h1>
     <div class="status" id="range"></div>
     <div class="status frame-meta"><span id="frame-title"></span><span class="pill" id="frame-kind"></span></div>
+    <div class="book-controls global-book-controls">
+      <label class="toggle"><input id="hide-empty-levels" type="checkbox">Hide empty levels</label>
+    </div>
   </div>
   <div class="toolbar">
     <div class="nav-stack">
@@ -586,21 +619,7 @@ pre {{
   </div>
 </header>
 <main>
-  <section class="order-book-panel">
-    <div class="section-title">
-      <span>Order Book</span>
-      <div class="book-controls">
-        <label class="toggle"><input id="hide-empty-levels" type="checkbox">Hide empty levels</label>
-      </div>
-    </div>
-    <div class="content book-scroll" id="book-scroll">
-      <table>
-        <thead><tr><th class="bid">Bid Qty</th><th>Price</th><th class="ask">Ask Qty</th></tr></thead>
-        <tbody id="book"></tbody>
-      </table>
-      <div class="book-marker-layer" id="book-markers"></div>
-    </div>
-  </section>
+  <div class="order-books" id="order-books"></div>
   <div class="detail-column">
     <section class="signals-panel">
       <div class="section-title">Signals</div>
@@ -833,10 +852,53 @@ function renderDenseBook(book) {{
   return rows;
 }}
 
-function centerBookAtMidpoint(book) {{
+function frameBooks(frame) {{
+  if (Array.isArray(frame.books) && frame.books.length) return frame.books;
+  return frame.book ? [frame.book] : [];
+}}
+
+function viewerInstruments() {{
+  if (Array.isArray(trace.viewer_instruments) && trace.viewer_instruments.length) {{
+    return trace.viewer_instruments;
+  }}
+  return trace.viewer_instrument ? [trace.viewer_instrument] : [];
+}}
+
+function frameUpdatedInstruments(frame) {{
+  const update = frame.update || {{}};
+  const instruments = new Set();
+  if (update.instrument) instruments.add(update.instrument);
+  if (Array.isArray(update.packet_instruments)) {{
+    for (const instrument of update.packet_instruments) {{
+      if (instrument) instruments.add(instrument);
+    }}
+  }}
+  return instruments;
+}}
+
+function orderBookPanelHtml(book, bookIndex, isUpdating) {{
+  const cls = isUpdating ? "order-book-panel updating" : "order-book-panel";
+  const instrument = book.instrument || "";
+  return `<section class="${{cls}}" data-book-index="${{bookIndex}}" data-instrument="${{escapeHtml(instrument)}}">
+    <div class="section-title">
+      <span>Order Book</span>
+      <span class="pill book-instrument">${{escapeHtml(instrument)}}</span>
+    </div>
+    <div class="content book-scroll">
+      <table>
+        <thead><tr><th class="bid">Bid Qty</th><th>Price</th><th class="ask">Ask Qty</th></tr></thead>
+        <tbody class="book"></tbody>
+      </table>
+      <div class="book-marker-layer"></div>
+    </div>
+  </section>`;
+}}
+
+function centerBookAtMidpoint(book, panel) {{
   if (hideEmptyLevels || !book.best_bid || !book.best_ask) return;
   const midpoint = Math.round((priceInt(book.best_bid.price) + priceInt(book.best_ask.price)) / 2);
-  const scroll = $("book-scroll");
+  const scroll = panel.querySelector(".book-scroll");
+  if (!scroll) return;
   const rows = Array.from(scroll.querySelectorAll("tbody tr[data-price-int]"));
   let target = null;
   let bestDistance = Infinity;
@@ -854,10 +916,14 @@ function centerBookAtMidpoint(book) {{
 }}
 
 function scrollBookToTop() {{
-  const scroll = $("book-scroll");
-  scroll.scrollTop = 0;
-  requestAnimationFrame(() => {{
+  const scrolls = Array.from(document.querySelectorAll(".book-scroll"));
+  for (const scroll of scrolls) {{
     scroll.scrollTop = 0;
+  }}
+  requestAnimationFrame(() => {{
+    for (const scroll of scrolls) {{
+      scroll.scrollTop = 0;
+    }}
   }});
 }}
 
@@ -868,8 +934,10 @@ function signalPriceValue(snapshot) {{
   return Number.isFinite(value) ? value : null;
 }}
 
-function signalMarkerTop(price) {{
-  const rows = Array.from($("book-scroll").querySelectorAll("tbody tr[data-price-int]"));
+function signalMarkerTop(price, panel) {{
+  const scroll = panel.querySelector(".book-scroll");
+  if (!scroll) return null;
+  const rows = Array.from(scroll.querySelectorAll("tbody tr[data-price-int]"));
   if (!rows.length) return null;
   const signalPrice = priceInt(price);
   if (signalPrice === null) return null;
@@ -877,7 +945,6 @@ function signalMarkerTop(price) {{
   const bottomPrice = Number(rows[rows.length - 1].dataset.priceInt);
   if (signalPrice > topPrice || signalPrice < bottomPrice) return null;
 
-  const scroll = $("book-scroll");
   const scrollRect = scroll.getBoundingClientRect();
   const firstRect = rows[0].getBoundingClientRect();
   const firstCenter = firstRect.top - scrollRect.top + scroll.scrollTop + firstRect.height / 2;
@@ -890,17 +957,18 @@ function signalMarkerTop(price) {{
   return firstCenter + ((topPrice - signalPrice) / step) * (secondCenter - firstCenter);
 }}
 
-function renderSignalMarkers(frame) {{
-  const layer = $("book-markers");
+function renderSignalMarkers(frame, panel) {{
+  const layer = panel.querySelector(".book-marker-layer");
+  const scroll = panel.querySelector(".book-scroll");
+  if (!layer || !scroll) return;
   layer.innerHTML = "";
   if (hideEmptyLevels) return;
 
-  const scroll = $("book-scroll");
   layer.style.height = `${{scroll.scrollHeight}}px`;
   const markers = [];
   trace.signals.forEach((signal, signalIndex) => {{
     const price = signalPriceValue(frame.signals[signal.id]);
-    const top = price === null ? null : signalMarkerTop(price);
+    const top = price === null ? null : signalMarkerTop(price, panel);
     if (top === null) return;
     const color = signalColor(signalIndex);
     markers.push(
@@ -910,11 +978,29 @@ function renderSignalMarkers(frame) {{
   layer.innerHTML = markers.join("");
 }}
 
-function renderBook(book, frame) {{
+function renderBook(book, frame, panel) {{
   const rows = hideEmptyLevels ? renderCompactBook(book) : renderDenseBook(book);
-  $("book").innerHTML = rows.join("");
-  centerBookAtMidpoint(book);
-  renderSignalMarkers(frame);
+  const tbody = panel.querySelector(".book");
+  if (!tbody) return;
+  tbody.innerHTML = rows.join("");
+  centerBookAtMidpoint(book, panel);
+  renderSignalMarkers(frame, panel);
+}}
+
+function renderOrderBooks(frame) {{
+  const books = frameBooks(frame);
+  const updated = frameUpdatedInstruments(frame);
+  if (!books.length) {{
+    $("order-books").innerHTML = `<section class="order-book-panel"><div class="section-title">Order Book</div><div class="content">No order books</div></section>`;
+    return;
+  }}
+  $("order-books").innerHTML = books.map((book, bookIndex) => (
+    orderBookPanelHtml(book, bookIndex, updated.has(book.instrument))
+  )).join("");
+  for (const panel of $("order-books").querySelectorAll(".order-book-panel")) {{
+    const book = books[Number(panel.dataset.bookIndex)];
+    if (book) renderBook(book, frame, panel);
+  }}
 }}
 
 function updatePayload(frame) {{
@@ -949,12 +1035,12 @@ function render() {{
   const frame = trace.frames[index];
   const packetOrdinal = packetPosition(frame);
   $("title").textContent = pageTitle;
-  $("range").textContent = `${{trace.viewer_instrument}} | ${{trace.start}} -> ${{trace.end}}`;
+  $("range").textContent = `${{viewerInstruments().join(", ")}} | ${{trace.start}} -> ${{trace.end}}`;
   $("position").innerHTML = `<span>packet ${{packetOrdinal}} of ${{lastPacketPosition()}}</span><span>update ${{updatePosition(frame)}} of ${{frame.packet_update_count}}</span>`;
   $("frame-title").textContent = frameTimestamp(frame);
   $("frame-kind").textContent = frame.kind.replaceAll("_", " ");
   updateUrl(frame);
-  renderBook(frame.book, frame);
+  renderOrderBooks(frame);
   renderSignals(frame);
   renderUpdate(frame);
   $("prev-update").disabled = index === 0;

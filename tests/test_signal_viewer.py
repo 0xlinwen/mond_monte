@@ -47,14 +47,23 @@ class SignalViewerTests(unittest.TestCase):
 
                 trace = json.loads(server.trace_path.read_text())
                 self.assertEqual(trace["viewer_instrument"], "KURU.MONUSDC")
+                self.assertEqual(trace["viewer_instruments"], ["KURU.MONUSDC"])
                 self.assertEqual(trace["book_depth"], 2)
                 self.assertEqual([frame["kind"] for frame in trace["frames"]], [
                     "market_update",
                     "end_of_packet",
                 ])
                 self.assertEqual(
+                    trace["frames"][0]["books"][0]["instrument"],
+                    "KURU.MONUSDC",
+                )
+                self.assertEqual(
                     trace["frames"][1]["update"]["packet_exchanges"],
                     ["KURU"],
+                )
+                self.assertEqual(
+                    trace["frames"][1]["update"]["packet_instruments"],
+                    ["KURU.MONUSDC"],
                 )
 
                 with urlopen(server.url, timeout=2) as response:
@@ -107,7 +116,13 @@ class SignalViewerTests(unittest.TestCase):
                 )
                 self.assertIn("class=\"nav-stack\"", html)
                 self.assertIn("order-book-panel", html)
-                self.assertIn("grid-template-columns: minmax(360px, 0.86fr)", html)
+                self.assertIn("id=\"order-books\"", html)
+                self.assertIn("order-book-panel updating", html)
+                self.assertIn("grid-template-columns: minmax(760px, 1.6fr)", html)
+                self.assertIn(
+                    "grid-template-columns: repeat(auto-fit, minmax(360px, 1fr))",
+                    html,
+                )
                 self.assertIn("update-value", html)
                 self.assertNotIn("meta-grid", html)
                 self.assertIn("id=\"hide-empty-levels\"", html)
@@ -116,6 +131,8 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertIn("book-scroll", html)
                 self.assertIn("--book-visible-levels: 30", html)
                 self.assertIn("height: var(--book-viewport-height)", html)
+                self.assertIn("function frameUpdatedInstruments(frame)", html)
+                self.assertIn("packet_instruments", html)
                 self.assertIn("function priceCellClass(bidQuantity, askQuantity", html)
                 self.assertIn("function bookRow(bidQuantity, price, askQuantity", html)
                 self.assertIn("cell(bidQuantity, \"bid\")", html)
@@ -123,11 +140,11 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertIn("const DENSE_LEVEL_LIMIT = 50", html)
                 self.assertIn("function renderDenseBook(book)", html)
                 self.assertIn("function denseBookWindow", html)
-                self.assertIn("function centerBookAtMidpoint(book)", html)
+                self.assertIn("function centerBookAtMidpoint(book, panel)", html)
                 self.assertIn("function scrollBookToTop()", html)
                 self.assertIn("scroll.scrollTop = 0", html)
                 self.assertIn("signalPalette", html)
-                self.assertIn("function renderSignalMarkers(frame)", html)
+                self.assertIn("function renderSignalMarkers(frame, panel)", html)
                 self.assertIn("signal-marker", html)
                 self.assertNotIn("signal-marker-label", html)
 
@@ -135,6 +152,41 @@ class SignalViewerTests(unittest.TestCase):
                     served_trace = json.loads(response.read())
                 self.assertEqual(served_trace["signals"][0]["id"], signal.id)
                 self.assertIn(server.url, stdout.getvalue())
+            finally:
+                server.shutdown()
+
+    def test_build_signal_viewer_accepts_multiple_viewer_instruments(self) -> None:
+        with TemporaryDirectory() as root:
+            fake_signal_dump = Path(root) / "fake_signal_dump.py"
+            fake_signal_dump.write_text(_FAKE_SIGNAL_DUMP, encoding="utf-8")
+            fake_signal_dump.chmod(0o755)
+
+            signal = PriceForSize("KURU.MONUSDC", target_qty=10000, metric="mean")
+            server = build_signal_viewer(
+                ["KURU.MONUSDC", "BINANCE.MONUSDTP"],
+                [signal],
+                "2026-06-29 01:00:00Z",
+                "2026-06-29 01:01:00Z",
+                binary_path=[sys.executable, fake_signal_dump],
+                book_depth=2,
+                open_browser=False,
+                block=False,
+            )
+            try:
+                trace = json.loads(server.trace_path.read_text())
+                self.assertEqual(trace["viewer_instrument"], "KURU.MONUSDC")
+                self.assertEqual(
+                    trace["viewer_instruments"],
+                    ["KURU.MONUSDC", "BINANCE.MONUSDTP"],
+                )
+                self.assertEqual(
+                    [book["instrument"] for book in trace["frames"][0]["books"]],
+                    ["KURU.MONUSDC", "BINANCE.MONUSDTP"],
+                )
+                self.assertEqual(
+                    trace["frames"][1]["update"]["packet_instruments"],
+                    ["KURU.MONUSDC", "BINANCE.MONUSDTP"],
+                )
             finally:
                 server.shutdown()
 
@@ -236,7 +288,7 @@ from pathlib import Path
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--trace-json", action="store_true")
-parser.add_argument("--viewer-instrument", required=True)
+parser.add_argument("--viewer-instrument", action="append", required=True)
 parser.add_argument("--book-depth", type=int, required=True)
 parser.add_argument("--spec", required=True)
 parser.add_argument("--output-path", required=True)
@@ -244,9 +296,21 @@ args = parser.parse_args()
 
 spec = json.loads(Path(args.spec).read_text())
 signal_id = spec["capture_signals"][0]
+viewer_instrument = args.viewer_instrument[0]
+
+def book(instrument):
+    return {
+        "instrument": instrument,
+        "bids": [{"price": 1.0, "quantity": 10000.0}],
+        "asks": [{"price": 1.1, "quantity": 10000.0}],
+        "best_bid": {"price": 1.0, "quantity": 10000.0},
+        "best_ask": {"price": 1.1, "quantity": 10000.0},
+    }
+
 trace = {
     "schema_version": 1,
-    "viewer_instrument": args.viewer_instrument,
+    "viewer_instrument": viewer_instrument,
+    "viewer_instruments": args.viewer_instrument,
     "start_ns": 1782694800000000000,
     "end_ns": 1782694860000000000,
     "start": spec["start_ts"],
@@ -264,19 +328,14 @@ trace = {
             "timestamp": spec["start_ts"],
             "update": {
                 "update_type": "book",
-                "instrument": args.viewer_instrument,
+                "instrument": viewer_instrument,
                 "source_event_type": "fixture",
                 "side": "buy",
                 "price": 1.0,
                 "qty_after": 10000.0,
             },
-            "book": {
-                "instrument": args.viewer_instrument,
-                "bids": [{"price": 1.0, "quantity": 10000.0}],
-                "asks": [{"price": 1.1, "quantity": 10000.0}],
-                "best_bid": {"price": 1.0, "quantity": 10000.0},
-                "best_ask": {"price": 1.1, "quantity": 10000.0},
-            },
+            "book": book(viewer_instrument),
+            "books": [book(instrument) for instrument in args.viewer_instrument],
             "signals": {
                 signal_id: {"is_valid": True, "formatted": "1.050000", "value": 1.05}
             },
@@ -293,14 +352,10 @@ trace = {
             "update": {
                 "update_type": "end_of_packet",
                 "packet_exchanges": ["KURU"],
+                "packet_instruments": args.viewer_instrument,
             },
-            "book": {
-                "instrument": args.viewer_instrument,
-                "bids": [{"price": 1.0, "quantity": 10000.0}],
-                "asks": [{"price": 1.1, "quantity": 10000.0}],
-                "best_bid": {"price": 1.0, "quantity": 10000.0},
-                "best_ask": {"price": 1.1, "quantity": 10000.0},
-            },
+            "book": book(viewer_instrument),
+            "books": [book(instrument) for instrument in args.viewer_instrument],
             "signals": {
                 signal_id: {"is_valid": True, "formatted": "1.050000", "value": 1.05}
             },
