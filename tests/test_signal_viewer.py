@@ -12,7 +12,7 @@ import unittest
 from urllib.request import urlopen
 
 from algo_trading.capture import build_signal_viewer
-from algo_trading.signals import PriceForSize
+from algo_trading.signals import Constant, Expression, PriceForSize
 
 
 class SignalViewerTests(unittest.TestCase):
@@ -68,13 +68,17 @@ class SignalViewerTests(unittest.TestCase):
 
                 with urlopen(server.url, timeout=2) as response:
                     html = response.read().decode("utf-8")
-                self.assertIn("Previous market update", html)
-                self.assertIn("Next end-of-packet", html)
+                self.assertIn("Previous update in packet", html)
+                self.assertIn("Next packet", html)
                 self.assertIn("<th>Price</th>", html)
                 self.assertIn("<th class=\"ask\">Ask Qty</th>", html)
                 self.assertNotIn("<th class=\"bid\">Bid</th>", html)
-                self.assertIn("minimumFractionDigits: 8", html)
-                self.assertIn("useGrouping: false", html)
+                self.assertIn("let bookDisplayMeta = new Map()", html)
+                self.assertIn("function decimalPlaces(value)", html)
+                self.assertIn("function inferBookDisplayMeta(frames)", html)
+                self.assertIn("bookDisplayMeta = inferBookDisplayMeta(trace.frames)", html)
+                self.assertIn("return Number(value).toFixed(decimals)", html)
+                self.assertNotIn("minimumFractionDigits: 8", html)
                 self.assertLess(
                     html.index("id=\"prev-eop\""),
                     html.index("id=\"prev-update\""),
@@ -106,52 +110,151 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertIn("function updateUrl(frame)", html)
                 self.assertIn("window.history.replaceState", html)
                 self.assertIn("index = frameIndexFromUrl()", html)
+                self.assertIn("function defaultFrameIndex()", html)
+                self.assertIn("packetPosition(frame) === 0 && frame.kind === \"end_of_packet\"", html)
+                self.assertIn("function movePacket(dir)", html)
+                self.assertIn("function moveUpdateInPacket(dir)", html)
                 self.assertIn("function frameTimestamp(frame)", html)
                 self.assertIn("${frame.timestamp_ns} [${frame.timestamp}]", html)
-                self.assertIn("if (event.key === \"ArrowUp\") moveEop(-1)", html)
-                self.assertIn("if (event.key === \"ArrowDown\") moveEop(1)", html)
+                self.assertIn("if (event.key === \"ArrowLeft\") movePacket(-1)", html)
+                self.assertIn("if (event.key === \"ArrowRight\") movePacket(1)", html)
+                self.assertIn("if (event.key === \"ArrowUp\") moveUpdateInPacket(-1)", html)
+                self.assertIn("if (event.key === \"ArrowDown\") moveUpdateInPacket(1)", html)
                 self.assertIn(
-                    "Use down arrow to advance to the next packet, right arrow to advance to the next update.",
+                    "Use left/right arrows to move between packets; up/down arrows move within the current packet.",
                     html,
                 )
                 self.assertIn("class=\"nav-stack\"", html)
                 self.assertIn("order-book-panel", html)
                 self.assertIn("id=\"order-books\"", html)
                 self.assertIn("order-book-panel updating", html)
-                self.assertIn("grid-template-columns: minmax(760px, 1.6fr)", html)
-                self.assertIn(
-                    "grid-template-columns: repeat(auto-fit, minmax(360px, 1fr))",
-                    html,
-                )
+                self.assertIn("grid-template-columns: max-content minmax(360px, 1fr)", html)
+                self.assertIn("grid-auto-flow: column", html)
+                self.assertIn("grid-auto-columns: max-content", html)
+                self.assertIn("overflow-x: auto", html)
+                self.assertIn("aligned-books", html)
+                self.assertIn("shared-scroll-follower", html)
+                self.assertIn("const ALIGNED_BOOK_MIDPOINT_TOLERANCE = 0.05", html)
+                self.assertIn("width: calc(var(--book-panel-width, 40ch) + 46px)", html)
+                self.assertNotIn("flex-wrap: wrap", html)
+                self.assertNotIn("<span>Order Book</span>", html)
+                self.assertIn("book-col-qty", html)
+                self.assertIn("bookPanelStyle(meta)", html)
+                self.assertIn("border-collapse: separate", html)
+                self.assertIn("height: var(--book-header-height)", html)
+                self.assertIn("z-index: 4", html)
                 self.assertIn("update-value", html)
                 self.assertNotIn("meta-grid", html)
                 self.assertIn("id=\"hide-empty-levels\"", html)
                 self.assertIn("Hide empty levels", html)
                 self.assertIn("let hideEmptyLevels = false", html)
                 self.assertIn("book-scroll", html)
+                self.assertIn("padding: 0 10px 10px", html)
                 self.assertIn("--book-visible-levels: 30", html)
                 self.assertIn("height: var(--book-viewport-height)", html)
                 self.assertIn("function frameUpdatedInstruments(frame)", html)
                 self.assertIn("packet_instruments", html)
                 self.assertIn("function priceCellClass(bidQuantity, askQuantity", html)
-                self.assertIn("function bookRow(bidQuantity, price, askQuantity", html)
-                self.assertIn("cell(bidQuantity, \"bid\")", html)
-                self.assertIn("cell(askQuantity, \"ask\")", html)
+                self.assertIn("function bookRow(bidQuantity, price, askQuantity, meta", html)
+                self.assertIn("cell(bidQuantity, \"bid\", meta.quantityDecimals)", html)
+                self.assertIn("cell(askQuantity, \"ask\", meta.quantityDecimals)", html)
                 self.assertIn("const DENSE_LEVEL_LIMIT = 50", html)
-                self.assertIn("function renderDenseBook(book)", html)
+                self.assertIn("function renderDenseBook(book, meta, layout = null)", html)
                 self.assertIn("function denseBookWindow", html)
+                self.assertIn("function alignedBookLayout(books)", html)
+                self.assertIn("function closeBookMidpoints(midpoints)", html)
+                self.assertIn("function setupSharedBookScroll(aligned)", html)
+                self.assertIn("function centerAlignedBooks(layout)", html)
                 self.assertIn("function centerBookAtMidpoint(book, panel)", html)
                 self.assertIn("function scrollBookToTop()", html)
                 self.assertIn("scroll.scrollTop = 0", html)
                 self.assertIn("signalPalette", html)
                 self.assertIn("function renderSignalMarkers(frame, panel)", html)
+                self.assertIn("function topLevelSignals()", html)
+                self.assertIn("function signalTree()", html)
+                self.assertIn("function renderSignalNode(", html)
+                self.assertIn(".signal-node.top-level", html)
+                self.assertIn("signal-label", html)
+                self.assertIn("node.label || info.readable_label || info.label || info.id", html)
                 self.assertIn("signal-marker", html)
                 self.assertNotIn("signal-marker-label", html)
 
                 with urlopen(f"{server.url}trace.json", timeout=2) as response:
                     served_trace = json.loads(response.read())
                 self.assertEqual(served_trace["signals"][0]["id"], signal.id)
+                self.assertEqual(
+                    served_trace["top_level_signals"],
+                    [{"id": signal.id, "label": signal.readable_str()}],
+                )
+                self.assertEqual(
+                    signal.readable_str(),
+                    "PriceForSize(KURU.MONUSDC, qty=10000, metric=mean)",
+                )
+                self.assertEqual(
+                    served_trace["signal_tree"],
+                    [{"id": signal.id, "label": signal.readable_str(), "children": []}],
+                )
                 self.assertIn(server.url, stdout.getvalue())
+            finally:
+                server.shutdown()
+
+    def test_build_signal_viewer_captures_constituent_signal_tree(self) -> None:
+        with TemporaryDirectory() as root:
+            fake_signal_dump = Path(root) / "fake_signal_dump.py"
+            fake_signal_dump.write_text(_FAKE_SIGNAL_DUMP, encoding="utf-8")
+            fake_signal_dump.chmod(0o755)
+
+            left = Constant(1)
+            right = Constant(2)
+            signal = Expression("s0 + s1", [left, right])
+            server = build_signal_viewer(
+                "KURU.MONUSDC",
+                [signal],
+                "2026-06-29 01:00:00Z",
+                "2026-06-29 01:01:00Z",
+                binary_path=[sys.executable, fake_signal_dump],
+                book_depth=2,
+                open_browser=False,
+                block=False,
+            )
+            try:
+                spec = json.loads(server.trace_path.with_name("spec.json").read_text())
+                self.assertEqual(spec["capture_signals"], [left.id, right.id, signal.id])
+
+                trace = json.loads(server.trace_path.read_text())
+                self.assertEqual(
+                    [item["id"] for item in trace["signals"]],
+                    [left.id, right.id, signal.id],
+                )
+                self.assertEqual(
+                    trace["top_level_signals"],
+                    [{"id": signal.id, "label": signal.readable_str()}],
+                )
+                self.assertEqual(
+                    trace["signal_tree"],
+                    [
+                        {
+                            "id": signal.id,
+                            "label": signal.readable_str(),
+                            "children": [
+                                {
+                                    "id": left.id,
+                                    "label": left.readable_str(),
+                                    "children": [],
+                                },
+                                {
+                                    "id": right.id,
+                                    "label": right.readable_str(),
+                                    "children": [],
+                                },
+                            ],
+                        }
+                    ],
+                )
+                self.assertEqual(
+                    sorted(trace["frames"][0]["signals"]),
+                    sorted([left.id, right.id, signal.id]),
+                )
             finally:
                 server.shutdown()
 
@@ -295,7 +398,7 @@ parser.add_argument("--output-path", required=True)
 args = parser.parse_args()
 
 spec = json.loads(Path(args.spec).read_text())
-signal_id = spec["capture_signals"][0]
+signal_ids = spec["capture_signals"]
 viewer_instrument = args.viewer_instrument[0]
 
 def book(instrument):
@@ -316,7 +419,7 @@ trace = {
     "start": spec["start_ts"],
     "end": spec["end_ts"],
     "book_depth": args.book_depth,
-    "signals": [{"id": signal_id, "label": "price_for_size"}],
+    "signals": [{"id": signal_id, "label": signal_id} for signal_id in signal_ids],
     "frames": [
         {
             "index": 0,
@@ -338,6 +441,7 @@ trace = {
             "books": [book(instrument) for instrument in args.viewer_instrument],
             "signals": {
                 signal_id: {"is_valid": True, "formatted": "1.050000", "value": 1.05}
+                for signal_id in signal_ids
             },
             "notifications": [],
         },
@@ -358,9 +462,11 @@ trace = {
             "books": [book(instrument) for instrument in args.viewer_instrument],
             "signals": {
                 signal_id: {"is_valid": True, "formatted": "1.050000", "value": 1.05}
+                for signal_id in signal_ids
             },
             "notifications": [
                 {"id": signal_id, "value_dirty": True, "validity_changed": False}
+                for signal_id in signal_ids
             ],
         },
     ],

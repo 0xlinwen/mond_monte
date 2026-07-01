@@ -6,8 +6,8 @@ Status: current behavior.
 
 The signal viewer is a local browser UI for inspecting a packet-level
 SignalDump trace. Use it when a signal value looks surprising and you want to
-step through the exact market-data updates, book state, end-of-packet frames,
-and signal notifications that produced it.
+step through the exact market-data updates, one or more order books,
+end-of-packet frames, and signal notifications that produced it.
 
 ## Quick Start
 
@@ -33,6 +33,8 @@ cargo run -q -p algo-mm-signal-dump --bin signal_dump -- \
 ```
 
 The Python helper writes the temporary spec and trace paths for you.
+When you want to inspect more than one order book, pass more than one viewer
+instrument; the CLI form repeats `--viewer-instrument` once per book.
 
 ## Python Usage
 
@@ -50,6 +52,32 @@ build_signal_viewer(
     "2026-06-29 01:01:00Z",
     book_depth=50,
 )
+```
+
+The first argument controls which order books are displayed. Pass a string for
+one book or a list of strings for multiple books:
+
+```python
+build_signal_viewer(
+    ["COINBASE.MONUSD", "BINANCE.MONUSDTP"],
+    [signal],
+    "2026-06-30 01:00:00Z",
+    "2026-06-30 01:05:00Z",
+    init_time="2026-06-30 01:00:00Z",
+    source_from_cloud=True,
+)
+```
+
+The equivalent direct `signal_dump` invocation repeats `--viewer-instrument`:
+
+```sh
+cargo run -q -p algo-mm-signal-dump --bin signal_dump -- \
+  --trace-json \
+  --viewer-instrument COINBASE.MONUSD \
+  --viewer-instrument BINANCE.MONUSDTP \
+  --book-depth 50 \
+  --spec /tmp/spec.json \
+  --output-path /tmp/trace.json
 ```
 
 Useful options:
@@ -97,20 +125,27 @@ The viewer shows one frame at a time:
 - `market_update` frames appear after each normalized market-data update.
 - `end_of_packet` frames appear after SignalDump runs the before-end-of-packet
   signal phase for a packet.
-- The order book panel shows bid quantity, price, and ask quantity.
+- Each order book panel shows bid quantity, price, and ask quantity. Multiple
+  panels are shown side by side in a horizontal strip. When dense ladders for
+  multiple instruments have close midpoints, their price rows share one aligned
+  grid and one vertical scroll.
+- The order book updated by the current market update, or by the packet shown
+  on an end-of-packet frame, gets a subtle yellow highlight.
 - Signal rows highlight when the end-of-packet notification list says a signal
   changed.
-- Price-valued signals are drawn as horizontal markers on the book when their
-  value falls inside the visible price window.
+- Price-valued signals are drawn as horizontal markers on each visible book
+  when their value falls inside that book's visible price window.
 
 Navigation:
 
-- Left/right arrows move by one trace frame.
-- Up/down arrows move to the previous or next end-of-packet frame.
-- The double-arrow buttons jump between end-of-packet frames.
-- The single-arrow buttons move by one frame.
+- The viewer opens on the end-of-packet frame for packet 0 unless the URL asks
+  for a specific packet and update.
+- Left/right arrows move to the previous or next packet.
+- Up/down arrows move between updates within the current packet.
+- The double-arrow buttons jump between packets.
+- The single-arrow buttons move between updates within the current packet.
 - `Hide empty levels` switches from a dense price ladder to compact populated
-  levels.
+  levels. Compact mode disables shared price-grid alignment.
 
 The URL includes `packet` and `update` query parameters, so refreshing or
 sharing the local URL keeps the same trace position while the server is
@@ -122,9 +157,12 @@ running.
   and stderr. The Python helper includes all three in the exception.
 - If no market data is found, set `market_data_root` or export
   `MARKET_DATA_ROOT` to the local historical data directory.
-- If your spec spans multiple feed instruments, pass the instrument you want to
-  inspect as the first `build_signal_viewer` argument. This is forwarded to
-  `--viewer-instrument`.
+- If your spec spans multiple feed instruments, pass the instrument or list of
+  instruments you want to inspect as the first `build_signal_viewer` argument.
+  The helper forwards each one as a repeated `--viewer-instrument` flag.
+- If a trace JSON file is consumed by older tooling, use the legacy
+  `viewer_instrument` and `book` fields. Newer traces also include
+  `viewer_instruments` and per-frame `books`.
 - Keep windows short while debugging. The viewer materializes every market
   update and end-of-packet frame into one JSON trace.
 

@@ -14,6 +14,9 @@ class Midpoint(Signal):
     def instrument(self) -> str:
         return str(self.params["instrument"])
 
+    def readable_str(self) -> str:
+        return f"Midpoint({self.instrument})"
+
     @property
     def required_instruments(self) -> set[str]:
         return {self.instrument}
@@ -60,6 +63,13 @@ class BookField(Signal):
     def level(self) -> int:
         return int(self.params["level"])
 
+    def readable_str(self) -> str:
+        return (
+            "BookField("
+            f"{self.instrument}, {self.side}.{self.field}[{self.level}]"
+            ")"
+        )
+
     @property
     def required_instruments(self) -> set[str]:
         return {self.instrument}
@@ -103,6 +113,14 @@ class PriceForSize(Signal):
     @property
     def invalid_if_out_of_size(self) -> bool:
         return bool(self.params["invalid_if_out_of_size"])
+
+    def readable_str(self) -> str:
+        suffix = "" if self.invalid_if_out_of_size else ", invalid_if_out_of_size=False"
+        return (
+            "PriceForSize("
+            f"{self.instrument}, qty={self.target_qty}, metric={self.metric}{suffix}"
+            ")"
+        )
 
     @property
     def required_instruments(self) -> set[str]:
@@ -148,6 +166,15 @@ class PriceForNotional(Signal):
     def invalid_if_out_of_size(self) -> bool:
         return bool(self.params["invalid_if_out_of_size"])
 
+    def readable_str(self) -> str:
+        suffix = "" if self.invalid_if_out_of_size else ", invalid_if_out_of_size=False"
+        return (
+            "PriceForNotional("
+            f"{self.instrument}, notional={self.target_notional}, "
+            f"metric={self.metric}{suffix}"
+            ")"
+        )
+
     @property
     def required_instruments(self) -> set[str]:
         return {self.instrument}
@@ -185,6 +212,13 @@ class PriceForRestingQuantity(Signal):
     @property
     def levels(self) -> int:
         return int(self.params["levels"])
+
+    def readable_str(self) -> str:
+        return (
+            "PriceForRestingQuantity("
+            f"{self.instrument}, metric={self.metric}, levels={self.levels}"
+            ")"
+        )
 
     @property
     def required_instruments(self) -> set[str]:

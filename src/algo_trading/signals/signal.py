@@ -56,6 +56,14 @@ class Signal:
         _collect_signal_closure(self, signals)
         return list(signals.values())
 
+    def readable_str(self) -> str:
+        if not self.params:
+            return self.name
+        params = ", ".join(
+            f"{key}={_readable_value(value)}" for key, value in self.params.items()
+        )
+        return f"{self.name}({params})"
+
     @property
     def required_instruments(self) -> set[str]:
         return _find_instruments(self.params)
@@ -78,6 +86,21 @@ def _find_instruments(value: Any) -> set[str]:
         for item in value:
             instruments.update(_find_instruments(item))
     return instruments
+
+
+def _readable_value(value: Any) -> str:
+    if isinstance(value, Signal):
+        return value.readable_str()
+    if isinstance(value, Mapping):
+        items = ", ".join(
+            f"{key}: {_readable_value(item)}" for key, item in value.items()
+        )
+        return f"{{{items}}}"
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        return "[" + ", ".join(_readable_value(item) for item in value) + "]"
+    if isinstance(value, str):
+        return value
+    return str(value)
 
 
 def _collect_signal_dependencies(value: Any, deps: dict[str, Signal]) -> None:

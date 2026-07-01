@@ -203,7 +203,7 @@ where
 
 fn print_usage() {
     eprintln!(
-        "usage: signal_dump [--spec <PATH>] [--output-path <PATH>] [--market-data-root <PATH>] [--market-data-config <PATH>] [--trace-json --viewer-instrument <INSTRUMENT> [--book-depth <N>]]"
+        "usage: signal_dump [--spec <PATH>] [--output-path <PATH>] [--market-data-root <PATH>] [--market-data-config <PATH>] [--trace-json [--viewer-instrument <INSTRUMENT>]... [--book-depth <N>]]"
     );
 }
 

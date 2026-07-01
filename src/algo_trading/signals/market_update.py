@@ -30,6 +30,9 @@ class BlockchainAttr(Signal):
     def attr(self) -> str:
         return str(self.params["attr"])
 
+    def readable_str(self) -> str:
+        return f"BlockchainAttr({self.instrument}, {self.attr})"
+
     @property
     def required_instruments(self) -> set[str]:
         return {self.instrument}
@@ -52,6 +55,9 @@ class MarketDataCounter(Signal):
     @property
     def mode(self) -> str:
         return str(self.params["mode"])
+
+    def readable_str(self) -> str:
+        return f"MarketDataCounter({self.instrument}, {self.mode})"
 
     @property
     def required_instruments(self) -> set[str]:
