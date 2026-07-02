@@ -156,7 +156,7 @@ def build_signal_viewer(
         trace_path=trace_path,
         host=host,
         port=port,
-        title=f"{', '.join(viewer_instruments)} signal viewer",
+        title=_viewer_title(viewer_instruments, signals),
     )
     server.start(background=not block)
     if open_browser:
@@ -190,6 +190,12 @@ def _viewer_capture_signals(signals: Sequence[Signal]) -> list[Signal]:
         for closure_signal in signal.closure():
             capture_signals.setdefault(closure_signal.id, closure_signal)
     return list(capture_signals.values())
+
+
+def _viewer_title(viewer_instruments: Sequence[str], signals: Sequence[Signal]) -> str:
+    instruments = ", ".join(viewer_instruments)
+    signal_labels = ", ".join(signal.readable_str() for signal in signals)
+    return f"Signal viewer: {instruments} {signal_labels}"
 
 
 def _annotate_viewer_trace(trace_path: Path, signals: Sequence[Signal]) -> None:
@@ -422,10 +428,50 @@ def _viewer_html(title: str) -> str:
   --ask: #b42318;
   --accent: #315c96;
   --accent-soft: #e8f0fb;
+  --button-bg: #ffffff;
+  --chart-bg: #ffffff;
+  --changed-bg: #e8f0fb;
+  --grid: #c7d0df;
+  --nav-bg: #f4f7fb;
+  --nav-line: #d7deea;
+  --nav-shadow: rgba(17, 24, 39, 0.08);
+  --row-bg: #ffffff;
+  --soft-line: #edf0f5;
+  --signal-key-bg: #f8fafc;
+  --signal-key-line: #dbe2ee;
+  --updating-bg: #fffdf0;
+  --updating-line: #d6b84f;
+  --updating-shadow: rgba(214, 184, 79, 0.24);
   --book-header-height: 28px;
   --book-level-height: 24px;
   --book-visible-levels: 30;
   --book-viewport-height: calc(var(--book-header-height) + (var(--book-level-height) * var(--book-visible-levels)));
+}}
+:root[data-theme="dark"] {{
+  color-scheme: dark;
+  --bg: #0f172a;
+  --panel: #111827;
+  --line: #334155;
+  --text: #e5e7eb;
+  --muted: #94a3b8;
+  --bid: #5eead4;
+  --ask: #fca5a5;
+  --accent: #93c5fd;
+  --accent-soft: #1e3a5f;
+  --button-bg: #172033;
+  --chart-bg: #0f172a;
+  --changed-bg: #1e3a5f;
+  --grid: #64748b;
+  --nav-bg: #172033;
+  --nav-line: #334155;
+  --nav-shadow: rgba(0, 0, 0, 0.28);
+  --row-bg: #111827;
+  --soft-line: #243247;
+  --signal-key-bg: #0f172a;
+  --signal-key-line: #334155;
+  --updating-bg: #3b3112;
+  --updating-line: #a88722;
+  --updating-shadow: rgba(168, 135, 34, 0.24);
 }}
 * {{ box-sizing: border-box; }}
 body {{
@@ -455,7 +501,7 @@ button {{
   width: 34px;
   height: 30px;
   border: 1px solid var(--line);
-  background: #fff;
+  background: var(--button-bg);
   color: var(--text);
   border-radius: 6px;
   font-size: 16px;
@@ -467,13 +513,80 @@ button:disabled {{ opacity: 0.35; cursor: default; }}
   display: grid;
   grid-template-columns: auto auto auto;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+}}
+.packet-navigator {{
+  background: var(--nav-bg);
+  border: 1px solid var(--nav-line);
+  border-radius: 8px;
+  box-shadow: 0 1px 2px var(--nav-shadow);
+  padding: 8px 10px;
+}}
+.packet-navigator button {{
+  border-color: var(--grid);
+  font-size: 20px;
+  font-weight: 750;
+  height: 38px;
+  width: 46px;
+}}
+.packet-navigator .update-step {{
+  font-size: 18px;
+  height: 30px;
+  width: 38px;
 }}
 .nav-stack {{
   display: grid;
   gap: 4px;
 }}
 .status {{ color: var(--muted); white-space: nowrap; }}
+.header-actions {{
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+}}
+.theme-toggle {{
+  align-items: center;
+  background: var(--nav-bg);
+  border: 1px solid var(--nav-line);
+  border-radius: 6px;
+  color: var(--muted);
+  display: inline-flex;
+  cursor: pointer;
+  height: 30px;
+  justify-content: center;
+  padding: 0;
+  position: relative;
+  width: 34px;
+}}
+.theme-toggle:hover {{ border-color: var(--accent); background: var(--accent-soft); }}
+.theme-toggle input {{
+  cursor: pointer;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  position: absolute;
+}}
+.moon-icon {{
+  background: var(--muted);
+  border-radius: 999px;
+  display: inline-block;
+  height: 14px;
+  position: relative;
+  width: 14px;
+}}
+.moon-icon::after {{
+  background: var(--nav-bg);
+  border-radius: 999px;
+  content: "";
+  height: 13px;
+  left: 5px;
+  position: absolute;
+  top: -1px;
+  width: 13px;
+}}
+.theme-toggle input:checked + .moon-icon {{ background: var(--accent); }}
+.theme-toggle input:focus-visible + .moon-icon {{ outline: 2px solid var(--accent); outline-offset: 3px; }}
 .frame-meta {{
   display: flex;
   align-items: center;
@@ -517,11 +630,11 @@ section {{
   transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
 }}
 .order-book-panel.updating {{
-  background: #fffdf0;
-  border-color: #d6b84f;
-  box-shadow: 0 0 0 2px rgba(214, 184, 79, 0.24) inset;
+  background: var(--updating-bg);
+  border-color: var(--updating-line);
+  box-shadow: 0 0 0 2px var(--updating-shadow) inset;
 }}
-.order-book-panel.updating th {{ background: #fffdf0; }}
+.order-book-panel.updating th {{ background: var(--updating-bg); }}
 .book-instrument {{ overflow-wrap: anywhere; }}
 .section-title {{
   display: flex;
@@ -555,7 +668,9 @@ section {{
 .progress {{
   display: grid;
   gap: 1px;
-  min-width: 116px;
+  color: var(--text);
+  font-weight: 650;
+  min-width: 148px;
   text-align: center;
 }}
 .book-controls {{
@@ -607,7 +722,7 @@ table {{
 .book-col-qty {{ width: var(--book-qty-width, 12ch); }}
 .book-col-price {{ width: var(--book-price-width, 10ch); }}
 th, td {{
-  border-bottom: 1px solid #edf0f5;
+  border-bottom: 1px solid var(--soft-line);
   height: var(--book-level-height);
   line-height: 16px;
   padding: 3px 4px;
@@ -626,7 +741,7 @@ th {{
   top: 0;
   z-index: 4;
   background: var(--panel);
-  box-shadow: 0 1px 0 #edf0f5;
+  box-shadow: 0 1px 0 var(--soft-line);
 }}
 .bid {{ color: var(--bid); }}
 .ask {{ color: var(--ask); }}
@@ -638,7 +753,7 @@ th {{
 }}
 .update-key,
 .update-value {{
-  border-bottom: 1px solid #edf0f5;
+  border-bottom: 1px solid var(--soft-line);
   padding: 5px 6px;
   text-align: left;
   overflow-wrap: anywhere;
@@ -673,8 +788,8 @@ th {{
   width: 18px;
 }}
 .timeline-svg {{
-  background: #fff;
-  border: 1px solid #edf0f5;
+  background: var(--chart-bg);
+  border: 1px solid var(--soft-line);
   border-radius: 6px;
   cursor: zoom-in;
   display: block;
@@ -693,35 +808,40 @@ th {{
 .signal-node {{
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 10px;
+  align-items: center;
+  gap: 8px;
   border: 1px solid var(--line);
   border-radius: 6px;
-  padding: 7px 8px 7px calc(8px + var(--signal-depth, 0) * 16px);
-  background: #fff;
+  padding: 5px 8px 5px calc(8px + var(--signal-depth, 0) * 16px);
+  background: var(--row-bg);
 }}
 .signal-node.top-level {{
   border-left: 4px solid var(--signal-color);
 }}
 .signal-node.child {{
-  border-left: 2px solid #cfd6e3;
+  border-left: 2px solid var(--signal-key-line);
 }}
 .signal-node.changed {{
   border-color: var(--accent);
-  background: var(--accent-soft);
+  background: var(--changed-bg);
 }}
 .signal-label {{
+  flex: 1 1 auto;
   font-weight: 650;
   line-height: 1.25;
-  overflow-wrap: anywhere;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }}
 .signal-line {{
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   min-width: 0;
 }}
 .signal-role {{
-  border: 1px solid #cfd6e3;
+  border: 1px solid var(--signal-key-line);
   border-radius: 4px;
   color: var(--muted);
   flex: 0 0 auto;
@@ -731,11 +851,37 @@ th {{
   padding: 0 4px;
 }}
 .signal-id {{
+  background: var(--signal-key-bg);
+  border: 1px solid var(--signal-key-line);
+  border-radius: 4px;
   color: var(--muted);
+  flex: 0 1 auto;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
-  margin-top: 2px;
-  overflow-wrap: anywhere;
+  line-height: 1.2;
+  margin-left: auto;
+  max-width: 42%;
+  overflow: hidden;
+  padding: 1px 4px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}}
+.signal-note {{
+  align-items: center;
+  color: var(--muted);
+  display: flex;
+  font-size: 12px;
+  gap: 7px;
+  margin-top: 9px;
+}}
+.changed-swatch {{
+  background: var(--changed-bg);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  display: inline-block;
+  height: 12px;
+  width: 18px;
 }}
 .detail-column {{
   display: grid;
@@ -768,6 +914,7 @@ pre {{
   header {{ align-items: flex-start; flex-direction: column; }}
   main {{ grid-template-columns: 1fr; }}
   .order-books {{ grid-row: auto; }}
+  .header-actions {{ justify-content: flex-end; width: 100%; }}
   .progress {{ text-align: left; }}
   .update-grid {{ grid-template-columns: minmax(100px, 0.42fr) minmax(0, 1fr); }}
 }}
@@ -783,16 +930,21 @@ pre {{
       <label class="toggle"><input id="hide-empty-levels" type="checkbox">Hide empty levels</label>
     </div>
   </div>
-  <div class="toolbar">
-    <div class="nav-stack">
-      <button id="prev-eop" title="Previous packet">&laquo;</button>
-      <button id="prev-update" title="Previous update in packet">&lsaquo;</button>
+  <div class="header-actions">
+    <div class="packet-navigator" aria-label="Packet navigation">
+      <div class="toolbar">
+        <div class="nav-stack">
+          <button class="packet-jump" id="prev-eop" title="Previous packet">&laquo;</button>
+          <button class="update-step" id="prev-update" title="Previous update in packet">&lsaquo;</button>
+        </div>
+        <span class="status progress" id="position"></span>
+        <div class="nav-stack">
+          <button class="packet-jump" id="next-eop" title="Next packet">&raquo;</button>
+          <button class="update-step" id="next-update" title="Next update in packet">&rsaquo;</button>
+        </div>
+      </div>
     </div>
-    <span class="status progress" id="position"></span>
-    <div class="nav-stack">
-      <button id="next-eop" title="Next packet">&raquo;</button>
-      <button id="next-update" title="Next update in packet">&rsaquo;</button>
-    </div>
+    <label class="theme-toggle" title="Toggle dark mode"><input id="dark-mode-toggle" type="checkbox" aria-label="Toggle dark mode"><span class="moon-icon" aria-hidden="true"></span></label>
   </div>
 </header>
 <main>
@@ -804,7 +956,10 @@ pre {{
     </section>
     <section class="signals-panel collapsible-panel" data-panel="signals">
       <div class="section-title" onclick="togglePanel('signals')"><span>Signals</span><button class="collapse-toggle" type="button" aria-expanded="true" title="Collapse Signals">-</button></div>
-      <div class="content"><div class="signals" id="signals"></div></div>
+      <div class="content">
+        <div class="signals" id="signals"></div>
+        <div class="signal-note"><span class="changed-swatch"></span>Blue signal rows changed on this packet.</div>
+      </div>
     </section>
     <section class="update-panel collapsible-panel" data-panel="update">
       <div class="section-title" onclick="togglePanel('update')"><span>Update</span><button class="collapse-toggle" type="button" aria-expanded="true" title="Collapse Update">-</button></div>
@@ -843,6 +998,23 @@ const TIMELINE_VALUATION_COLOR = "#0f766e";
 const signalPalette = ["#315c96", "#b42318", "#0f766e", "#7c3aed", "#b45309", "#0e7490", "#be185d", "#4d7c0f"];
 
 const $ = (id) => document.getElementById(id);
+
+function applyTheme(theme) {{
+  const next = theme === "dark" ? "dark" : "light";
+  document.documentElement.dataset.theme = next;
+  const toggle = $("dark-mode-toggle");
+  if (toggle) toggle.checked = next === "dark";
+}}
+
+function setupThemeToggle() {{
+  applyTheme("light");
+  const toggle = $("dark-mode-toggle");
+  if (!toggle) return;
+  toggle.onchange = event => {{
+    const theme = event.target.checked ? "dark" : "light";
+    applyTheme(theme);
+  }};
+}}
 
 function findFrame(start, dir, predicate) {{
   for (let i = start + dir; i >= 0 && i < trace.frames.length; i += dir) {{
@@ -1552,7 +1724,7 @@ function timelineYGrid(range) {{
     const labelY = Math.max(TIMELINE_PAD.top + 10, Math.min(timelinePlotBottom() - 3, Number(y) - 3));
     const right = timelineSvgWidth - TIMELINE_PAD.right;
     const label = escapeHtml(formatTimelineYTick(value));
-    return `<line x1="${{TIMELINE_PAD.left}}" y1="${{y}}" x2="${{right}}" y2="${{y}}" stroke="#c7d0df" stroke-width="1.1" stroke-dasharray="3 4"></line><line x1="${{TIMELINE_PAD.left}}" y1="${{y}}" x2="${{TIMELINE_PAD.left + 5}}" y2="${{y}}" stroke="#aeb7c5" stroke-width="1.2"></line><text x="${{TIMELINE_PAD.left + 7}}" y="${{labelY.toFixed(2)}}" text-anchor="start" fill="#697386" stroke="#fff" stroke-width="3" paint-order="stroke" font-size="10">${{label}}</text>`;
+    return `<line x1="${{TIMELINE_PAD.left}}" y1="${{y}}" x2="${{right}}" y2="${{y}}" stroke="var(--grid)" stroke-width="1.1" stroke-dasharray="3 4"></line><line x1="${{TIMELINE_PAD.left}}" y1="${{y}}" x2="${{TIMELINE_PAD.left + 5}}" y2="${{y}}" stroke="var(--muted)" stroke-width="1.2"></line><text x="${{TIMELINE_PAD.left + 7}}" y="${{labelY.toFixed(2)}}" text-anchor="start" fill="var(--muted)" stroke="var(--chart-bg)" stroke-width="3" paint-order="stroke" font-size="10">${{label}}</text>`;
   }}).join("");
 }}
 
@@ -1653,7 +1825,7 @@ function timelinePointCircles(sample, sampleIndex, range, radius = 3.5) {{
     const value = sample[key];
     if (!Number.isFinite(value)) return "";
     const y = timelineY(value, range.minValue, range.maxValue).toFixed(2);
-    return `<circle cx="${{x}}" cy="${{y}}" r="${{radius}}" fill="${{color}}" stroke="#fff" stroke-width="1.5"></circle>`;
+    return `<circle cx="${{x}}" cy="${{y}}" r="${{radius}}" fill="${{color}}" stroke="var(--chart-bg)" stroke-width="1.5"></circle>`;
   }}).join("");
 }}
 
@@ -1677,7 +1849,8 @@ function timelineIndicator(sample, sampleIndex, color, range, dash = "") {{
   if (!sample || !timelineIndexInView(sampleIndex)) return "";
   const x = timelineX(sampleIndex).toFixed(2);
   const dashAttr = dash ? ` stroke-dasharray="${{dash}}"` : "";
-  return `<line x1="${{x}}" y1="${{TIMELINE_PAD.top}}" x2="${{x}}" y2="${{timelinePlotBottom()}}" stroke="${{color}}" stroke-width="1.2"${{dashAttr}}></line>${{timelinePointCircles(sample, sampleIndex, range, color === "#111827" ? 4.5 : 3.5)}}`;
+  const radius = dash ? 3.5 : 4.5;
+  return `<line x1="${{x}}" y1="${{TIMELINE_PAD.top}}" x2="${{x}}" y2="${{timelinePlotBottom()}}" stroke="${{color}}" stroke-width="1.2"${{dashAttr}}></line>${{timelinePointCircles(sample, sampleIndex, range, radius)}}`;
 }}
 
 function timelineValuationLabel(sample, sampleIndex, range) {{
@@ -1690,7 +1863,7 @@ function timelineValuationLabel(sample, sampleIndex, range) {{
   const placeLeft = x + width + 12 > timelineSvgWidth - TIMELINE_PAD.right;
   const labelX = placeLeft ? x - width - 8 : x + 8;
   const textY = Math.max(TIMELINE_PAD.top + 10, Math.min(timelinePlotBottom() - 3, y - 6));
-  return `<text x="${{labelX.toFixed(2)}}" y="${{textY.toFixed(2)}}" fill="${{TIMELINE_VALUATION_COLOR}}" stroke="#fff" stroke-width="3" paint-order="stroke" font-size="10" font-weight="600">${{escapeHtml(text)}}</text>`;
+  return `<text x="${{labelX.toFixed(2)}}" y="${{textY.toFixed(2)}}" fill="${{TIMELINE_VALUATION_COLOR}}" stroke="var(--chart-bg)" stroke-width="3" paint-order="stroke" font-size="10" font-weight="600">${{escapeHtml(text)}}</text>`;
 }}
 
 function timelineZoomIndicator() {{
@@ -1704,7 +1877,7 @@ function timelineZoomIndicator() {{
   const endX = left + (view.end / maxSpan) * width;
   const zoomRatio = maxSpan > 0 ? (view.end - view.start) / maxSpan : 1;
   const label = `${{Math.max(1, Math.round(100 / Math.max(zoomRatio, 0.000001)))}}x`;
-  return `<line x1="${{left}}" y1="${{y}}" x2="${{timelineSvgWidth - TIMELINE_PAD.right}}" y2="${{y}}" stroke="#d9dee8" stroke-width="4" stroke-linecap="round"></line><line x1="${{startX.toFixed(2)}}" y1="${{y}}" x2="${{endX.toFixed(2)}}" y2="${{y}}" stroke="#315c96" stroke-width="5" stroke-linecap="round"></line><text x="${{timelineSvgWidth - TIMELINE_PAD.right}}" y="${{TIMELINE_HEIGHT - 4}}" text-anchor="end" fill="#697386" font-size="10">${{label}}</text>`;
+  return `<line x1="${{left}}" y1="${{y}}" x2="${{timelineSvgWidth - TIMELINE_PAD.right}}" y2="${{y}}" stroke="var(--line)" stroke-width="4" stroke-linecap="round"></line><line x1="${{startX.toFixed(2)}}" y1="${{y}}" x2="${{endX.toFixed(2)}}" y2="${{y}}" stroke="var(--accent)" stroke-width="5" stroke-linecap="round"></line><text x="${{timelineSvgWidth - TIMELINE_PAD.right}}" y="${{TIMELINE_HEIGHT - 4}}" text-anchor="end" fill="var(--muted)" font-size="10">${{label}}</text>`;
 }}
 
 function renderTimeline(frame) {{
@@ -1734,8 +1907,8 @@ function renderTimeline(frame) {{
       <path d="${{timelinePath(timelineModel.samples, "bid", yRange.minValue, yRange.maxValue)}}" fill="none" stroke="${{TIMELINE_BID_COLOR}}" stroke-width="1.8"></path>
       <path d="${{timelinePath(timelineModel.samples, "ask", yRange.minValue, yRange.maxValue)}}" fill="none" stroke="${{TIMELINE_ASK_COLOR}}" stroke-width="1.8"></path>
       <path d="${{timelinePath(timelineModel.samples, "valuation", yRange.minValue, yRange.maxValue)}}" fill="none" stroke="${{TIMELINE_VALUATION_COLOR}}" stroke-width="1.8"></path>
-      ${{timelineIndicator(selectedSample, selectedIndex, "#697386", yRange, "3 3")}}
-      ${{timelineIndicator(targetSample, targetIndex, "#111827", yRange)}}
+      ${{timelineIndicator(selectedSample, selectedIndex, "var(--muted)", yRange, "3 3")}}
+      ${{timelineIndicator(targetSample, targetIndex, "var(--text)", yRange)}}
       ${{timelineValuationLabel(labelSample, labelIndex, yRange)}}
       ${{timelineZoomIndicator()}}
     </svg>`;
@@ -1942,7 +2115,7 @@ function renderSignalNode(node, frame, changed, byId, depth, signalIndex) {{
     changed.has(node.id) ? "changed" : "",
   ].filter(Boolean).join(" ");
   const children = Array.isArray(node.children) ? node.children : [];
-  return `<div class="${{classes}}" style="--signal-color:${{signalColor(signalIndex)}}; --signal-depth:${{depth}}"><div><div class="signal-line">${{role}}<span class="signal-label">${{escapeHtml(String(label))}}</span></div><div class="signal-id">${{escapeHtml(info.id)}}</div></div><div class="value">${{escapeHtml(value)}}</div></div>${{children.map(child => renderSignalNode(child, frame, changed, byId, depth + 1, signalIndex)).join("")}}`;
+  return `<div class="${{classes}}" style="--signal-color:${{signalColor(signalIndex)}}; --signal-depth:${{depth}}"><div class="signal-line">${{role}}<span class="signal-label" title="${{escapeHtml(String(label))}}">${{escapeHtml(String(label))}}</span><span class="signal-id" title="${{escapeHtml(info.id)}}">${{escapeHtml(info.id)}}</span></div><div class="value">${{escapeHtml(value)}}</div></div>${{children.map(child => renderSignalNode(child, frame, changed, byId, depth + 1, signalIndex)).join("")}}`;
 }}
 
 function render() {{
@@ -1969,6 +2142,7 @@ function escapeHtml(value) {{
 }}
 
 async function boot() {{
+  setupThemeToggle();
   trace = await fetch("/trace.json").then(response => response.json());
   if (!trace.frames.length) throw new Error("trace has no frames");
   bookDisplayMeta = inferBookDisplayMeta(trace.frames);

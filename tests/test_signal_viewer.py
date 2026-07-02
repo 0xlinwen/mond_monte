@@ -36,6 +36,11 @@ class SignalViewerTests(unittest.TestCase):
                     block=False,
                 )
             try:
+                expected_title = (
+                    "Signal viewer: KURU.MONUSDC "
+                    "PriceForSize(KURU.MONUSDC, qty=10000, metric=mean)"
+                )
+                self.assertEqual(server.title, expected_title)
                 spec = json.loads(server.trace_path.with_name("spec.json").read_text())
                 price_signal = next(
                     item for item in spec["signals"] if item["type"] == "PriceForSize"
@@ -68,6 +73,8 @@ class SignalViewerTests(unittest.TestCase):
 
                 with urlopen(server.url, timeout=2) as response:
                     html = response.read().decode("utf-8")
+                self.assertIn(f"<title>{expected_title}</title>", html)
+                self.assertIn(f"const pageTitle = {json.dumps(expected_title)}", html)
                 self.assertIn("Previous update in packet", html)
                 self.assertIn("Next packet", html)
                 self.assertIn("<th>Price</th>", html)
@@ -124,6 +131,34 @@ class SignalViewerTests(unittest.TestCase):
                     "Use left/right arrows to move between packets; up/down arrows move within the current packet.",
                     html,
                 )
+                self.assertIn("packet-navigator", html)
+                self.assertIn("aria-label=\"Packet navigation\"", html)
+                self.assertIn("header-actions", html)
+                self.assertIn("class=\"theme-toggle\"", html)
+                self.assertLess(
+                    html.index("class=\"packet-navigator\""),
+                    html.index("class=\"theme-toggle\""),
+                )
+                self.assertIn("id=\"dark-mode-toggle\"", html)
+                self.assertIn("aria-label=\"Toggle dark mode\"", html)
+                self.assertIn("class=\"moon-icon\"", html)
+                self.assertIn(".moon-icon::after", html)
+                self.assertIn("display: flex", html)
+                self.assertIn("justify-content: flex-end", html)
+                self.assertIn(":root[data-theme=\"dark\"]", html)
+                self.assertIn("function setupThemeToggle()", html)
+                self.assertIn("applyTheme(\"light\")", html)
+                self.assertNotIn("window.localStorage.getItem(\"signalViewerTheme\")", html)
+                self.assertNotIn("window.matchMedia?.(\"(prefers-color-scheme: dark)\")", html)
+                self.assertIn("document.documentElement.dataset.theme = next", html)
+                self.assertIn("setupThemeToggle()", html)
+                self.assertIn("class=\"packet-jump\" id=\"prev-eop\"", html)
+                self.assertIn("class=\"packet-jump\" id=\"next-eop\"", html)
+                self.assertIn("class=\"update-step\" id=\"prev-update\"", html)
+                self.assertIn("class=\"update-step\" id=\"next-update\"", html)
+                self.assertIn(".packet-navigator button", html)
+                self.assertIn("font-size: 20px", html)
+                self.assertIn("min-width: 148px", html)
                 self.assertIn("class=\"nav-stack\"", html)
                 self.assertIn("timeline-panel", html)
                 self.assertIn("collapsible-panel", html)
@@ -166,10 +201,11 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertIn("function timelineYGrid(range)", html)
                 self.assertIn("timelineYTicks(range).map(value", html)
                 self.assertIn("value.toFixed(timelinePriceDecimals())", html)
-                self.assertIn("stroke=\"#c7d0df\"", html)
+                self.assertIn("stroke=\"var(--grid)\"", html)
                 self.assertIn("stroke-width=\"1.1\"", html)
                 self.assertIn("stroke-dasharray=\"3 4\"", html)
-                self.assertIn("stroke=\"#aeb7c5\"", html)
+                self.assertIn("stroke=\"var(--muted)\"", html)
+                self.assertIn("stroke=\"var(--chart-bg)\"", html)
                 self.assertIn("text-anchor=\"start\"", html)
                 self.assertIn("paint-order=\"stroke\"", html)
                 self.assertNotIn("function timelineXGridPath()", html)
@@ -262,6 +298,17 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertIn("signal-label", html)
                 self.assertIn("signal-role", html)
                 self.assertIn("node.role ? `<span class=\"signal-role\">", html)
+                self.assertIn("<span class=\"signal-label\" title=\"${escapeHtml(String(label))}\"", html)
+                self.assertIn("<span class=\"signal-id\" title=\"${escapeHtml(info.id)}\"", html)
+                self.assertIn("Blue signal rows changed on this packet.", html)
+                self.assertIn("signal-note", html)
+                self.assertIn("changed-swatch", html)
+                self.assertIn("margin-left: auto", html)
+                self.assertIn("text-align: right", html)
+                self.assertIn("text-overflow: ellipsis", html)
+                self.assertIn("white-space: nowrap", html)
+                self.assertIn("flex: 0 1 auto", html)
+                self.assertIn("max-width: 42%", html)
                 self.assertIn("node.label || info.readable_label || info.label || info.id", html)
                 self.assertIn("signal-marker", html)
                 self.assertNotIn("signal-marker-label", html)
