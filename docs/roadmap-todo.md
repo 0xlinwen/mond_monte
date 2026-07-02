@@ -1,5 +1,13 @@
 # Project TODO
 
+## Table of Contents
+
+- [Performance And Storage](#performance-and-storage)
+- [Simulation](#simulation)
+- [Cloud Research](#cloud-research)
+- [Signals And Strategy](#signals-and-strategy)
+- [Post-Trade Analysis](#post-trade-analysis)
+
 This is a working backlog for performance, storage, research tooling,
 simulation, strategy logic, and post-trade analysis.
 

@@ -1,5 +1,10 @@
 # Market data availability dashboard
 
+## Table of Contents
+
+- [Vercel](#vercel)
+- [Local Test](#local-test)
+
 Vercel app for the bucket-backed market data availability dashboard and hourly
 market stats view. The availability page is served from `/` and `/coverage`;
 the hourly stats page is served from `/stats`.

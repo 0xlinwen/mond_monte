@@ -3,6 +3,14 @@
 Status: current navigation guide. Individual documents state whether they
 describe current behavior, target design, or a mix.
 
+## Table of Contents
+
+- [For Quant Research](#for-quant-research)
+- [For Strategy Logic](#for-strategy-logic)
+- [For Data And Operations](#for-data-and-operations)
+- [For System Contributors](#for-system-contributors)
+- [Presentations And Demos](#presentations-and-demos)
+
 The docs are organized by reader workflow rather than by crate.
 
 For runtime callback ordering, see

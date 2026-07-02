@@ -2,7 +2,17 @@
 
 Status: current supported instrument ids.
 
+## Table of Contents
+
+- [Rules](#rules)
+- [Current Symbols](#current-symbols)
+- [Refreshing](#refreshing)
+
+## Rules
+
 Instrument ids are canonical and aliases are not accepted.
+
+## Current Symbols
 
 Current configured symbols:
 
@@ -41,6 +51,8 @@ PERPL.HYPEAUSDP
 PERPL.MONAUSDP
 PERPL.SOLAUSDP
 ```
+
+## Refreshing
 
 Check the exchange config files in `crates/market_data/config/` if this list
 needs to be refreshed.

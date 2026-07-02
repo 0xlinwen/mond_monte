@@ -3,6 +3,14 @@
 Status: high-level current workflow. Use the behavior reference for exact config
 semantics.
 
+## Table of Contents
+
+- [Minimal Shape](#minimal-shape)
+- [Python Spec Construction](#python-spec-construction)
+- [Quoter First](#quoter-first)
+- [Aggressor Later](#aggressor-later)
+- [Validation](#validation)
+
 The strategy workflow is:
 
 1. produce fair value from signals.

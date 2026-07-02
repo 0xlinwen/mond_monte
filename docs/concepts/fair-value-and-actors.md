@@ -3,6 +3,13 @@
 Status: current behavior for actor concepts; details are expanded in the
 behavior reference.
 
+## Table of Contents
+
+- [Fair Value](#fair-value)
+- [Quoter](#quoter)
+- [Aggressor](#aggressor)
+- [Inventory And Risk](#inventory-and-risk)
+
 Actors turn signal-derived fair value into orders.
 
 ## Fair Value

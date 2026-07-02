@@ -2,6 +2,21 @@
 
 Status: mixed current behavior and target architecture.
 
+## Table of Contents
+
+- [1. Process Layout](#1-process-layout)
+- [2. Shared Market Data Contract](#2-shared-market-data-contract)
+  - [Shared Signal Infrastructure](#shared-signal-infrastructure)
+- [3. Market Data Publisher](#3-market-data-publisher)
+- [4. Market Data Backfill Writer](#4-market-data-backfill-writer)
+- [5. Strategy Runner](#5-strategy-runner)
+  - [Live Mode](#live-mode)
+  - [Historical Mode](#historical-mode)
+- [6. Signal Dump Mode](#6-signal-dump-mode)
+- [7. Data Flow By Mode](#7-data-flow-by-mode)
+- [8. Ownership Boundaries](#8-ownership-boundaries)
+- [9. Implementation Status](#9-implementation-status)
+
 This document describes the target process layout for the market-making system. The current codebase covers part of the Strategy Runner, implements Signal Dump Mode over normalized historical files, includes Kuru and Perpl market data writers for Monad log backpopulation and live tailing, and includes standalone normalized live-capture writers for several CEX feeds. The full Market Data Publisher fanout process is a planned addition.
 
 For the target production deployment model, including live feed fanout, archiver

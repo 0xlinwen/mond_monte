@@ -1,5 +1,15 @@
 # Valuation Signals
 
+## Table of Contents
+
+- [Price-Centered Signals](#price-centered-signals)
+- [Attribute Signals](#attribute-signals)
+- [Counter Signals](#counter-signals)
+- [Building Blocks](#building-blocks)
+- [Expression Syntax](#expression-syntax)
+- [Feed Subscriptions And Dependencies](#feed-subscriptions-and-dependencies)
+- [Impulse Signals](#impulse-signals)
+
 This crate builds and runs signal graphs from `SignalConfig` entries. Every
 signal config has an `id` and a `type`; the parameters below are the additional
 fields used by each signal type.

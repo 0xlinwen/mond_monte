@@ -2,6 +2,12 @@
 
 Status: current behavior.
 
+## Table of Contents
+
+- [Enable Profiling](#enable-profiling)
+- [What It Measures](#what-it-measures)
+- [Use It For](#use-it-for)
+
 The market-data and signal profiler is compile-time gated. Production builds
 without the `profiling` feature do not compile the timing code.
 

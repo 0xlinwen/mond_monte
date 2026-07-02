@@ -2,6 +2,18 @@
 
 Status: current intended workflow, with links to current implementation docs.
 
+## Table of Contents
+
+- [1. Have A Signal Idea](#1-have-a-signal-idea)
+- [2. Write Signals](#2-write-signals)
+- [3. Sample At Reasonable Moments](#3-sample-at-reasonable-moments)
+- [4. Build A Matrix](#4-build-a-matrix)
+- [5. Define A Target](#5-define-a-target)
+- [6. Fit A Model](#6-fit-a-model)
+- [7. Plug Fair Value Into Actors](#7-plug-fair-value-into-actors)
+- [8. Replay, Simulate, Then Run Live](#8-replay-simulate-then-run-live)
+- [9. Measure And Iterate](#9-measure-and-iterate)
+
 This system is built around one idea: research, replay, data capture, and live
 trading should share the same market-data and signal path. A signal that works
 in SignalDump should be the same signal a live actor reads.

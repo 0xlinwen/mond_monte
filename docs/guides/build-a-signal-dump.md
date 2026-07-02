@@ -2,8 +2,17 @@
 
 Status: current behavior.
 
+## Table of Contents
+
+- [Python Spec](#python-spec)
+- [Rust Execution](#rust-execution)
+- [Next Steps](#next-steps)
+- [References](#references)
+
 This guide shows the shape of a small capture job. It samples fixed-notional
 depth once per second for one instrument.
+
+## Python Spec
 
 ```python
 from algo_trading.capture import ClockSampler, DataCaptureSpec
@@ -29,6 +38,8 @@ spec = DataCaptureSpec(
 Run through the Python capture wrapper, or serialize the spec and pass it to
 `signal_dump`.
 
+## Rust Execution
+
 For direct Rust execution, the spec JSON is consumed by:
 
 ```sh
@@ -37,12 +48,16 @@ cargo run -p algo-mm-signal-dump --bin signal_dump -- \
   --output-path /tmp/kuru-depth.csv
 ```
 
+## Next Steps
+
 Useful next steps:
 
 - add `TradeAttrImpulse` signals and a `TradeSampler`.
 - add `BookField` signals for BBO fields.
 - add `Expression` signals for spread, midpoint, or transformed features.
 - run with profiling when a capture is unexpectedly slow.
+
+## References
 
 See [Sampling And Capture](../concepts/sampling-and-capture.md) and
 [Signals](../concepts/signals.md).

@@ -2,6 +2,42 @@
 
 Status: mixed current implementation and target architecture.
 
+## Table of Contents
+
+- [1. Goals](#1-goals)
+- [2. Current Workspace Layout](#2-current-workspace-layout)
+  - [`core`](#core)
+  - [`config`](#config)
+  - [`feed`](#feed)
+  - [`valuation`](#valuation)
+  - [`actors`](#actors)
+  - [`strategy`](#strategy)
+  - [`execution`](#execution)
+  - [`kuru`](#kuru)
+  - [`bot`](#bot)
+  - [`market_data`](#market_data)
+  - [`post_trade`](#post_trade)
+- [3. Runtime Modes](#3-runtime-modes)
+  - [`algo_mm_bot` / Future `strategy-runner`](#algo_mm_bot-future-strategy-runner)
+  - [`signal_dump`](#signal_dump)
+- [4. JSON Ingestion And Validation](#4-json-ingestion-and-validation)
+- [5. Core Traits](#5-core-traits)
+- [6. Event Loop And Dependency Graph](#6-event-loop-and-dependency-graph)
+  - [Target Graph Model](#target-graph-model)
+  - [Current Implementation Model](#current-implementation-model)
+  - [Packet Lifecycle](#packet-lifecycle)
+  - [Current Order Event Lifecycle](#current-order-event-lifecycle)
+- [7. Strategy State And Position Accounting](#7-strategy-state-and-position-accounting)
+- [8. Actor Execution Flow](#8-actor-execution-flow)
+  - [Quoter](#quoter)
+  - [Aggressor](#aggressor)
+- [9. Execution And Order Lifecycle](#9-execution-and-order-lifecycle)
+- [10. Data Capture Architecture](#10-data-capture-architecture)
+- [11. Post-Trade Records](#11-post-trade-records)
+- [12. Error Handling](#12-error-handling)
+- [13. Testing Strategy](#13-testing-strategy)
+- [14. Open Decisions](#14-open-decisions)
+
 This document describes the target Rust architecture for running Strategies and
 DataCapture jobs defined by the JSON formats described in
 [Strategy Logic](../strategy-logic/system-behavior.md).

@@ -1,5 +1,21 @@
 # Live Market Data Capture Setup
 
+## Table of Contents
+
+- [Capture Contract](#capture-contract)
+- [Shared Environment](#shared-environment)
+- [Exchange Configs](#exchange-configs)
+  - [Binance](#binance)
+  - [Lighter](#lighter)
+  - [Bybit](#bybit)
+  - [Coinbase](#coinbase)
+  - [Hyperliquid](#hyperliquid)
+  - [OKX](#okx)
+- [Build And Smoke Test](#build-and-smoke-test)
+- [Supervision Checklist](#supervision-checklist)
+- [Finalizer And Repair](#finalizer-and-repair)
+- [Replay Readiness](#replay-readiness)
+
 This document summarizes what needs to be configured for exchanges whose
 historical data is only available from live websocket capture in this repo.
 

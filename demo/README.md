@@ -1,5 +1,14 @@
 # Hackathon demo — MON cross-venue paper market maker
 
+## Table of Contents
+
+- [Run](#run)
+- [What's real vs. simulated](#whats-real-vs-simulated)
+- [Strategy](#strategy)
+- [Layout](#layout)
+- [Units](#units)
+- [Where the real code lives](#where-the-real-code-lives)
+
 Single-page web UI that pairs **Coinbase MON-USD** and **Kuru MON-USDC** on a shared price ladder, runs a JS port of the in-repo Quoter actor on top of a Coinbase-derived fair value, and overlays paper quotes on the Kuru side. Coinbase depth grows toward the center from the left, Kuru depth grows toward the center from the right. SVG elbow connectors fan out from the fair-value row to each paper quote so you can see how the strategy projects a Coinbase price into a Kuru quote.
 
 No backend, no Rust runtime. The page opens both websockets directly from the browser. All quotes are paper — nothing is signed or submitted onchain.

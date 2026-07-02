@@ -2,6 +2,14 @@
 
 Status: current behavior.
 
+## Table of Contents
+
+- [Samplers](#samplers)
+- [Packet Timing](#packet-timing)
+- [Capture Specs](#capture-specs)
+- [Lookaheads](#lookaheads)
+- [Output](#output)
+
 SignalDump turns a signal graph into a sampled CSV dataset. It replays
 normalized market data through `MarketDataEngine`, then writes rows whenever a
 sampler fires.

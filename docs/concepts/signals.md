@@ -2,6 +2,15 @@
 
 Status: current behavior.
 
+## Table of Contents
+
+- [Python Construction](#python-construction)
+- [Price And Depth Signals](#price-and-depth-signals)
+- [Trade And Metadata Signals](#trade-and-metadata-signals)
+- [Composition Signals](#composition-signals)
+- [Validity](#validity)
+- [Impulses](#impulses)
+
 Signals are deterministic values computed from market data or other signals.
 They are the core feature layer used by SignalDump, replay, and live actors.
 

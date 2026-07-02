@@ -3,6 +3,29 @@
 Status: behavior reference; some sections describe intended behavior beyond the
 current implementation.
 
+## Table of Contents
+
+- [1. Position Model And Objective](#1-position-model-and-objective)
+- [2. Strategy States](#2-strategy-states)
+- [3. Actors](#3-actors)
+- [4. Fair Value And Edge](#4-fair-value-and-edge)
+- [5. Quoters: Passive Order Generation](#5-quoters-passive-order-generation)
+  - [Submit Versus Maintain Edges](#submit-versus-maintain-edges)
+- [6. Aggressors: IOC Order Generation](#6-aggressors-ioc-order-generation)
+- [7. Valuation Layer](#7-valuation-layer)
+  - [Feeds](#feeds)
+  - [Signals And Subscribers](#signals-and-subscribers)
+  - [Event Loop And Dependency Graph](#event-loop-and-dependency-graph)
+- [8. PnL Monitor](#8-pnl-monitor)
+  - [PnL Calculation](#pnl-calculation)
+  - [Drawdown Modes](#drawdown-modes)
+- [9. Strategy Config](#9-strategy-config)
+- [10. Post-Trade Analysis Data](#10-post-trade-analysis-data)
+  - [Action Data](#action-data)
+  - [Fill Data](#fill-data)
+- [11. Data Capture](#11-data-capture)
+- [12. Languages](#12-languages)
+
 This document describes how the system for defining strategies and their subcomponents should work. It covers the JSON-facing abstractions used to define Strategies, Actors, Signals, Feeds, DataCapture specs, and post-trade analysis records.
 
 A Strategy trades one base asset, also called the risk asset, against one quote asset, usually USDC.

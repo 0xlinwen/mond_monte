@@ -1,12 +1,5 @@
 # Market Data Storage and Replay Specification
 
-This document is the durable implementation contract for the
-`algo-mm-market-data` crate: Avro storage layouts, replay semantics, and the
-exchange parser/normalization behavior used by the
-`algo-mm-market-data-archive` and `algo-mm-market-data-backfill` binaries.
-Operational setup for live-only websocket capture is kept in
-[LIVE_CAPTURE_SETUP.md](LIVE_CAPTURE_SETUP.md).
-
 ## Table of Contents
 
 - [Hyperliquid Public Market Data](#hyperliquid-public-market-data)
@@ -35,6 +28,13 @@ Operational setup for live-only websocket capture is kept in
   - [File Rotation](#file-rotation-1)
   - [Persistence and Resume](#persistence-and-resume-1)
   - [Configuration](#configuration-1)
+
+This document is the durable implementation contract for the
+`algo-mm-market-data` crate: Avro storage layouts, replay semantics, and the
+exchange parser/normalization behavior used by the
+`algo-mm-market-data-archive` and `algo-mm-market-data-backfill` binaries.
+Operational setup for live-only websocket capture is kept in
+[LIVE_CAPTURE_SETUP.md](LIVE_CAPTURE_SETUP.md).
 
 Related documents:
 

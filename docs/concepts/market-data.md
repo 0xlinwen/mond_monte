@@ -2,6 +2,19 @@
 
 Status: current behavior plus architectural intent.
 
+## Table of Contents
+
+- [Instruments](#instruments)
+- [Packets And Updates](#packets-and-updates)
+- [Exchange Feed Semantics](#exchange-feed-semantics)
+- [Observed Trade And Book Timing](#observed-trade-and-book-timing)
+  - [Binance Exact-Batch Examples](#binance-exact-batch-examples)
+  - [Bybit Exact-Batch Examples](#bybit-exact-batch-examples)
+  - [OKX Exact-Batch Examples](#okx-exact-batch-examples)
+  - [Lighter Exact-Batch Examples](#lighter-exact-batch-examples)
+- [Feed State](#feed-state)
+- [Historical Files](#historical-files)
+
 Market data enters the strategy layer as normalized `MarketDataPacket` values.
 Exchange-specific parsing happens before this point. Once a packet reaches
 `MarketDataEngine`, replay, simulation, SignalDump, and live trading should use

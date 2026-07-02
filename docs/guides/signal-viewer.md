@@ -2,6 +2,13 @@
 
 Status: current behavior.
 
+## Table of Contents
+
+- [Quick Start](#quick-start)
+- [Python Usage](#python-usage)
+- [Reading The Viewer](#reading-the-viewer)
+- [Troubleshooting](#troubleshooting)
+
 The signal viewer is a local browser UI for inspecting a packet-level
 SignalDump trace. Use it when a signal value looks surprising and you want to
 step through the exact market-data updates, one or more order books,

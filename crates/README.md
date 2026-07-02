@@ -1,5 +1,29 @@
 # Crate Layout
 
+## Table of Contents
+
+- [Dependency Shape](#dependency-shape)
+- [Target Boundaries](#target-boundaries)
+- [Domain Crates](#domain-crates)
+  - [`core`](#core)
+  - [`config`](#config)
+  - [`feed`](#feed)
+  - [`valuation`](#valuation)
+  - [`engine`](#engine)
+  - [`actors`](#actors)
+  - [`execution`](#execution)
+  - [`post_trade`](#post_trade)
+- [Orchestration Crates](#orchestration-crates)
+  - [`strategy`](#strategy)
+  - [`runtime`](#runtime)
+- [Integration Crates](#integration-crates)
+  - [`venues`](#venues)
+  - [`market_data`](#market_data)
+  - [`market_data_archive`](#market_data_archive)
+  - [`market_data_backfill`](#market_data_backfill)
+  - [`signal_dump`](#signal_dump)
+- [Boundary Rules](#boundary-rules)
+
 This workspace is organized around dependency direction: small domain crates at
 the bottom, exchange/data integrations at the edge, reusable processing in the
 middle, and runtime assembly at the top.

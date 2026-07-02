@@ -2,6 +2,29 @@
 
 Status: target design with notes about current replay mapping.
 
+## Table of Contents
+
+- [Design Goals](#design-goals)
+- [Common Roots](#common-roots)
+- [Full Planned Hierarchy](#full-planned-hierarchy)
+- [Shared Abstract Types](#shared-abstract-types)
+  - [`SnapshotMarketUpdate`](#snapshotmarketupdate)
+  - [`LevelMarketUpdate`](#levelmarketupdate)
+  - [`TradeUpdate`](#tradeupdate)
+  - [`OrderMarketUpdate`](#ordermarketupdate)
+  - [`TradeOrderUpdate`](#tradeorderupdate)
+- [Exchange Leaves](#exchange-leaves)
+  - [Coinbase](#coinbase)
+  - [Binance](#binance)
+  - [Bybit](#bybit)
+  - [OKX](#okx)
+  - [Hyperliquid](#hyperliquid)
+  - [Kuru](#kuru)
+  - [Perpl](#perpl)
+- [Replay Mapping Notes](#replay-mapping-notes)
+- [Open Design Decisions](#open-design-decisions)
+  - [Rust Representation](#rust-representation)
+
 This document sketches the planned hierarchy for normalized market updates. It
 is a design target, not a description of the current `MarketDataUpdate` enum.
 The goal is to group shared behavior while preserving exchange-specific source
