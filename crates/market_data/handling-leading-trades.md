@@ -1,0 +1,190 @@
+# Handling Leading Trades
+
+Some exchanges publish public trades and book updates on separate streams. The
+trade stream can arrive before the next visible book update that removes or
+reduces the traded level. If downstream Signals read only the last published
+book, they may briefly see stale displayed liquidity immediately after a trade.
+
+The motivation for this analysis was to decide whether `MarketDataEngine`
+should apply public trade impact to the local `Feed` book before dispatching the
+trade callback. That local correction is useful when trades reliably lead the
+corresponding book update, because it lets research, replay, SignalDump, and
+strategy logic observe a feed view closer to the tradable state.
+
+The conclusion from the sampled MON data is:
+
+- Enable local leading-trade handling for `BINANCE`, `BYBIT`, `LIGHTER`, and
+  `OKX`, where trades often lead the next matching book reduction.
+- Leave it disabled for `COINBASE` and `HYPERLIQUID`, where the observed
+  relationship is less consistently a clean leading-trade pattern.
+- Leave it unnecessary for `KURU` and `PERPL`, where normalized order events
+  already carry the book-state changes from the source event.
+
+When local trade handling changes the book, `MarketDataEngine` dispatches the
+trade callback first, then emits a synthetic book callback so book-derived
+Signals refresh from the cleaned `Feed`. Synthetic book callbacks are marked on
+`FeedBookUpdate` and should not be treated as source book events.
+
+## Observed Trade And Book Timing
+
+The tables below summarize one empirical pass over 100 MON trade examples per
+level-book exchange, excluding Kuru and Perpl. Coinbase uses 50 trades from
+2026-06-22 and 50 trades from 2026-06-23; the other venues use MON perp data
+from 2026-06-23.
+
+These numbers are observations from the captured fixtures, not exchange
+guarantees. They are useful for deciding whether local trade impact should be
+applied before the next book update arrives.
+
+The first table is a broad classification of the same 100-trade samples. `Trade
+leads exact/batch` means the next relevant book update moved the traded level in
+the direction implied by the trade, either by exactly the trade size or by a
+larger batched amount. `Partial next decrease` means the next relevant book
+update reduced the displayed quantity, but by less than the trade size or
+otherwise not enough to call it a clean leading match. `Already zero before
+trade` means the book had already moved through or removed the relevant level
+before the trade print arrived.
+
+| Exchange | Trade leads exact/batch | Partial next decrease | Already zero before trade | Other |
+| --- | ---: | ---: | ---: | ---: |
+| Binance | 62 | 36 | 2 | 0 |
+| Bybit | 96 | 0 | 2 | 2 |
+| Coinbase | 39 | 2 | 50 | 9 |
+| Hyperliquid | 27 | 15 | 39 | 19 |
+| Lighter | 90 | 2 | 1 | 7 |
+| OKX | 96 | 2 | 1 | 1 |
+
+The second table narrows the sample to exact-batch matches. An exact-batch match
+means pending same-price trades since the prior visible book quantity change sum
+exactly to the next displayed book decrease. The latency is
+`book_timestamp - trade_timestamp`, measured per trade instance. A single
+matched book update can therefore contribute several trade-instance latencies.
+
+| Exchange | Sampled trades | Exact-batch trade instances | Exact batches | p10 ms | p25 ms | p50 ms | p75 ms | p90 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Binance | 100 | 26 | 9 | 45.000 | 58.000 | 82.000 | 82.000 | 88.000 |
+| Bybit | 100 | 94 | 60 | 4.300 | 6.000 | 8.000 | 12.000 | 15.700 |
+| Coinbase | 100 | 17 | 15 | 62.786 | 66.581 | 84.078 | 102.800 | 132.251 |
+| Hyperliquid | 100 | 1 | 1 | 94.000 | 94.000 | 94.000 | 94.000 | 94.000 |
+| Lighter | 100 | 83 | 77 | 0.000 | 0.000 | 0.059 | 0.177 | 15.353 |
+| OKX | 100 | 64 | 63 | 10.300 | 23.500 | 59.000 | 85.250 | 95.700 |
+
+### Binance Exact-Batch Examples
+
+`BINANCE.MONUSDTP` examples from 2026-06-23. Binance uses book snapshots, so
+these examples are based on successive printed-book diffs.
+
+```text
+1) bids 0.020600, book 00:00:01.955, 510 -> 0
+   trade 00:00:01.909  dt=46 ms  Sell 267 @ 0.020600
+   trade 00:00:01.909  dt=46 ms  Sell 243 @ 0.020600
+   book  00:00:01.955            bids 510 -> 0
+
+2) bids 0.020600, book 00:00:05.238, 40829 -> 40586
+   trade 00:00:05.236  dt=2 ms   Sell 243 @ 0.020600
+   book  00:00:05.238            bids 40829 -> 40586
+
+3) bids 0.020600, book 00:00:12.450, 267 -> 0
+   trade 00:00:12.372  dt=78 ms  Sell 267 @ 0.020600
+   book  00:00:12.450            bids 267 -> 0
+
+4) asks 0.020600, book 00:00:14.148, 14673 -> 0
+   trade 00:00:14.103  dt=45 ms  Buy 14406 @ 0.020600
+   trade 00:00:14.103  dt=45 ms  Buy   267 @ 0.020600
+   book  00:00:14.148            asks 14673 -> 0
+
+5) bids 0.020600, book 00:00:19.849, 20964 -> 14273
+   trade 00:00:19.791  dt=58 ms  Sell  728 @ 0.020600
+   trade 00:00:19.791  dt=58 ms  Sell 3793 @ 0.020600
+   trade 00:00:19.791  dt=58 ms  Sell 2170 @ 0.020600
+   book  00:00:19.849            bids 20964 -> 14273
+```
+
+### Bybit Exact-Batch Examples
+
+`BYBIT.MONUSDTP` examples from 2026-06-23.
+
+```text
+1) bids 0.020623, book 00:00:01.703, 885 -> 0
+   trade 00:00:01.687  dt=16 ms  Sell 884 @ 0.020623
+   trade 00:00:01.690  dt=13 ms  Sell   1 @ 0.020623
+   book  00:00:01.703            bids 885 -> 0
+
+2) asks 0.020620, book 00:00:20.084, 3701 -> 0
+   trade 00:00:20.078  dt=6 ms   Buy   28 @ 0.020620
+   trade 00:00:20.078  dt=6 ms   Buy 3673 @ 0.020620
+   book  00:00:20.084            asks 3701 -> 0
+
+3) asks 0.020628, book 00:00:20.244, 4567 -> 0
+   trade 00:00:20.236  dt=8 ms   Buy  894 @ 0.020628
+   trade 00:00:20.236  dt=8 ms   Buy  248 @ 0.020628
+   trade 00:00:20.236  dt=8 ms   Buy 1142 @ 0.020628
+   trade 00:00:20.236  dt=8 ms   Buy 1142 @ 0.020628
+   trade 00:00:20.236  dt=8 ms   Buy 1141 @ 0.020628
+   book  00:00:20.244            asks 4567 -> 0
+
+4) bids 0.020627, book 00:00:21.484, 2549 -> 0
+   trade 00:00:21.469  dt=15 ms  Sell 2549 @ 0.020627
+   book  00:00:21.484            bids 2549 -> 0
+
+5) bids 0.020622, book 00:00:21.503, 749 -> 0
+   trade 00:00:21.485  dt=18 ms  Sell 482 @ 0.020622
+   trade 00:00:21.485  dt=18 ms  Sell 267 @ 0.020622
+   book  00:00:21.503            bids 749 -> 0
+```
+
+### OKX Exact-Batch Examples
+
+`OKX.MONUSDTP` examples from 2026-06-23. OKX uses `books5` snapshots in the
+current integration, so these examples are based on successive printed-book
+diffs.
+
+```text
+1) bids 0.020600, book 00:00:01.707, 9 -> 0
+   trade 00:00:01.675  dt=32 ms  Sell 9 @ 0.020600
+   book  00:00:01.707            bids 9 -> 0
+
+2) asks 0.020600, book 00:00:08.707, 490 -> 486
+   trade 00:00:08.659  dt=48 ms  Buy 4 @ 0.020600
+   book  00:00:08.707            asks 490 -> 486
+
+3) asks 0.020600, book 00:00:20.307, 9 -> 0
+   trade 00:00:20.224  dt=83 ms  Buy 9 @ 0.020600
+   book  00:00:20.307            asks 9 -> 0
+
+4) bids 0.020590, book 00:00:36.407, 9124 -> 9093
+   trade 00:00:36.321  dt=86 ms  Sell 31 @ 0.020590
+   book  00:00:36.407            bids 9124 -> 9093
+
+5) asks 0.020600, book 00:00:36.507, 79 -> 0
+   trade 00:00:36.461  dt=46 ms  Buy 79 @ 0.020600
+   book  00:00:36.507            asks 79 -> 0
+```
+
+### Lighter Exact-Batch Examples
+
+`LIGHTER.MONUSDCP` examples from 2026-06-23. Lighter often emits the relevant
+book update in the same timestamped packet or within a few milliseconds.
+
+```text
+1) asks 0.020110, book 15:32:36.203, 192756.5 -> 192756.4
+   trade 15:32:36.203  dt=0.000 ms  Buy 0.1 @ 0.020110
+   book  15:32:36.203               asks 192756.5 -> 192756.4
+
+2) bids 0.020140, book 15:34:16.910, 37433.2 -> 22541.6
+   trade 15:34:16.908  dt=1.838 ms  Sell 9925.8 @ 0.020140
+   trade 15:34:16.908  dt=1.952 ms  Sell 4965.8 @ 0.020140
+   book  15:34:16.910               bids 37433.2 -> 22541.6
+
+3) bids 0.020140, book 15:34:38.104, 21676.0 -> 21675.9
+   trade 15:34:38.104  dt=0.000 ms  Sell 0.1 @ 0.020140
+   book  15:34:38.104               bids 21676.0 -> 21675.9
+
+4) bids 0.020150, book 15:35:45.187, 4961.9 -> 0
+   trade 15:35:45.187  dt=0.065 ms  Sell 4961.9 @ 0.020150
+   book  15:35:45.187               bids 4961.9 -> 0
+
+5) bids 0.020140, book 15:35:49.295, 4963.9 -> 0
+   trade 15:35:49.295  dt=0.143 ms  Sell 4963.9 @ 0.020140
+   book  15:35:49.295               bids 4963.9 -> 0
+```

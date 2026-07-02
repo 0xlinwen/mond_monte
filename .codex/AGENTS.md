@@ -1,5 +1,15 @@
 # Codex Instructions
 
+## Git Commit Messages
+
+- When creating git commits, use Conventional Commits format for the first line:
+  `type(scope): concise summary`
+- Use common types such as `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `perf`, `ci`, and `build`.
+- Include extra detail in the commit body when useful.
+- Favor bullet points on subsequent lines.
+- Explain both what changed and why when the context is not obvious.
+- Bias toward brevity. Less-important changes should be more brief.
+
 ## New Signals
 
 - When adding a new signal, add a capture test with reasonable sampling that
