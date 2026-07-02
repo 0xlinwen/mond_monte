@@ -1481,38 +1481,79 @@ function timelinePlotWidth() {{
   return timelineSvgWidth - TIMELINE_PAD.left - TIMELINE_PAD.right;
 }}
 
-function timelineYTicks(count = 5) {{
+function timelineVisibleValueRange() {{
+  if (!timelineModel?.samples?.length) return {{ minValue: 0, maxValue: 1 }};
+  const view = currentTimelineView();
+  const firstSample = Math.max(0, Math.floor(view.start) - 1);
+  const lastSample = Math.min(timelineModel.samples.length - 1, Math.ceil(view.end) + 1);
+  const values = [];
+  for (let sampleIndex = firstSample; sampleIndex <= lastSample; sampleIndex++) {{
+    const sample = timelineModel.samples[sampleIndex];
+    values.push(sample.bid, sample.ask, sample.valuation);
+  }}
+  const finiteValues = values.filter(value => Number.isFinite(value));
+  if (!finiteValues.length) return {{ minValue: timelineModel.minValue, maxValue: timelineModel.maxValue }};
+  let minValue = Math.min(...finiteValues);
+  let maxValue = Math.max(...finiteValues);
+  if (minValue === maxValue) {{
+    const bump = timelineBasePriceTickSize();
+    minValue -= bump;
+    maxValue += bump;
+  }}
+  return {{ minValue, maxValue }};
+}}
+
+function timelinePriceDecimals() {{
+  return Math.max(0, Math.min(8, timelineModel?.priceDecimals ?? 8));
+}}
+
+function timelineBasePriceTickSize() {{
+  return Math.pow(10, -timelinePriceDecimals());
+}}
+
+function niceTimelineTickMultiple(rawMultiple) {{
+  if (rawMultiple <= 1) return 1;
+  const exponent = Math.floor(Math.log10(rawMultiple));
+  const base = Math.pow(10, exponent);
+  const normalized = rawMultiple / base;
+  if (normalized <= 1) return base;
+  if (normalized <= 2) return 2 * base;
+  if (normalized <= 5) return 5 * base;
+  return 10 * base;
+}}
+
+function timelineYTickStep(range) {{
+  const base = timelineBasePriceTickSize();
+  const span = Math.max(base, range.maxValue - range.minValue);
+  const rawMultiple = Math.ceil(span / (base * 10));
+  return base * niceTimelineTickMultiple(rawMultiple);
+}}
+
+function timelineYTicks(range) {{
+  const step = timelineYTickStep(range);
+  const decimals = Math.max(timelinePriceDecimals(), decimalPlaces(step));
+  const fuzz = step / 1000;
+  const start = Math.ceil((range.minValue - fuzz) / step) * step;
+  const end = Math.floor((range.maxValue + fuzz) / step) * step;
   const ticks = [];
-  if (!timelineModel || count < 2) return ticks;
-  for (let i = 0; i < count; i++) {{
-    ticks.push(timelineModel.minValue + (i / (count - 1)) * (timelineModel.maxValue - timelineModel.minValue));
+  for (let value = start; value <= end + fuzz; value += step) {{
+    ticks.push(Number(value.toFixed(decimals)));
   }}
   return ticks;
 }}
 
-function timelineYGrid() {{
-  return timelineYTicks().map((value, tickIndex) => {{
-    const y = timelineY(value, timelineModel.minValue, timelineModel.maxValue).toFixed(2);
-    const labelY = Math.max(TIMELINE_PAD.top + 10, Math.min(timelinePlotBottom() - 3, Number(y) - 3));
-    const right = timelineSvgWidth - TIMELINE_PAD.right;
-    const tick = `<line x1="${{TIMELINE_PAD.left}}" y1="${{y}}" x2="${{right}}" y2="${{y}}" stroke="#edf0f5"></line><line x1="${{TIMELINE_PAD.left}}" y1="${{y}}" x2="${{TIMELINE_PAD.left + 5}}" y2="${{y}}" stroke="#aeb7c5" stroke-width="1.2"></line><line x1="${{right - 5}}" y1="${{y}}" x2="${{right}}" y2="${{y}}" stroke="#aeb7c5" stroke-width="1.2"></line>`;
-    if (tickIndex % 2 !== 0) return tick;
-    const label = escapeHtml(formatTimelineValue(value));
-    return `${{tick}}<text x="${{TIMELINE_PAD.left + 4}}" y="${{labelY.toFixed(2)}}" text-anchor="start" fill="#697386" stroke="#fff" stroke-width="3" paint-order="stroke" font-size="10">${{label}}</text><text x="${{right - 4}}" y="${{labelY.toFixed(2)}}" text-anchor="end" fill="#697386" stroke="#fff" stroke-width="3" paint-order="stroke" font-size="10">${{label}}</text>`;
-  }}).join("");
+function formatTimelineYTick(value) {{
+  return Number.isFinite(value) ? value.toFixed(timelinePriceDecimals()) : "";
 }}
 
-function timelineXGridPath() {{
-  if (!timelineModel?.samples?.length) return "";
-  const view = currentTimelineView();
-  const firstSample = Math.max(0, Math.ceil(view.start));
-  const lastSample = Math.min(timelineModel.samples.length - 1, Math.floor(view.end));
-  const pieces = [];
-  for (let sampleIndex = firstSample; sampleIndex <= lastSample; sampleIndex++) {{
-    const x = timelineX(sampleIndex).toFixed(2);
-    pieces.push(`M${{x}} ${{TIMELINE_PAD.top}}V${{timelinePlotBottom()}}`);
-  }}
-  return pieces.join("");
+function timelineYGrid(range) {{
+  return timelineYTicks(range).map(value => {{
+    const y = timelineY(value, range.minValue, range.maxValue).toFixed(2);
+    const labelY = Math.max(TIMELINE_PAD.top + 10, Math.min(timelinePlotBottom() - 3, Number(y) - 3));
+    const right = timelineSvgWidth - TIMELINE_PAD.right;
+    const label = escapeHtml(formatTimelineYTick(value));
+    return `<line x1="${{TIMELINE_PAD.left}}" y1="${{y}}" x2="${{right}}" y2="${{y}}" stroke="#c7d0df" stroke-width="1.1" stroke-dasharray="3 4"></line><line x1="${{TIMELINE_PAD.left}}" y1="${{y}}" x2="${{TIMELINE_PAD.left + 5}}" y2="${{y}}" stroke="#aeb7c5" stroke-width="1.2"></line><text x="${{TIMELINE_PAD.left + 7}}" y="${{labelY.toFixed(2)}}" text-anchor="start" fill="#697386" stroke="#fff" stroke-width="3" paint-order="stroke" font-size="10">${{label}}</text>`;
+  }}).join("");
 }}
 
 function timelinePath(samples, key, minValue, maxValue) {{
@@ -1545,9 +1586,11 @@ function formatTimelineValue(value) {{
 function buildTimelineModel() {{
   const valuationSignal = topLevelSignals()[0] || null;
   const samples = [];
+  let priceDecimals = 0;
   trace.frames.forEach((frame, frameIndex) => {{
     if (frame.kind !== "end_of_packet") return;
     const book = frameBooks(frame)[0] || null;
+    if (book) priceDecimals = Math.max(priceDecimals, bookMeta(book).priceDecimals || 0);
     const valuation = valuationSignal
       ? signalPriceValue(frame.signals[valuationSignal.id])
       : null;
@@ -1574,6 +1617,7 @@ function buildTimelineModel() {{
     samples,
     minValue,
     maxValue,
+    priceDecimals,
     valuationLabel: valuationSignal?.label || valuationSignal?.id || "Valuation",
   }};
 }}
@@ -1598,7 +1642,7 @@ function timelineIndexInView(sampleIndex) {{
   return sampleIndex >= view.start && sampleIndex <= view.end;
 }}
 
-function timelinePointCircles(sample, sampleIndex, radius = 3.5) {{
+function timelinePointCircles(sample, sampleIndex, range, radius = 3.5) {{
   if (!sample || !timelineIndexInView(sampleIndex)) return "";
   const x = timelineX(sampleIndex).toFixed(2);
   return [
@@ -1608,7 +1652,7 @@ function timelinePointCircles(sample, sampleIndex, radius = 3.5) {{
   ].map(([key, color]) => {{
     const value = sample[key];
     if (!Number.isFinite(value)) return "";
-    const y = timelineY(value, timelineModel.minValue, timelineModel.maxValue).toFixed(2);
+    const y = timelineY(value, range.minValue, range.maxValue).toFixed(2);
     return `<circle cx="${{x}}" cy="${{y}}" r="${{radius}}" fill="${{color}}" stroke="#fff" stroke-width="1.5"></circle>`;
   }}).join("");
 }}
@@ -1629,26 +1673,24 @@ function timelineTargetText(sample) {{
   return `target packet ${{sample.packetOrdinal}} | valuation ${{formatTimelineValue(sample.valuation)}} | ${{readableTimelineTimestamp(sample)}}`;
 }}
 
-function timelineIndicator(sample, sampleIndex, color, dash = "") {{
+function timelineIndicator(sample, sampleIndex, color, range, dash = "") {{
   if (!sample || !timelineIndexInView(sampleIndex)) return "";
   const x = timelineX(sampleIndex).toFixed(2);
   const dashAttr = dash ? ` stroke-dasharray="${{dash}}"` : "";
-  return `<line x1="${{x}}" y1="${{TIMELINE_PAD.top}}" x2="${{x}}" y2="${{timelinePlotBottom()}}" stroke="${{color}}" stroke-width="1.2"${{dashAttr}}></line>${{timelinePointCircles(sample, sampleIndex, color === "#111827" ? 4.5 : 3.5)}}`;
+  return `<line x1="${{x}}" y1="${{TIMELINE_PAD.top}}" x2="${{x}}" y2="${{timelinePlotBottom()}}" stroke="${{color}}" stroke-width="1.2"${{dashAttr}}></line>${{timelinePointCircles(sample, sampleIndex, range, color === "#111827" ? 4.5 : 3.5)}}`;
 }}
 
-function timelineValuationLabel(sample, sampleIndex) {{
+function timelineValuationLabel(sample, sampleIndex, range) {{
   if (!sample || !timelineIndexInView(sampleIndex) || !Number.isFinite(sample.valuation)) return "";
   const text = formatTimelineValue(sample.valuation);
   if (!text) return "";
   const x = timelineX(sampleIndex);
-  const y = timelineY(sample.valuation, timelineModel.minValue, timelineModel.maxValue);
-  const width = Math.max(54, text.length * 6 + 10);
+  const y = timelineY(sample.valuation, range.minValue, range.maxValue);
+  const width = text.length * 6;
   const placeLeft = x + width + 12 > timelineSvgWidth - TIMELINE_PAD.right;
   const labelX = placeLeft ? x - width - 8 : x + 8;
-  const labelY = Math.max(TIMELINE_PAD.top + 4, Math.min(timelinePlotBottom() - 16, y - 10));
-  const textX = labelX + 5;
-  const textY = labelY + 11;
-  return `<g><rect x="${{labelX.toFixed(2)}}" y="${{labelY.toFixed(2)}}" width="${{width}}" height="16" rx="3" fill="#fff" stroke="${{TIMELINE_VALUATION_COLOR}}" stroke-width="1"></rect><text x="${{textX.toFixed(2)}}" y="${{textY.toFixed(2)}}" fill="${{TIMELINE_VALUATION_COLOR}}" font-size="10" font-weight="600">${{escapeHtml(text)}}</text></g>`;
+  const textY = Math.max(TIMELINE_PAD.top + 10, Math.min(timelinePlotBottom() - 3, y - 6));
+  return `<text x="${{labelX.toFixed(2)}}" y="${{textY.toFixed(2)}}" fill="${{TIMELINE_VALUATION_COLOR}}" stroke="#fff" stroke-width="3" paint-order="stroke" font-size="10" font-weight="600">${{escapeHtml(text)}}</text>`;
 }}
 
 function timelineZoomIndicator() {{
@@ -1672,33 +1714,29 @@ function renderTimeline(frame) {{
   }}
   timelineSvgWidth = measureTimelineWidth();
   currentTimelineView();
+  const yRange = timelineVisibleValueRange();
   const selectedIndex = selectedTimelineIndex(frame);
   const selectedSample = selectedIndex >= 0 ? timelineModel.samples[selectedIndex] : null;
   const targetIndex = validTimelineHoverIndex();
   const targetSample = targetIndex >= 0 ? timelineModel.samples[targetIndex] : null;
   const labelIndex = targetSample ? targetIndex : selectedIndex;
   const labelSample = targetSample || selectedSample;
-  const selectedText = selectedSample
-    ? `packet ${{selectedSample.packetOrdinal}} | bid ${{formatTimelineValue(selectedSample.bid)}} | ask ${{formatTimelineValue(selectedSample.ask)}} | valuation ${{formatTimelineValue(selectedSample.valuation)}}`
-    : "";
   const targetText = timelineTargetText(targetSample);
   $("timeline").innerHTML = `
     <div class="timeline-legend">
       <span class="timeline-legend-item"><span class="timeline-swatch" style="background:${{TIMELINE_BID_COLOR}}"></span>Best bid</span>
       <span class="timeline-legend-item"><span class="timeline-swatch" style="background:${{TIMELINE_ASK_COLOR}}"></span>Best ask</span>
       <span class="timeline-legend-item"><span class="timeline-swatch" style="background:${{TIMELINE_VALUATION_COLOR}}"></span>Valuation</span>
-      <span class="status">${{escapeHtml(selectedText)}}</span>
       <span class="status">${{escapeHtml(targetText)}}</span>
     </div>
     <svg class="timeline-svg" viewBox="0 0 ${{timelineSvgWidth}} ${{TIMELINE_HEIGHT}}" role="img" aria-label="Best bid, best ask, and valuation over end-of-packet frames" onclick="timelineClick(event)" onmousemove="timelineHover(event)" onmouseleave="timelineHoverLeave()">
-      ${{timelineYGrid()}}
-      <path d="${{timelineXGridPath()}}" fill="none" stroke="#f6f7fa" stroke-width="1"></path>
-      <path d="${{timelinePath(timelineModel.samples, "bid", timelineModel.minValue, timelineModel.maxValue)}}" fill="none" stroke="${{TIMELINE_BID_COLOR}}" stroke-width="1.8"></path>
-      <path d="${{timelinePath(timelineModel.samples, "ask", timelineModel.minValue, timelineModel.maxValue)}}" fill="none" stroke="${{TIMELINE_ASK_COLOR}}" stroke-width="1.8"></path>
-      <path d="${{timelinePath(timelineModel.samples, "valuation", timelineModel.minValue, timelineModel.maxValue)}}" fill="none" stroke="${{TIMELINE_VALUATION_COLOR}}" stroke-width="1.8"></path>
-      ${{timelineIndicator(selectedSample, selectedIndex, "#697386", "3 3")}}
-      ${{timelineIndicator(targetSample, targetIndex, "#111827")}}
-      ${{timelineValuationLabel(labelSample, labelIndex)}}
+      ${{timelineYGrid(yRange)}}
+      <path d="${{timelinePath(timelineModel.samples, "bid", yRange.minValue, yRange.maxValue)}}" fill="none" stroke="${{TIMELINE_BID_COLOR}}" stroke-width="1.8"></path>
+      <path d="${{timelinePath(timelineModel.samples, "ask", yRange.minValue, yRange.maxValue)}}" fill="none" stroke="${{TIMELINE_ASK_COLOR}}" stroke-width="1.8"></path>
+      <path d="${{timelinePath(timelineModel.samples, "valuation", yRange.minValue, yRange.maxValue)}}" fill="none" stroke="${{TIMELINE_VALUATION_COLOR}}" stroke-width="1.8"></path>
+      ${{timelineIndicator(selectedSample, selectedIndex, "#697386", yRange, "3 3")}}
+      ${{timelineIndicator(targetSample, targetIndex, "#111827", yRange)}}
+      ${{timelineValuationLabel(labelSample, labelIndex, yRange)}}
       ${{timelineZoomIndicator()}}
     </svg>`;
   setupTimelineWheel();

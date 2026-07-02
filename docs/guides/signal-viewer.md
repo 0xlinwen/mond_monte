@@ -148,12 +148,12 @@ The viewer shows one frame at a time:
   trackpad scrolling pans the zoomed range. The chart fills the available panel
   width and redraws after browser or panel resizes. A bottom overview bar shows
   the visible zoom window relative to the full trace.
-- The timeline draws y-grid ticks, with tick labels mirrored at the left and
-  right chart edges on alternating ticks, plus per-packet x-grid ticks. Hovering
-  snaps a target indicator to the nearest packet and shows the packet number,
-  valuation value, and timestamp that a click will navigate to. The hovered
-  packet's valuation value is labeled next to its plotted point, falling back
-  to the selected packet when the cursor is outside the chart.
+- The timeline draws dotted y-grid lines and left-edge ticks at visible book
+  price levels. Hovering snaps a target indicator to the nearest packet and
+  shows the packet number, valuation value, and
+  timestamp that a click will navigate to. The hovered packet's valuation value
+  is labeled as plain text next to its plotted point, falling back to the
+  selected packet when the cursor is outside the chart.
 - The Timeline, Signals, and Update panels can be collapsed by clicking their
   headers.
 - Price-valued signals are drawn as horizontal markers on each visible book
