@@ -1,7 +1,5 @@
 # Strategy Logic
 
-Audience: strategy engineers and Rust contributors.
-
 Status: behavior reference; some sections describe intended behavior beyond the
 current implementation.
 
@@ -570,7 +568,6 @@ The goal is to reconstruct the decision context at the moment of action. Each ac
 - Fair value `is_valid`.
 - Book best bid, best bid quantity, best ask, and best ask quantity at action time.
 
-
 ### Fill Data
 
 Fill data records what the Strategy saw when an order received a fill.
@@ -635,7 +632,6 @@ Signals include:
 - `TradePacketAccumulatorImpulse` Signals aggregate trade-event attributes within one market-data packet, then reset during after-packet cleanup.
 - `MarketDataCounter` Signals expose cumulative integer counters for an instrument. `mode="updates"` counts subscribed source book/trade callbacks, while `mode="packets"` counts market-data packets that contain at least one subscribed source update. Synthetic book callbacks are ignored. Hourly packet/update statistics can be computed by differencing the first and last captured values in each hour.
 
-
 ## 12. Languages
 
 The system - both for running a strategy and for doing data captures - should be written in rust.
@@ -664,7 +660,6 @@ samplers = [
         'min_quantity': 1000,
     }
 ]
-
 
 dc = DataCaptureSpec(signals=pfss, samplers=samplers, init_ts=..., start_ts=..., end_ts=...)
 data = Capturer.capture_data(dc)  # this invokes the binary

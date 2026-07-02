@@ -1,7 +1,5 @@
 # Market Stats
 
-Audience: operators, data consumers, and quant researchers.
-
 Status: current behavior.
 
 The market stats job computes one row per instrument per UTC hour from replayed

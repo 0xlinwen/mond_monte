@@ -1,7 +1,5 @@
 # Live Deployment Design
 
-Audience: operators, infrastructure engineers, and system contributors.
-
 Status: mixed current generated-service workflow and target production design.
 
 This document describes the target deployment model for running continuous

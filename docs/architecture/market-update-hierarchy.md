@@ -1,7 +1,5 @@
 # Market Update Type Hierarchy
 
-Audience: market-data engineers and Rust contributors.
-
 Status: target design with notes about current replay mapping.
 
 This document sketches the planned hierarchy for normalized market updates. It

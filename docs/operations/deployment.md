@@ -1,7 +1,5 @@
 # Deployment
 
-Audience: operators and strategy engineers deploying services.
-
 Status: current generated-service workflow plus target design references.
 
 Production service scaffolding is generated from a JSON config:

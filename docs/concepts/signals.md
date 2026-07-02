@@ -1,7 +1,5 @@
 # Signals
 
-Audience: quant researchers and strategy engineers.
-
 Status: current behavior.
 
 Signals are deterministic values computed from market data or other signals.

@@ -1,7 +1,5 @@
 # Build A Strategy
 
-Audience: quant researchers and strategy engineers.
-
 Status: high-level current workflow. Use the behavior reference for exact config
 semantics.
 

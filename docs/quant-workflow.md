@@ -1,7 +1,5 @@
 # Quant Workflow
 
-Audience: quant researchers and strategy engineers.
-
 Status: current intended workflow, with links to current implementation docs.
 
 This system is built around one idea: research, replay, data capture, and live

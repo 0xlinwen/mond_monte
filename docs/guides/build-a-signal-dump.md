@@ -1,7 +1,5 @@
 # Build A SignalDump
 
-Audience: quant researchers.
-
 Status: current behavior.
 
 This guide shows the shape of a small capture job. It samples fixed-notional

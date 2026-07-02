@@ -1,7 +1,5 @@
 # Dashboard
 
-Audience: operators and data consumers.
-
 Status: current dashboard overview.
 
 The dashboard lives under `data-dashboard/`.

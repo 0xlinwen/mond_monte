@@ -1,7 +1,5 @@
 # Instruments
 
-Audience: quant researchers and data operators.
-
 Status: current supported instrument ids.
 
 Instrument ids are canonical and aliases are not accepted.

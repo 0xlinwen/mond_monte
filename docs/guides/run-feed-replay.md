@@ -1,7 +1,5 @@
 # Run Feed Replay
 
-Audience: quant researchers and market-data debuggers.
-
 Status: current behavior.
 
 `feed_replay` replays normalized historical market data for one instrument and

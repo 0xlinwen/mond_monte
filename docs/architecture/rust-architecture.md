@@ -1,7 +1,5 @@
 # Rust System Architecture
 
-Audience: Rust contributors and strategy engineers changing runtime internals.
-
 Status: mixed current implementation and target architecture.
 
 This document describes the target Rust architecture for running Strategies and

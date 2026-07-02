@@ -1,7 +1,5 @@
 # Data Backfill
 
-Audience: data operators and market-data engineers.
-
 Status: current workflow overview.
 
 Backfill writes normalized historical market data so replay, SignalDump, and

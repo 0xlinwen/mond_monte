@@ -1,7 +1,5 @@
 # Config Schema
 
-Audience: strategy engineers and Rust contributors.
-
 Status: map of current schema sources.
 
 The authoritative config structs and validation logic live in

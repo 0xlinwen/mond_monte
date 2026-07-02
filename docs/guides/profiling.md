@@ -1,7 +1,5 @@
 # Profiling
 
-Audience: strategy engineers and performance investigators.
-
 Status: current behavior.
 
 The market-data and signal profiler is compile-time gated. Production builds

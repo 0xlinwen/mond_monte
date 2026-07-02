@@ -1,7 +1,5 @@
 # Market Data
 
-Audience: quant researchers, strategy engineers, and data operators.
-
 Status: current behavior plus architectural intent.
 
 Market data enters the strategy layer as normalized `MarketDataPacket` values.

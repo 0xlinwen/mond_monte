@@ -1,8 +1,5 @@
 # Algo MM Docs
 
-Audience: quant researchers, strategy engineers, operators, and Rust
-contributors.
-
 Status: current navigation guide. Individual documents state whether they
 describe current behavior, target design, or a mix.
 

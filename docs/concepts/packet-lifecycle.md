@@ -1,7 +1,5 @@
 # Packet Lifecycle
 
-Audience: strategy engineers, quant researchers, and Rust contributors.
-
 Status: current Rust behavior.
 
 This page describes what happens after a live or historical market-data source

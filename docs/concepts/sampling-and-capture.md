@@ -1,7 +1,5 @@
 # Sampling And Capture
 
-Audience: quant researchers.
-
 Status: current behavior.
 
 SignalDump turns a signal graph into a sampled CSV dataset. It replays

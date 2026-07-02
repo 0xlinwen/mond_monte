@@ -1,7 +1,5 @@
 # Signal Viewer
 
-Audience: quant researchers and strategy engineers.
-
 Status: current behavior.
 
 The signal viewer is a local browser UI for inspecting a packet-level

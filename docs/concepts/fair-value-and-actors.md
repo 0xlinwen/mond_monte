@@ -1,7 +1,5 @@
 # Fair Value And Actors
 
-Audience: quant researchers and strategy engineers.
-
 Status: current behavior for actor concepts; details are expanded in the
 behavior reference.
 

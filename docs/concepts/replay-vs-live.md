@@ -1,7 +1,5 @@
 # Replay Vs Live
 
-Audience: quant researchers, strategy engineers, and operators.
-
 Status: current behavior plus target production shape.
 
 The system is designed so research and live trading share the same core path:

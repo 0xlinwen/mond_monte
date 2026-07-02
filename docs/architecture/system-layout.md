@@ -1,7 +1,5 @@
 # Overall System Layout
 
-Audience: quant researchers, strategy engineers, operators, and contributors.
-
 Status: mixed current behavior and target architecture.
 
 This document describes the target process layout for the market-making system. The current codebase covers part of the Strategy Runner, implements Signal Dump Mode over normalized historical files, includes Kuru and Perpl market data writers for Monad log backpopulation and live tailing, and includes standalone normalized live-capture writers for several CEX feeds. The full Market Data Publisher fanout process is a planned addition.
@@ -46,7 +44,6 @@ Live and historical market data enter the system through different writers, but 
        | Strategy Runner      |
        | live mode            |
        +----------------------+
-
 
                     +-------------------------------+
                     | exchange historical market    |

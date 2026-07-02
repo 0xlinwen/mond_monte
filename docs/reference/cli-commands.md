@@ -1,7 +1,5 @@
 # CLI Commands
 
-Audience: quant researchers, operators, and contributors.
-
 Status: current command index.
 
 ## Research And Replay
