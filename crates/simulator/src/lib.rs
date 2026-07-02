@@ -1,7 +1,11 @@
+#![doc = include_str!("../README.md")]
+
 use algo_mm_core::{
     ClientOrderId, InstrumentId, OrderId, OrderType, Side, TimeInForce, Timestamp, VenueOrderId,
 };
-use algo_mm_engine::{BookSnapshot, MarketDataPacket, MarketDataUpdate};
+use algo_mm_engine::{
+    BookSnapshot, MarketDataPacket, MarketDataUpdate, MarketDataUpdatePayload, TradeOrderUpdate,
+};
 use algo_mm_execution::{
     CancelOrderRequest, ExecutionError, ExecutionVenue, Gateway, GenericCancel, GenericOrder,
     OrderEvent, SubmitOrderRequest,
@@ -15,6 +19,7 @@ use std::{
 };
 
 const NS_PER_MS: Timestamp = 1_000_000;
+const QTY_EPSILON: f64 = 1e-9;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OrderBookExchangeSimulatorConfig {
@@ -97,6 +102,30 @@ impl LevelKey {
             price: price.to_bits(),
         }
     }
+
+    fn side(self) -> Side {
+        match self.side {
+            0 => Side::Buy,
+            _ => Side::Sell,
+        }
+    }
+
+    fn price(self) -> f64 {
+        f64::from_bits(self.price)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct RealOrderState {
+    key: LevelKey,
+    remaining_size: f64,
+    aggressed_size: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum QueueEntry {
+    Real(OrderId),
+    Simulated(ClientOrderId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -325,6 +354,8 @@ pub struct OrderBookExchangeSimulator {
     live_orders: BTreeMap<ClientOrderId, SimulatedOrder>,
     real_queues: BTreeMap<LevelKey, VecDeque<OrderId>>,
     real_order_locations: BTreeMap<OrderId, LevelKey>,
+    real_orders: BTreeMap<OrderId, RealOrderState>,
+    real_order_aggressed_sizes: BTreeMap<OrderId, f64>,
     events: VecDeque<OrderEvent>,
     order_log: Vec<SimulatedOrderLogRecord>,
     fill_log: Vec<SimulatedFillLogRecord>,
@@ -346,6 +377,8 @@ impl OrderBookExchangeSimulator {
             live_orders: BTreeMap::new(),
             real_queues: BTreeMap::new(),
             real_order_locations: BTreeMap::new(),
+            real_orders: BTreeMap::new(),
+            real_order_aggressed_sizes: BTreeMap::new(),
             events: VecDeque::new(),
             order_log: Vec::new(),
             fill_log: Vec::new(),
@@ -547,6 +580,10 @@ impl OrderBookExchangeSimulator {
         }
         if let Some(snapshot) = update.as_book_snapshot() {
             self.on_book_snapshot(snapshot);
+            return;
+        }
+        if self.on_trade_order_update(update) {
+            return;
         }
         if let Some(trade) = update.as_trade_update() {
             self.on_trade_update(update.instrument(), trade);
@@ -563,6 +600,7 @@ impl OrderBookExchangeSimulator {
         self.advance_to(snapshot.timestamp);
         self.real_queues.clear();
         self.real_order_locations.clear();
+        self.real_orders.clear();
         self.insert_snapshot_levels(Side::Buy, &snapshot.bids);
         self.insert_snapshot_levels(Side::Sell, &snapshot.asks);
         self.refresh_front_attachments();
@@ -582,7 +620,49 @@ impl OrderBookExchangeSimulator {
         }
         self.advance_to(update.timestamp);
         let resting_side = opposite_side(update.side);
+        self.fill_trade_through_orders(update.timestamp, resting_side, update.price);
         self.fill_front_orders(update.timestamp, resting_side, update.price, update.size);
+    }
+
+    fn on_trade_order_update(&mut self, update: &MarketDataUpdate) -> bool {
+        match &update.payload {
+            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Kuru(update)) => {
+                self.on_order_trade_update(
+                    &update.order_book_update,
+                    &update.trade_update,
+                    Some(&update.order_book_update.order_id),
+                );
+                true
+            }
+            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)) => {
+                self.on_order_trade_update(
+                    &update.order_book_update,
+                    &update.trade_update,
+                    Some(&update.order_book_update.order_id),
+                );
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn on_order_trade_update(
+        &mut self,
+        order_update: &OrderBookUpdate,
+        trade_update: &TradeUpdate,
+        traded_order_id: Option<&OrderId>,
+    ) {
+        self.advance_to(trade_update.timestamp);
+        let resting_side = opposite_side(trade_update.side);
+        self.fill_trade_through_orders(trade_update.timestamp, resting_side, trade_update.price);
+        self.fill_queue_at_trade_price(
+            trade_update.timestamp,
+            resting_side,
+            trade_update.price,
+            trade_update.size,
+            traded_order_id,
+        );
+        self.apply_trade_order_source_update(order_update);
     }
 
     fn insert_snapshot_levels(&mut self, side: Side, levels: &[FeedBookLevel]) {
@@ -598,11 +678,28 @@ impl OrderBookExchangeSimulator {
         let Some(order_id) = &order.order_id else {
             return;
         };
+        let aggressed_size = self
+            .real_order_aggressed_sizes
+            .get(order_id)
+            .copied()
+            .unwrap_or(0.0);
+        let remaining_size = (order.quantity - aggressed_size).max(0.0);
+        if remaining_size <= QTY_EPSILON {
+            return;
+        }
         self.real_queues
             .entry(key)
             .or_default()
             .push_back(order_id.clone());
         self.real_order_locations.insert(order_id.clone(), key);
+        self.real_orders.insert(
+            order_id.clone(),
+            RealOrderState {
+                key,
+                remaining_size,
+                aggressed_size,
+            },
+        );
     }
 
     fn apply_real_order_update(&mut self, update: &OrderBookUpdate) {
@@ -617,22 +714,51 @@ impl OrderBookExchangeSimulator {
         }
 
         let key = LevelKey::new(update.book_update.side, update.book_update.price);
-        if update.order_qty_after <= 0.0 {
+        let aggressed_size = self
+            .real_order_aggressed_sizes
+            .get(&order_id)
+            .copied()
+            .or_else(|| {
+                self.real_orders
+                    .get(&order_id)
+                    .map(|order| order.aggressed_size)
+            })
+            .unwrap_or(0.0);
+        let remaining_size = (update.order_qty_after - aggressed_size).max(0.0);
+        if remaining_size <= QTY_EPSILON {
             self.remove_real_order(&order_id, key);
             return;
         }
 
         if let Some(current_key) = self.real_order_locations.get(&order_id).copied() {
-            if current_key == key {
-                return;
+            if current_key != key {
+                self.remove_real_order_from_key(&order_id, current_key);
             }
-            self.remove_real_order_from_key(&order_id, current_key);
         }
-        self.real_queues
-            .entry(key)
-            .or_default()
-            .push_back(order_id.clone());
+        self.insert_real_order_id_if_missing(key, order_id.clone());
         self.real_order_locations.insert(order_id, key);
+        let order_id = update.order_id.clone();
+        self.real_orders.insert(
+            order_id,
+            RealOrderState {
+                key,
+                remaining_size,
+                aggressed_size,
+            },
+        );
+    }
+
+    fn apply_trade_order_source_update(&mut self, update: &OrderBookUpdate) {
+        let key = LevelKey::new(update.book_update.side, update.book_update.price);
+        let order_id = update.order_id.clone();
+        if self
+            .real_orders
+            .get(&order_id)
+            .map(|order| order.remaining_size <= QTY_EPSILON)
+            .unwrap_or(false)
+        {
+            self.remove_real_order(&order_id, key);
+        }
     }
 
     fn remove_real_order(&mut self, order_id: &OrderId, fallback_key: LevelKey) {
@@ -648,6 +774,7 @@ impl OrderBookExchangeSimulator {
             return;
         };
         self.real_order_locations.remove(order_id);
+        self.real_orders.remove(order_id);
         self.reanchor_simulated_orders(order_id, key, previous_ahead_order_id);
     }
 
@@ -697,6 +824,39 @@ impl OrderBookExchangeSimulator {
         }
     }
 
+    fn insert_real_order_id_if_missing(&mut self, key: LevelKey, order_id: OrderId) {
+        let queue = self.real_queues.entry(key).or_default();
+        if !queue.iter().any(|queued_id| queued_id == &order_id) {
+            queue.push_back(order_id);
+        }
+    }
+
+    fn fill_trade_through_orders(
+        &mut self,
+        timestamp: Timestamp,
+        resting_side: Side,
+        trade_price: f64,
+    ) {
+        let mut candidates = self
+            .live_orders
+            .iter()
+            .filter_map(|(local_order_id, order)| {
+                (order.side == resting_side
+                    && trade_price_crosses_order(order.side, trade_price, order.price))
+                .then_some((order.sequence, local_order_id.clone(), order.price))
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by_key(|(sequence, _, _)| *sequence);
+        for (_, local_order_id, order_price) in candidates {
+            let remaining_size = self
+                .live_orders
+                .get(&local_order_id)
+                .map(|order| order.remaining_size)
+                .unwrap_or(0.0);
+            self.fill_simulated_order(timestamp, &local_order_id, order_price, remaining_size);
+        }
+    }
+
     fn fill_front_orders(
         &mut self,
         timestamp: Timestamp,
@@ -704,17 +864,16 @@ impl OrderBookExchangeSimulator {
         price: f64,
         quantity: f64,
     ) {
-        if quantity <= 0.0 {
+        if quantity <= QTY_EPSILON {
             return;
         }
-        let price_key = price.to_bits();
         let mut remaining_trade_size = quantity;
         let mut candidates = self
             .live_orders
             .iter()
             .filter_map(|(local_order_id, order)| {
                 (order.side == resting_side
-                    && order.price.to_bits() == price_key
+                    && order.price.to_bits() == price.to_bits()
                     && order.attached_behind_order_id.is_none())
                 .then_some((order.sequence, local_order_id.clone()))
             })
@@ -722,66 +881,217 @@ impl OrderBookExchangeSimulator {
         candidates.sort_by_key(|(sequence, _)| *sequence);
 
         for (_, local_order_id) in candidates {
-            if remaining_trade_size <= 0.0 {
+            if remaining_trade_size <= QTY_EPSILON {
                 break;
             }
-            let Some((fill_quantity, side, remaining_size, fully_filled)) = ({
-                let Some(order) = self.live_orders.get_mut(&local_order_id) else {
-                    continue;
-                };
-                let fill_quantity = order.remaining_size.min(remaining_trade_size);
-                if fill_quantity <= 0.0 {
-                    continue;
+            let fill_quantity =
+                self.fill_simulated_order(timestamp, &local_order_id, price, remaining_trade_size);
+            remaining_trade_size -= fill_quantity;
+        }
+    }
+
+    fn fill_queue_at_trade_price(
+        &mut self,
+        timestamp: Timestamp,
+        resting_side: Side,
+        price: f64,
+        quantity: f64,
+        target_order_id: Option<&OrderId>,
+    ) {
+        if quantity <= QTY_EPSILON {
+            return;
+        }
+        let key = LevelKey::new(resting_side, price);
+        let entries = self.level_queue_entries(key);
+        let mut remaining_trade_size = quantity;
+        for entry in entries {
+            if remaining_trade_size <= QTY_EPSILON {
+                break;
+            }
+            match entry {
+                QueueEntry::Simulated(local_order_id) => {
+                    let fill_quantity = self.fill_simulated_order(
+                        timestamp,
+                        &local_order_id,
+                        price,
+                        remaining_trade_size,
+                    );
+                    remaining_trade_size -= fill_quantity;
                 }
-                remaining_trade_size -= fill_quantity;
-                order.remaining_size = (order.remaining_size - fill_quantity).max(0.0);
-                let fully_filled = order.remaining_size <= f64::EPSILON;
-                if fully_filled {
-                    order.remaining_size = 0.0;
+                QueueEntry::Real(order_id) => {
+                    if target_order_id.is_none()
+                        || target_order_id.is_some_and(|target| target == &order_id)
+                    {
+                        self.reduce_real_order(&order_id, remaining_trade_size);
+                        break;
+                    }
+                    let consumed = self.reduce_real_order(&order_id, remaining_trade_size);
+                    remaining_trade_size -= consumed;
                 }
-                Some((
-                    fill_quantity,
-                    order.side,
-                    order.remaining_size,
-                    fully_filled,
-                ))
-            }) else {
-                continue;
-            };
-            let fill_id = self.next_fill_id();
-            self.order_log.push(SimulatedOrderLogRecord::filled(
-                timestamp,
-                local_order_id.clone(),
-                side,
-                price,
-                fill_quantity,
-                remaining_size,
-            ));
-            self.fill_log.push(SimulatedFillLogRecord {
-                timestamp,
-                fill_id: fill_id.clone(),
-                local_order_id: local_order_id.clone(),
-                side,
-                price,
-                quantity: fill_quantity,
-                fee_quote: 0.0,
-                remaining_size,
-                fully_filled,
-            });
-            self.events.push_back(OrderEvent::Filled {
-                timestamp,
-                client_order_id: local_order_id.clone(),
-                fill_id,
-                side,
-                price,
-                quantity: fill_quantity,
-                fee_quote: 0.0,
-            });
-            if fully_filled {
-                self.live_orders.remove(&local_order_id);
-                self.remove_pending_cancels_for(&local_order_id);
             }
         }
+    }
+
+    fn fill_simulated_order(
+        &mut self,
+        timestamp: Timestamp,
+        local_order_id: &ClientOrderId,
+        price: f64,
+        quantity: f64,
+    ) -> f64 {
+        if quantity <= QTY_EPSILON {
+            return 0.0;
+        }
+        let Some((fill_quantity, side, remaining_size, fully_filled)) = ({
+            let Some(order) = self.live_orders.get_mut(local_order_id) else {
+                return 0.0;
+            };
+            let fill_quantity = order.remaining_size.min(quantity);
+            if fill_quantity <= QTY_EPSILON {
+                return 0.0;
+            }
+            order.remaining_size = (order.remaining_size - fill_quantity).max(0.0);
+            let fully_filled = order.remaining_size <= QTY_EPSILON;
+            if fully_filled {
+                order.remaining_size = 0.0;
+            }
+            Some((
+                fill_quantity,
+                order.side,
+                order.remaining_size,
+                fully_filled,
+            ))
+        }) else {
+            return 0.0;
+        };
+        let fill_id = self.next_fill_id();
+        self.order_log.push(SimulatedOrderLogRecord::filled(
+            timestamp,
+            local_order_id.clone(),
+            side,
+            price,
+            fill_quantity,
+            remaining_size,
+        ));
+        self.fill_log.push(SimulatedFillLogRecord {
+            timestamp,
+            fill_id: fill_id.clone(),
+            local_order_id: local_order_id.clone(),
+            side,
+            price,
+            quantity: fill_quantity,
+            fee_quote: 0.0,
+            remaining_size,
+            fully_filled,
+        });
+        self.events.push_back(OrderEvent::Filled {
+            timestamp,
+            client_order_id: local_order_id.clone(),
+            fill_id,
+            side,
+            price,
+            quantity: fill_quantity,
+            fee_quote: 0.0,
+        });
+        if fully_filled {
+            self.live_orders.remove(local_order_id);
+            self.remove_pending_cancels_for(local_order_id);
+        }
+        fill_quantity
+    }
+
+    fn reduce_real_order(&mut self, order_id: &OrderId, quantity: f64) -> f64 {
+        if quantity <= QTY_EPSILON {
+            return 0.0;
+        }
+        let Some((key, consumed, remove)) = ({
+            let Some(order) = self.real_orders.get_mut(order_id) else {
+                return 0.0;
+            };
+            let consumed = order.remaining_size.min(quantity);
+            order.remaining_size = (order.remaining_size - consumed).max(0.0);
+            let remove = order.remaining_size <= QTY_EPSILON;
+            if remove {
+                order.remaining_size = 0.0;
+            }
+            Some((order.key, consumed, remove))
+        }) else {
+            return 0.0;
+        };
+        if remove {
+            self.remove_real_order(order_id, key);
+        }
+        consumed
+    }
+
+    fn aggress_real_order(&mut self, order_id: &OrderId, quantity: f64) -> f64 {
+        if quantity <= QTY_EPSILON {
+            return 0.0;
+        }
+        let Some((key, consumed, total_aggressed_size, remove)) = ({
+            let Some(order) = self.real_orders.get_mut(order_id) else {
+                return 0.0;
+            };
+            let consumed = order.remaining_size.min(quantity);
+            order.remaining_size = (order.remaining_size - consumed).max(0.0);
+            order.aggressed_size += consumed;
+            let total_aggressed_size = order.aggressed_size;
+            let remove = order.remaining_size <= QTY_EPSILON;
+            if remove {
+                order.remaining_size = 0.0;
+            }
+            Some((order.key, consumed, total_aggressed_size, remove))
+        }) else {
+            return 0.0;
+        };
+        self.real_order_aggressed_sizes
+            .insert(order_id.clone(), total_aggressed_size);
+        if remove {
+            self.remove_real_order(order_id, key);
+        }
+        consumed
+    }
+
+    fn level_queue_entries(&self, key: LevelKey) -> Vec<QueueEntry> {
+        let mut entries = Vec::new();
+        entries.extend(
+            self.simulated_orders_after(key, None)
+                .into_iter()
+                .map(QueueEntry::Simulated),
+        );
+        if let Some(queue) = self.real_queues.get(&key) {
+            for order_id in queue {
+                entries.push(QueueEntry::Real(order_id.clone()));
+                entries.extend(
+                    self.simulated_orders_after(key, Some(order_id))
+                        .into_iter()
+                        .map(QueueEntry::Simulated),
+                );
+            }
+        }
+        entries
+    }
+
+    fn simulated_orders_after(
+        &self,
+        key: LevelKey,
+        attached_behind_order_id: Option<&OrderId>,
+    ) -> Vec<ClientOrderId> {
+        let mut orders = self
+            .live_orders
+            .iter()
+            .filter_map(|(local_order_id, order)| {
+                let order_key = LevelKey::new(order.side, order.price);
+                (order_key == key
+                    && order.attached_behind_order_id.as_ref() == attached_behind_order_id)
+                    .then_some((order.sequence, local_order_id.clone()))
+            })
+            .collect::<Vec<_>>();
+        orders.sort_by_key(|(sequence, _)| *sequence);
+        orders
+            .into_iter()
+            .map(|(_, local_order_id)| local_order_id)
+            .collect()
     }
 
     fn activate_submission(&mut self, pending: PendingSubmission) {
@@ -820,13 +1130,83 @@ impl OrderBookExchangeSimulator {
             pending.visible_timestamp,
             &order,
         ));
+        let local_order_id = pending.order.local_order_id.clone();
         self.live_orders
             .insert(pending.order.local_order_id.clone(), order);
         self.events.push_back(OrderEvent::Accepted {
             timestamp: pending.visible_timestamp,
-            client_order_id: pending.order.local_order_id,
+            client_order_id: pending.order.local_order_id.clone(),
             venue_order_id: exchange_order_id,
         });
+        self.match_crossing_order(pending.visible_timestamp, &local_order_id);
+    }
+
+    fn match_crossing_order(&mut self, timestamp: Timestamp, local_order_id: &ClientOrderId) {
+        loop {
+            let Some((side, limit_price, remaining_size)) = self
+                .live_orders
+                .get(local_order_id)
+                .map(|order| (order.side, order.price, order.remaining_size))
+            else {
+                break;
+            };
+            if remaining_size <= QTY_EPSILON {
+                break;
+            }
+            let Some((real_order_id, resting_price)) =
+                self.next_crossed_real_order(side, limit_price)
+            else {
+                break;
+            };
+            let fill_quantity = self.aggress_real_order(&real_order_id, remaining_size);
+            if fill_quantity <= QTY_EPSILON {
+                break;
+            }
+            self.fill_simulated_order(timestamp, local_order_id, resting_price, fill_quantity);
+        }
+    }
+
+    fn next_crossed_real_order(
+        &self,
+        taker_side: Side,
+        limit_price: f64,
+    ) -> Option<(OrderId, f64)> {
+        let resting_side = opposite_side(taker_side);
+        let mut levels = self
+            .real_queues
+            .keys()
+            .copied()
+            .filter(|key| {
+                key.side() == resting_side
+                    && limit_price_crosses_resting(taker_side, limit_price, key.price())
+            })
+            .collect::<Vec<_>>();
+        levels.sort_by(|left, right| match taker_side {
+            Side::Buy => left
+                .price()
+                .partial_cmp(&right.price())
+                .unwrap_or(std::cmp::Ordering::Equal),
+            Side::Sell => right
+                .price()
+                .partial_cmp(&left.price())
+                .unwrap_or(std::cmp::Ordering::Equal),
+        });
+        for key in levels {
+            let Some(queue) = self.real_queues.get(&key) else {
+                continue;
+            };
+            for order_id in queue {
+                if self
+                    .real_orders
+                    .get(order_id)
+                    .map(|order| order.remaining_size > QTY_EPSILON)
+                    .unwrap_or(false)
+                {
+                    return Some((order_id.clone(), key.price()));
+                }
+            }
+        }
+        None
     }
 
     fn activate_cancel(&mut self, pending: PendingCancel) {
@@ -1016,6 +1396,20 @@ fn opposite_side(side: Side) -> Side {
     }
 }
 
+fn trade_price_crosses_order(order_side: Side, trade_price: f64, order_price: f64) -> bool {
+    match order_side {
+        Side::Buy => trade_price < order_price,
+        Side::Sell => trade_price > order_price,
+    }
+}
+
+fn limit_price_crosses_resting(taker_side: Side, limit_price: f64, resting_price: f64) -> bool {
+    match taker_side {
+        Side::Buy => limit_price >= resting_price,
+        Side::Sell => limit_price <= resting_price,
+    }
+}
+
 fn side_text(side: Side) -> &'static str {
     match side {
         Side::Buy => "buy",
@@ -1069,7 +1463,7 @@ fn csv_escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use algo_mm_engine::MarketDataUpdate;
+    use algo_mm_engine::{KuruTradeOrderUpdate, MarketDataUpdate};
     use algo_mm_feed::{BookUpdate, FeedBookLevel, OrderBookUpdate};
 
     #[test]
@@ -1200,6 +1594,224 @@ mod tests {
     }
 
     #[test]
+    fn passive_order_fills_when_trade_prints_through_its_price() {
+        let mut simulator = simulator(0, 0);
+        let local_order_id = ClientOrderId::from("local-1");
+        simulator
+            .submit_order(
+                1,
+                GenericOrder::new(local_order_id.clone(), Side::Sell, 100.0, 10.0),
+            )
+            .unwrap();
+        simulator.advance_to(1);
+        simulator.poll_order_events();
+
+        simulator.on_trade_update(
+            &InstrumentId::from("KURU.MONUSDC"),
+            &TradeUpdate::new(2, Side::Buy, 101.0, 4.0),
+        );
+
+        assert_eq!(
+            simulator.poll_order_events(),
+            vec![OrderEvent::Filled {
+                timestamp: 2,
+                client_order_id: local_order_id.clone(),
+                fill_id: "sim-fill-1".to_owned(),
+                side: Side::Sell,
+                price: 100.0,
+                quantity: 10.0,
+                fee_quote: 0.0,
+            }]
+        );
+        assert!(simulator.live_order(&local_order_id).is_none());
+    }
+
+    #[test]
+    fn same_price_trade_is_eaten_by_simulated_orders_before_traded_real_order() {
+        let mut simulator = simulator(0, 0);
+        let order_1 = ClientOrderId::from("sim-o1");
+        let order_2 = ClientOrderId::from("sim-o2");
+        simulator
+            .submit_order(
+                1,
+                GenericOrder::new(order_1.clone(), Side::Sell, 100.0, 2.0),
+            )
+            .unwrap();
+        simulator.advance_to(1);
+        simulator.poll_order_events();
+        add_real_order(&mut simulator, 2, Side::Sell, 100.0, "A", 3.0);
+        simulator
+            .submit_order(
+                3,
+                GenericOrder::new(order_2.clone(), Side::Sell, 100.0, 2.0),
+            )
+            .unwrap();
+        simulator.advance_to(3);
+        simulator.poll_order_events();
+        add_real_order(&mut simulator, 4, Side::Sell, 100.0, "B", 2.0);
+        add_real_order(&mut simulator, 5, Side::Sell, 100.0, "C", 4.0);
+
+        simulator.on_market_data_update(&kuru_trade_order_update(
+            6,
+            Side::Buy,
+            100.0,
+            2.0,
+            "A",
+            1.0,
+        ));
+        assert_eq!(
+            simulator.poll_order_events(),
+            vec![OrderEvent::Filled {
+                timestamp: 6,
+                client_order_id: order_1.clone(),
+                fill_id: "sim-fill-1".to_owned(),
+                side: Side::Sell,
+                price: 100.0,
+                quantity: 2.0,
+                fee_quote: 0.0,
+            }]
+        );
+        assert!(simulator.live_order(&order_1).is_none());
+
+        simulator.on_order_book_update(
+            &InstrumentId::from("KURU.MONUSDC"),
+            &OrderBookUpdate::new(BookUpdate::new(7, Side::Sell, 100.0, 7.0, 5.0), "B", 0.0),
+        );
+        simulator.on_market_data_update(&kuru_trade_order_update(
+            8,
+            Side::Buy,
+            100.0,
+            1.0,
+            "A",
+            0.0,
+        ));
+        assert!(simulator.poll_order_events().is_empty());
+        simulator.on_market_data_update(&kuru_trade_order_update(
+            8,
+            Side::Buy,
+            100.0,
+            3.0,
+            "C",
+            1.0,
+        ));
+
+        assert_eq!(
+            simulator.poll_order_events(),
+            vec![OrderEvent::Filled {
+                timestamp: 8,
+                client_order_id: order_2.clone(),
+                fill_id: "sim-fill-2".to_owned(),
+                side: Side::Sell,
+                price: 100.0,
+                quantity: 1.0,
+                fee_quote: 0.0,
+            }]
+        );
+        assert_eq!(simulator.live_order(&order_2).unwrap().remaining_size, 1.0);
+    }
+
+    #[test]
+    fn crossing_submit_matches_resting_orders_at_resting_price_and_caps_liquidity() {
+        let mut simulator = simulator(0, 0);
+        simulator.on_book_snapshot(&BookSnapshot::new(
+            0,
+            "KURU.MONUSDC",
+            Vec::<FeedBookLevel>::new(),
+            vec![FeedBookLevel::new(
+                100.0,
+                vec![BookOrder::new("real-a", 3.0)],
+            )],
+        ));
+
+        let first = ClientOrderId::from("first");
+        simulator
+            .submit_order(1, GenericOrder::new(first.clone(), Side::Buy, 101.0, 2.0))
+            .unwrap();
+        simulator.advance_to(1);
+        assert_eq!(
+            simulator.poll_order_events(),
+            vec![
+                OrderEvent::Accepted {
+                    timestamp: 1,
+                    client_order_id: first.clone(),
+                    venue_order_id: VenueOrderId::from("sim-1"),
+                },
+                OrderEvent::Filled {
+                    timestamp: 1,
+                    client_order_id: first.clone(),
+                    fill_id: "sim-fill-1".to_owned(),
+                    side: Side::Buy,
+                    price: 100.0,
+                    quantity: 2.0,
+                    fee_quote: 0.0,
+                },
+            ]
+        );
+        assert!(simulator.live_order(&first).is_none());
+
+        simulator.on_order_book_update(
+            &InstrumentId::from("KURU.MONUSDC"),
+            &OrderBookUpdate::new(
+                BookUpdate::new(2, Side::Sell, 100.0, 3.0, 3.0),
+                "real-a",
+                3.0,
+            ),
+        );
+
+        let second = ClientOrderId::from("second");
+        simulator
+            .submit_order(3, GenericOrder::new(second.clone(), Side::Buy, 101.0, 2.0))
+            .unwrap();
+        simulator.advance_to(3);
+        assert_eq!(
+            simulator.poll_order_events(),
+            vec![
+                OrderEvent::Accepted {
+                    timestamp: 3,
+                    client_order_id: second.clone(),
+                    venue_order_id: VenueOrderId::from("sim-2"),
+                },
+                OrderEvent::Filled {
+                    timestamp: 3,
+                    client_order_id: second.clone(),
+                    fill_id: "sim-fill-2".to_owned(),
+                    side: Side::Buy,
+                    price: 100.0,
+                    quantity: 1.0,
+                    fee_quote: 0.0,
+                },
+            ]
+        );
+        assert_eq!(simulator.live_order(&second).unwrap().remaining_size, 1.0);
+        assert!(simulator.real_queue(Side::Sell, 100.0).is_empty());
+
+        simulator.on_order_book_update(
+            &InstrumentId::from("KURU.MONUSDC"),
+            &OrderBookUpdate::new(
+                BookUpdate::new(4, Side::Sell, 100.0, 3.0, 3.0),
+                "real-a",
+                3.0,
+            ),
+        );
+        assert!(simulator.real_queue(Side::Sell, 100.0).is_empty());
+
+        let third = ClientOrderId::from("third");
+        simulator
+            .submit_order(5, GenericOrder::new(third.clone(), Side::Buy, 101.0, 1.0))
+            .unwrap();
+        simulator.advance_to(5);
+        assert_eq!(
+            simulator.poll_order_events(),
+            vec![OrderEvent::Accepted {
+                timestamp: 5,
+                client_order_id: third.clone(),
+                venue_order_id: VenueOrderId::from("sim-3"),
+            }]
+        );
+        assert_eq!(simulator.live_order(&third).unwrap().remaining_size, 1.0);
+    }
+
+    #[test]
     fn writes_order_and_fill_csv_logs() {
         let mut simulator = simulator(0, 0);
         let local_order_id = ClientOrderId::from("local-1");
@@ -1298,6 +1910,58 @@ mod tests {
         OrderBookExchangeSimulator::new(
             "KURU.MONUSDC",
             OrderBookExchangeSimulatorConfig::new(submit_latency_to_md_ms, cancel_latency_to_md_ms),
+        )
+    }
+
+    fn add_real_order(
+        simulator: &mut OrderBookExchangeSimulator,
+        timestamp: Timestamp,
+        side: Side,
+        price: f64,
+        order_id: &str,
+        quantity: f64,
+    ) {
+        simulator.on_order_book_update(
+            &InstrumentId::from("KURU.MONUSDC"),
+            &OrderBookUpdate::new(
+                BookUpdate::new(timestamp, side, price, 0.0, quantity),
+                order_id,
+                quantity,
+            ),
+        );
+    }
+
+    fn kuru_trade_order_update(
+        timestamp: Timestamp,
+        taker_side: Side,
+        price: f64,
+        quantity: f64,
+        order_id: &str,
+        order_qty_after: f64,
+    ) -> MarketDataUpdate {
+        let maker_side = opposite_side(taker_side);
+        MarketDataUpdate::kuru_trade_order(
+            "KURU.MONUSDC",
+            KuruTradeOrderUpdate {
+                order_book_update: OrderBookUpdate::new(
+                    BookUpdate::new(timestamp, maker_side, price, 0.0, order_qty_after),
+                    order_id,
+                    order_qty_after,
+                ),
+                trade_update: TradeUpdate::new(timestamp, taker_side, price, quantity),
+                order_id: order_id.parse().unwrap_or(0),
+                maker: "maker".to_owned(),
+                taker: "taker".to_owned(),
+                maker_side,
+                taker_side,
+                price_raw: price.to_string(),
+                price,
+                filled_size_raw: quantity.to_string(),
+                filled_size: quantity,
+                remaining_size_raw: order_qty_after.to_string(),
+                remaining_size: order_qty_after,
+                notional: price * quantity,
+            },
         )
     }
 }

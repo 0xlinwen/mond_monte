@@ -133,7 +133,8 @@ implements the gateway-facing exchange model, consumes normalized market-data
 packets/updates, models fixed submit/cancel latency in market-data time, tracks
 queue position behind real book orders, and emits normalized order events for
 accepted, canceled, rejected, and filled simulated orders. It should not create
-synthetic market-data updates.
+synthetic market-data updates. See [`simulator/README.md`](simulator/README.md)
+for the queue-position and fill-matching rules.
 
 ### `runtime`
 

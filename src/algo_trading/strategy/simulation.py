@@ -1,0 +1,138 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import subprocess
+from typing import Any, Mapping, Sequence
+
+from .strategies import Strategy
+
+JsonObject = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class SimulatorConfig:
+    instrument: str
+    submit_latency_to_md_ms: int = 0
+    cancel_latency_to_md_ms: int = 0
+
+    def to_dict(self) -> JsonObject:
+        return {
+            "instrument": self.instrument,
+            "submit_latency_to_md_ms": self.submit_latency_to_md_ms,
+            "cancel_latency_to_md_ms": self.cancel_latency_to_md_ms,
+        }
+
+
+@dataclass(frozen=True)
+class SimulationOutput:
+    actions_csv: Path
+    fills_csv: Path
+
+    def to_dict(self) -> JsonObject:
+        return {
+            "actions_csv": str(self.actions_csv),
+            "fills_csv": str(self.fills_csv),
+        }
+
+
+@dataclass(frozen=True)
+class SimulationResult:
+    summary: JsonObject
+    actions_csv: Path
+    fills_csv: Path
+    stdout: str
+    stderr: str
+
+
+@dataclass(frozen=True)
+class StrategySimulation:
+    strategy: Strategy
+    market_data_root: Path
+    start_ns: int
+    end_ns: int
+    output: SimulationOutput
+    simulator: SimulatorConfig
+    instruments: Sequence[str] | None = None
+    init_ns: int | None = None
+    default_tick_size: float = 0.000001
+    tick_sizes: Mapping[str, int | float] = field(default_factory=dict)
+    pnl_valuation: str | None = None
+    market_data_config: Path | None = None
+
+    def to_dict(self) -> JsonObject:
+        payload: JsonObject = {
+            "strategy": self.strategy.to_dict(),
+            "market_data_root": str(self.market_data_root),
+            "instruments": list(self.instruments) if self.instruments is not None else self._infer_instruments(),
+            "start_ns": self.start_ns,
+            "end_ns": self.end_ns,
+            "default_tick_size": self.default_tick_size,
+            "tick_sizes": dict(self.tick_sizes),
+            "simulator": self.simulator.to_dict(),
+            "output": self.output.to_dict(),
+        }
+        if self.init_ns is not None:
+            payload["init_ns"] = self.init_ns
+        if self.pnl_valuation is not None:
+            payload["pnl_valuation"] = self.pnl_valuation
+        if self.market_data_config is not None:
+            payload["market_data_config"] = str(self.market_data_config)
+        return payload
+
+    def to_json(self, *, indent: int | None = 2) -> str:
+        return json.dumps(self.to_dict(), indent=indent)
+
+    def run(
+        self,
+        repo_root: Path,
+        *,
+        cargo: str = "cargo",
+        env: Mapping[str, str] | None = None,
+    ) -> SimulationResult:
+        self.output.actions_csv.parent.mkdir(parents=True, exist_ok=True)
+        self.output.fills_csv.parent.mkdir(parents=True, exist_ok=True)
+        config_path = self.output.actions_csv.parent / "simulation.json"
+        config_path.write_text(self.to_json(), encoding="utf-8")
+
+        run_env = os.environ.copy()
+        if env is not None:
+            run_env.update(env)
+        completed = subprocess.run(
+            [
+                cargo,
+                "run",
+                "-q",
+                "-p",
+                "algo-mm-runtime",
+                "--bin",
+                "strategy_simulation_replay",
+                "--",
+                "--config",
+                str(config_path),
+            ],
+            cwd=repo_root,
+            env=run_env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if completed.returncode != 0:
+            raise RuntimeError(
+                "strategy simulation failed\n"
+                f"stdout:\n{completed.stdout}\n"
+                f"stderr:\n{completed.stderr}"
+            )
+
+        return SimulationResult(
+            summary=json.loads(completed.stdout),
+            actions_csv=self.output.actions_csv,
+            fills_csv=self.output.fills_csv,
+            stdout=completed.stdout,
+            stderr=completed.stderr,
+        )
+
+    def _infer_instruments(self) -> list[str]:
+        return [str(feed["instrument"]) for feed in self.strategy.to_dict()["feeds"]]

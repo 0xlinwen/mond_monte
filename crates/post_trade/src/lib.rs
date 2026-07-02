@@ -78,6 +78,7 @@ pub struct DecisionContextRecord {
     pub actor_type: String,
     pub strategy_mode: RecordStrategyMode,
     pub strategy_position: f64,
+    pub position_instr: f64,
     pub fair_value_signal_id: SignalId,
     pub fair_value: f64,
     pub fair_value_is_valid: bool,
@@ -100,6 +101,7 @@ impl DecisionContextRecord {
             actor_type: actor_type.into(),
             strategy_mode: strategy_mode.into(),
             strategy_position,
+            position_instr: strategy_position,
             fair_value_signal_id: fair_value_signal_id.into(),
             fair_value: fair_value.value.as_f64().unwrap_or(0.0),
             fair_value_is_valid: fair_value.is_valid,
@@ -130,6 +132,7 @@ pub struct ActionRecord {
     pub order_type: Option<OrderType>,
     pub time_in_force: Option<TimeInForce>,
     pub strategy_position: f64,
+    pub position_instr: f64,
     pub fair_value_signal_id: SignalId,
     pub fair_value: f64,
     pub fair_value_is_valid: bool,
@@ -159,6 +162,7 @@ impl ActionRecord {
                 order_type: Some(request.order_type),
                 time_in_force: Some(request.time_in_force),
                 strategy_position: context.strategy_position,
+                position_instr: context.position_instr,
                 fair_value_signal_id: context.fair_value_signal_id,
                 fair_value: context.fair_value,
                 fair_value_is_valid: context.fair_value_is_valid,
@@ -180,6 +184,7 @@ impl ActionRecord {
                 order_type: None,
                 time_in_force: None,
                 strategy_position: context.strategy_position,
+                position_instr: context.position_instr,
                 fair_value_signal_id: context.fair_value_signal_id,
                 fair_value: context.fair_value,
                 fair_value_is_valid: context.fair_value_is_valid,
@@ -378,6 +383,7 @@ mod tests {
         assert_eq!(record.action_type, ActionType::Submit);
         assert_eq!(record.price, Some(99.98));
         assert_eq!(record.quantity, Some(1000.0));
+        assert_eq!(record.position_instr, 50.0);
         assert_eq!(record.fair_value, 100.0);
         assert_eq!(record.bbo.best_bid_price, Some(99.0));
         assert_eq!(record.bbo.best_ask_price, Some(101.0));

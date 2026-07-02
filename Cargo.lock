@@ -125,11 +125,17 @@ version = "0.1.0"
 dependencies = [
  "algo-mm-config",
  "algo-mm-core",
+ "algo-mm-execution",
  "algo-mm-feed",
+ "algo-mm-market-data",
  "algo-mm-post-trade",
+ "algo-mm-simulator",
  "algo-mm-strategy",
  "algo-mm-valuation",
  "algo-mm-venues",
+ "anyhow",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from algo_trading.signals import Midpoint
+from algo_trading.strategy import (
+    Quoter,
+    SimulationOutput,
+    SimulatorConfig,
+    Strategy,
+    StrategySimulation,
+)
+
+
+class StrategySimulationTests(unittest.TestCase):
+    FIXTURES = Path(__file__).parent / "fixtures"
+    REPO_ROOT = Path(__file__).resolve().parents[1]
+    START_NS = 1_782_694_800_000_000_000
+    END_NS = 1_782_695_697_083_282_205
+
+    def test_strategy_simulation_serializes_runtime_spec(self) -> None:
+        simulation = self._simulation(
+            SimulationOutput(
+                actions_csv=Path("/tmp/actions.csv"),
+                fills_csv=Path("/tmp/fills.csv"),
+            )
+        )
+
+        payload = simulation.to_dict()
+
+        self.assertEqual(payload["market_data_root"], str(self.FIXTURES / "market_data"))
+        self.assertEqual(payload["instruments"], ["KURU.MONUSDC", "COINBASE.MONUSD"])
+        self.assertEqual(
+            payload["simulator"],
+            {
+                "instrument": "KURU.MONUSDC",
+                "submit_latency_to_md_ms": 0,
+                "cancel_latency_to_md_ms": 0,
+            },
+        )
+        self.assertEqual(payload["tick_sizes"], {"KURU.MONUSDC": 0.000001})
+        self.assertEqual(payload["pnl_valuation"], "Midpoint:28a51140ae0ab274")
+
+    def test_kuru_coinbase_quoter_simulation_matches_fixtures(self) -> None:
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+
+        expected_dir = self.FIXTURES / "simulations/kuru_coinbase_2026-06-29_010000_011457"
+        with TemporaryDirectory() as tmp:
+            output = SimulationOutput(
+                actions_csv=Path(tmp) / "actions.csv",
+                fills_csv=Path(tmp) / "fills.csv",
+            )
+
+            result = self._simulation(output).run(self.REPO_ROOT, cargo=cargo)
+            expected_result = json.loads((expected_dir / "result.json").read_text())
+
+            self.assertEqual(result.summary, expected_result)
+            self.assertEqual(result.summary["num_orders_sent"], 19)
+            self.assertEqual(result.summary["num_orders_cancelled"], 8)
+            self.assertEqual(result.summary["num_fills"], 11)
+            self.assertEqual(result.summary["ending_position"], -10_000.0)
+            self.assertAlmostEqual(result.summary["pnl"], 0.21110486414400498)
+            self.assertEqual(
+                output.actions_csv.read_text(),
+                (expected_dir / "actions.csv").read_text(),
+            )
+            self.assertEqual(
+                output.fills_csv.read_text(),
+                (expected_dir / "fills.csv").read_text(),
+            )
+
+    def _simulation(self, output: SimulationOutput) -> StrategySimulation:
+        valuation = Midpoint("COINBASE.MONUSD")
+        quoter = Quoter(
+            valuation=valuation,
+            instrument="KURU.MONUSDC",
+            quantity=1000,
+            max_position=3000,
+            baseline_edge_bps=0.5,
+            prop_skew_entry=0,
+            prop_skew_exit=0,
+            prop_maintain=0,
+        )
+        strategy = Strategy(
+            actors=[quoter],
+            pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1000},
+            max_short_position=10_000,
+        )
+        return StrategySimulation(
+            strategy=strategy,
+            market_data_root=self.FIXTURES / "market_data",
+            start_ns=self.START_NS,
+            end_ns=self.END_NS,
+            output=output,
+            simulator=SimulatorConfig("KURU.MONUSDC"),
+            instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
+            tick_sizes={"KURU.MONUSDC": 0.000001},
+            pnl_valuation=valuation.id,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
