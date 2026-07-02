@@ -1,16 +1,17 @@
 # Build A Strategy
 
-Status: describes current high-level strategy-building workflow; use Strategies
-for exact config semantics.
-
 ## Table of Contents
 
-- [Minimal Shape](#minimal-shape)
-- [Python Spec Construction](#python-spec-construction)
+- [Intro](#intro)
+- [Configure Actors And Strategy](#configure-actors-and-strategy)
+- [Simulation Behavior](#simulation-behavior)
+  - [Simulation Inputs](#simulation-inputs)
+  - [Runtime Path](#runtime-path)
+  - [Outputs](#outputs)
 - [Run A Historical Simulation](#run-a-historical-simulation)
-- [Quoter First](#quoter-first)
-- [Aggressor Later](#aggressor-later)
 - [Validation](#validation)
+
+## Intro
 
 The strategy workflow is:
 
@@ -19,22 +20,16 @@ The strategy workflow is:
 3. replay or simulate.
 4. run live with the same signal graph.
 
-## Minimal Shape
-
 A strategy config contains:
 
-- feeds.
-- signals.
-- actors.
-- starting position and risk parameters.
-- PnL monitor parameters.
+- signals
+- actors
+- starting position and risk parameters
+- PnL monitor parameters
 
 Signals define fair value. Actors consume fair value.
 
-## Python Spec Construction
-
-Use the Python helpers to build the object graph consumed by Rust strategy and
-replay binaries:
+## Configure Actors and Strategy
 
 ```python
 from algo_trading.signals import LinearCombination, Midpoint, PriceForSize
@@ -74,6 +69,49 @@ strategy = Strategy(
 `Strategy` automatically includes the Signals referenced by Actor valuations and
 infers required feeds from Actors and Signals.
 
+## Simulation Behavior
+
+Simulation runs a Strategy over historical market-data files and routes the
+Strategy's orders into the Rust exchange simulator. It is the main bridge
+between fitted research Signals and live deployment.
+
+Python `StrategySimulation` writes the simulation config and invokes the Rust
+`strategy_simulation_replay` binary from `algo-mm-runtime`.
+
+### Simulation Inputs
+
+A simulation spec includes:
+
+- the generated Strategy config.
+- historical feed instruments.
+- the simulation time window.
+- the executable instrument.
+- tick sizes and simulator latency parameters.
+- output paths for action and fill CSVs.
+- the Signal ID used for PnL valuation.
+
+### Runtime Path
+
+The simulation runner reads historical market-data files, applies each packet to
+the same `MarketDataEngine` path used by SignalDump and live strategy code, and
+lets the Strategy generate orders from updated Signals and Actors.
+
+Orders are applied to `algo-mm-simulator`, which emits normalized accepts,
+rejects, cancels, and fills. The Strategy consumes those order events just as it
+would consume events from a live exchange adapter.
+
+### Outputs
+
+Simulation writes:
+
+- `actions.csv`: strategy submits, cancels, and IOC submits with the decision
+  context.
+- `fills.csv`: simulated fills with fair value and book context.
+- a summary JSON containing aggregate counts, PnL, and ending position.
+
+See [`crates/simulator/README.md`](../../crates/simulator/README.md) for
+simulator queue and fill assumptions.
+
 ## Run A Historical Simulation
 
 Use `StrategySimulation` when you want Python to construct a strategy, invoke
@@ -92,7 +130,7 @@ from algo_trading.strategy import (
     StrategySimulation,
 )
 
-repo = Path("/Users/keone/git/keone/algo-trading-1")
+repo = Path.cwd()
 valuation = Midpoint("COINBASE.MONUSD")
 
 quoter = Quoter(
@@ -154,38 +192,17 @@ runs the `strategy_simulation_replay` binary from `algo-mm-runtime`. The returne
 Use the returned paths with `csv.DictReader`, pandas, DuckDB, or any other CSV
 reader when the caller wants rows in memory rather than files on disk.
 
-## Quoter First
-
-Start with a `Quoter` unless you specifically need to cross the spread. It is
-easier to reason about passive edge and inventory skew than IOC aggression.
-
-Typical parameters to sweep:
-
-- submit edge.
-- maintain edge.
-- quote size.
-- max working quantity.
-- inventory skew.
-
-## Aggressor Later
-
-Add an `Aggressor` when a model produces enough edge to pay spread and fees.
-
-Typical parameters to sweep:
-
-- minimum edge.
-- IOC size.
-- max position impact.
-- stale-data guardrails.
-
 ## Validation
 
 Before live trading:
 
-- replay the same date ranges used for research.
-- inspect post-trade action and fill records.
-- compare realized fills against fair value at decision time.
-- check market stats for liquidity regime changes.
+- simulate on an out-of-sample period from fitting.
+- inspect action and fill records for bad fills, unexpected cancels, and
+  periods where the strategy was active with stale or invalid fair value.
+- use interesting fills as starting points for investigation in
+  [Signal Viewer](signal-viewer.md).
+- compare performance across liquidity regimes using
+  [Market Stats](market-stats.md).
 
 See [Actors](../concepts/actors.md) and
 [Strategies](../concepts/strategies/README.md).

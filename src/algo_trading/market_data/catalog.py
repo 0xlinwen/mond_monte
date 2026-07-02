@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -13,6 +13,7 @@ from typing import Any
 
 JsonObject = dict[str, Any]
 DEFAULT_CHANNEL = "default"
+UTC = timezone.utc
 CATALOG_SCHEMA_VERSION = 1
 
 

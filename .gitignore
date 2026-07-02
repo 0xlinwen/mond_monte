@@ -15,6 +15,8 @@ __pycache__/
 .ruff_cache/
 
 .ipynb_checkpoints/
+.ipython/
+.jupyter/
 
 # Rust build output
 target/

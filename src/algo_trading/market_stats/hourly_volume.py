@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import csv
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 import json
 from pathlib import Path
 import shlex
@@ -17,6 +17,7 @@ from algo_trading.signals import TradeAttrImpulse
 
 JsonObject = dict[str, Any]
 Runner = Callable[[list[str]], object]
+UTC = timezone.utc
 HOUR_NS = 60 * 60 * 1_000_000_000
 DAY_HOURS = 24
 DEFAULT_CHANNEL = "default"
