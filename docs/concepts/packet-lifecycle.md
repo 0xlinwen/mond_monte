@@ -1,6 +1,6 @@
 # Packet Lifecycle
 
-Status: current Rust behavior.
+Status: describes current Rust packet lifecycle behavior.
 
 ## Table of Contents
 

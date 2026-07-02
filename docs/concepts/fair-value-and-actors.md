@@ -1,7 +1,6 @@
 # Fair Value And Actors
 
-Status: current behavior for actor concepts; details are expanded in the
-behavior reference.
+Status: describes current actor concepts; see Strategy Logic for details.
 
 ## Table of Contents
 

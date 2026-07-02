@@ -1,6 +1,6 @@
 # Market Update Type Hierarchy
 
-Status: target design with notes about current replay mapping.
+Status: describes a planned market-update hierarchy, with notes on current replay mapping.
 
 ## Table of Contents
 

@@ -1,6 +1,6 @@
 # Instruments
 
-Status: current supported instrument ids.
+Status: lists current supported instrument ids.
 
 ## Table of Contents
 

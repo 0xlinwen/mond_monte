@@ -1,7 +1,6 @@
 # Algo MM Docs
 
-Status: current navigation guide. Individual documents state whether they
-describe current behavior, target design, or a mix.
+Status: describes current docs navigation; individual pages identify current vs planned content.
 
 ## Table of Contents
 

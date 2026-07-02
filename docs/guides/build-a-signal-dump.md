@@ -1,6 +1,6 @@
 # Build A SignalDump
 
-Status: current behavior.
+Status: describes current SignalDump construction.
 
 ## Table of Contents
 

@@ -1,6 +1,6 @@
 # Deployment
 
-Status: current generated-service workflow plus target design references.
+Status: describes current generated-service workflow and links to planned deployment design.
 
 ## Table of Contents
 

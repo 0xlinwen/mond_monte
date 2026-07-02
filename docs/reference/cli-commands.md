@@ -1,6 +1,6 @@
 # CLI Commands
 
-Status: current command index.
+Status: lists current CLI entry points.
 
 ## Table of Contents
 

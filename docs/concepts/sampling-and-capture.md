@@ -1,6 +1,6 @@
 # Sampling And Capture
 
-Status: current behavior.
+Status: describes current SignalDump sampling behavior.
 
 ## Table of Contents
 

@@ -1,6 +1,6 @@
 # Dashboard
 
-Status: current dashboard overview.
+Status: describes current dashboard overview.
 
 ## Table of Contents
 

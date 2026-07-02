@@ -1,6 +1,6 @@
 # Data Backfill
 
-Status: current workflow overview.
+Status: describes current data-backfill workflow.
 
 ## Table of Contents
 

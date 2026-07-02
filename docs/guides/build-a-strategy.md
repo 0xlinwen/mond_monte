@@ -1,7 +1,6 @@
 # Build A Strategy
 
-Status: high-level current workflow. Use the behavior reference for exact config
-semantics.
+Status: describes current high-level strategy-building workflow; use Strategy Logic for exact config semantics.
 
 ## Table of Contents
 

@@ -1,6 +1,6 @@
 # Profiling
 
-Status: current behavior.
+Status: describes current profiling behavior.
 
 ## Table of Contents
 

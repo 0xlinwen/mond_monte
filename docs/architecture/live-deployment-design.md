@@ -1,6 +1,6 @@
 # Live Deployment Design
 
-Status: mixed current generated-service workflow and target production design.
+Status: describes planned production deployment design, with notes on current generated-service tooling.
 
 ## Table of Contents
 

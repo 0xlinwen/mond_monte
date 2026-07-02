@@ -1,6 +1,6 @@
 # Signals
 
-Status: current behavior.
+Status: describes current signal behavior.
 
 ## Table of Contents
 

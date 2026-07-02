@@ -1,6 +1,6 @@
 # Rust System Architecture
 
-Status: mixed current implementation and target architecture.
+Status: describes planned Rust architecture, with notes on current implementation.
 
 ## Table of Contents
 

@@ -1,6 +1,6 @@
 # Config Schema
 
-Status: map of current schema sources.
+Status: describes current config schema sources.
 
 ## Table of Contents
 

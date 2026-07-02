@@ -1,6 +1,6 @@
 # Market Stats
 
-Status: current behavior.
+Status: describes current market stats behavior.
 
 ## Table of Contents
 

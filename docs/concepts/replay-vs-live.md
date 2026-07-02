@@ -1,6 +1,6 @@
 # Replay Vs Live
 
-Status: current behavior plus target production shape.
+Status: describes current replay behavior and planned live-production shape.
 
 ## Table of Contents
 

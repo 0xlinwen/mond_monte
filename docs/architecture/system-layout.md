@@ -1,6 +1,6 @@
 # Overall System Layout
 
-Status: mixed current behavior and target architecture.
+Status: describes current process layout plus planned production layout.
 
 ## Table of Contents
 

@@ -1,6 +1,6 @@
 # Run Feed Replay
 
-Status: current behavior.
+Status: describes current feed replay usage.
 
 ## Table of Contents
 

@@ -1,6 +1,6 @@
 # Quant Workflow
 
-Status: current intended workflow, with links to current implementation docs.
+Status: describes the current research workflow and links to implementation docs.
 
 ## Table of Contents
 

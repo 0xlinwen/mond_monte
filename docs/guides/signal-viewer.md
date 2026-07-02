@@ -1,6 +1,6 @@
 # Signal Viewer
 
-Status: current behavior.
+Status: describes current signal viewer behavior.
 
 ## Table of Contents
 

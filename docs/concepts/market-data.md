@@ -1,6 +1,6 @@
 # Market Data
 
-Status: current behavior plus architectural intent.
+Status: describes current market-data behavior plus planned architecture notes.
 
 ## Table of Contents
 

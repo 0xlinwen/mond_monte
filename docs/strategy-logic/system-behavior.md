@@ -1,7 +1,6 @@
 # Strategy Logic
 
-Status: behavior reference; some sections describe intended behavior beyond the
-current implementation.
+Status: describes current and planned strategy behavior; planned parts are called out inline.
 
 ## Table of Contents
 
