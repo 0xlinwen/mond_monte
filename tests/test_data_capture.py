@@ -39,6 +39,7 @@ from algo_trading.signals import (
     PriceForNotional,
     PriceForRestingQuantity,
     PriceForSize,
+    PreviousPacket,
     Signal,
     TimeClock,
     TradeAttrImpulse,
@@ -202,6 +203,19 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(payload["input_signal"], trade_price.id)
         self.assertEqual(payload["update_signal"], trade_quantity.id)
         self.assertEqual(signal.dependencies(), [trade_price, trade_quantity])
+        self.assertEqual(signal.required_instruments, {"KURU.MONUSDC"})
+
+    def test_previous_packet_signal_serializes_dependency(self) -> None:
+        packet_quantity = TradePacketAccumulatorImpulse("KURU.MONUSDC", "quantity")
+        signal = PreviousPacket(packet_quantity)
+
+        payload = signal.to_json()
+
+        self.assertEqual(payload["id"], signal.id)
+        self.assertTrue(payload["id"].startswith("PreviousPacket:"))
+        self.assertEqual(payload["type"], "PreviousPacket")
+        self.assertEqual(payload["input_signal"], packet_quantity.id)
+        self.assertEqual(signal.dependencies(), [packet_quantity])
         self.assertEqual(signal.required_instruments, {"KURU.MONUSDC"})
 
     def test_accumulator_serializes_signal_refs_and_optional_reset(self) -> None:

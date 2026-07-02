@@ -104,6 +104,26 @@ class Hold(Signal):
 
 
 @dataclass(frozen=True)
+class PreviousPacket(Signal):
+    def __init__(self, input_signal: Signal | Mapping[str, Any]) -> None:
+        super().__init__(
+            name="PreviousPacket",
+            params={"input_signal": input_signal},
+        )
+
+    @property
+    def input_signal(self) -> Signal | Mapping[str, Any]:
+        return self.params["input_signal"]
+
+    def readable_str(self) -> str:
+        return f"PreviousPacket(input={_readable_ref(self.input_signal)})"
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return _find_instruments(self.params)
+
+
+@dataclass(frozen=True)
 class Constant(Signal):
     def __init__(self, value: int | float) -> None:
         super().__init__(name="Constant", params={"value": value})
@@ -400,6 +420,7 @@ __all__ = [
     "Expression",
     "Hold",
     "LinearCombination",
+    "PreviousPacket",
     "TimeClock",
     "VolumeClockedEMA",
     "WeightedEMA",

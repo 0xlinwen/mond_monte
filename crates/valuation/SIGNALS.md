@@ -56,6 +56,7 @@ the hash and when serializing the Rust config.
 | `Cond` | `condition`<br>`signal_if_true`<br>`signal_if_false` | parameters are signal ids | Emits `signal_if_true` when `condition != 0.0`, otherwise emits `signal_if_false`.<br>Valid only when `condition` and the selected branch are valid. |
 | `Accumulator` | `input_signal`<br>`snap_signal`<br>`reset_signal` | parameters are signal ids<br>`reset_signal` may be omitted or `null` | Maintains a rolling numeric value starting at `0.0`.<br>During the pre-reset end-of-packet phase, a nonzero `reset_signal` resets to `0.0`.<br>Otherwise, a nonzero `snap_signal` adds `input_signal`.<br>Invalid if a required dependency is invalid or non-numeric. |
 | `Hold` | `input_signal`<br>`update_signal` | parameters are signal ids<br>`update_signal` must be numeric to trigger | Holds the most recent valid `input_signal` value observed when `update_signal` is valid, finite, and nonzero.<br>Starts invalid.<br>Keeps the prior held value when `update_signal` is zero or invalid.<br>Becomes invalid if a triggered update occurs while `input_signal` is invalid. |
+| `PreviousPacket` | `input_signal` | parameter is a signal id | Publishes the value that `input_signal` had at the pre-cleanup end of the previous packet.<br>Starts invalid.<br>Captures the input value during every pre-reset end-of-packet phase, then exposes it during after-packet cleanup so current end-of-packet consumers still see the previous packet. |
 | `Expression` | `expression`<br>`signals` | `signals` is an ordered list of signal ids | Evaluates `expression` using `s0`, `s1`, ... as variables for the listed signals.<br>Valid only when every referenced signal needed for evaluation is valid. |
 | `EMA` | `input`<br>`clock`<br>`length` | parameters are signal ids | Updates only when `clock` is valid and nonzero.<br>Uses `length = max(length, 2.0)` and `alpha = 2.0 / (length + 1.0)`.<br>The first valid clocked input initializes the EMA.<br>Later updates emit `alpha * input + (1.0 - alpha) * previous`. |
 | `WeightedEMA` | `input`<br>`weight`<br>`clock`<br>`length` | parameters are signal ids<br>`weight` must be non-negative when sampled | Updates only when `clock` is valid and nonzero.<br>Maintains decayed `input * weight` and decayed `weight` using the same EMA alpha as `EMA`, then emits their ratio.<br>Useful for size-weighted recent trade price, e.g. `input=trade_price`, `weight=trade_quantity`. |
@@ -109,6 +110,7 @@ Signals that depend on other signals declare signal dependencies:
 - `Cond`
 - `Accumulator`
 - `Hold`
+- `PreviousPacket`
 - `Expression`
 - `EMA`
 - `WeightedEMA`
