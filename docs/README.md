@@ -1,73 +1,75 @@
-# Algo MM Docs
+# Algo Trading
 
-Status: describes current docs navigation; individual pages identify current vs planned content.
+Signals and production infrastructure are written in Rust. Research workflows
+are driven from Python, which builds configs, launches Rust binaries, and reads
+the resulting datasets.
 
-## Table of Contents
+## Quickstart
 
-- [For Quant Research](#for-quant-research)
-- [For Strategy Logic](#for-strategy-logic)
-- [For Data And Operations](#for-data-and-operations)
-- [For System Contributors](#for-system-contributors)
-- [Presentations And Demos](#presentations-and-demos)
+Start with the full research workflow in
+[examples/build_strategy.ipynb](../examples/build_strategy.ipynb).
 
-The docs are organized by reader workflow rather than by crate.
+## Core Principles
 
-For runtime callback ordering, see
-[Packet Lifecycle](concepts/packet-lifecycle.md). It covers market updates,
-end-of-packet observation, after-packet cleanup, and where Signals, Actors, and
-DataCapture run.
+- Modularity: keep components small, explicit, and easy to compose.
+- Minimize differences between research and production.
+- Minimize codepath differences between exchanges. Exchange differences should
+  live primarily at the parser and simulator level; Signals can still be written
+  for exchange-specific behavior when needed.
+- Use Rust to define runtime components, and Python to configure and mutate
+  them.
+- Python config objects are immutable, with deterministic hashes that are a
+  function of their parameters.
+- Prefer many simple Signals that compose into complex behavior. Write a new
+  Signal when complex stateful behavior is needed.
 
-## For Quant Research
+## Core Concepts
 
-Start here if you want to turn an idea into a strategy:
+- [Market Updates And Packets](concepts/market-updates-and-packets.md)
+- [Callback Structure](concepts/callback-structure.md)
+- [Signals](concepts/signals.md)
+- [Actors](concepts/actors.md)
+- [Strategies](concepts/strategies/README.md)
+- [Replay vs Live](concepts/replay-vs-live.md)
 
-1. [Quant Workflow](quant-workflow.md)
-2. [Market Data](concepts/market-data.md)
-3. [Signals](concepts/signals.md)
-4. [Sampling And Capture](concepts/sampling-and-capture.md)
-5. [Fair Value And Actors](concepts/fair-value-and-actors.md)
-6. [Build A SignalDump](guides/build-a-signal-dump.md)
-7. [Signal Viewer](guides/signal-viewer.md)
-8. [Build A Strategy](guides/build-a-strategy.md)
+## Core Workflow
 
-## For Strategy Logic
+- [Write a New Signal](core-workflow/writing-a-new-signal.md)
+- [Use the Signal Library](core-workflow/signal-library.md)
+- [Capture Data with SignalDump](core-workflow/signal-dump.md)
+- [Use Signal Viewer](core-workflow/signal-viewer.md)
+- [Fit a Model](core-workflow/fitting-a-model.md)
+- [Build a Strategy](core-workflow/build-a-strategy.md)
+- [Simulate](core-workflow/simulation.md)
+- [Conduct Post-Trade Analysis](core-workflow/post-trade-analysis.md)
+- [Summary: Quant Workflow](core-workflow/quant-workflow.md)
 
-Start here if you are changing valuation, Actors, risk controls, or Strategy
-behavior:
+## Architecture Detail
 
-1. [Strategy Logic](strategy-logic/system-behavior.md)
-2. [Fair Value And Actors](concepts/fair-value-and-actors.md)
-3. [Build A Strategy](guides/build-a-strategy.md)
-4. [Packet Lifecycle](concepts/packet-lifecycle.md)
+- [Packet Lifecycle](architecture/packet-lifecycle.md)
+- [Market Update Types](architecture/market-update-types.md)
+- [Object Configuration](architecture/object-configuration.md)
+- [System Layout](architecture/system-layout.md)
+- [Rust Architecture](architecture/rust-architecture.md)
 
-## For Data And Operations
+## Infrastructure
 
-Start here if you are running capture, replay, or dashboards:
+- [Live Deployment Design](architecture/live-deployment-design.md)
 
-1. [Replay Vs Live](concepts/replay-vs-live.md)
-2. [Packet Lifecycle](concepts/packet-lifecycle.md)
-3. [Run Feed Replay](guides/run-feed-replay.md)
-4. [Market Stats](guides/market-stats.md)
-5. [Profiling](guides/profiling.md)
-6. [Deployment](operations/deployment.md)
-7. [Data Backfill](operations/data-backfill.md)
-8. [Dashboard](operations/dashboard.md)
+## Config
 
-## For System Contributors
+- [Config Schema](reference/config-schema.md)
+- [Instruments](reference/instruments.md)
 
-Start here if you are changing the Rust runtime or market-data model:
+## Operations
 
-1. [System Layout](architecture/system-layout.md)
-2. [Rust Architecture](architecture/rust-architecture.md)
-3. [Market Update Hierarchy](architecture/market-update-hierarchy.md)
-4. [Live Deployment Design](architecture/live-deployment-design.md)
-5. [Packet Lifecycle](concepts/packet-lifecycle.md)
-6. [Strategy Logic](strategy-logic/system-behavior.md)
-7. [Config Schema](reference/config-schema.md)
-8. [CLI Commands](reference/cli-commands.md)
-9. [Instruments](reference/instruments.md)
+- [Market Data Capture Dashboard](operations/dashboard.md)
+- [Market Stats](core-workflow/market-stats.md)
+- [Data Backfill](operations/data-backfill.md)
+- [Deployment](operations/deployment.md)
 
-## Presentations And Demos
+## Tools
 
-- [Demo Presentation](demo_presentation.html)
-- [Hackathon Demo](../demo/README.md)
+- [CLI Commands](reference/cli-commands.md)
+- [Profiling](core-workflow/profiling.md)
+- [Feed Replay](core-workflow/feed-replay.md), the poor man's signal viewer

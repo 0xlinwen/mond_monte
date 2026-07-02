@@ -1,0 +1,83 @@
+# PnL Monitor
+
+The PnL monitor is a Strategy component that detects when the Strategy is losing
+money relative to its high-water mark. It accounts for both realized quote
+gains/losses and the marked value of open base inventory.
+
+## PnL Calculation
+
+Strategy PnL starts at zero when the process launches. The Strategy tracks
+realized quote PnL from fills and marks its current base position to fair value.
+
+If `starting_position` is nonzero, the Strategy records the launch fair value as
+the initial mark for that starting position. This makes PnL equal to zero at
+launch while still allowing future fair value changes in the starting position
+to affect PnL.
+
+```text
+InitialPositionValue = starting_position * LaunchFairValue
+PnL = RealizedQuotePnL + StrategyPosition * FairValue - InitialPositionValue
+```
+
+Examples:
+
+- If `starting_position = 0` and no fills have occurred, `PnL = 0`.
+- If `starting_position = -50,000 MON`, `LaunchFairValue = 5.00`, and current
+  `FairValue = 5.50`, then the marked PnL from the starting short is
+  `-25,000 USDC`.
+- If the Strategy sells 1,000 MON at 5.60 with zero fee, realized quote PnL
+  increases by `5,600 USDC`, and Strategy position decreases by `1,000 MON`.
+
+The high-water mark is the maximum observed Strategy PnL since launch or since
+the operator reset the high-water mark.
+
+```text
+HighWaterMark = max(HighWaterMark, CurrentPnL)
+Drawdown = HighWaterMark - CurrentPnL
+```
+
+The human operator can reset the high-water mark from the UI. Resetting the
+high-water mark acknowledges the current PnL state as the new reference point
+for future drawdown checks.
+
+## Drawdown Modes
+
+The Strategy has two drawdown parameters:
+
+```text
+Drawdown_Reduce
+Drawdown_Shutdown
+```
+
+`Drawdown_Reduce` is the smaller threshold. When drawdown from the high-water
+mark is greater than or equal to `Drawdown_Reduce`, the Strategy enters
+`ReducePosition`.
+
+`Drawdown_Shutdown` is the larger threshold. When drawdown from the high-water
+mark is greater than or equal to `Drawdown_Shutdown`, the Strategy enters
+`Stopped`.
+
+Required parameter relationship:
+
+```text
+0 <= Drawdown_Reduce <= Drawdown_Shutdown
+```
+
+If both values are zero, drawdown controls are disabled. In production, shutdown
+should always be enabled.
+
+`ReducePosition` prevents the Strategy from increasing risk while still allowing
+it to work back toward flat:
+
+- If long, it may place asks but not bids.
+- If short, it may place bids but not asks.
+- If flat, it should generally place no new orders until the operator resets the
+  mode or PnL recovers according to the configured policy.
+
+`Stopped` means:
+
+- The Strategy places no new passive orders.
+- The Strategy sends no IOC orders unless a separate emergency policy explicitly
+  allows it.
+- Existing live orders should be canceled.
+- Human review is required before resuming.

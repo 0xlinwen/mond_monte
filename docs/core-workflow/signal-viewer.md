@@ -189,6 +189,5 @@ running.
 - Keep windows short while debugging. The viewer materializes every market
   update and end-of-packet frame into one JSON trace.
 
-See [Build A SignalDump](build-a-signal-dump.md),
-[Sampling And Capture](../concepts/sampling-and-capture.md), and
+See [SignalDump](../core-workflow/signal-dump.md) and
 [Signals](../concepts/signals.md) for the capture model behind the viewer.

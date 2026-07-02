@@ -52,7 +52,7 @@ A model matrix needs rows. Rows are produced by samplers:
 - `ImpulseSampler`: sample when an impulse-style Signal emits a notification.
 - `EOPSignalSampler`: sample at packet end when a signal crosses a threshold.
 
-See [Sampling And Capture](concepts/sampling-and-capture.md).
+See [SignalDump](core-workflow/signal-dump.md).
 
 ## 4. Build A Matrix
 
@@ -62,7 +62,7 @@ CSV. This is the feature matrix for research.
 The important point is that SignalDump uses `MarketDataEngine`, feeds, and
 signals from the same path used by strategy replay and live trading.
 
-See [Build A SignalDump](guides/build-a-signal-dump.md).
+See [SignalDump](core-workflow/signal-dump.md).
 
 ## 5. Define A Target
 
@@ -93,8 +93,8 @@ Actors consume fair value and market state:
 - `Quoter` places passive orders around fair value.
 - `Aggressor` sends IOC orders when the market is sufficiently mispriced.
 
-See [Fair Value And Actors](concepts/fair-value-and-actors.md) and
-[Build A Strategy](guides/build-a-strategy.md).
+See [Actors](concepts/actors.md) and
+[Build A Strategy](core-workflow/build-a-strategy.md).
 
 ## 8. Replay, Simulate, Then Run Live
 
@@ -108,7 +108,7 @@ See [Replay Vs Live](concepts/replay-vs-live.md).
 
 Operational stats and post-trade data close the loop:
 
-- [Market Stats](guides/market-stats.md) summarizes volume, spreads, and update
+- [Market Stats](core-workflow/market-stats.md) summarizes volume, spreads, and update
   counts by hour.
-- [Profiling](guides/profiling.md) shows where engine and signal time is spent.
+- [Profiling](core-workflow/profiling.md) shows where engine and signal time is spent.
 - Post-trade records capture action and fill context for later analysis.

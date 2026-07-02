@@ -1,6 +1,6 @@
 # Overall System Layout
 
-Status: describes current process layout plus planned production layout.
+Status: describes current process layout plus planned production fanout.
 
 ## Table of Contents
 
@@ -17,24 +17,31 @@ Status: describes current process layout plus planned production layout.
 - [8. Ownership Boundaries](#8-ownership-boundaries)
 - [9. Implementation Status](#9-implementation-status)
 
-This document describes the target process layout for the market-making system. The current codebase covers part of the Strategy Runner, implements Signal Dump Mode over normalized historical files, includes Kuru and Perpl market data writers for Monad log backpopulation and live tailing, and includes standalone normalized live-capture writers for several CEX feeds. The full Market Data Publisher fanout process is a planned addition.
+This document describes the target process layout for the trading system. The
+current codebase covers the shared market-data engine, Strategy Runner pieces,
+historical strategy simulation, Signal Dump Mode over normalized historical
+files, Kuru and Perpl market-data backfill writers, and standalone live archive
+writer binaries for several CEX feeds. The full Market Data Publisher fanout
+process is still a planned production addition.
 
 For the target production deployment model, including live feed fanout, archiver
 durability, strategy subscription lifecycle, and historical server data movement,
 see [Live Deployment Design](live-deployment-design.md).
 
-The system has four major architecture sections:
+The target production system has four major process families:
 
 1. Market Data Publisher
 2. Market Data Backfill Writer
 3. Strategy Runner
 4. Signal Dump Mode
 
-The important architectural rule is that live market data capture, historical backpopulation, live strategy execution, historical strategy simulation, and signal research all share the same normalized market-data representation. Signal Dump Mode reads historical data from normalized market data files; it is not a live market data consumer.
+The important architectural rule is that live market data capture, historical backpopulation, live strategy execution, historical strategy simulation, and signal research all share the same normalized market-data representation. Signal Dump Mode reads historical market-data files through the replay parser; it is not a live market data consumer.
 
 ## 1. Process Layout
 
-Live and historical market data enter the system through different writers, but both writers produce the same normalized on-disk format.
+Live and historical market data enter the system through different writers, but
+both writers produce historical files that replay through the same normalized
+market-data packet path.
 
 ```text
                     +-------------------------------+
@@ -51,7 +58,7 @@ Live and historical market data enter the system through different writers, but 
                   |                                   |
                   v                                   v
        +----------------------+        +------------------------------+
-       | live market data bus |        | normalized market data files |
+       | live market data bus |        | historical market-data files |
        +----------+-----------+        +------------------------------+
                   |
                   v
@@ -72,15 +79,16 @@ Live and historical market data enter the system through different writers, but 
                                     |
                                     v
                     +-------------------------------+
-                    | normalized market data files  |
+                    | historical market-data files  |
                     +-------------------------------+
 ```
 
-Historical Strategy Runner mode and Signal Dump Mode consume normalized market data files without awareness of which writer produced them.
+Historical Strategy Runner mode and Signal Dump Mode consume historical
+market-data files without awareness of which writer produced them.
 
 ```text
                     +-------------------------------+
-                    | normalized market data files  |
+                    | historical market-data files  |
                     |                               |
                     | produced by either:           |
                     | - Market Data Publisher       |
@@ -109,11 +117,22 @@ Historical Strategy Runner mode and Signal Dump Mode consume normalized market d
 
 The Market Data Publisher is the only process that should connect directly to live market data endpoints in production. Strategy Runner processes consume normalized updates from the publisher. This allows several strategies, possibly on different hosts, to consume the same market stream without each strategy owning a separate exchange market data connection.
 
-Live market data has two outputs: normalized market data files for future replay, and Strategy Runner live mode through the live market data bus. Signal Dump Mode does not consume live market data directly.
+Live market data has two target outputs: historical files for future replay, and
+Strategy Runner live mode through the live market data bus. Signal Dump Mode
+does not consume live market data directly.
 
-Backfilled historical data follows the same contract. The Market Data Backfill Writer writes old exchange data into the same normalized on-disk format that the Market Data Publisher would have produced from the live feed. Historical Strategy Runner mode and Signal Dump Mode then read those files instead of consuming the live bus. They should not branch on whether a file was produced by live capture or historical backfill.
+Backfilled historical data follows the same replay contract. The Market Data
+Backfill Writer writes old exchange data into historical files that the replay
+layer restores into the same normalized packet structs used for live capture.
+Historical Strategy Runner mode and Signal Dump Mode then read those files
+instead of consuming the live bus. They should not branch on whether a file was
+produced by live capture or historical backfill.
 
-Current implementation note: Coinbase and Hyperliquid have standalone live-capture writer binaries that persist normalized files from websocket streams. They cover part of the publisher persistence path, but they are not yet the full production Market Data Publisher because they do not provide centralized fanout to live Strategy Runner processes.
+Current implementation note: `market_data_archive` has standalone live archive
+writer binaries for Binance, Bybit, Coinbase, Hyperliquid, Lighter, and OKX.
+They cover the publisher persistence path for those feeds, but they are not yet
+the full production Market Data Publisher because they do not provide
+centralized fanout to live Strategy Runner processes.
 
 ## 2. Shared Market Data Contract
 
@@ -135,9 +154,15 @@ The normalized live stream has two outputs:
 - The live publish path, used by Strategy Runner processes.
 - The append-only persistence path, used for future replay and research.
 
-The persisted format should be append-only and segmentable by exchange, instrument, feed, and time. Live-captured files and historically backpopulated files must be interchangeable from the point of view of historical Strategy Runner mode and Signal Dump Mode.
+The persisted format should be append-only and segmentable by exchange,
+instrument, feed, and time. Live-captured files and historically backpopulated
+files must be interchangeable after parsing into normalized replay packets.
 
-Historical Strategy Runner mode and Signal Dump Mode consume the normalized on-disk format, not a writer-specific API. They may surface provenance metadata for auditing and debugging, but their runtime behavior should not depend on whether the file came from the Market Data Publisher or the Market Data Backfill Writer.
+Historical Strategy Runner mode and Signal Dump Mode consume historical files
+through the shared replay parser, not a writer-specific API. They may surface
+provenance metadata for auditing and debugging, but their runtime behavior
+should not depend on whether the file came from the Market Data Publisher or the
+Market Data Backfill Writer.
 
 ### Shared Signal Infrastructure
 
@@ -150,7 +175,7 @@ Downstream processing starts at a normalized packet boundary. Historical files a
 ```mermaid
 flowchart TD
     LiveBus[live market data bus] --> LiveReader[Live reader or adapter]
-    Files[normalized market data files] --> HistoricalReader[HistoricalMarketDataReader]
+    Files[historical market-data files] --> HistoricalReader[HistoricalMarketDataReader]
     HistoricalReader --> Replay[HistoricalReplayRun]
     LiveReader --> Packet[MarketDataPacket]
     Replay --> Packet
@@ -181,11 +206,16 @@ The live publish transport is an implementation detail. It may be a local IPC ch
 
 ## 4. Market Data Backfill Writer
 
-The Market Data Backfill Writer is an offline or batch tool for backpopulating old market data. It calls exchange-specific historical market data endpoints and writes the results into the same normalized on-disk format used by the Market Data Publisher.
+The Market Data Backfill Writer is an offline or batch tool for backpopulating
+old market data where historical sources are available. It calls
+exchange-specific historical data sources and writes the results into files that
+the same replay layer can consume. The current backfill crate contains Kuru and
+Perpl backfill entrypoints plus market-data file finalization tooling.
 
 Responsibilities:
 
-- Fetch historical books, book deltas, trades, or other supported market data from exchange-specific historical endpoints.
+- Fetch historical books, book deltas, trades, or other supported market data
+  from exchange-specific historical sources.
 - Convert exchange-specific historical responses into the same normalized event model as the live publisher.
 - Write files into the same directory and segment schema used by live capture.
 - Preserve exchange timestamps and ordering metadata.
@@ -193,7 +223,9 @@ Responsibilities:
 - Support resumable backfills over large time ranges.
 - Validate output enough that replay can fail early on missing intervals, duplicate segments, or inconsistent ordering.
 
-The Market Data Backfill Writer should not produce a second replay-only format. Backpopulated data is useful precisely because historical runs and live-captured replay runs read the same data shape.
+The Market Data Backfill Writer should not produce a second replay-only format.
+Backpopulated data is useful precisely because historical runs and live-captured
+replay runs enter the same normalized replay path.
 
 ## 5. Strategy Runner
 
@@ -224,15 +256,20 @@ Live Strategy Runner processes should not independently connect to exchange live
 
 ### Historical Mode
 
-In historical mode, the Strategy Runner reads normalized market data files instead of subscribing to the live market data bus. The historical file reader preserves the order persisted within each feed's Avro files. When a run needs multiple feeds, `HistoricalReplayRun` merges those per-feed streams by the timestamp of each stream head, using the configured feed order to break ties, without reordering packets within one feed.
+In historical mode, the Strategy Runner reads historical market-data files
+instead of subscribing to the live market data bus. The historical file reader
+preserves the order persisted within each feed's Avro files. When a run needs
+multiple feeds, `HistoricalReplayRun` merges those per-feed streams by the
+timestamp of each stream head, using the configured feed order to break ties,
+without reordering packets within one feed.
 
 Responsibilities:
 
-- Replay persisted normalized market data deterministically across the configured feed set.
+- Replay persisted market data deterministically across the configured feed set.
 - Maintain the same Feed and topologically sorted Signal graph used in live mode.
 - Run the same Strategy Actors used in live mode.
 - Route order requests to an Exchange Simulator instead of a live exchange adapter.
-- Produce the same style of action, fill, and Strategy state records that live mode produces.
+- Produce action, fill, and Strategy state records for backtest analysis.
 
 The Exchange Simulator models the behavior that a live exchange would have applied to the Strategy's orders.
 
@@ -266,7 +303,7 @@ Samplers are Feed subscribers. The DataCapture process depends on its configured
 
 Responsibilities:
 
-- Read normalized market data files through the shared historical reader/replay path.
+- Read historical market-data files through the shared historical reader/replay path.
 - Run the same Feed and Signal implementations used by Strategy execution.
 - Maintain the same kind of topologically sorted Signal dependency graph used by Strategy Runner.
 - Capture configured Signal values at configured sampler events.
@@ -293,7 +330,7 @@ Live capture for later replay:
 ```text
 exchange live endpoints
   -> Market Data Publisher
-  -> normalized market data files
+  -> historical market-data files
 ```
 
 Historical backpopulation:
@@ -301,15 +338,18 @@ Historical backpopulation:
 ```text
 exchange historical endpoints
   -> Market Data Backfill Writer
-  -> normalized market data files
+  -> historical market-data files
 ```
 
-Live capture for Coinbase and Hyperliquid currently uses standalone exchange writer binaries that write normalized files directly. In the target production layout, those responsibilities move behind the Market Data Publisher.
+Live capture for Binance, Bybit, Coinbase, Hyperliquid, Lighter, and OKX
+currently uses standalone archive writer binaries. In the target production
+layout, those persistence responsibilities move behind the Market Data
+Publisher.
 
 Historical simulation:
 
 ```text
-normalized market data files
+historical market-data files
   -> HistoricalMarketDataReader
   -> HistoricalReplayRun
   -> Strategy Runner historical mode
@@ -320,7 +360,7 @@ normalized market data files
 Signal research:
 
 ```text
-normalized market data files
+historical market-data files
   -> HistoricalMarketDataReader
   -> HistoricalReplayRun
   -> Signal Dump Mode
@@ -353,7 +393,7 @@ Strategy running:
 Signal dumping:
 
 - Owns historical Signal sampling.
-- Reads normalized market data files.
+- Reads historical market-data files.
 - Uses `MarketDataEngine` Feed and Signal infrastructure.
 - Does not own Actors, Strategy state, order execution, or exchange simulation.
 
@@ -365,23 +405,30 @@ Exchange adapters:
 
 ## 9. Implementation Status
 
-Current code covers part of the Strategy Runner path, Signal Dump Mode, Kuru historical backpopulation, and live normalized capture for Coinbase and Hyperliquid:
+Current code covers the shared market-data engine, Strategy Runner pieces,
+Signal Dump Mode, historical strategy simulation, Kuru/Perpl historical
+backpopulation, and live archive capture for several CEX feeds:
 
 - Strategy definitions and behavior.
 - Feed and Signal abstractions.
 - Actor-driven order intent generation.
-- Execution boundaries.
+- Execution boundaries and order management.
 - Kuru-specific market data and execution adapter boundaries.
-- Kuru and Perpl market data writers for normalized on-disk market data.
-- Coinbase and Hyperliquid live market-data writer binaries for normalized on-disk files.
+- Kuru and Perpl market-data backfill writers for historical files.
+- Binance, Bybit, Coinbase, Hyperliquid, Lighter, and OKX live archive writer
+  binaries.
 - `HistoricalMarketDataReader` and `HistoricalReplayRun` used by Signal Dump Mode, historical strategy replay tests, and feed replay diagnostics.
-- CSV Signal Dump output over normalized Kuru, Coinbase, and Hyperliquid files.
-- Post-trade record boundaries.
+- CSV Signal Dump output over normalized replay packets.
+- `strategy_simulation_replay` wired to `algo-mm-simulator` for historical
+  strategy simulation and action/fill CSV output.
+- Post-trade record models and in-memory/JSONL sinks.
 - Python-side Strategy and Signal Dump spec helpers.
 
 Planned additions:
 
 - A Market Data Publisher process for live capture, persistence, and fanout.
-- Historical backpopulation support for additional exchanges beyond Kuru.
+- Historical backpopulation support for additional exchanges beyond Kuru and
+  Perpl where source data exists.
 - HDF5 output for production-scale Signal Dump datasets.
-- A historical Exchange Simulator integrated with Strategy Runner historical mode.
+- Production deployment of live Strategy Runner processes behind the centralized
+  publisher fanout.

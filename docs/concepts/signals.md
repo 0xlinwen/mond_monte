@@ -1,13 +1,8 @@
 # Signals
 
-Status: describes current signal behavior.
-
 ## Table of Contents
 
 - [Python Construction](#python-construction)
-- [Price And Depth Signals](#price-and-depth-signals)
-- [Trade And Metadata Signals](#trade-and-metadata-signals)
-- [Composition Signals](#composition-signals)
 - [Validity](#validity)
 - [Impulses](#impulses)
 
@@ -17,6 +12,9 @@ They are the core feature layer used by SignalDump, replay, and live actors.
 The detailed signal reference lives in
 [Valuation Signals](../../crates/valuation/SIGNALS.md). Python wrappers live in
 the package under `src/algo_trading/signals/`.
+
+See [Writing A New Signal](../core-workflow/writing-a-new-signal.md) when the
+existing Signal library cannot express the behavior you need.
 
 ## Python Construction
 
@@ -53,38 +51,6 @@ kuru_spread_bps = Expression(
     ],
 )
 ```
-
-## Price And Depth Signals
-
-- `Midpoint`: best bid/ask midpoint.
-- `PriceForSize`: average fill price for a target base quantity.
-- `PriceForNotional`: average fill price for a target quote notional.
-- `BookField`: price or quantity at a zero-indexed aggregate book level.
-
-## Trade And Metadata Signals
-
-- `TradeAttrImpulse`: trade `side`, `price`, `quantity`, or
-  `signed_quantity`.
-- `TradePacketAccumulatorImpulse`: packet-local trade `count`, `quantity`,
-  `signed_quantity`, or `average_price`.
-- `BlockchainAttr`: chain metadata such as block number, transaction index,
-  log index, and transaction hash.
-- `MarketDataCounter`: cumulative packet or update count.
-
-## Composition Signals
-
-- `Constant`: fixed numeric value.
-- `Accumulator`: rolling sum that snapshots an input at the pre-reset
-  end-of-packet boundary when a snap signal is nonzero.
-- `Hold`: stores the latest input value observed when an update signal is
-  nonzero, for example last trade price from trade price and quantity impulses.
-- `Expression`: arithmetic expression over inputs. Supports numeric literals,
-  `s0`, `s1`, ... variables, arithmetic and comparison operators, scalar
-  functions such as `min`, `max`, `abs`, `clamp`, `ln`, `sqrt`, `pow`, and
-  lazy `if(condition, true_value, false_value)` branching.
-- `LinearCombination`: weighted sum.
-- `Cond`: branch by condition.
-- `EMA`: exponentially weighted moving average updated by a clock signal.
 
 ## Validity
 

@@ -37,4 +37,5 @@ Python helpers generate JSON for these Rust configs:
 ## Reference
 
 For behavior-level meaning, see
-[Strategy Logic](../strategy-logic/system-behavior.md).
+[Object Configuration](../architecture/object-configuration.md) and
+[Strategies](../concepts/strategies/README.md).

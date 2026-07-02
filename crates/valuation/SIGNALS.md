@@ -2,6 +2,7 @@
 
 ## Table of Contents
 
+- [Signal Families](#signal-families)
 - [Price-Centered Signals](#price-centered-signals)
 - [Attribute Signals](#attribute-signals)
 - [Counter Signals](#counter-signals)
@@ -23,6 +24,40 @@ deterministic signal ids as:
 
 Nested signal parameters are represented by the nested signal id when computing
 the hash and when serializing the Rust config.
+
+## Signal Families
+
+Price and depth Signals:
+
+- `Midpoint`: best bid/ask midpoint.
+- `PriceForSize`: average fill price for a target base quantity.
+- `PriceForNotional`: average fill price for a target quote notional.
+- `BookField`: price or quantity at a zero-indexed aggregate book level.
+
+Trade and metadata Signals:
+
+- `TradeAttrImpulse`: trade `side`, `price`, `quantity`, or
+  `signed_quantity`.
+- `TradePacketAccumulatorImpulse`: packet-local trade `count`, `quantity`,
+  `signed_quantity`, or `average_price`.
+- `BlockchainAttr`: chain metadata such as block number, transaction index,
+  log index, and transaction hash.
+- `MarketDataCounter`: cumulative packet or update count.
+
+Composition Signals:
+
+- `Constant`: fixed numeric value.
+- `Accumulator`: rolling sum that snapshots an input at the pre-reset
+  end-of-packet boundary when a snap signal is nonzero.
+- `Hold`: stores the latest input value observed when an update signal is
+  nonzero, for example last trade price from trade price and quantity impulses.
+- `Expression`: arithmetic expression over inputs. Supports numeric literals,
+  `s0`, `s1`, ... variables, arithmetic and comparison operators, scalar
+  functions such as `min`, `max`, `abs`, `clamp`, `ln`, `sqrt`, `pow`, and
+  lazy `if(condition, true_value, false_value)` branching.
+- `LinearCombination`: weighted sum.
+- `Cond`: branch by condition.
+- `EMA`: exponentially weighted moving average updated by a clock signal.
 
 ## Price-Centered Signals
 
@@ -121,7 +156,7 @@ The runtime invokes feed callbacks and dependency callbacks in topological
 order. After-packet cleanup callbacks also run in topological order, then
 downstream signals are recomputed for any signal changed during cleanup. The
 full market-update, end-of-packet, and after-packet callback order is documented
-in [Packet Lifecycle](../../docs/concepts/packet-lifecycle.md).
+in [Callback Structure](../../docs/concepts/callback-structure.md).
 
 ## Impulse Signals
 

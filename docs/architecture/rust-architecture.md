@@ -40,7 +40,7 @@ Status: describes planned Rust architecture, with notes on current implementatio
 
 This document describes the target Rust architecture for running Strategies and
 DataCapture jobs defined by the JSON formats described in
-[Strategy Logic](../strategy-logic/system-behavior.md).
+[Object Configuration](object-configuration.md).
 
 The Rust system is the execution and validation layer. The Python library is a convenience layer for generating JSON specs; Rust must not rely on Python objects or Python-side validation being correct.
 
@@ -473,7 +473,7 @@ The current Rust code shares market-data processing through `MarketDataEngine`.
 - It owns persistent `Feed` objects keyed by `InstrumentId`; those feeds are constructed at startup from the explicit feed list.
 - It owns `ValuationRuntime`.
 - It applies book snapshots, book level updates, and trade updates to the relevant Feed.
-- It emits a `MarketDataEngineCycle` per update containing the changed Feed view and ordered Signal notifications. Packet-tail callback ordering is described in [Packet Lifecycle](../concepts/packet-lifecycle.md).
+- It emits a `MarketDataEngineCycle` per update containing the changed Feed view and ordered Signal notifications. Packet-tail callback ordering is described in [Packet Lifecycle](packet-lifecycle.md).
 
 Historical packet production sits outside `MarketDataEngine`:
 
@@ -528,7 +528,7 @@ pre-reset end-of-packet Signal changes, and order events.
 
 Callback ordering for market updates, end-of-packet observation, and
 after-packet cleanup is documented in
-[Packet Lifecycle](../concepts/packet-lifecycle.md). That page is the canonical
+[Packet Lifecycle](packet-lifecycle.md). That page is the canonical
 runtime reference for where Signals, Actors, and DataCapture are called.
 
 ### Current Order Event Lifecycle

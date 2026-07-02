@@ -1,6 +1,7 @@
 # Build A Strategy
 
-Status: describes current high-level strategy-building workflow; use Strategy Logic for exact config semantics.
+Status: describes current high-level strategy-building workflow; use Strategies
+for exact config semantics.
 
 ## Table of Contents
 
@@ -186,5 +187,5 @@ Before live trading:
 - compare realized fills against fair value at decision time.
 - check market stats for liquidity regime changes.
 
-See [Fair Value And Actors](../concepts/fair-value-and-actors.md) and
-[Strategy Logic](../strategy-logic/system-behavior.md).
+See [Actors](../concepts/actors.md) and
+[Strategies](../concepts/strategies/README.md).

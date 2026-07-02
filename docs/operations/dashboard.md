@@ -41,4 +41,4 @@ MARKET_STATS_TABLE
 ## References
 
 For local dashboard details, see [data-dashboard/README.md](../../data-dashboard/README.md).
-For stats generation, see [Market Stats](../guides/market-stats.md).
+For stats generation, see [Market Stats](../core-workflow/market-stats.md).

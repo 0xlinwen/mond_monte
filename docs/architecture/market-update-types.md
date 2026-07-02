@@ -1,4 +1,4 @@
-# Market Update Type Hierarchy
+# Market Update Types
 
 Status: describes a planned market-update hierarchy, with notes on current replay mapping.
 

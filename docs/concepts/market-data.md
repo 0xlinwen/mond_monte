@@ -46,7 +46,7 @@ The main normalized update families are:
 - trade/order combined updates for venues where one source event changes book
   state and prints a trade.
 
-See [Market Update Hierarchy](../architecture/market-update-hierarchy.md) for
+See [Market Update Types](../architecture/market-update-types.md) for
 the planned type hierarchy and exchange-specific source fields.
 
 ## Exchange Feed Semantics
@@ -278,4 +278,4 @@ Historical readers turn persisted Avro files into normalized packets. Avro
 parsing is outside `MarketDataEngine`; profiling at the engine boundary measures
 signal and feed work, not file parsing.
 
-See [Replay Vs Live](replay-vs-live.md) and [Run Feed Replay](../guides/run-feed-replay.md).
+See [Replay Vs Live](replay-vs-live.md) and [Feed Replay](../core-workflow/feed-replay.md).
