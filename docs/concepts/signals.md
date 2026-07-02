@@ -9,7 +9,43 @@ They are the core feature layer used by SignalDump, replay, and live actors.
 
 The detailed signal reference lives in
 [Valuation Signals](../../crates/valuation/SIGNALS.md). Python wrappers live in
-`src/algo_trading/signals.py`.
+the package under `src/algo_trading/signals/`.
+
+## Python Construction
+
+Signals are ordinary Python objects until they are serialized into a Strategy or
+DataCapture spec. Nested Signals serialize as deterministic ID references, while
+the top-level spec includes the full Signal definitions.
+
+```python
+from algo_trading.signals import (
+    BookField,
+    Expression,
+    LinearCombination,
+    Midpoint,
+    PriceForSize,
+)
+
+depth_price = PriceForSize(
+    instrument="COINBASE.MONUSD",
+    target_qty=10_000,
+    metric="mean",
+)
+okx_midpoint = Midpoint("OKX.MONUSDT")
+
+fair_value = LinearCombination(
+    weights=[0.8, 0.2],
+    signals=[depth_price, okx_midpoint],
+)
+
+kuru_spread_bps = Expression(
+    expression="10000 * (s0 - s1) / s1",
+    signals=[
+        BookField("KURU.MONUSDC", side="ask", field="price"),
+        BookField("KURU.MONUSDC", side="bid", field="price"),
+    ],
+)
+```
 
 ## Price And Depth Signals
 

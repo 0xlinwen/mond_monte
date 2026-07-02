@@ -24,6 +24,49 @@ A strategy config contains:
 
 Signals define fair value. Actors consume fair value.
 
+## Python Spec Construction
+
+Use the Python helpers to build the object graph consumed by Rust strategy and
+replay binaries:
+
+```python
+from algo_trading.signals import LinearCombination, Midpoint, PriceForSize
+from algo_trading.strategy import Quoter, Strategy
+
+instrument = "KURU.MONUSDC"
+
+fair_value = LinearCombination(
+    weights=[0.8, 0.2],
+    signals=[
+        PriceForSize("COINBASE.MONUSD", target_qty=10_000),
+        Midpoint("OKX.MONUSDT"),
+    ],
+)
+
+quoter = Quoter(
+    valuation=fair_value,
+    instrument=instrument,
+    quantity=1_000,
+    max_position=100_000,
+    baseline_edge_bps=2,
+    prop_skew_entry=0.5,
+    prop_skew_exit=0.25,
+    prop_maintain=0.3,
+)
+
+strategy = Strategy(
+    actors=[quoter],
+    starting_position=0,
+    pnl_monitor_params={
+        "drawdown_reduce": 500,
+        "drawdown_shutdown": 1_500,
+    },
+)
+```
+
+`Strategy` automatically includes the Signals referenced by Actor valuations and
+infers required feeds from Actors and Signals.
+
 ## Quoter First
 
 Start with a `Quoter` unless you specifically need to cross the spread. It is
