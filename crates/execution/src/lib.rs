@@ -101,6 +101,68 @@ pub struct CancelOrderRequest {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct GenericOrder {
+    pub local_order_id: ClientOrderId,
+    pub side: Side,
+    pub price: f64,
+    pub size: f64,
+}
+
+impl GenericOrder {
+    pub fn new(
+        local_order_id: impl Into<ClientOrderId>,
+        side: Side,
+        price: f64,
+        size: f64,
+    ) -> Self {
+        Self {
+            local_order_id: local_order_id.into(),
+            side,
+            price,
+            size,
+        }
+    }
+}
+
+impl From<&SubmitOrderRequest> for GenericOrder {
+    fn from(request: &SubmitOrderRequest) -> Self {
+        Self::new(
+            request.client_order_id.clone(),
+            request.side,
+            request.price,
+            request.quantity,
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GenericCancel {
+    pub local_order_id: ClientOrderId,
+    pub exchange_order_id: Option<VenueOrderId>,
+}
+
+impl GenericCancel {
+    pub fn new(
+        local_order_id: impl Into<ClientOrderId>,
+        exchange_order_id: Option<VenueOrderId>,
+    ) -> Self {
+        Self {
+            local_order_id: local_order_id.into(),
+            exchange_order_id,
+        }
+    }
+}
+
+impl From<&CancelOrderRequest> for GenericCancel {
+    fn from(request: &CancelOrderRequest) -> Self {
+        Self::new(
+            request.client_order_id.clone(),
+            request.venue_order_id.clone(),
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum OrderEvent {
     Accepted {
         timestamp: Timestamp,
@@ -247,6 +309,23 @@ pub trait ExecutionVenue {
             OrderRequest::Cancel(request) => self.cancel(request),
         }
     }
+}
+
+pub trait Gateway {
+    type ExchangeOrder;
+    type ExchangeCancel;
+
+    fn submit_order(
+        &mut self,
+        timestamp: Timestamp,
+        order: GenericOrder,
+    ) -> Result<Self::ExchangeOrder, ExecutionError>;
+    fn cancel_order(
+        &mut self,
+        timestamp: Timestamp,
+        cancel: GenericCancel,
+    ) -> Result<Self::ExchangeCancel, ExecutionError>;
+    fn poll_order_events(&mut self) -> Vec<OrderEvent>;
 }
 
 #[derive(Default)]

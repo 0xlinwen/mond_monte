@@ -31,4 +31,6 @@ tokio-tungstenite.workspace = true
 
 [dev-dependencies]
 algo-mm-execution.workspace = true
+algo-mm-post-trade.workspace = true
+algo-mm-simulator.workspace = true
 algo-mm-strategy.workspace = true

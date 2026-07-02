@@ -67,6 +67,8 @@ dependencies = [
  "algo-mm-engine",
  "algo-mm-execution",
  "algo-mm-feed",
+ "algo-mm-post-trade",
+ "algo-mm-simulator",
  "algo-mm-strategy",
  "algo-mm-valuation",
  "anyhow",
@@ -145,6 +147,16 @@ dependencies = [
  "dotenvy",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "algo-mm-simulator"
+version = "0.1.0"
+dependencies = [
+ "algo-mm-core",
+ "algo-mm-engine",
+ "algo-mm-execution",
+ "algo-mm-feed",
 ]
 
 [[package]]

@@ -1,0 +1,16 @@
+[package]
+name = "algo-mm-simulator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "algo_mm_simulator"
+path = "src/lib.rs"
+
+[dependencies]
+algo-mm-core.workspace = true
+algo-mm-engine.workspace = true
+algo-mm-execution.workspace = true
+algo-mm-feed.workspace = true

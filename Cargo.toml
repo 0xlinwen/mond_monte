@@ -8,6 +8,7 @@ members = [
     "crates/actors",
     "crates/strategy",
     "crates/execution",
+    "crates/simulator",
     "crates/post_trade",
     "crates/venues",
     "crates/market_data",
@@ -32,6 +33,7 @@ algo-mm-valuation = { path = "crates/valuation" }
 algo-mm-engine = { path = "crates/engine" }
 algo-mm-actors = { path = "crates/actors" }
 algo-mm-execution = { path = "crates/execution" }
+algo-mm-simulator = { path = "crates/simulator" }
 algo-mm-strategy = { path = "crates/strategy" }
 algo-mm-post-trade = { path = "crates/post_trade" }
 algo-mm-venues = { path = "crates/venues" }
