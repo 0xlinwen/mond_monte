@@ -67,6 +67,7 @@ class BackfillRequest:
     end_block: int | None = None
     seed_checkpoint_path: Path | None = None
     avro_codec: str | None = None
+    segment_seconds: int | None = None
     rpc_url: str | None = None
     confirmations: int = 3
     rpc_timeout_secs: int = 30
@@ -91,6 +92,8 @@ class BackfillRequest:
             raise ValueError("confirmations must be non-negative")
         if self.rpc_timeout_secs <= 0:
             raise ValueError("rpc_timeout_secs must be positive")
+        if self.segment_seconds is not None and self.segment_seconds <= 0:
+            raise ValueError("segment_seconds must be positive")
         if self.seed_checkpoint_path is None and self.replay_start_block is None and not self.no_warmup:
             raise ValueError(
                 "backfill needs --seed-checkpoint or --replay-start-block; "
@@ -460,6 +463,7 @@ def request_from_args(args: argparse.Namespace) -> BackfillRequest:
         end_block=args.end_block,
         seed_checkpoint_path=Path(args.seed_checkpoint) if args.seed_checkpoint else None,
         avro_codec=args.avro_codec,
+        segment_seconds=args.segment_seconds,
         rpc_url=args.rpc_url,
         confirmations=args.confirmations,
         rpc_timeout_secs=args.rpc_timeout_secs,
@@ -517,6 +521,8 @@ def _writer_env(
         env["START_BLOCK"] = str(replay_start_block)
     if request.avro_codec is not None:
         env["AVRO_CODEC"] = request.avro_codec
+    if request.segment_seconds is not None:
+        env["SEGMENT_SECONDS"] = str(request.segment_seconds)
     if request.rpc_url is not None:
         env["RPC_URL"] = request.rpc_url
     env.update(definition.extra_env)
@@ -610,6 +616,7 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--skip-finalize", action="store_true")
     parser.add_argument("--skip-promote", action="store_true")
     parser.add_argument("--avro-codec")
+    parser.add_argument("--segment-seconds", type=int)
     parser.add_argument("--rpc-url")
     parser.add_argument("--confirmations", type=int, default=3)
     parser.add_argument("--rpc-timeout-secs", type=int, default=30)

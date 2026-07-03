@@ -90,6 +90,32 @@ class ScriptWrapperTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["exchange"], "kuru")
 
+    def test_market_data_fixture_wrapper_prefers_src_module(self) -> None:
+        result = self._run(
+            [
+                "scripts/market_data_fixture.py",
+                "plan",
+                "--exchange",
+                "kuru",
+                "--start",
+                "2026-06-20T00:00:00Z",
+                "--end",
+                "2026-06-20T00:01:00Z",
+                "--market-data-root",
+                "/tmp/algo-mm-fixture-market-data",
+                "--replay-start-block",
+                "100",
+                "--end-block",
+                "200",
+            ]
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["recipe"], "fixture")
+        self.assertEqual(payload["exchange"], "kuru")
+        self.assertLess(payload["write_start_ns"], payload["requested_start_ns"])
+
     @staticmethod
     def _run(argv: list[str]) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()

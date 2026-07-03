@@ -47,6 +47,7 @@ class MarketDataBackfillTests(unittest.TestCase):
                 replay_start_block=10,
                 end_block=20,
                 avro_codec="null",
+                segment_seconds=900,
                 skip_catalog=True,
             )
 
@@ -72,6 +73,7 @@ class MarketDataBackfillTests(unittest.TestCase):
             self.assertEqual(plan.writer_env["END_BLOCK"], "20")
             self.assertNotIn("FOLLOW", plan.writer_env)
             self.assertEqual(plan.writer_env["AVRO_CODEC"], "null")
+            self.assertEqual(plan.writer_env["SEGMENT_SECONDS"], "900")
 
     def test_perpl_plan_uses_same_backfill_shape(self) -> None:
         with TemporaryDirectory() as tmp:
