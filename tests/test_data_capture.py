@@ -113,6 +113,168 @@ class DataCaptureSpecTests(unittest.TestCase):
                 self.assertEqual(signal.expression, expression)
                 self.assertEqual(signal.signals, inputs)
 
+    def test_signal_readable_str_expands_dependencies(self) -> None:
+        expression = Midpoint("COINBASE.MONUSD") + Constant(1.0)
+        signal = EMA(
+            input=expression,
+            clock=TimeClock(1.0),
+            length=Constant(10),
+        )
+
+        self.assertEqual(
+            signal.readable_str(),
+            "EMA(input=Expression, length=10, clock=TimeClock(1.0s))",
+        )
+        self.assertEqual(
+            signal.readable_str(expand=True),
+            "\n".join(
+                [
+                    "EMA(input=Expression, length=10, clock=TimeClock(1.0s))",
+                    "  input: Expression(s0+s1)",
+                    "    s0: Midpoint(COINBASE.MONUSD)",
+                    "    s1: Constant(1.0)",
+                    "  clock: TimeClock(1.0s)",
+                    "  length: Constant(10)",
+                ]
+            ),
+        )
+
+    def test_single_input_expression_readable_str_expands_inline(self) -> None:
+        instr = "KURU.MONUSDC"
+        signal = Expression("s0 != 0", [TradeAttrImpulse(instr, "quantity")])
+
+        self.assertEqual(
+            signal.readable_str(expand=True),
+            "Expression(s0 != 0, s0=TradeAttrImpulse(KURU.MONUSDC, quantity))",
+        )
+
+    def test_single_input_expression_readable_str_keeps_nested_child_expanded(
+        self,
+    ) -> None:
+        instr = "KURU.MONUSDC"
+        signal = Expression(
+            "s0 != 0",
+            [PreviousPacket(TradeAttrImpulse(instr, "quantity"))],
+        )
+
+        self.assertEqual(
+            signal.readable_str(expand=True),
+            "\n".join(
+                [
+                    "Expression(s0 != 0)",
+                    "  s0: PreviousPacket(input=TradeAttrImpulse)",
+                    "    input: TradeAttrImpulse(KURU.MONUSDC, quantity)",
+                ]
+            ),
+        )
+
+    def test_signal_readable_str_labels_previous_packet_input(self) -> None:
+        instr = "KURU.MONUSDC"
+        signal = Expression(
+            "s0+s1",
+            [
+                Midpoint(instr),
+                PreviousPacket(TradeAttrImpulse(instr, "price")),
+            ],
+        )
+
+        self.assertEqual(
+            signal.readable_str(expand=True),
+            "\n".join(
+                [
+                    "Expression(s0+s1)",
+                    "  s0: Midpoint(KURU.MONUSDC)",
+                    "  s1: PreviousPacket(input=TradeAttrImpulse)",
+                    "    input: TradeAttrImpulse(KURU.MONUSDC, price)",
+                ]
+            ),
+        )
+
+    def test_linear_combination_readable_str_expands_as_weighted_terms(self) -> None:
+        def trade_average(instrument: str) -> WeightedEMA:
+            trade_quantity = TradeAttrImpulse(instrument, "quantity")
+            return WeightedEMA(
+                input=TradeAttrImpulse(instrument, "price"),
+                weight=trade_quantity,
+                clock=Expression("s0 != 0", [trade_quantity]),
+                length=Constant(5),
+            )
+
+        valuation = Expression(
+            "s0+s1",
+            [
+                Midpoint("COINBASE.MONUSD"),
+                LinearCombination(
+                    weights=[
+                        0.2635684378574077,
+                        0.1431671729730569,
+                        0.05759110656388221,
+                        0.06555254621618145,
+                        0.007078071463347022,
+                        0.042246959068918025,
+                        -0.5792042941427934,
+                    ],
+                    signals=[
+                        trade_average("BINANCE.MONUSDTP"),
+                        Midpoint("BYBIT.MONUSDT"),
+                        Midpoint("BYBIT.MONUSDTP"),
+                        PriceForNotional(
+                            "COINBASE.MONUSD",
+                            10000,
+                            invalid_if_out_of_size=False,
+                        ),
+                        PriceForNotional(
+                            "COINBASE.MONUSD",
+                            250000,
+                            invalid_if_out_of_size=False,
+                        ),
+                        trade_average("COINBASE.MONUSD"),
+                        Midpoint("COINBASE.MONUSD"),
+                    ],
+                ),
+            ],
+        )
+
+        self.assertEqual(
+            valuation.readable_str(expand=True),
+            "\n".join(
+                [
+                    "Expression(",
+                    "  Midpoint(COINBASE.MONUSD)",
+                    "  + LinearCombination(",
+                    (
+                        "      +0.263568 * WeightedEMA("
+                        "input=TradeAttrImpulse(BINANCE.MONUSDTP, price), "
+                        "weight=TradeAttrImpulse(BINANCE.MONUSDTP, quantity), "
+                        "length=5, "
+                        "clock=Expression(s0 != 0, "
+                        "s0=TradeAttrImpulse(BINANCE.MONUSDTP, quantity)))"
+                    ),
+                    "      +0.143167 * Midpoint(BYBIT.MONUSDT)",
+                    "      +0.057591 * Midpoint(BYBIT.MONUSDTP)",
+                    (
+                        "      +0.065553 * "
+                        "PriceForNotional(COINBASE.MONUSD, notional=10000)"
+                    ),
+                    (
+                        "      +0.007078 * "
+                        "PriceForNotional(COINBASE.MONUSD, notional=250000)"
+                    ),
+                    (
+                        "      +0.042247 * WeightedEMA("
+                        "input=TradeAttrImpulse(COINBASE.MONUSD, price), "
+                        "weight=TradeAttrImpulse(COINBASE.MONUSD, quantity), "
+                        "length=5, "
+                        "clock=Expression(s0 != 0, "
+                        "s0=TradeAttrImpulse(COINBASE.MONUSD, quantity)))"
+                    ),
+                    "      -0.579204 * Midpoint(COINBASE.MONUSD)",
+                    "    )",
+                    ")",
+                ]
+            ),
+        )
+
     def test_price_for_size_metric_is_validated(self) -> None:
         self.assertEqual(PriceForSize("COINBASE.MONUSD", 1000, metric="bid").metric, "bid")
         self.assertEqual(PriceForSize("COINBASE.MONUSD", 1000, metric="ask").metric, "ask")
