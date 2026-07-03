@@ -20,6 +20,7 @@ pub struct StrategyEngine {
     pub market_data: MarketDataEngine,
     pub strategy: StrategyRuntime,
     pub order_manager: OrderManager,
+    pub prod_strategy_id: u64,
     pub pnl_valuation: SignalId,
 }
 
@@ -102,6 +103,7 @@ impl StrategyEngine {
             market_data,
             strategy,
             order_manager: OrderManager::new(options.strategy_id.clone()),
+            prod_strategy_id: options.prod_strategy_id,
             pnl_valuation,
         })
     }
@@ -373,6 +375,7 @@ impl StrategyEngine {
         Some(
             DecisionContextRecord::new(
                 self.order_manager.strategy_id().clone(),
+                self.prod_strategy_id,
                 slot.actor_type.clone(),
                 self.strategy.state.mode,
                 self.strategy.state.position(),

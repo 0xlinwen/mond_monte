@@ -203,6 +203,13 @@ impl From<io::Error> for RuntimeBuildError {
 pub fn build_runtime_options(
     config: &RuntimeConfig,
 ) -> Result<RuntimeBuildOptions, RuntimeBuildError> {
+    build_runtime_options_with_prod_strategy_id(config, 0)
+}
+
+pub fn build_runtime_options_with_prod_strategy_id(
+    config: &RuntimeConfig,
+    prod_strategy_id: u64,
+) -> Result<RuntimeBuildOptions, RuntimeBuildError> {
     let strategy_id = config
         .strategy_id
         .clone()
@@ -211,7 +218,9 @@ pub fn build_runtime_options(
         .default_tick_size
         .ok_or(RuntimeBuildError::MissingField("default_tick_size"))?;
 
-    let mut options = RuntimeBuildOptions::new(default_tick_size).with_strategy_id(strategy_id);
+    let mut options = RuntimeBuildOptions::new(default_tick_size)
+        .with_strategy_id(strategy_id)
+        .with_prod_strategy_id(prod_strategy_id);
     if let Some(pnl_valuation) = &config.pnl_valuation {
         options = options.with_pnl_valuation(pnl_valuation.clone());
     }
@@ -250,8 +259,16 @@ pub fn build_strategy_engine(
     config: &RuntimeConfig,
     signal_registry: &SignalRegistry,
 ) -> Result<StrategyEngine, RuntimeBuildError> {
+    build_strategy_engine_with_prod_strategy_id(config, signal_registry, 0)
+}
+
+pub fn build_strategy_engine_with_prod_strategy_id(
+    config: &RuntimeConfig,
+    signal_registry: &SignalRegistry,
+    prod_strategy_id: u64,
+) -> Result<StrategyEngine, RuntimeBuildError> {
     config.validate()?;
-    let options = build_runtime_options(config)?;
+    let options = build_runtime_options_with_prod_strategy_id(config, prod_strategy_id)?;
     Ok(StrategyEngine::from_config(
         &config.strategy,
         &options,
@@ -269,7 +286,22 @@ where
     C: KuruExecutionClient,
     S: PostTradeSink,
 {
-    let engine = build_strategy_engine(config, signal_registry)?;
+    build_kuru_runner_with_prod_strategy_id(config, client, sink, signal_registry, 0)
+}
+
+pub fn build_kuru_runner_with_prod_strategy_id<C, S>(
+    config: &RuntimeConfig,
+    client: C,
+    sink: S,
+    signal_registry: &SignalRegistry,
+    prod_strategy_id: u64,
+) -> Result<StrategyRunner<KuruExecutionVenue<C>, S>, RuntimeBuildError>
+where
+    C: KuruExecutionClient,
+    S: PostTradeSink,
+{
+    let engine =
+        build_strategy_engine_with_prod_strategy_id(config, signal_registry, prod_strategy_id)?;
     let market = build_kuru_market(&config.venue)?;
     let options = build_kuru_options(&config.venue)?;
     let venue = KuruExecutionVenue::with_options(client, market, options);
@@ -389,11 +421,22 @@ mod tests {
         let options = build_runtime_options(&config).unwrap();
 
         assert_eq!(options.strategy_id.as_str(), "Strategy:test");
+        assert_eq!(options.prod_strategy_id, 0);
         assert_eq!(options.default_tick_size, 0.01);
         assert_eq!(
             options.pnl_valuation,
             Some(SignalId::from("LinearCombination:fair"))
         );
+    }
+
+    #[test]
+    fn builds_runtime_options_with_external_prod_strategy_id() {
+        let config = valid_config();
+
+        let options = build_runtime_options_with_prod_strategy_id(&config, 42).unwrap();
+
+        assert_eq!(options.strategy_id.as_str(), "Strategy:test");
+        assert_eq!(options.prod_strategy_id, 42);
     }
 
     #[test]
@@ -429,6 +472,22 @@ mod tests {
         );
         assert_eq!(runner.venue.market().symbol, "MON_USDC");
         assert!(runner.venue.options().ioc_use_margin);
+    }
+
+    #[test]
+    fn builds_runner_with_external_prod_strategy_id() {
+        let config = valid_config();
+
+        let runner = build_kuru_runner_with_prod_strategy_id(
+            &config,
+            FakeKuruClient::default(),
+            InMemoryPostTradeSink::new(),
+            &SignalRegistry::with_builtins(),
+            42,
+        )
+        .unwrap();
+
+        assert_eq!(runner.engine.prod_strategy_id, 42);
     }
 
     #[test]

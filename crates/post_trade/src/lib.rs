@@ -75,6 +75,7 @@ impl SignalRecord {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DecisionContextRecord {
     pub strategy_id: StrategyId,
+    pub prod_strategy_id: u64,
     pub actor_type: String,
     pub strategy_mode: RecordStrategyMode,
     pub strategy_position: f64,
@@ -89,6 +90,7 @@ pub struct DecisionContextRecord {
 impl DecisionContextRecord {
     pub fn new(
         strategy_id: impl Into<StrategyId>,
+        prod_strategy_id: u64,
         actor_type: impl Into<String>,
         strategy_mode: StrategyMode,
         strategy_position: f64,
@@ -98,6 +100,7 @@ impl DecisionContextRecord {
     ) -> Self {
         Self {
             strategy_id: strategy_id.into(),
+            prod_strategy_id,
             actor_type: actor_type.into(),
             strategy_mode: strategy_mode.into(),
             strategy_position,
@@ -120,6 +123,7 @@ impl DecisionContextRecord {
 pub struct ActionRecord {
     pub timestamp: Timestamp,
     pub strategy_id: StrategyId,
+    pub prod_strategy_id: u64,
     pub actor_id: ActorId,
     pub actor_type: String,
     pub strategy_mode: RecordStrategyMode,
@@ -146,6 +150,7 @@ impl ActionRecord {
             OrderRequest::Submit(request) => Self {
                 timestamp: request.timestamp,
                 strategy_id: context.strategy_id,
+                prod_strategy_id: context.prod_strategy_id,
                 actor_id: request.actor_id.clone(),
                 actor_type: context.actor_type,
                 strategy_mode: context.strategy_mode,
@@ -172,6 +177,7 @@ impl ActionRecord {
             OrderRequest::Cancel(request) => Self {
                 timestamp: request.timestamp,
                 strategy_id: context.strategy_id,
+                prod_strategy_id: context.prod_strategy_id,
                 actor_id: request.actor_id.clone(),
                 actor_type: context.actor_type,
                 strategy_mode: context.strategy_mode,
@@ -199,6 +205,7 @@ impl ActionRecord {
 pub struct FillRecord {
     pub timestamp: Timestamp,
     pub strategy_id: StrategyId,
+    pub prod_strategy_id: u64,
     pub actor_id: ActorId,
     pub actor_type: String,
     pub client_order_id: ClientOrderId,
@@ -240,6 +247,7 @@ impl FillRecord {
         Some(Self {
             timestamp: *timestamp,
             strategy_id: context.strategy_id,
+            prod_strategy_id: context.prod_strategy_id,
             actor_id: order.actor_id.clone(),
             actor_type: context.actor_type,
             client_order_id: client_order_id.clone(),
@@ -381,6 +389,7 @@ mod tests {
         let record = ActionRecord::from_order_request(&request, context);
 
         assert_eq!(record.action_type, ActionType::Submit);
+        assert_eq!(record.prod_strategy_id, 42);
         assert_eq!(record.price, Some(99.98));
         assert_eq!(record.quantity, Some(1000.0));
         assert_eq!(record.position_instr, 50.0);
@@ -405,6 +414,7 @@ mod tests {
         let record = FillRecord::from_order_event(&event, &order, context()).unwrap();
 
         assert_eq!(record.transaction_hash, "tx-1");
+        assert_eq!(record.prod_strategy_id, 42);
         assert_eq!(record.remaining_quantity, 900.0);
         assert_eq!(record.strategy_position_after_fill, 50.0);
         assert_close(
@@ -489,6 +499,7 @@ mod tests {
     fn context() -> DecisionContextRecord {
         DecisionContextRecord::new(
             "Strategy:s",
+            42,
             "Quoter",
             StrategyMode::Normal,
             50.0,

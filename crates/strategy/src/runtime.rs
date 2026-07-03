@@ -54,6 +54,7 @@ pub struct StrategyRuntime {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RuntimeBuildOptions {
     pub strategy_id: StrategyId,
+    pub prod_strategy_id: u64,
     pub default_tick_size: f64,
     pub tick_sizes: BTreeMap<InstrumentId, f64>,
     pub pnl_valuation: Option<SignalId>,
@@ -63,6 +64,7 @@ impl RuntimeBuildOptions {
     pub fn new(default_tick_size: f64) -> Self {
         Self {
             strategy_id: StrategyId::from("Strategy:default"),
+            prod_strategy_id: 0,
             default_tick_size,
             tick_sizes: BTreeMap::new(),
             pnl_valuation: None,
@@ -71,6 +73,11 @@ impl RuntimeBuildOptions {
 
     pub fn with_strategy_id(mut self, strategy_id: impl Into<StrategyId>) -> Self {
         self.strategy_id = strategy_id.into();
+        self
+    }
+
+    pub fn with_prod_strategy_id(mut self, prod_strategy_id: u64) -> Self {
+        self.prod_strategy_id = prod_strategy_id;
         self
     }
 

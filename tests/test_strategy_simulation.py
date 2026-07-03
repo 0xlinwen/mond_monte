@@ -35,6 +35,7 @@ class StrategySimulationTests(unittest.TestCase):
         payload = simulation.to_dict()
 
         self.assertEqual(payload["market_data_root"], str(self.FIXTURES / "market_data"))
+        self.assertNotIn("prod_strategy_id", payload["strategy"])
         self.assertEqual(payload["instruments"], ["KURU.MONUSDC", "COINBASE.MONUSD"])
         self.assertEqual(
             payload["simulator"],
@@ -124,6 +125,7 @@ class StrategySimulationTests(unittest.TestCase):
                 action_rows = list(csv.DictReader(handle))
             self.assertTrue(action_rows)
             self.assertEqual({row["actor_type"] for row in action_rows}, {"Aggressor"})
+            self.assertEqual({row["prod_strategy_id"] for row in action_rows}, {"0"})
             self.assertEqual({row["action_type"] for row in action_rows}, {"ioc_submit"})
             self.assertEqual({row["time_in_force"] for row in action_rows}, {"ioc"})
             action_timestamps = {
@@ -136,6 +138,7 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(response_types.count("accepted"), 38)
             self.assertEqual(response_types.count("fill"), 26)
             self.assertEqual(response_types.count("expired"), 13)
+            self.assertEqual({row["prod_strategy_id"] for row in response_rows}, {"0"})
             response_deltas_ns = {
                 int(row["timestamp"]) - action_timestamps[row["client_order_id"]]
                 for row in response_rows

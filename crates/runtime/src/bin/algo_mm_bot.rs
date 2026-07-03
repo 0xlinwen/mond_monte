@@ -1,5 +1,7 @@
 use algo_mm_config::RuntimeConfig;
-use algo_mm_runtime::{RuntimeBuildError, build_kuru_runner, open_post_trade_sink};
+use algo_mm_runtime::{
+    RuntimeBuildError, build_kuru_runner_with_prod_strategy_id, open_post_trade_sink,
+};
 use algo_mm_valuation::SignalRegistry;
 use algo_mm_venues::kuru::{
     KuruCancelOrderRequest, KuruClientError, KuruExecutionClient, KuruIocOrderRequest,
@@ -35,11 +37,12 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<String, CliError> {
         )),
         CliMode::DryRun => {
             let sink = open_post_trade_sink(&config)?;
-            let _runner = build_kuru_runner(
+            let _runner = build_kuru_runner_with_prod_strategy_id(
                 &config,
                 NoopKuruClient,
                 sink,
                 &SignalRegistry::with_builtins(),
+                args.prod_strategy_id,
             )?;
             Ok(format!(
                 "dry-run runtime assembled: {}",
@@ -58,12 +61,14 @@ fn read_config(path: &PathBuf) -> Result<RuntimeConfig, CliError> {
 struct CliArgs {
     config_path: PathBuf,
     mode: CliMode,
+    prod_strategy_id: u64,
 }
 
 impl CliArgs {
     fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, CliError> {
         let mut config_path = None;
         let mut mode = None;
+        let mut prod_strategy_id = 0;
         let mut args = args.into_iter();
 
         while let Some(arg) = args.next() {
@@ -73,6 +78,18 @@ impl CliArgs {
                         return Err(CliError::Usage("--config requires a path".to_owned()));
                     };
                     config_path = Some(PathBuf::from(path));
+                }
+                "--prod-strategy-id" => {
+                    let Some(value) = args.next() else {
+                        return Err(CliError::Usage(
+                            "--prod-strategy-id requires an unsigned integer".to_owned(),
+                        ));
+                    };
+                    prod_strategy_id = value.parse::<u64>().map_err(|_| {
+                        CliError::Usage(
+                            "--prod-strategy-id requires an unsigned integer".to_owned(),
+                        )
+                    })?;
                 }
                 "--validate-only" => set_mode(&mut mode, CliMode::ValidateOnly)?,
                 "--dry-run" => set_mode(&mut mode, CliMode::DryRun)?,
@@ -95,6 +112,7 @@ impl CliArgs {
                     usage()
                 ))
             })?,
+            prod_strategy_id,
         })
     }
 }
@@ -115,7 +133,7 @@ fn set_mode(mode: &mut Option<CliMode>, next: CliMode) -> Result<(), CliError> {
 }
 
 fn usage() -> &'static str {
-    "usage: algo_mm_bot --config <PATH> (--validate-only | --dry-run)"
+    "usage: algo_mm_bot --config <PATH> [--prod-strategy-id ID] (--validate-only | --dry-run)"
 }
 
 #[derive(Debug)]
@@ -191,6 +209,7 @@ mod tests {
             CliArgs {
                 config_path: PathBuf::from("bot.json"),
                 mode: CliMode::ValidateOnly,
+                prod_strategy_id: 0,
             }
         );
     }
@@ -207,6 +226,26 @@ mod tests {
             CliArgs {
                 config_path: PathBuf::from("bot.json"),
                 mode: CliMode::DryRun,
+                prod_strategy_id: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn parses_prod_strategy_id() {
+        assert_eq!(
+            CliArgs::parse([
+                "--dry-run".to_owned(),
+                "--prod-strategy-id".to_owned(),
+                "42".to_owned(),
+                "--config".to_owned(),
+                "bot.json".to_owned(),
+            ])
+            .unwrap(),
+            CliArgs {
+                config_path: PathBuf::from("bot.json"),
+                mode: CliMode::DryRun,
+                prod_strategy_id: 42,
             }
         );
     }
@@ -229,5 +268,23 @@ mod tests {
         .unwrap_err();
 
         assert!(error.to_string().contains("choose only one mode"));
+    }
+
+    #[test]
+    fn rejects_invalid_prod_strategy_id() {
+        let error = CliArgs::parse([
+            "--config".to_owned(),
+            "bot.json".to_owned(),
+            "--dry-run".to_owned(),
+            "--prod-strategy-id".to_owned(),
+            "prod".to_owned(),
+        ])
+        .unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("--prod-strategy-id requires an unsigned integer")
+        );
     }
 }

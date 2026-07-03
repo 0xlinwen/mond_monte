@@ -149,6 +149,7 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
         .with_fill_delta_vs_md_ms(spec.simulator.fill_delta_vs_md_ms),
     );
     let mut runner = StrategyRunner::new(engine, simulator, InMemoryPostTradeSink::new());
+    let prod_strategy_id = runner.engine.prod_strategy_id;
     let replay = HistoricalReplayRun::new(
         HistoricalMarketDataReader::new(
             Some(spec.market_data_root.clone()),
@@ -196,6 +197,7 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
             record_response(
                 cycle.applied_order_event.as_ref(),
                 cycle.fill_record.as_ref(),
+                prod_strategy_id,
                 &mut responses,
             );
             record_latest_metrics(cycle.metrics, &mut last_metrics);
@@ -229,6 +231,7 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
             record_response(
                 cycle.applied_order_event.as_ref(),
                 cycle.fill_record.as_ref(),
+                prod_strategy_id,
                 &mut responses,
             );
             record_latest_metrics(cycle.metrics, &mut last_metrics);
@@ -253,6 +256,7 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
         record_response(
             cycle.applied_order_event.as_ref(),
             cycle.fill_record.as_ref(),
+            prod_strategy_id,
             &mut responses,
         );
         record_latest_metrics(cycle.metrics, &mut last_metrics);
@@ -362,15 +366,18 @@ fn final_pnl(engine: &StrategyEngine, last_metrics: Option<StrategyMetrics>) -> 
 enum SimulationResponseRecord {
     Accepted {
         timestamp: Timestamp,
+        prod_strategy_id: u64,
         client_order_id: String,
         venue_order_id: String,
     },
     CancelAccepted {
         timestamp: Timestamp,
+        prod_strategy_id: u64,
         client_order_id: String,
     },
     Expired {
         timestamp: Timestamp,
+        prod_strategy_id: u64,
         client_order_id: String,
     },
     Fill(FillRecord),
@@ -379,6 +386,7 @@ enum SimulationResponseRecord {
 fn record_response(
     event: Option<&OrderEvent>,
     fill_record: Option<&FillRecord>,
+    prod_strategy_id: u64,
     responses: &mut Vec<SimulationResponseRecord>,
 ) {
     match event {
@@ -388,6 +396,7 @@ fn record_response(
             venue_order_id,
         }) => responses.push(SimulationResponseRecord::Accepted {
             timestamp: *timestamp,
+            prod_strategy_id,
             client_order_id: client_order_id.to_string(),
             venue_order_id: venue_order_id.to_string(),
         }),
@@ -396,6 +405,7 @@ fn record_response(
             client_order_id,
         }) => responses.push(SimulationResponseRecord::CancelAccepted {
             timestamp: *timestamp,
+            prod_strategy_id,
             client_order_id: client_order_id.to_string(),
         }),
         Some(OrderEvent::Expired {
@@ -403,6 +413,7 @@ fn record_response(
             client_order_id,
         }) => responses.push(SimulationResponseRecord::Expired {
             timestamp: *timestamp,
+            prod_strategy_id,
             client_order_id: client_order_id.to_string(),
         }),
         Some(OrderEvent::Filled { .. }) => {
@@ -457,6 +468,7 @@ fn write_simulation_csv_logs(
         &[
             "timestamp",
             "strategy_id",
+            "prod_strategy_id",
             "actor_id",
             "actor_type",
             "strategy_mode",
@@ -486,6 +498,7 @@ fn write_simulation_csv_logs(
             "timestamp",
             "response_type",
             "strategy_id",
+            "prod_strategy_id",
             "actor_id",
             "actor_type",
             "client_order_id",
@@ -517,6 +530,7 @@ fn action_csv_row(record: &ActionRecord) -> Vec<String> {
     vec![
         record.timestamp.to_string(),
         record.strategy_id.to_string(),
+        record.prod_strategy_id.to_string(),
         record.actor_id.to_string(),
         record.actor_type.clone(),
         strategy_mode_text(record.strategy_mode).to_owned(),
@@ -552,26 +566,43 @@ fn response_csv_row(record: &SimulationResponseRecord) -> Vec<String> {
     match record {
         SimulationResponseRecord::Accepted {
             timestamp,
+            prod_strategy_id,
             client_order_id,
             venue_order_id,
         } => response_event_csv_row(
             *timestamp,
             "accepted",
+            *prod_strategy_id,
             client_order_id,
             Some(venue_order_id.as_str()),
         ),
         SimulationResponseRecord::CancelAccepted {
             timestamp,
+            prod_strategy_id,
             client_order_id,
-        } => response_event_csv_row(*timestamp, "cancel_accepted", client_order_id, None),
+        } => response_event_csv_row(
+            *timestamp,
+            "cancel_accepted",
+            *prod_strategy_id,
+            client_order_id,
+            None,
+        ),
         SimulationResponseRecord::Expired {
             timestamp,
+            prod_strategy_id,
             client_order_id,
-        } => response_event_csv_row(*timestamp, "expired", client_order_id, None),
+        } => response_event_csv_row(
+            *timestamp,
+            "expired",
+            *prod_strategy_id,
+            client_order_id,
+            None,
+        ),
         SimulationResponseRecord::Fill(record) => vec![
             record.timestamp.to_string(),
             "fill".to_owned(),
             record.strategy_id.to_string(),
+            record.prod_strategy_id.to_string(),
             record.actor_id.to_string(),
             record.actor_type.clone(),
             record.client_order_id.to_string(),
@@ -599,6 +630,7 @@ fn response_csv_row(record: &SimulationResponseRecord) -> Vec<String> {
 fn response_event_csv_row(
     timestamp: Timestamp,
     response_type: &str,
+    prod_strategy_id: u64,
     client_order_id: &str,
     venue_order_id: Option<&str>,
 ) -> Vec<String> {
@@ -606,6 +638,7 @@ fn response_event_csv_row(
         timestamp.to_string(),
         response_type.to_owned(),
         String::new(),
+        prod_strategy_id.to_string(),
         String::new(),
         String::new(),
         client_order_id.to_owned(),
