@@ -2390,8 +2390,9 @@ function formatActionNumber(value) {{
 function actionMainText(action) {{
   const pieces = [];
   if (action.instrument) pieces.push(String(action.instrument));
+  const orderStyle = actionOrderStyle(action);
+  if (orderStyle) pieces.push(orderStyle);
   if (action.side) pieces.push(String(action.side));
-  if (action.order_type) pieces.push(String(action.order_type));
   const quantity = formatActionNumber(action.quantity);
   const price = formatActionNumber(action.price);
   if (quantity) pieces.push(`qty ${{quantity}}`);
@@ -2399,15 +2400,20 @@ function actionMainText(action) {{
   return pieces.join(" ");
 }}
 
+function actionOrderStyle(action) {{
+  const actionType = String(action?.action_type || "").toLowerCase();
+  const timeInForce = String(action?.time_in_force || "").toLowerCase();
+  if (actionType === "ioc_submit" || timeInForce === "ioc") return "IOC";
+  return action?.order_type ? String(action.order_type).toUpperCase() : "";
+}}
+
 function actionMetaText(action) {{
   const pieces = [];
-  const actor = [action.actor_type, action.actor_id].filter(Boolean).join(" ");
-  const position = formatActionNumber(action.strategy_position);
+  const clientOrderId = clientOrderText(action);
   const fairValue = formatActionNumber(action.fair_value);
-  if (actor) pieces.push(actor);
-  if (position) pieces.push(`pos ${{position}}`);
+  if (action.actor_id) pieces.push(String(action.actor_id));
+  if (clientOrderId) pieces.push(clientOrderId);
   if (fairValue) pieces.push(`fv ${{fairValue}}`);
-  pieces.push(action.timestamp || String(action.timestamp_ns || ""));
   return pieces.join(" | ");
 }}
 
@@ -2435,6 +2441,8 @@ function actionSummary(action) {{
 function fillMainText(fill) {{
   const pieces = [];
   if (fill.instrument) pieces.push(String(fill.instrument));
+  const liquidity = fillLiquidityText(fill);
+  if (liquidity) pieces.push(liquidity);
   if (fill.side) pieces.push(String(fill.side));
   const quantity = formatActionNumber(fill.quantity);
   const price = formatActionNumber(fill.price);
@@ -2443,21 +2451,28 @@ function fillMainText(fill) {{
   return pieces.join(" ");
 }}
 
+function fillSummary(fill) {{
+  return `fill ${{fillMainText(fill)}}`.trim();
+}}
+
+function fillLiquidityText(fill) {{
+  return String(fill?.actor_type || "").toLowerCase() === "aggressor" ? "AGGR" : "PASS";
+}}
+
 function fillMetaText(fill) {{
   const pieces = [];
-  const remaining = formatActionNumber(fill.remaining_quantity);
-  const position = formatActionNumber(fill.strategy_position_after_fill);
+  const clientOrderId = clientOrderText(fill);
   const edge = formatActionNumber(fill.fill_edge_bps);
-  if (fill.transaction_hash) pieces.push(String(fill.transaction_hash));
-  if (remaining) pieces.push(`remaining ${{remaining}}`);
-  if (position) pieces.push(`pos ${{position}}`);
+  if (clientOrderId) pieces.push(clientOrderId);
   if (edge) pieces.push(`edge ${{edge}} bps`);
-  pieces.push(fill.timestamp || String(fill.timestamp_ns || ""));
   return pieces.join(" | ");
 }}
 
-function fillSummary(fill) {{
-  return `fill ${{fillMainText(fill)}}`.trim();
+function clientOrderText(record) {{
+  const clientOrderId = record?.client_order_id;
+  return clientOrderId === null || clientOrderId === undefined || clientOrderId === ""
+    ? ""
+    : String(clientOrderId);
 }}
 
 function renderSimulationEventRow(event) {{
