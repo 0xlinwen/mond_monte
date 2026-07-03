@@ -55,12 +55,34 @@ class SignalFamiliesTests(unittest.TestCase):
         self.assertEqual(
             list(signals.values()),
             [
-                PriceForNotional("OKX.MONUSDT", 100),
-                PriceForNotional("OKX.MONUSDT", 1000),
-                PriceForNotional("OKX.MONUSDT", 10000),
-                PriceForNotional("OKX.MONUSDT", 50000),
+                PriceForNotional("OKX.MONUSDT", 100, invalid_if_out_of_size=False),
+                PriceForNotional("OKX.MONUSDT", 1000, invalid_if_out_of_size=False),
+                PriceForNotional("OKX.MONUSDT", 10000, invalid_if_out_of_size=False),
+                PriceForNotional("OKX.MONUSDT", 50000, invalid_if_out_of_size=False),
             ],
         )
+
+    def test_get_pfn_signals_accepts_custom_notional_options(self) -> None:
+        signals = get_pfn_signals("OKX.MONUSDT", notionals=[2500, 7500])
+
+        self.assertEqual(
+            list(signals),
+            [
+                "pfn_2500_OKX.MONUSDT",
+                "pfn_7500_OKX.MONUSDT",
+            ],
+        )
+        self.assertEqual(
+            list(signals.values()),
+            [
+                PriceForNotional("OKX.MONUSDT", 2500, invalid_if_out_of_size=False),
+                PriceForNotional("OKX.MONUSDT", 7500, invalid_if_out_of_size=False),
+            ],
+        )
+        with self.assertRaisesRegex(ValueError, "notionals"):
+            get_pfn_signals("OKX.MONUSDT", notionals=[])
+        with self.assertRaisesRegex(ValueError, "notionals"):
+            get_pfn_signals("OKX.MONUSDT", notionals=[0])
 
     def test_get_pfrq_signals_returns_ordered_metric_options(self) -> None:
         signals = get_pfrq_signals("OKX.MONUSDT", max_levels=3, metric="ask")

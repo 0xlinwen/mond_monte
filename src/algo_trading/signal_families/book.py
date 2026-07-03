@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from collections import OrderedDict
 
 from algo_trading.signals import Signal, Midpoint, PriceForNotional, PriceForRestingQuantity
@@ -14,12 +15,35 @@ def get_midpoint_signal(instrument: str) -> OrderedDict[str, Signal]:
     ])
 
 
-def get_pfn_signals(instrument: str) -> OrderedDict[str, Signal]:
-    """Return PriceForNotional signals for the standard notional sizes."""
+def get_pfn_signals(
+    instrument: str,
+    notionals: Sequence[int | float] = PFN_NOTIONALS,
+) -> OrderedDict[str, Signal]:
+    """Return PriceForNotional signals for the requested notional sizes."""
+    if (
+        isinstance(notionals, str | bytes | bytearray)
+        or not isinstance(notionals, Sequence)
+        or len(notionals) == 0
+    ):
+        raise ValueError("notionals must be a non-empty sequence of positive numbers")
+    for notional in notionals:
+        if (
+            not isinstance(notional, int | float)
+            or isinstance(notional, bool)
+            or notional <= 0
+        ):
+            raise ValueError("notionals must contain positive numbers")
     return OrderedDict(
         [
-            ("pfn_%s_%s" % (notional, instrument), PriceForNotional(instrument, notional))
-            for notional in PFN_NOTIONALS
+            (
+                "pfn_%s_%s" % (notional, instrument),
+                PriceForNotional(
+                    instrument,
+                    notional,
+                    invalid_if_out_of_size=False,
+                ),
+            )
+            for notional in notionals
         ]
     )
 
