@@ -28,6 +28,86 @@ class Signal:
     name: str
     params: Mapping[str, Any] = field(default_factory=dict)
 
+    def __add__(self, other: object) -> object:
+        return self._binary_expression("s0+s1", other)
+
+    def __radd__(self, other: object) -> object:
+        return self._reverse_binary_expression("s0+s1", other)
+
+    def __sub__(self, other: object) -> object:
+        return self._binary_expression("s0-s1", other)
+
+    def __rsub__(self, other: object) -> object:
+        return self._reverse_binary_expression("s0-s1", other)
+
+    def __mul__(self, other: object) -> object:
+        return self._binary_expression("s0*s1", other)
+
+    def __rmul__(self, other: object) -> object:
+        return self._reverse_binary_expression("s0*s1", other)
+
+    def __truediv__(self, other: object) -> object:
+        return self._binary_expression("s0/s1", other)
+
+    def __rtruediv__(self, other: object) -> object:
+        return self._reverse_binary_expression("s0/s1", other)
+
+    def __pow__(self, other: object, modulo: object | None = None) -> object:
+        if modulo is not None:
+            return NotImplemented
+        return self._binary_expression("pow(s0,s1)", other)
+
+    def __rpow__(self, other: object) -> object:
+        return self._reverse_binary_expression("pow(s0,s1)", other)
+
+    def __neg__(self) -> "Signal":
+        from .component import Expression
+
+        return Expression("-s0", [self])
+
+    def __abs__(self) -> "Signal":
+        from .component import Expression
+
+        return Expression("abs(s0)", [self])
+
+    def __lt__(self, other: object) -> object:
+        return self._binary_expression("s0<s1", other)
+
+    def __le__(self, other: object) -> object:
+        return self._binary_expression("s0<=s1", other)
+
+    def __gt__(self, other: object) -> object:
+        return self._binary_expression("s0>s1", other)
+
+    def __ge__(self, other: object) -> object:
+        return self._binary_expression("s0>=s1", other)
+
+    def _binary_expression(self, expression: str, other: object) -> object:
+        other_signal = self._coerce_operand(other)
+        if other_signal is None:
+            return NotImplemented
+        from .component import Expression
+
+        return Expression(expression, [self, other_signal])
+
+    def _reverse_binary_expression(self, expression: str, other: object) -> object:
+        other_signal = self._coerce_operand(other)
+        if other_signal is None:
+            return NotImplemented
+        from .component import Expression
+
+        return Expression(expression, [other_signal, self])
+
+    @staticmethod
+    def _coerce_operand(value: object) -> "Signal | None":
+        if isinstance(value, Signal):
+            return value
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            from .component import Constant
+
+            return Constant(value)
+        return None
+
     @property
     def id(self) -> str:
         digest = hashlib.sha256(

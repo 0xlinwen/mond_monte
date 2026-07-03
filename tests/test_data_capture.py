@@ -66,6 +66,53 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(payload["invalid_if_out_of_size"], True)
         self.assertEqual(signal.required_instruments, {"COINBASE.MONUSD"})
 
+    def test_signal_add_returns_expression_over_both_inputs(self) -> None:
+        left = Midpoint("COINBASE.MONUSD")
+        right = Constant(1.0)
+
+        signal = left + right
+
+        self.assertIsInstance(signal, Expression)
+        self.assertEqual(signal.expression, "s0+s1")
+        self.assertEqual(signal.signals, [left, right])
+        self.assertEqual(
+            signal.to_json(),
+            {
+                "id": signal.id,
+                "type": "Expression",
+                "expression": "s0+s1",
+                "signals": [left.id, right.id],
+            },
+        )
+
+    def test_signal_arithmetic_operators_return_expressions(self) -> None:
+        left = Midpoint("COINBASE.MONUSD")
+        right = Constant(2.0)
+
+        cases = [
+            (left - right, "s0-s1", [left, right]),
+            (left * right, "s0*s1", [left, right]),
+            (left / right, "s0/s1", [left, right]),
+            (10.0 + left, "s0+s1", [Constant(10.0), left]),
+            (10.0 - left, "s0-s1", [Constant(10.0), left]),
+            (10.0 * left, "s0*s1", [Constant(10.0), left]),
+            (10.0 / left, "s0/s1", [Constant(10.0), left]),
+            (left**right, "pow(s0,s1)", [left, right]),
+            (2.0**left, "pow(s0,s1)", [Constant(2.0), left]),
+            (-left, "-s0", [left]),
+            (abs(left), "abs(s0)", [left]),
+            (left < right, "s0<s1", [left, right]),
+            (left <= right, "s0<=s1", [left, right]),
+            (left > right, "s0>s1", [left, right]),
+            (left >= right, "s0>=s1", [left, right]),
+        ]
+
+        for signal, expression, inputs in cases:
+            with self.subTest(expression=expression):
+                self.assertIsInstance(signal, Expression)
+                self.assertEqual(signal.expression, expression)
+                self.assertEqual(signal.signals, inputs)
+
     def test_price_for_size_metric_is_validated(self) -> None:
         self.assertEqual(PriceForSize("COINBASE.MONUSD", 1000, metric="bid").metric, "bid")
         self.assertEqual(PriceForSize("COINBASE.MONUSD", 1000, metric="ask").metric, "ask")
