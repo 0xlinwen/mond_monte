@@ -15,13 +15,14 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8787";
 const DEFAULT_NATS_ADDR: &str = "127.0.0.1:4222";
 const DEFAULT_SUBJECT: &str = "md.*.*.*";
 const DEFAULT_BOOK_DEPTH: usize = 50;
 const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+const SSE_UPDATE_INTERVAL: Duration = Duration::from_millis(50);
 
 fn main() -> Result<()> {
     let config = ViewerConfig::from_env_and_args(env::args().skip(1))?;
@@ -982,6 +983,9 @@ fn send_response(
 
 fn send_sse(mut stream: TcpStream, shared: SharedState) -> Result<()> {
     stream
+        .set_nodelay(true)
+        .context("failed to disable SSE TCP delay")?;
+    stream
         .write_all(
             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\n",
         )
@@ -994,21 +998,43 @@ fn send_sse(mut stream: TcpStream, shared: SharedState) -> Result<()> {
         .context("failed to flush initial SSE snapshot")?;
 
     let rx = shared.subscribe();
+    let mut pending_event: Option<String> = None;
+    let mut last_send = Instant::now()
+        .checked_sub(SSE_UPDATE_INTERVAL)
+        .unwrap_or_else(Instant::now);
+    let mut last_keepalive = Instant::now();
     loop {
-        match rx.recv_timeout(SSE_KEEPALIVE_INTERVAL) {
+        let timeout = if pending_event.is_some() {
+            SSE_UPDATE_INTERVAL.saturating_sub(last_send.elapsed())
+        } else {
+            SSE_KEEPALIVE_INTERVAL.saturating_sub(last_keepalive.elapsed())
+        };
+        match rx.recv_timeout(timeout) {
             Ok(event) => {
-                stream
-                    .write_all(event.as_bytes())
-                    .context("failed to write SSE event")?;
-                stream.flush().context("failed to flush SSE event")?;
+                pending_event = Some(event);
+                while let Ok(event) = rx.try_recv() {
+                    pending_event = Some(event);
+                }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                stream
-                    .write_all(b": keepalive\n\n")
-                    .context("failed to write SSE keepalive")?;
-                stream.flush().context("failed to flush SSE keepalive")?;
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+
+        if pending_event.is_some() && last_send.elapsed() >= SSE_UPDATE_INTERVAL {
+            let event = pending_event.take().expect("pending event disappeared");
+            stream
+                .write_all(event.as_bytes())
+                .context("failed to write SSE event")?;
+            stream.flush().context("failed to flush SSE event")?;
+            let now = Instant::now();
+            last_send = now;
+            last_keepalive = now;
+        } else if pending_event.is_none() && last_keepalive.elapsed() >= SSE_KEEPALIVE_INTERVAL {
+            stream
+                .write_all(b": keepalive\n\n")
+                .context("failed to write SSE keepalive")?;
+            stream.flush().context("failed to flush SSE keepalive")?;
+            last_keepalive = Instant::now();
         }
     }
     Ok(())
@@ -1077,7 +1103,7 @@ header {
   border-bottom: 1px solid var(--line);
   display: grid;
   gap: 12px;
-  grid-template-columns: minmax(160px, 1fr) auto auto;
+  grid-template-columns: minmax(160px, 1fr) auto auto auto;
   padding: 10px 14px;
   position: sticky;
   top: 0;
@@ -1113,6 +1139,18 @@ input {
   height: 32px;
   min-width: 18ch;
   padding: 0 9px;
+}
+.levels-control {
+  align-items: center;
+  color: var(--muted);
+  display: flex;
+  gap: 7px;
+  white-space: nowrap;
+}
+.levels-input {
+  min-width: 0;
+  text-align: right;
+  width: 74px;
 }
 .add-form {
   align-items: center;
@@ -1285,7 +1323,7 @@ main {
   header {
     grid-template-columns: 1fr auto;
   }
-  .add-form, .status {
+  .add-form, .levels-control, .status {
     grid-column: 1 / -1;
     justify-content: flex-start;
   }
@@ -1306,6 +1344,10 @@ main {
     <datalist id="feed-options"></datalist>
     <button type="submit" title="Add ladder" aria-label="Add ladder">+</button>
   </form>
+  <label class="levels-control" title="Max book levels">
+    Levels
+    <input class="levels-input" id="levels-input" type="number" min="1" max="200" step="1" inputmode="numeric" aria-label="Max book levels">
+  </label>
   <div class="status">
     <span class="status-dot" id="status-dot"></span>
     <span id="status-text">starting</span>
@@ -1317,11 +1359,17 @@ main {
   <div class="ladders" id="ladders"></div>
 </main>
 <script>
+const URL_PARAM_LEVELS = "levels";
+const URL_PARAM_MARKETS = "markets";
 const books = new Map();
 const feeds = new Map();
-const ladders = new Set();
+const ladders = new Set(initialMarkets());
+const MIN_LEVELS = 1;
+const MAX_LEVELS = 200;
 let latestStatus = { connection: "starting", message: "starting" };
-let bookDepth = 50;
+let serverBookDepth = 50;
+let maxLevels = initialMaxLevels();
+let maxLevelsIsUserSet = maxLevels != null;
 let selectedAsset = "";
 let renderedAvailableKey = "";
 let renderedDatalistKey = "";
@@ -1339,6 +1387,7 @@ const els = {
   form: document.getElementById("add-form"),
   input: document.getElementById("instrument-input"),
   options: document.getElementById("feed-options"),
+  levelsInput: document.getElementById("levels-input"),
   available: document.getElementById("available"),
   ladders: document.getElementById("ladders"),
   statusText: document.getElementById("status-text"),
@@ -1356,12 +1405,23 @@ els.themeToggle.addEventListener("click", () => {
 });
 applyTheme("light");
 
+els.levelsInput.value = String(maxLevels || serverBookDepth);
+
+els.levelsInput.addEventListener("input", () => {
+  maxLevels = parseMaxLevels(els.levelsInput.value) || MIN_LEVELS;
+  maxLevelsIsUserSet = true;
+  els.levelsInput.value = String(maxLevels);
+  syncUrlParams();
+  renderLadders();
+});
+
 els.form.addEventListener("submit", event => {
   event.preventDefault();
   const instrument = canonicalInstrument(els.input.value);
   if (!instrument) return;
   ladders.add(instrument);
   els.input.value = "";
+  syncUrlParams();
   renderLadders();
 });
 
@@ -1381,6 +1441,7 @@ els.available.addEventListener("click", event => {
   const button = event.target.closest("button[data-feed]");
   if (!button) return;
   ladders.add(button.dataset.feed);
+  syncUrlParams();
   renderLadders();
 });
 
@@ -1398,7 +1459,14 @@ function canonicalInstrument(value) {
 }
 
 function applySnapshot(snapshot) {
-  bookDepth = snapshot.book_depth || bookDepth;
+  serverBookDepth = parseMaxLevels(snapshot.book_depth) || serverBookDepth;
+  if (!maxLevelsIsUserSet) {
+    maxLevels = serverBookDepth;
+    els.levelsInput.value = String(maxLevels);
+    if (ladders.size > 0 && !urlHasParam(URL_PARAM_LEVELS)) {
+      syncUrlParams();
+    }
+  }
   latestStatus = snapshot.status || latestStatus;
   for (const feed of snapshot.feeds || []) {
     feeds.set(feed.instrument, feed);
@@ -1483,6 +1551,7 @@ function removeLadderFromEvent(event) {
   event.preventDefault();
   event.stopPropagation();
   ladders.delete(button.dataset.instrument);
+  syncUrlParams();
   renderLadders();
 }
 
@@ -1507,8 +1576,9 @@ function renderLadder(instrument) {
 }
 
 function renderBookRows(book) {
-  const asks = (book.asks || []).slice(0, bookDepth).reverse();
-  const bids = (book.bids || []).slice(0, bookDepth);
+  const depth = maxLevels || serverBookDepth;
+  const asks = (book.asks || []).slice(0, depth).reverse();
+  const bids = (book.bids || []).slice(0, depth);
   const maxQty = Math.max(1, ...asks.map(l => l.quantity || 0), ...bids.map(l => l.quantity || 0));
   return `<table class="book-table">
     <thead><tr><th class="qty">Qty</th><th class="price">Price</th><th class="depth">Depth</th></tr></thead>
@@ -1561,6 +1631,50 @@ function quantityDecimals(value) {
   if (abs >= 1000) return 1;
   if (abs >= 1) return 4;
   return 6;
+}
+
+function initialMaxLevels() {
+  return parseMaxLevels(new URLSearchParams(window.location.search).get(URL_PARAM_LEVELS));
+}
+
+function initialMarkets() {
+  const params = new URLSearchParams(window.location.search);
+  const rawMarkets = [
+    params.get(URL_PARAM_MARKETS) || "",
+    ...params.getAll("market"),
+  ];
+  return rawMarkets
+    .flatMap(value => String(value).split(","))
+    .map(canonicalInstrument)
+    .filter(Boolean);
+}
+
+function parseMaxLevels(value) {
+  const parsed = Number.parseInt(String(value ?? ""), 10);
+  if (!Number.isFinite(parsed)) return null;
+  return Math.max(MIN_LEVELS, Math.min(MAX_LEVELS, parsed));
+}
+
+function syncUrlParams() {
+  const url = new URL(window.location.href);
+  const levels = maxLevels || serverBookDepth;
+  if (levels) {
+    url.searchParams.set(URL_PARAM_LEVELS, String(levels));
+  }
+  const markets = Array.from(ladders);
+  if (markets.length > 0) {
+    url.searchParams.set(URL_PARAM_MARKETS, markets.join(","));
+  } else {
+    url.searchParams.delete(URL_PARAM_MARKETS);
+  }
+  url.searchParams.delete("market");
+  if (url.href !== window.location.href) {
+    window.history.replaceState(null, "", url);
+  }
+}
+
+function urlHasParam(name) {
+  return new URLSearchParams(window.location.search).has(name);
 }
 
 function escapeHtml(value) {

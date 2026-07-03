@@ -17,6 +17,14 @@ cargo run -p algo-mm-market-data --bin market_data_viewer -- \
 
 Then open `http://127.0.0.1:8787/`.
 
+The browser UI has a global `Levels` control for the maximum number of visible
+price levels per side across all ladders. It can also be initialized with a URL
+parameter, for example `http://127.0.0.1:8787/?levels=20`. Added ladders are
+also kept in the URL as a comma-separated `markets` parameter, so a URL like
+`http://127.0.0.1:8787/?levels=20&markets=KURU.MONUSDC,BINANCE.BTCUSDT` restores
+the requested books after a refresh. The frontend cannot show more levels than
+the backend sends.
+
 Useful options:
 
 - `--subject SUBJECT` subscribes to a Core NATS subject. Pass it more than once
