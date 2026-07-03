@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Mapping, Sequence
+import csv
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -44,6 +46,8 @@ def build_signal_viewer(
     market_data_config_path: str | Path | None = None,
     binary_path: str | Path | Sequence[str | Path] | None = None,
     book_depth: int = 50,
+    actions_csv: str | Path | None = None,
+    fills_csv: str | Path | None = None,
     source_from_cloud: bool = False,
     remote: str | None = None,
     catalog_root: str | Path | None = None,
@@ -146,7 +150,12 @@ def build_signal_viewer(
         temp_dir.cleanup()
         raise FileNotFoundError(f"signal viewer trace was not written: {trace_path}")
     try:
-        _annotate_viewer_trace(trace_path, signals)
+        _annotate_viewer_trace(
+            trace_path,
+            signals,
+            actions_csv=actions_csv,
+            fills_csv=fills_csv,
+        )
     except Exception:
         temp_dir.cleanup()
         raise
@@ -198,13 +207,329 @@ def _viewer_title(viewer_instruments: Sequence[str], signals: Sequence[Signal]) 
     return f"Signal viewer: {instruments} {signal_labels}"
 
 
-def _annotate_viewer_trace(trace_path: Path, signals: Sequence[Signal]) -> None:
+_SIMULATION_ACTION_REQUIRED_COLUMNS = {"timestamp", "action_type", "instrument"}
+_SIMULATION_ACTION_NUMERIC_COLUMNS = {
+    "best_ask_price",
+    "best_ask_quantity",
+    "best_bid_price",
+    "best_bid_quantity",
+    "fair_value",
+    "position_instr",
+    "price",
+    "quantity",
+    "strategy_position",
+}
+_SIMULATION_ACTION_BOOL_COLUMNS = {"fair_value_is_valid"}
+_SIMULATION_FILL_REQUIRED_COLUMNS = {
+    "timestamp",
+    "client_order_id",
+    "instrument",
+    "side",
+    "price",
+    "quantity",
+}
+_SIMULATION_FILL_NUMERIC_COLUMNS = {
+    "best_ask_price",
+    "best_ask_quantity",
+    "best_bid_price",
+    "best_bid_quantity",
+    "fair_value",
+    "fee_quote",
+    "fill_edge_bps",
+    "price",
+    "quantity",
+    "remaining_quantity",
+    "strategy_position_after_fill",
+}
+_SIMULATION_FILL_BOOL_COLUMNS = {"fair_value_is_valid"}
+
+
+def _annotate_viewer_trace(
+    trace_path: Path,
+    signals: Sequence[Signal],
+    *,
+    actions_csv: str | Path | None = None,
+    fills_csv: str | Path | None = None,
+) -> None:
     trace = json.loads(trace_path.read_text(encoding="utf-8"))
     trace["top_level_signals"] = [
         {"id": signal.id, "label": signal.readable_str()} for signal in signals
     ]
     trace["signal_tree"] = [_signal_tree(signal) for signal in signals]
+    trace["simulation_actions"] = []
+    trace["simulation_fills"] = []
+    if actions_csv is not None:
+        action_path = Path(actions_csv)
+        actions = _simulation_actions_from_csv(action_path)
+        _attach_simulation_records_to_trace(trace, actions)
+        trace["simulation_actions_source"] = str(action_path)
+        trace["simulation_actions"] = actions
+        fills_path = _simulation_fills_path(fills_csv, action_path)
+        if fills_path is not None:
+            fills = _simulation_fills_from_csv(fills_path)
+            _attach_simulation_records_to_trace(trace, fills)
+            trace["simulation_fills_source"] = str(fills_path)
+            trace["simulation_fills"] = fills
+    elif fills_csv is not None:
+        fills_path = Path(fills_csv)
+        fills = _simulation_fills_from_csv(fills_path)
+        _attach_simulation_records_to_trace(trace, fills)
+        trace["simulation_fills_source"] = str(fills_path)
+        trace["simulation_fills"] = fills
     trace_path.write_text(f"{json.dumps(trace, indent=2)}\n", encoding="utf-8")
+
+
+def _simulation_fills_path(
+    fills_csv: str | Path | None,
+    actions_csv: Path,
+) -> Path | None:
+    if fills_csv is not None:
+        return Path(fills_csv)
+    sibling = actions_csv.with_name("fills.csv")
+    return sibling if sibling.is_file() else None
+
+
+def _simulation_actions_from_csv(path: Path) -> list[JsonObject]:
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        fieldnames = set(reader.fieldnames or [])
+        missing = sorted(_SIMULATION_ACTION_REQUIRED_COLUMNS - fieldnames)
+        if missing:
+            missing_text = ", ".join(missing)
+            raise ValueError(f"simulation actions CSV missing columns: {missing_text}")
+
+        actions: list[JsonObject] = []
+        for row_number, row in enumerate(reader, start=2):
+            if not any(
+                (value or "").strip()
+                for value in row.values()
+                if value is not None
+            ):
+                continue
+            timestamp_ns = _parse_simulation_action_timestamp(
+                row.get("timestamp"),
+                path=path,
+                row_number=row_number,
+            )
+            action: JsonObject = {
+                "record_index": len(actions),
+                "timestamp_ns": timestamp_ns,
+                "timestamp": _format_timestamp_ns(timestamp_ns),
+            }
+            for column, raw_value in row.items():
+                if column is None or column == "timestamp":
+                    continue
+                action[column] = _parse_simulation_action_value(
+                    column,
+                    raw_value,
+                    path=path,
+                    row_number=row_number,
+                )
+            actions.append(action)
+    return actions
+
+
+def _simulation_fills_from_csv(path: Path) -> list[JsonObject]:
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        fieldnames = set(reader.fieldnames or [])
+        missing = sorted(_SIMULATION_FILL_REQUIRED_COLUMNS - fieldnames)
+        if missing:
+            missing_text = ", ".join(missing)
+            raise ValueError(f"simulation fills CSV missing columns: {missing_text}")
+
+        fills: list[JsonObject] = []
+        for row_number, row in enumerate(reader, start=2):
+            if not any(
+                (value or "").strip()
+                for value in row.values()
+                if value is not None
+            ):
+                continue
+            timestamp_ns = _parse_simulation_action_timestamp(
+                row.get("timestamp"),
+                path=path,
+                row_number=row_number,
+            )
+            fill: JsonObject = {
+                "record_index": len(fills),
+                "timestamp_ns": timestamp_ns,
+                "timestamp": _format_timestamp_ns(timestamp_ns),
+            }
+            for column, raw_value in row.items():
+                if column is None or column == "timestamp":
+                    continue
+                fill[column] = _parse_simulation_fill_value(
+                    column,
+                    raw_value,
+                    path=path,
+                    row_number=row_number,
+                )
+            fills.append(fill)
+    return fills
+
+
+def _parse_simulation_action_timestamp(
+    raw_value: str | None,
+    *,
+    path: Path,
+    row_number: int,
+) -> int:
+    raw = (raw_value or "").strip()
+    if not raw:
+        raise ValueError(f"{path}:{row_number}: simulation action timestamp is required")
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ValueError(
+            f"{path}:{row_number}: invalid simulation action timestamp {raw!r}"
+        ) from exc
+
+
+def _parse_simulation_action_value(
+    column: str,
+    raw_value: str | None,
+    *,
+    path: Path,
+    row_number: int,
+) -> str | int | float | bool | None:
+    raw = (raw_value or "").strip()
+    if raw == "":
+        return None
+    if column in _SIMULATION_ACTION_NUMERIC_COLUMNS:
+        try:
+            return float(raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"{path}:{row_number}: invalid {column} value {raw!r}"
+            ) from exc
+    if column in _SIMULATION_ACTION_BOOL_COLUMNS:
+        lowered = raw.lower()
+        if lowered == "true":
+            return True
+        if lowered == "false":
+            return False
+        raise ValueError(f"{path}:{row_number}: invalid {column} value {raw!r}")
+    return raw
+
+
+def _parse_simulation_fill_value(
+    column: str,
+    raw_value: str | None,
+    *,
+    path: Path,
+    row_number: int,
+) -> str | int | float | bool | None:
+    raw = (raw_value or "").strip()
+    if raw == "":
+        return None
+    if column in _SIMULATION_FILL_NUMERIC_COLUMNS:
+        try:
+            return float(raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"{path}:{row_number}: invalid {column} value {raw!r}"
+            ) from exc
+    if column in _SIMULATION_FILL_BOOL_COLUMNS:
+        lowered = raw.lower()
+        if lowered == "true":
+            return True
+        if lowered == "false":
+            return False
+        raise ValueError(f"{path}:{row_number}: invalid {column} value {raw!r}")
+    return raw
+
+
+def _format_timestamp_ns(timestamp_ns: int) -> str:
+    seconds, nanoseconds = divmod(timestamp_ns, 1_000_000_000)
+    timestamp = datetime.fromtimestamp(seconds, tz=timezone.utc)
+    return f"{timestamp:%Y-%m-%dT%H:%M:%S}.{nanoseconds:09d}Z"
+
+
+def _attach_simulation_records_to_trace(
+    trace: JsonObject,
+    records: list[JsonObject],
+) -> None:
+    eop_entries = _end_of_packet_entries(trace)
+    if not eop_entries:
+        for record in records:
+            record["frame_index"] = None
+            record["packet_index"] = None
+        return
+
+    timestamps = [entry[0] for entry in eop_entries]
+    start_ns, end_ns = _trace_timestamp_bounds(trace, timestamps)
+    for record in records:
+        record["frame_index"] = None
+        record["packet_index"] = None
+        timestamp_ns = record.get("timestamp_ns")
+        if not isinstance(timestamp_ns, int):
+            continue
+        if timestamp_ns < start_ns or timestamp_ns > end_ns:
+            continue
+        _, frame_index, packet_index = _nearest_eop_entry(
+            timestamp_ns,
+            eop_entries,
+            timestamps,
+        )
+        record["frame_index"] = frame_index
+        record["packet_index"] = packet_index
+
+
+def _end_of_packet_entries(trace: JsonObject) -> list[tuple[int, int, int | None]]:
+    frames = trace.get("frames")
+    if not isinstance(frames, list):
+        return []
+    entries: list[tuple[int, int, int | None]] = []
+    for fallback_index, frame in enumerate(frames):
+        if not isinstance(frame, dict) or frame.get("kind") != "end_of_packet":
+            continue
+        timestamp_ns = frame.get("timestamp_ns")
+        if not isinstance(timestamp_ns, int):
+            continue
+        frame_index = frame.get("index")
+        if not isinstance(frame_index, int):
+            frame_index = fallback_index
+        packet_index = frame.get("packet_index")
+        entries.append(
+            (
+                timestamp_ns,
+                frame_index,
+                packet_index if isinstance(packet_index, int) else None,
+            )
+        )
+    entries.sort(key=lambda entry: entry[0])
+    return entries
+
+
+def _trace_timestamp_bounds(
+    trace: JsonObject,
+    eop_timestamps: Sequence[int],
+) -> tuple[int, int]:
+    start_ns = trace.get("start_ns")
+    end_ns = trace.get("end_ns")
+    start = start_ns if isinstance(start_ns, int) else eop_timestamps[0]
+    end = end_ns if isinstance(end_ns, int) else eop_timestamps[-1]
+    return start, end
+
+
+def _nearest_eop_entry(
+    timestamp_ns: int,
+    entries: Sequence[tuple[int, int, int | None]],
+    timestamps: Sequence[int],
+) -> tuple[int, int, int | None]:
+    position = bisect_left(timestamps, timestamp_ns)
+    if position <= 0:
+        return entries[0]
+    if position >= len(entries):
+        return entries[-1]
+    before = entries[position - 1]
+    after = entries[position]
+    return (
+        before
+        if timestamp_ns - before[0] <= after[0] - timestamp_ns
+        else after
+    )
 
 
 def _signal_tree(signal: Signal) -> JsonObject:
@@ -424,10 +749,14 @@ def _viewer_html(title: str) -> str:
   --line: #d9dee8;
   --text: #1f2937;
   --muted: #697386;
-  --bid: #0f766e;
+  --bid: #2563eb;
   --ask: #b42318;
   --accent: #315c96;
   --accent-soft: #e8f0fb;
+  --action-submit: #7c3aed;
+  --action-cancel: #b45309;
+  --action-ioc-submit: #0e7490;
+  --fill: #9333ea;
   --button-bg: #ffffff;
   --chart-bg: #ffffff;
   --changed-bg: #e8f0fb;
@@ -454,10 +783,14 @@ def _viewer_html(title: str) -> str:
   --line: #334155;
   --text: #e5e7eb;
   --muted: #94a3b8;
-  --bid: #5eead4;
+  --bid: #93c5fd;
   --ask: #fca5a5;
   --accent: #93c5fd;
   --accent-soft: #1e3a5f;
+  --action-submit: #c4b5fd;
+  --action-cancel: #fbbf24;
+  --action-ioc-submit: #67e8f9;
+  --fill: #c084fc;
   --button-bg: #172033;
   --chart-bg: #0f172a;
   --changed-bg: #1e3a5f;
@@ -606,6 +939,7 @@ section {{
   border-radius: 8px;
   min-width: 0;
 }}
+section[hidden] {{ display: none; }}
 .order-books {{
   display: grid;
   grid-auto-flow: column;
@@ -636,6 +970,19 @@ section {{
 }}
 .order-book-panel.updating th {{ background: var(--updating-bg); }}
 .book-instrument {{ overflow-wrap: anywhere; }}
+.strategy-position {{
+  background: var(--signal-key-bg);
+  border: 1px solid var(--signal-key-line);
+  border-radius: 999px;
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  margin-left: auto;
+  padding: 2px 7px;
+  white-space: nowrap;
+}}
+.strategy-position[hidden] {{ display: none; }}
 .section-title {{
   display: flex;
   align-items: center;
@@ -712,6 +1059,50 @@ section {{
   right: 0;
   border-top: 2px solid var(--signal-color);
 }}
+.action-marker {{
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 2px dashed var(--action-color);
+}}
+.order-marker {{
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 2px solid var(--order-color);
+}}
+.order-marker.submit {{
+  border-top-width: 4px;
+}}
+.order-marker.cancel {{
+  border-top-style: dashed;
+  opacity: 0.45;
+}}
+.action-marker-label {{
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.2;
+  max-width: calc(100% - 8px);
+  overflow: hidden;
+  padding: 1px 4px;
+  position: absolute;
+  right: 4px;
+  text-overflow: ellipsis;
+  top: 0;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}}
+.order-marker.submit .action-marker-label {{
+  border-color: var(--order-color);
+  font-weight: 750;
+}}
+.order-marker.cancel .action-marker-label {{
+  color: var(--muted);
+}}
 table {{
   width: max-content;
   min-width: 100%;
@@ -731,6 +1122,19 @@ th, td {{
   white-space: nowrap;
 }}
 td {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
+.quantity-value {{
+  display: inline-grid;
+  grid-template-columns:
+    var(--book-qty-int-width, auto)
+    var(--book-qty-dot-width, 0ch)
+    var(--book-qty-frac-width, 0ch);
+  justify-content: end;
+  width: var(--book-qty-width, auto);
+}}
+.quantity-int {{ text-align: right; }}
+.quantity-dot {{ text-align: center; }}
+.quantity-dot.empty {{ visibility: hidden; }}
+.quantity-frac {{ text-align: left; }}
 thead tr {{ height: var(--book-header-height); }}
 tbody tr {{ height: var(--book-level-height); }}
 th {{
@@ -791,15 +1195,57 @@ th {{
   background: var(--chart-bg);
   border: 1px solid var(--soft-line);
   border-radius: 6px;
-  cursor: zoom-in;
+  cursor: crosshair;
   display: block;
-  height: 190px;
+  height: 238px;
   touch-action: none;
   width: 100%;
 }}
+.timeline-overview-bg {{ cursor: pointer; }}
+.timeline-overview-window {{ cursor: grab; }}
+.timeline-overview-handle {{ cursor: ew-resize; }}
 .timeline-empty {{
   color: var(--muted);
   padding: 10px 0;
+}}
+.action-list {{
+  display: grid;
+  gap: 6px;
+}}
+.action-row {{
+  align-items: center;
+  background: var(--row-bg);
+  border: 1px solid var(--soft-line);
+  border-radius: 6px;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  padding: 6px 8px;
+}}
+.action-badge {{
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  text-transform: uppercase;
+}}
+.action-badge.submit {{ color: var(--action-submit); }}
+.action-badge.cancel {{ color: var(--action-cancel); }}
+.action-badge.ioc_submit {{ color: var(--action-ioc-submit); }}
+.action-badge.fill {{ color: var(--fill); }}
+.action-main {{
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}}
+.action-meta {{
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  white-space: nowrap;
 }}
 .signal-tree {{
   display: grid;
@@ -954,6 +1400,10 @@ pre {{
       <div class="section-title" onclick="togglePanel('timeline')"><span>Timeline</span><button class="collapse-toggle" type="button" aria-expanded="true" title="Collapse Timeline">-</button></div>
       <div class="content"><div id="timeline"></div></div>
     </section>
+    <section class="actions-panel collapsible-panel" data-panel="actions" hidden>
+      <div class="section-title" onclick="togglePanel('actions')"><span>Simulation Events</span><button class="collapse-toggle" type="button" aria-expanded="true" title="Collapse Actions">-</button></div>
+      <div class="content"><div id="actions"></div></div>
+    </section>
     <section class="signals-panel collapsible-panel" data-panel="signals">
       <div class="section-title" onclick="togglePanel('signals')"><span>Signals</span><button class="collapse-toggle" type="button" aria-expanded="true" title="Collapse Signals">-</button></div>
       <div class="content">
@@ -979,6 +1429,8 @@ let syncingBookScroll = false;
 let timelineModel = null;
 let timelineView = null;
 let timelineHoverIndex = null;
+let timelineDrag = null;
+let timelineSuppressClick = false;
 let timelineResizeTimer = null;
 let timelineResizeObserver = null;
 let timelineSvgWidth = 720;
@@ -987,14 +1439,22 @@ const DENSE_LEVEL_LIMIT = 50;
 const ALIGNED_BOOK_MIDPOINT_TOLERANCE = 0.05;
 const TIMELINE_WIDTH_FALLBACK = 720;
 const TIMELINE_MIN_WIDTH = 320;
-const TIMELINE_HEIGHT = 190;
+const TIMELINE_HEIGHT = 238;
 const TIMELINE_PAD = {{ left: 8, right: 8, top: 10, bottom: 44 }};
+const TIMELINE_OVERVIEW_TOP = 202;
+const TIMELINE_OVERVIEW_HEIGHT = 28;
+const TIMELINE_OVERVIEW_HANDLE_WIDTH = 8;
+const TIMELINE_DRAG_THRESHOLD_PX = 3;
 const TIMELINE_MIN_SPAN = 8;
 const TIMELINE_ZOOM_IN_FACTOR = 0.9;
 const TIMELINE_ZOOM_OUT_FACTOR = 1.12;
 const TIMELINE_BID_COLOR = "#2563eb";
 const TIMELINE_ASK_COLOR = "#b42318";
 const TIMELINE_VALUATION_COLOR = "#0f766e";
+const TIMELINE_ACTION_SUBMIT_COLOR = "#7c3aed";
+const TIMELINE_ACTION_CANCEL_COLOR = "#b45309";
+const TIMELINE_ACTION_IOC_SUBMIT_COLOR = "#0e7490";
+const TIMELINE_FILL_COLOR = "#9333ea";
 const signalPalette = ["#315c96", "#b42318", "#0f766e", "#7c3aed", "#b45309", "#0e7490", "#be185d", "#4d7c0f"];
 
 const $ = (id) => document.getElementById(id);
@@ -1137,16 +1597,39 @@ function decimalPlaces(value) {{
   return Math.max(0, coefficientDecimals - exponent);
 }}
 
+function quantityDecimalPlaces(value) {{
+  if (!Number.isFinite(value)) return 0;
+  const tolerance = Math.max(1e-9, Math.abs(value) * 1e-12);
+  for (let decimals = 0; decimals <= 12; decimals++) {{
+    const rounded = Number(value.toFixed(decimals));
+    if (Math.abs(value - rounded) <= tolerance) return decimals;
+  }}
+  return Math.min(12, decimalPlaces(value));
+}}
+
 function formatBookNumber(value, decimals) {{
   if (value === undefined || value === null || !Number.isFinite(value)) return "";
   return Number(value).toFixed(decimals);
+}}
+
+function formatBookQuantity(value, decimals) {{
+  const shown = formatBookNumber(value, decimals);
+  const trimmed = shown.includes(".") ? shown.replace(/[.]?0+$/, "") : shown;
+  return trimmed === "" && Number(value) === 0 ? "0" : trimmed;
+}}
+
+function bookQuantityParts(value, decimals) {{
+  const shown = formatBookQuantity(value, decimals);
+  const [integer, fraction = ""] = shown.split(".");
+  return {{ integer, fraction, hasDecimal: shown.includes(".") }};
 }}
 
 function updateBookStats(stats, value, kind) {{
   if (!Number.isFinite(value)) return;
   const decimalKey = kind === "price" ? "priceDecimals" : "quantityDecimals";
   const valuesKey = kind === "price" ? "priceValues" : "quantityValues";
-  stats[decimalKey] = Math.max(stats[decimalKey], decimalPlaces(value));
+  const decimals = kind === "price" ? decimalPlaces(value) : quantityDecimalPlaces(value);
+  stats[decimalKey] = Math.max(stats[decimalKey], decimals);
   stats[valuesKey].push(value);
 }}
 
@@ -1157,6 +1640,8 @@ function emptyBookStats(instrument) {{
     quantityDecimals: 0,
     priceValues: [],
     quantityValues: [],
+    quantityIntegerWidthCh: 0,
+    quantityFractionWidthCh: 0,
     priceWidthCh: "Price".length,
     quantityWidthCh: "Bid Qty".length,
     panelWidthCh: 40,
@@ -1192,8 +1677,13 @@ function finalizeBookStats(stats) {{
     stats.priceWidthCh = Math.max(stats.priceWidthCh, formatBookNumber(value, stats.priceDecimals).length);
   }}
   for (const value of stats.quantityValues) {{
-    stats.quantityWidthCh = Math.max(stats.quantityWidthCh, formatBookNumber(value, stats.quantityDecimals).length);
+    const parts = bookQuantityParts(value, stats.quantityDecimals);
+    stats.quantityIntegerWidthCh = Math.max(stats.quantityIntegerWidthCh, parts.integer.length);
+    stats.quantityFractionWidthCh = Math.max(stats.quantityFractionWidthCh, parts.fraction.length);
   }}
+  const quantityDotWidthCh = stats.quantityFractionWidthCh > 0 ? 1 : 0;
+  const quantityNumberWidthCh = stats.quantityIntegerWidthCh + quantityDotWidthCh + stats.quantityFractionWidthCh;
+  stats.quantityWidthCh = Math.max(stats.quantityWidthCh, quantityNumberWidthCh);
   stats.quantityWidthCh = Math.max(stats.quantityWidthCh, "Ask Qty".length);
   stats.priceWidthCh = Math.max(stats.priceWidthCh, "Price".length);
   stats.panelWidthCh = stats.quantityWidthCh * 2 + stats.priceWidthCh + 6;
@@ -1222,9 +1712,21 @@ function bookMeta(book) {{
 function bookPanelStyle(meta) {{
   return [
     `--book-qty-width:${{meta.quantityWidthCh}}ch`,
+    `--book-qty-int-width:${{meta.quantityIntegerWidthCh}}ch`,
+    `--book-qty-dot-width:${{meta.quantityFractionWidthCh > 0 ? 1 : 0}}ch`,
+    `--book-qty-frac-width:${{meta.quantityFractionWidthCh}}ch`,
     `--book-price-width:${{meta.priceWidthCh}}ch`,
     `--book-panel-width:${{meta.panelWidthCh}}ch`,
   ].join(";");
+}}
+
+function quantityCell(value, cls, meta) {{
+  if (value === undefined || value === null || !Number.isFinite(value)) {{
+    return `<td class="${{cls}} quantity"></td>`;
+  }}
+  const parts = bookQuantityParts(value, meta.quantityDecimals);
+  const dotClass = parts.hasDecimal ? "quantity-dot" : "quantity-dot empty";
+  return `<td class="${{cls}} quantity"><span class="quantity-value"><span class="quantity-int">${{parts.integer}}</span><span class="${{dotClass}}">.</span><span class="quantity-frac">${{parts.fraction}}</span></span></td>`;
 }}
 
 function cell(value, cls = "", decimals = 0) {{
@@ -1242,7 +1744,7 @@ function priceCellClass(bidQuantity, askQuantity, impliedSide = "") {{
 function bookRow(bidQuantity, price, askQuantity, meta, rowClass = "", priceKey = null, impliedSide = "") {{
   const attrs = priceKey === null ? "" : ` data-price-int="${{priceKey}}"`;
   const priceClass = priceCellClass(bidQuantity, askQuantity, impliedSide);
-  return `<tr class="${{rowClass}}"${{attrs}}>${{cell(bidQuantity, "bid", meta.quantityDecimals)}}${{cell(price, priceClass, meta.priceDecimals)}}${{cell(askQuantity, "ask", meta.quantityDecimals)}}</tr>`;
+  return `<tr class="${{rowClass}}"${{attrs}}>${{quantityCell(bidQuantity, "bid", meta)}}${{cell(price, priceClass, meta.priceDecimals)}}${{quantityCell(askQuantity, "ask", meta)}}</tr>`;
 }}
 
 function sideMap(levels) {{
@@ -1311,20 +1813,23 @@ function ceilToStep(value, step) {{
   return Math.ceil(value / step) * step;
 }}
 
-function alignedBookStep(books) {{
-  let step = null;
+function sharedAlignedBookStep(books) {{
+  const steps = [];
   for (const book of books) {{
     const bookStep = inferredBookStep(book);
-    if (bookStep <= 0) continue;
-    step = step === null ? bookStep : gcd(step, bookStep);
+    if (bookStep <= 0) return null;
+    steps.push(bookStep);
   }}
-  return step || PRICE_SCALE;
+  if (!steps.length) return null;
+  return steps.every(step => step === steps[0]) ? steps[0] : null;
 }}
 
 function alignedBookLayout(books) {{
   if (hideEmptyLevels || books.length < 2) return null;
   const midpoints = books.map(bookMidpointInt);
   if (midpoints.some(value => value === null) || !closeBookMidpoints(midpoints)) return null;
+  const step = sharedAlignedBookStep(books);
+  if (step === null) return null;
 
   const allPrices = [];
   for (const book of books) {{
@@ -1335,7 +1840,6 @@ function alignedBookLayout(books) {{
   }}
   if (!allPrices.length) return null;
 
-  const step = alignedBookStep(books);
   const lowestGrid = floorToStep(Math.min(...allPrices), step);
   const highestGrid = ceilToStep(Math.max(...allPrices), step);
   const maxRows = Math.floor((highestGrid - lowestGrid) / step) + 1;
@@ -1451,6 +1955,7 @@ function orderBookPanelHtml(book, bookIndex, isUpdating) {{
   return `<section class="${{cls}}" data-book-index="${{bookIndex}}" data-instrument="${{escapeHtml(instrument)}}" style="${{bookPanelStyle(meta)}}">
     <div class="section-title">
       <span class="pill book-instrument">${{escapeHtml(instrument)}}</span>
+      <span class="strategy-position" data-strategy-position hidden title="Current strategy position"></span>
     </div>
     <div class="content book-scroll">
       <table>
@@ -1544,11 +2049,15 @@ function scrollBookToTop() {{
   }});
 }}
 
+function finiteNumber(value) {{
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}}
+
 function signalPriceValue(snapshot) {{
   if (!snapshot || !snapshot.is_valid) return null;
-  if (typeof snapshot.value === "number" && Number.isFinite(snapshot.value)) return snapshot.value;
-  const value = Number(snapshot.value);
-  return Number.isFinite(value) ? value : null;
+  return finiteNumber(snapshot.value);
 }}
 
 function topLevelSignals() {{
@@ -1574,6 +2083,304 @@ function signalInfo(signalId, byId = signalInfoById()) {{
 function signalValueText(frame, signalId) {{
   const snapshot = frame.signals[signalId] || {{ is_valid: false, formatted: "" }};
   return snapshot.is_valid ? snapshot.formatted : "invalid";
+}}
+
+function simulationActions() {{
+  return Array.isArray(trace?.simulation_actions) ? trace.simulation_actions : [];
+}}
+
+function simulationFills() {{
+  return Array.isArray(trace?.simulation_fills) ? trace.simulation_fills : [];
+}}
+
+function simulationHasEvents() {{
+  return simulationActions().length > 0 || simulationFills().length > 0;
+}}
+
+function actionTypeClass(action) {{
+  return String(action?.action_type || "action").replace(/[^a-z0-9_-]/gi, "-");
+}}
+
+function displayActionType(action) {{
+  return String(action?.action_type || "action").replaceAll("_", " ");
+}}
+
+function actionColor(action) {{
+  const actionType = String(action?.action_type || "");
+  if (actionType === "cancel") return TIMELINE_ACTION_CANCEL_COLOR;
+  if (actionType === "ioc_submit") return TIMELINE_ACTION_IOC_SUBMIT_COLOR;
+  return TIMELINE_ACTION_SUBMIT_COLOR;
+}}
+
+function sideColor(side) {{
+  return String(side || "").toLowerCase() === "sell" ? TIMELINE_ASK_COLOR : TIMELINE_BID_COLOR;
+}}
+
+function actionsForPacketIndex(packetIndex) {{
+  return simulationActions().filter(action => action.packet_index === packetIndex);
+}}
+
+function actionsForFrame(frame) {{
+  const packetActions = actionsForPacketIndex(frame.packet_index);
+  if (packetActions.length) return packetActions;
+  return simulationActions().filter(action => action.frame_index === frame.index);
+}}
+
+function fillsForPacketIndex(packetIndex) {{
+  return simulationFills().filter(fill => fill.packet_index === packetIndex);
+}}
+
+function fillsForFrame(frame) {{
+  const packetFills = fillsForPacketIndex(frame.packet_index);
+  if (packetFills.length) return packetFills;
+  return simulationFills().filter(fill => fill.frame_index === frame.index);
+}}
+
+function formatActionNumber(value) {{
+  const number = finiteNumber(value);
+  return number === null ? "" : formatTimelineValue(number);
+}}
+
+function actionMainText(action) {{
+  const pieces = [];
+  if (action.instrument) pieces.push(String(action.instrument));
+  if (action.side) pieces.push(String(action.side));
+  if (action.order_type) pieces.push(String(action.order_type));
+  const quantity = formatActionNumber(action.quantity);
+  const price = formatActionNumber(action.price);
+  if (quantity) pieces.push(`qty ${{quantity}}`);
+  if (price) pieces.push(`@ ${{price}}`);
+  return pieces.join(" ");
+}}
+
+function actionMetaText(action) {{
+  const pieces = [];
+  const actor = [action.actor_type, action.actor_id].filter(Boolean).join(" ");
+  const position = formatActionNumber(action.strategy_position);
+  const fairValue = formatActionNumber(action.fair_value);
+  if (actor) pieces.push(actor);
+  if (position) pieces.push(`pos ${{position}}`);
+  if (fairValue) pieces.push(`fv ${{fairValue}}`);
+  pieces.push(action.timestamp || String(action.timestamp_ns || ""));
+  return pieces.join(" | ");
+}}
+
+function actionMarkerText(action) {{
+  const side = String(action.side || "").slice(0, 1).toUpperCase();
+  const quantity = formatActionNumber(action.quantity);
+  return [displayActionType(action), side, quantity].filter(Boolean).join(" ");
+}}
+
+function orderMarkerText(order) {{
+  const side = String(order.side || "").slice(0, 1).toUpperCase();
+  const quantity = formatActionNumber(order.remaining_quantity ?? order.quantity);
+  const prefix = order.markerKind === "submit"
+    ? "submit"
+    : order.markerKind === "cancel"
+      ? "cancel"
+      : "open";
+  return [prefix, side, quantity].filter(Boolean).join(" ");
+}}
+
+function actionSummary(action) {{
+  return `${{displayActionType(action)}} ${{actionMainText(action)}}`.trim();
+}}
+
+function fillMainText(fill) {{
+  const pieces = [];
+  if (fill.instrument) pieces.push(String(fill.instrument));
+  if (fill.side) pieces.push(String(fill.side));
+  const quantity = formatActionNumber(fill.quantity);
+  const price = formatActionNumber(fill.price);
+  if (quantity) pieces.push(`qty ${{quantity}}`);
+  if (price) pieces.push(`@ ${{price}}`);
+  return pieces.join(" ");
+}}
+
+function fillMetaText(fill) {{
+  const pieces = [];
+  const remaining = formatActionNumber(fill.remaining_quantity);
+  const position = formatActionNumber(fill.strategy_position_after_fill);
+  const edge = formatActionNumber(fill.fill_edge_bps);
+  if (fill.transaction_hash) pieces.push(String(fill.transaction_hash));
+  if (remaining) pieces.push(`remaining ${{remaining}}`);
+  if (position) pieces.push(`pos ${{position}}`);
+  if (edge) pieces.push(`edge ${{edge}} bps`);
+  pieces.push(fill.timestamp || String(fill.timestamp_ns || ""));
+  return pieces.join(" | ");
+}}
+
+function fillSummary(fill) {{
+  return `fill ${{fillMainText(fill)}}`.trim();
+}}
+
+function renderSimulationEventRow(event) {{
+  if (event.kind === "fill") return renderFillRow(event.record);
+  return renderActionRow(event.record);
+}}
+
+function renderActionRow(action) {{
+  const mainText = actionMainText(action);
+  const metaText = actionMetaText(action);
+  return `<div class="action-row"><span class="action-badge ${{escapeHtml(actionTypeClass(action))}}">${{escapeHtml(displayActionType(action))}}</span><div class="action-main" title="${{escapeHtml(mainText)}}">${{escapeHtml(mainText)}}</div><div class="action-meta" title="${{escapeHtml(metaText)}}">${{escapeHtml(metaText)}}</div></div>`;
+}}
+
+function renderFillRow(fill) {{
+  const mainText = fillMainText(fill);
+  const metaText = fillMetaText(fill);
+  return `<div class="action-row"><span class="action-badge fill">fill</span><div class="action-main" title="${{escapeHtml(mainText)}}">${{escapeHtml(mainText)}}</div><div class="action-meta" title="${{escapeHtml(metaText)}}">${{escapeHtml(metaText)}}</div></div>`;
+}}
+
+function simulationEventRank(event) {{
+  if (event.kind === "fill") return 1;
+  const actionType = String(event.record?.action_type || "");
+  if (actionType === "cancel") return 2;
+  return 0;
+}}
+
+function simulationEventTimestamp(event) {{
+  return finiteNumber(event.record?.timestamp_ns) ?? 0;
+}}
+
+function simulationEventRecordIndex(event) {{
+  return finiteNumber(event.record?.record_index) ?? 0;
+}}
+
+function compareSimulationEvents(left, right) {{
+  return (
+    simulationEventTimestamp(left) - simulationEventTimestamp(right)
+    || simulationEventRank(left) - simulationEventRank(right)
+    || simulationEventRecordIndex(left) - simulationEventRecordIndex(right)
+  );
+}}
+
+function currentSimulationEvents(frame) {{
+  return [
+    ...actionsForFrame(frame).map(record => ({{ kind: "action", record }})),
+    ...fillsForFrame(frame).map(record => ({{ kind: "fill", record }})),
+  ].sort(compareSimulationEvents);
+}}
+
+function renderActions(frame) {{
+  const panel = document.querySelector(`[data-panel="actions"]`);
+  if (!panel) return;
+  panel.hidden = !simulationHasEvents();
+  if (!simulationHasEvents()) return;
+  const events = currentSimulationEvents(frame);
+  $("actions").innerHTML = events.length
+    ? `<div class="action-list">${{events.map(renderSimulationEventRow).join("")}}</div>`
+    : `<div class="timeline-empty">No simulation events for this packet</div>`;
+}}
+
+function simulationEventsThroughPacket(packetIndex) {{
+  const currentPacket = finiteNumber(packetIndex);
+  if (currentPacket === null) return [];
+  return [
+    ...simulationActions().map(record => ({{ kind: "action", record }})),
+    ...simulationFills().map(record => ({{ kind: "fill", record }})),
+  ].filter(event => {{
+    const eventPacket = finiteNumber(event.record?.packet_index);
+    return eventPacket !== null && eventPacket <= currentPacket;
+  }}).sort(compareSimulationEvents);
+}}
+
+function simulationPositionValue(event) {{
+  const record = event.record || {{}};
+  if (event.kind === "fill") return finiteNumber(record.strategy_position_after_fill);
+  return finiteNumber(record.strategy_position ?? record.position_instr);
+}}
+
+function simulationPositionsThroughPacket(packetIndex) {{
+  const positions = new Map();
+  for (const event of simulationEventsThroughPacket(packetIndex)) {{
+    const instrument = event.record?.instrument;
+    const position = simulationPositionValue(event);
+    if (instrument && position !== null) positions.set(instrument, position);
+  }}
+  return positions;
+}}
+
+function orderFromAction(action) {{
+  const clientOrderId = action.client_order_id || null;
+  const price = finiteNumber(action.price);
+  const quantity = finiteNumber(action.quantity);
+  if (!clientOrderId || price === null || quantity === null || quantity <= 0) return null;
+  return {{
+    actor_id: action.actor_id || null,
+    actor_type: action.actor_type || null,
+    client_order_id: clientOrderId,
+    instrument: action.instrument || null,
+    order_type: action.order_type || null,
+    price,
+    quantity,
+    remaining_quantity: quantity,
+    side: action.side || null,
+    submitted_packet_index: action.packet_index,
+    time_in_force: action.time_in_force || null,
+  }};
+}}
+
+function applyFillToOrder(order, fill) {{
+  const remaining = finiteNumber(fill.remaining_quantity);
+  if (remaining !== null) {{
+    order.remaining_quantity = remaining;
+    return;
+  }}
+  const quantity = finiteNumber(fill.quantity);
+  if (quantity !== null) {{
+    order.remaining_quantity = Math.max(0, (finiteNumber(order.remaining_quantity) ?? 0) - quantity);
+  }}
+}}
+
+function simulationOrderState(frame) {{
+  const packetIndex = frame.packet_index;
+  const activeOrders = new Map();
+  const packetOrderEvents = [];
+  const packetFills = [];
+  for (const event of simulationEventsThroughPacket(packetIndex)) {{
+    const record = event.record;
+    const isCurrentPacket = record.packet_index === packetIndex;
+    if (event.kind === "fill") {{
+      if (isCurrentPacket) packetFills.push(record);
+      const order = activeOrders.get(record.client_order_id);
+      if (order) {{
+        applyFillToOrder(order, record);
+        if ((finiteNumber(order.remaining_quantity) ?? 0) <= 0) {{
+          activeOrders.delete(record.client_order_id);
+        }}
+      }}
+      continue;
+    }}
+
+    const actionType = String(record.action_type || "");
+    if (actionType === "submit" || actionType === "ioc_submit") {{
+      const order = orderFromAction(record);
+      if (order && isCurrentPacket) {{
+        packetOrderEvents.push({{ ...order, markerKind: "submit" }});
+      }}
+      if (order && actionType !== "ioc_submit" && record.time_in_force !== "ioc") {{
+        activeOrders.set(order.client_order_id, order);
+      }}
+      continue;
+    }}
+    if (actionType === "cancel") {{
+      const existing = activeOrders.get(record.client_order_id);
+      if (existing && isCurrentPacket) {{
+        packetOrderEvents.push({{ ...existing, markerKind: "cancel" }});
+      }}
+      if (record.client_order_id) activeOrders.delete(record.client_order_id);
+    }}
+  }}
+
+  const eventOrderIds = new Set(packetOrderEvents.map(order => order.client_order_id));
+  const activeMarkers = Array.from(activeOrders.values())
+    .filter(order => !eventOrderIds.has(order.client_order_id))
+    .map(order => ({{ ...order, markerKind: "active" }}));
+  return {{
+    activeOrders: Array.from(activeOrders.values()),
+    orderMarkers: [...packetOrderEvents, ...activeMarkers],
+    fills: packetFills,
+  }};
 }}
 
 function togglePanel(panelName) {{
@@ -1653,6 +2460,50 @@ function timelinePlotWidth() {{
   return timelineSvgWidth - TIMELINE_PAD.left - TIMELINE_PAD.right;
 }}
 
+function timelineOverviewBottom() {{
+  return TIMELINE_OVERVIEW_TOP + TIMELINE_OVERVIEW_HEIGHT;
+}}
+
+function timelineOverviewX(sampleIndex) {{
+  const maxSpan = timelineMaxSpan();
+  const width = timelinePlotWidth();
+  if (maxSpan <= 0) return TIMELINE_PAD.left + width / 2;
+  return TIMELINE_PAD.left + (sampleIndex / maxSpan) * width;
+}}
+
+function timelineOverviewY(value) {{
+  if (!Number.isFinite(value)) return TIMELINE_OVERVIEW_TOP + TIMELINE_OVERVIEW_HEIGHT / 2;
+  const minValue = timelineModel?.minValue ?? 0;
+  const maxValue = timelineModel?.maxValue ?? 1;
+  if (maxValue <= minValue) return TIMELINE_OVERVIEW_TOP + TIMELINE_OVERVIEW_HEIGHT / 2;
+  return TIMELINE_OVERVIEW_TOP + 3 + ((maxValue - value) / (maxValue - minValue)) * (TIMELINE_OVERVIEW_HEIGHT - 6);
+}}
+
+function timelineOverviewSelection() {{
+  const view = currentTimelineView();
+  return {{
+    startX: timelineOverviewX(view.start),
+    endX: timelineOverviewX(view.end),
+  }};
+}}
+
+function timelineSvgPoint(event) {{
+  const svg = event.currentTarget?.classList?.contains("timeline-svg")
+    ? event.currentTarget
+    : document.querySelector(".timeline-svg");
+  if (!svg) return {{ x: 0, y: 0 }};
+  const rect = svg.getBoundingClientRect();
+  return {{
+    x: ((event.clientX - rect.left) / Math.max(rect.width, 1)) * timelineSvgWidth,
+    y: ((event.clientY - rect.top) / Math.max(rect.height, 1)) * TIMELINE_HEIGHT,
+  }};
+}}
+
+function timelineOverviewSampleForPoint(point) {{
+  const ratio = Math.max(0, Math.min(1, (point.x - TIMELINE_PAD.left) / timelinePlotWidth()));
+  return ratio * timelineMaxSpan();
+}}
+
 function timelineVisibleValueRange() {{
   if (!timelineModel?.samples?.length) return {{ minValue: 0, maxValue: 1 }};
   const view = currentTimelineView();
@@ -1662,6 +2513,11 @@ function timelineVisibleValueRange() {{
   for (let sampleIndex = firstSample; sampleIndex <= lastSample; sampleIndex++) {{
     const sample = timelineModel.samples[sampleIndex];
     values.push(sample.bid, sample.ask, sample.valuation);
+  }}
+  for (const item of timelineModel.fillSamples || []) {{
+    if (item.sampleIndex < firstSample || item.sampleIndex > lastSample) continue;
+    const price = finiteNumber(item.fill.price);
+    if (price !== null) values.push(price);
   }}
   const finiteValues = values.filter(value => Number.isFinite(value));
   if (!finiteValues.length) return {{ minValue: timelineModel.minValue, maxValue: timelineModel.maxValue }};
@@ -1755,6 +2611,37 @@ function formatTimelineValue(value) {{
   return value.toFixed(decimals).replace(/0+$/, "").replace(/\\.$/, "");
 }}
 
+function timelineEventSampleIndex(record, samples, sampleIndexByFrame) {{
+  const frameIndex = finiteNumber(record.frame_index);
+  if (frameIndex !== null && sampleIndexByFrame.has(frameIndex)) {{
+    return sampleIndexByFrame.get(frameIndex);
+  }}
+  const packetIndex = finiteNumber(record.packet_index);
+  if (packetIndex !== null) {{
+    const sampleIndex = samples.findIndex(sample => sample.packetIndex === packetIndex);
+    if (sampleIndex >= 0) return sampleIndex;
+  }}
+  return null;
+}}
+
+function buildTimelineActionSamples(samples) {{
+  const sampleIndexByFrame = new Map(samples.map((sample, sampleIndex) => [sample.frameIndex, sampleIndex]));
+  return simulationActions().map((action, actionIndex) => {{
+    const sampleIndex = timelineEventSampleIndex(action, samples, sampleIndexByFrame);
+    if (!Number.isFinite(sampleIndex)) return null;
+    return {{ action, actionIndex, sampleIndex }};
+  }}).filter(Boolean);
+}}
+
+function buildTimelineFillSamples(samples) {{
+  const sampleIndexByFrame = new Map(samples.map((sample, sampleIndex) => [sample.frameIndex, sampleIndex]));
+  return simulationFills().map((fill, fillIndex) => {{
+    const sampleIndex = timelineEventSampleIndex(fill, samples, sampleIndexByFrame);
+    if (!Number.isFinite(sampleIndex)) return null;
+    return {{ fill, fillIndex, sampleIndex }};
+  }}).filter(Boolean);
+}}
+
 function buildTimelineModel() {{
   const valuationSignal = topLevelSignals()[0] || null;
   const samples = [];
@@ -1769,6 +2656,8 @@ function buildTimelineModel() {{
     samples.push({{
       frameIndex,
       packetOrdinal: packetPosition(frame),
+      packetIndex: frame.packet_index,
+      timestampNs: frame.timestamp_ns,
       timestamp: frame.timestamp,
       bid: timelinePrice(book, "bid"),
       ask: timelinePrice(book, "ask"),
@@ -1791,6 +2680,8 @@ function buildTimelineModel() {{
     maxValue,
     priceDecimals,
     valuationLabel: valuationSignal?.label || valuationSignal?.id || "Valuation",
+    actionSamples: buildTimelineActionSamples(samples),
+    fillSamples: buildTimelineFillSamples(samples),
   }};
 }}
 
@@ -1842,7 +2733,11 @@ function readableTimelineTimestamp(sample) {{
 
 function timelineTargetText(sample) {{
   if (!sample) return "Hover timeline to preview click target";
-  return `target packet ${{sample.packetOrdinal}} | valuation ${{formatTimelineValue(sample.valuation)}} | ${{readableTimelineTimestamp(sample)}}`;
+  const actionCount = actionsForPacketIndex(sample.packetIndex).length;
+  const fillCount = fillsForPacketIndex(sample.packetIndex).length;
+  const actionText = actionCount ? ` | actions ${{actionCount}}` : "";
+  const fillText = fillCount ? ` | fills ${{fillCount}}` : "";
+  return `target packet ${{sample.packetOrdinal}} | valuation ${{formatTimelineValue(sample.valuation)}}${{actionText}}${{fillText}} | ${{readableTimelineTimestamp(sample)}}`;
 }}
 
 function timelineIndicator(sample, sampleIndex, color, range, dash = "") {{
@@ -1851,6 +2746,55 @@ function timelineIndicator(sample, sampleIndex, color, range, dash = "") {{
   const dashAttr = dash ? ` stroke-dasharray="${{dash}}"` : "";
   const radius = dash ? 3.5 : 4.5;
   return `<line x1="${{x}}" y1="${{TIMELINE_PAD.top}}" x2="${{x}}" y2="${{timelinePlotBottom()}}" stroke="${{color}}" stroke-width="1.2"${{dashAttr}}></line>${{timelinePointCircles(sample, sampleIndex, range, radius)}}`;
+}}
+
+function timelineTrianglePath(x, y, direction, size) {{
+  if (direction === "down") {{
+    return `M${{x}} ${{y + size}} L${{x - size}} ${{y - size}} L${{x + size}} ${{y - size}} Z`;
+  }}
+  return `M${{x}} ${{y - size}} L${{x - size}} ${{y + size}} L${{x + size}} ${{y + size}} Z`;
+}}
+
+function timelineOrderLane(action) {{
+  const side = String(action.side || "").toLowerCase();
+  return side === "sell"
+    ? {{ y: TIMELINE_PAD.top + 9, direction: "down" }}
+    : {{ y: timelinePlotBottom() - 9, direction: "up" }};
+}}
+
+function timelineActionMarkers() {{
+  const items = (timelineModel?.actionSamples || []).filter(item => timelineIndexInView(item.sampleIndex));
+  if (!items.length) return "";
+  return items.map((item, visibleIndex) => {{
+    const action = item.action;
+    const lane = timelineOrderLane(action);
+    const offset = ((visibleIndex % 3) - 1) * 4;
+    const x = timelineX(item.sampleIndex) + offset;
+    const color = sideColor(action.side);
+    const title = escapeHtml(actionSummary(action));
+    if (String(action.action_type || "") === "cancel") {{
+      const size = 8;
+      return `<g><title>${{title}}</title><rect x="${{(x - size / 2).toFixed(2)}}" y="${{(lane.y - size / 2).toFixed(2)}}" width="${{size}}" height="${{size}}" fill="${{color}}" stroke="var(--chart-bg)" stroke-width="1.2" opacity="0.82"></rect></g>`;
+    }}
+    const path = timelineTrianglePath(x, lane.y, lane.direction, 6);
+    return `<g><title>${{title}}</title><path d="${{path}}" fill="${{color}}" stroke="var(--chart-bg)" stroke-width="1.2"></path></g>`;
+  }}).join("");
+}}
+
+function timelineFillMarkers(range) {{
+  const items = (timelineModel?.fillSamples || []).filter(item => timelineIndexInView(item.sampleIndex));
+  if (!items.length) return "";
+  return items.map((item, visibleIndex) => {{
+    const fill = item.fill;
+    const price = finiteNumber(fill.price);
+    if (price === null) return "";
+    const x = timelineX(item.sampleIndex) + ((visibleIndex % 3) - 1) * 4;
+    const y = timelineY(price, range.minValue, range.maxValue);
+    const direction = String(fill.side || "").toLowerCase() === "sell" ? "down" : "up";
+    const title = escapeHtml(fillSummary(fill));
+    const path = timelineTrianglePath(x, y, direction, 6);
+    return `<g><title>${{title}}</title><path d="${{path}}" fill="${{TIMELINE_FILL_COLOR}}" stroke="var(--chart-bg)" stroke-width="1.2"></path></g>`;
+  }}).join("");
 }}
 
 function timelineValuationLabel(sample, sampleIndex, range) {{
@@ -1866,18 +2810,58 @@ function timelineValuationLabel(sample, sampleIndex, range) {{
   return `<text x="${{labelX.toFixed(2)}}" y="${{textY.toFixed(2)}}" fill="${{TIMELINE_VALUATION_COLOR}}" stroke="var(--chart-bg)" stroke-width="3" paint-order="stroke" font-size="10" font-weight="600">${{escapeHtml(text)}}</text>`;
 }}
 
-function timelineZoomIndicator() {{
+function timelineOverviewPath(samples, key) {{
+  const pieces = [];
+  for (let sampleIndex = 0; sampleIndex < samples.length; sampleIndex++) {{
+    const value = samples[sampleIndex][key];
+    if (!Number.isFinite(value)) continue;
+    const x = timelineOverviewX(sampleIndex).toFixed(2);
+    const y = timelineOverviewY(value).toFixed(2);
+    pieces.push(`${{pieces.length ? "L" : "M"}}${{x}} ${{y}}`);
+  }}
+  return pieces.join(" ");
+}}
+
+function timelineOverviewGrid() {{
+  if (!timelineModel?.samples?.length) return "";
+  const ticks = 4;
+  const lines = [];
+  for (let i = 1; i < ticks; i++) {{
+    const x = TIMELINE_PAD.left + (timelinePlotWidth() * i) / ticks;
+    lines.push(`<line x1="${{x.toFixed(2)}}" y1="${{TIMELINE_OVERVIEW_TOP}}" x2="${{x.toFixed(2)}}" y2="${{timelineOverviewBottom()}}" stroke="var(--soft-line)" stroke-width="1"></line>`);
+  }}
+  return lines.join("");
+}}
+
+function timelineZoomPane() {{
   if (!timelineModel?.samples?.length || timelineModel.samples.length < 2) return "";
-  const view = currentTimelineView();
-  const maxSpan = timelineMaxSpan();
-  const y = TIMELINE_HEIGHT - 16;
+  const {{ startX, endX }} = timelineOverviewSelection();
   const left = TIMELINE_PAD.left;
-  const width = timelinePlotWidth();
-  const startX = left + (view.start / maxSpan) * width;
-  const endX = left + (view.end / maxSpan) * width;
-  const zoomRatio = maxSpan > 0 ? (view.end - view.start) / maxSpan : 1;
+  const right = timelineSvgWidth - TIMELINE_PAD.right;
+  const top = TIMELINE_OVERVIEW_TOP;
+  const bottom = timelineOverviewBottom();
+  const width = Math.max(1, endX - startX);
+  const zoomRatio = (currentTimelineView().end - currentTimelineView().start) / timelineMaxSpan();
   const label = `${{Math.max(1, Math.round(100 / Math.max(zoomRatio, 0.000001)))}}x`;
-  return `<line x1="${{left}}" y1="${{y}}" x2="${{timelineSvgWidth - TIMELINE_PAD.right}}" y2="${{y}}" stroke="var(--line)" stroke-width="4" stroke-linecap="round"></line><line x1="${{startX.toFixed(2)}}" y1="${{y}}" x2="${{endX.toFixed(2)}}" y2="${{y}}" stroke="var(--accent)" stroke-width="5" stroke-linecap="round"></line><text x="${{timelineSvgWidth - TIMELINE_PAD.right}}" y="${{TIMELINE_HEIGHT - 4}}" text-anchor="end" fill="var(--muted)" font-size="10">${{label}}</text>`;
+  const handleY = top + 3;
+  const handleHeight = TIMELINE_OVERVIEW_HEIGHT - 6;
+  const leftHandleX = startX - TIMELINE_OVERVIEW_HANDLE_WIDTH / 2;
+  const rightHandleX = endX - TIMELINE_OVERVIEW_HANDLE_WIDTH / 2;
+  return `<g class="timeline-overview" aria-label="Timeline overview zoom pane">
+    <title>Timeline overview. Drag the highlighted window or its handles to pan or resize the visible range.</title>
+    <rect class="timeline-overview-bg" x="${{left}}" y="${{top}}" width="${{right - left}}" height="${{TIMELINE_OVERVIEW_HEIGHT}}" rx="3" fill="var(--panel)" stroke="var(--line)" stroke-width="1"></rect>
+    ${{timelineOverviewGrid()}}
+    <path d="${{timelineOverviewPath(timelineModel.samples, "bid")}}" fill="none" stroke="${{TIMELINE_BID_COLOR}}" stroke-width="1" opacity="0.65"></path>
+    <path d="${{timelineOverviewPath(timelineModel.samples, "ask")}}" fill="none" stroke="${{TIMELINE_ASK_COLOR}}" stroke-width="1" opacity="0.55"></path>
+    <path d="${{timelineOverviewPath(timelineModel.samples, "valuation")}}" fill="none" stroke="${{TIMELINE_VALUATION_COLOR}}" stroke-width="1.2" opacity="0.72"></path>
+    <rect x="${{left}}" y="${{top}}" width="${{Math.max(0, startX - left).toFixed(2)}}" height="${{TIMELINE_OVERVIEW_HEIGHT}}" fill="var(--text)" opacity="0.08"></rect>
+    <rect x="${{endX.toFixed(2)}}" y="${{top}}" width="${{Math.max(0, right - endX).toFixed(2)}}" height="${{TIMELINE_OVERVIEW_HEIGHT}}" fill="var(--text)" opacity="0.08"></rect>
+    <rect class="timeline-overview-window" x="${{startX.toFixed(2)}}" y="${{top}}" width="${{width.toFixed(2)}}" height="${{TIMELINE_OVERVIEW_HEIGHT}}" fill="var(--accent-soft)" opacity="0.48" stroke="var(--accent)" stroke-width="1.4"></rect>
+    <rect class="timeline-overview-handle" x="${{leftHandleX.toFixed(2)}}" y="${{handleY}}" width="${{TIMELINE_OVERVIEW_HANDLE_WIDTH}}" height="${{handleHeight}}" rx="2" fill="var(--panel)" stroke="var(--accent)" stroke-width="1.2"></rect>
+    <rect class="timeline-overview-handle" x="${{rightHandleX.toFixed(2)}}" y="${{handleY}}" width="${{TIMELINE_OVERVIEW_HANDLE_WIDTH}}" height="${{handleHeight}}" rx="2" fill="var(--panel)" stroke="var(--accent)" stroke-width="1.2"></rect>
+    <text x="${{(startX + width / 2).toFixed(2)}}" y="${{bottom - 3}}" text-anchor="middle" fill="var(--muted)" font-size="10">|||</text>
+    <text x="${{right}}" y="${{top - 4}}" text-anchor="end" fill="var(--muted)" font-size="10">${{label}}</text>
+  </g>`;
 }}
 
 function renderTimeline(frame) {{
@@ -1900,24 +2884,28 @@ function renderTimeline(frame) {{
       <span class="timeline-legend-item"><span class="timeline-swatch" style="background:${{TIMELINE_BID_COLOR}}"></span>Best bid</span>
       <span class="timeline-legend-item"><span class="timeline-swatch" style="background:${{TIMELINE_ASK_COLOR}}"></span>Best ask</span>
       <span class="timeline-legend-item"><span class="timeline-swatch" style="background:${{TIMELINE_VALUATION_COLOR}}"></span>Valuation</span>
+      ${{simulationActions().length ? `<span class="timeline-legend-item"><span class="timeline-swatch" style="background:${{TIMELINE_BID_COLOR}}"></span>Orders/cancels</span>` : ""}}
+      ${{simulationFills().length ? `<span class="timeline-legend-item"><span class="timeline-swatch" style="background:${{TIMELINE_FILL_COLOR}}"></span>Fills</span>` : ""}}
       <span class="status">${{escapeHtml(targetText)}}</span>
     </div>
-    <svg class="timeline-svg" viewBox="0 0 ${{timelineSvgWidth}} ${{TIMELINE_HEIGHT}}" role="img" aria-label="Best bid, best ask, and valuation over end-of-packet frames" onclick="timelineClick(event)" onmousemove="timelineHover(event)" onmouseleave="timelineHoverLeave()">
+    <svg class="timeline-svg" viewBox="0 0 ${{timelineSvgWidth}} ${{TIMELINE_HEIGHT}}" role="img" aria-label="Best bid, best ask, valuation, and zoom overview over end-of-packet frames" onclick="timelineClick(event)" onmousedown="timelineMouseDown(event)" onmousemove="timelineHover(event)" onmouseleave="timelineHoverLeave()">
       ${{timelineYGrid(yRange)}}
       <path d="${{timelinePath(timelineModel.samples, "bid", yRange.minValue, yRange.maxValue)}}" fill="none" stroke="${{TIMELINE_BID_COLOR}}" stroke-width="1.8"></path>
       <path d="${{timelinePath(timelineModel.samples, "ask", yRange.minValue, yRange.maxValue)}}" fill="none" stroke="${{TIMELINE_ASK_COLOR}}" stroke-width="1.8"></path>
       <path d="${{timelinePath(timelineModel.samples, "valuation", yRange.minValue, yRange.maxValue)}}" fill="none" stroke="${{TIMELINE_VALUATION_COLOR}}" stroke-width="1.8"></path>
+      ${{timelineActionMarkers()}}
+      ${{timelineFillMarkers(yRange)}}
       ${{timelineIndicator(selectedSample, selectedIndex, "var(--muted)", yRange, "3 3")}}
       ${{timelineIndicator(targetSample, targetIndex, "var(--text)", yRange)}}
       ${{timelineValuationLabel(labelSample, labelIndex, yRange)}}
-      ${{timelineZoomIndicator()}}
+      ${{timelineZoomPane()}}
     </svg>`;
   setupTimelineWheel();
 }}
 
 function timelineSampleIndexForEvent(event) {{
-  const rect = event.currentTarget.getBoundingClientRect();
-  const svgX = ((event.clientX - rect.left) / rect.width) * timelineSvgWidth;
+  const point = timelineSvgPoint(event);
+  const svgX = point.x;
   const left = TIMELINE_PAD.left;
   const width = timelineSvgWidth - TIMELINE_PAD.left - TIMELINE_PAD.right;
   const ratio = Math.max(0, Math.min(1, (svgX - left) / width));
@@ -1925,8 +2913,95 @@ function timelineSampleIndexForEvent(event) {{
   return view.start + ratio * (view.end - view.start);
 }}
 
+function timelineOverviewDragMode(point) {{
+  const {{ startX, endX }} = timelineOverviewSelection();
+  if (Math.abs(point.x - startX) <= TIMELINE_OVERVIEW_HANDLE_WIDTH) return "resize-start";
+  if (Math.abs(point.x - endX) <= TIMELINE_OVERVIEW_HANDLE_WIDTH) return "resize-end";
+  if (point.x >= startX && point.x <= endX) return "overview-pan";
+  return "overview-recenter";
+}}
+
+function centeredTimelineView(center, span) {{
+  return normalizedTimelineView({{ start: center - span / 2, end: center + span / 2 }});
+}}
+
+function timelineMouseDown(event) {{
+  if (!timelineModel?.samples?.length || timelineModel.samples.length < 2 || event.button !== 0) return;
+  const point = timelineSvgPoint(event);
+  const view = currentTimelineView();
+  const span = view.end - view.start;
+  if (span <= 0) return;
+  const inOverview = point.y >= TIMELINE_OVERVIEW_TOP && point.y <= timelineOverviewBottom();
+  const inMainPlot = point.y >= TIMELINE_PAD.top && point.y <= timelinePlotBottom();
+  if (!inOverview && !inMainPlot) return;
+
+  let mode = inOverview ? timelineOverviewDragMode(point) : "chart-pan";
+  let startView = view;
+  if (mode === "overview-recenter") {{
+    startView = centeredTimelineView(timelineOverviewSampleForPoint(point), span);
+    timelineView = startView;
+    mode = "overview-pan";
+    timelineSuppressClick = true;
+    renderTimeline(trace.frames[index]);
+  }}
+
+  timelineDrag = {{
+    mode,
+    startX: point.x,
+    startClientX: event.clientX,
+    startView,
+    moved: false,
+  }};
+  event.preventDefault();
+}}
+
+function updateTimelineDrag(event) {{
+  if (!timelineDrag || !timelineModel?.samples?.length) return false;
+  const point = timelineSvgPoint(event);
+  const dx = point.x - timelineDrag.startX;
+  const clientDx = event.clientX - timelineDrag.startClientX;
+  if (Math.abs(clientDx) >= TIMELINE_DRAG_THRESHOLD_PX) timelineDrag.moved = true;
+
+  const start = timelineDrag.startView.start;
+  const end = timelineDrag.startView.end;
+  const span = end - start;
+  const maxSpan = timelineMaxSpan();
+  const minSpan = timelineMinSpan();
+  const fullDelta = (dx / Math.max(timelinePlotWidth(), 1)) * maxSpan;
+  if (timelineDrag.mode === "resize-start") {{
+    const nextStart = Math.max(0, Math.min(end - minSpan, start + fullDelta));
+    timelineView = normalizedTimelineView({{ start: nextStart, end }});
+  }} else if (timelineDrag.mode === "resize-end") {{
+    const nextEnd = Math.min(maxSpan, Math.max(start + minSpan, end + fullDelta));
+    timelineView = normalizedTimelineView({{ start, end: nextEnd }});
+  }} else if (timelineDrag.mode === "overview-pan") {{
+    timelineView = normalizedTimelineView({{ start: start + fullDelta, end: end + fullDelta }});
+  }} else {{
+    const viewDelta = (dx / Math.max(timelinePlotWidth(), 1)) * span;
+    timelineView = normalizedTimelineView({{ start: start - viewDelta, end: end - viewDelta }});
+  }}
+
+  if (timelineDrag.moved) timelineSuppressClick = true;
+  renderTimeline(trace.frames[index]);
+  event.preventDefault();
+  event.stopPropagation();
+  return true;
+}}
+
+function timelineMouseUp() {{
+  if (!timelineDrag) return;
+  if (timelineDrag.moved) timelineSuppressClick = true;
+  timelineDrag = null;
+}}
+
 function timelineClick(event) {{
   if (!timelineModel?.samples?.length) return;
+  if (timelineSuppressClick) {{
+    timelineSuppressClick = false;
+    return;
+  }}
+  const point = timelineSvgPoint(event);
+  if (point.y > timelinePlotBottom()) return;
   const hovered = validTimelineHoverIndex();
   const sampleIndex = hovered >= 0 ? hovered : Math.max(0, Math.min(
     timelineModel.samples.length - 1,
@@ -1939,7 +3014,16 @@ function timelineClick(event) {{
 }}
 
 function timelineHover(event) {{
+  if (updateTimelineDrag(event)) return;
   if (!timelineModel?.samples?.length) return;
+  const point = timelineSvgPoint(event);
+  if (point.y > timelinePlotBottom()) {{
+    if (timelineHoverIndex !== null) {{
+      timelineHoverIndex = null;
+      renderTimeline(trace.frames[index]);
+    }}
+    return;
+  }}
   const nextIndex = Math.max(0, Math.min(
     timelineModel.samples.length - 1,
     Math.round(timelineSampleIndexForEvent(event)),
@@ -1950,6 +3034,7 @@ function timelineHover(event) {{
 }}
 
 function timelineHoverLeave() {{
+  if (timelineDrag) return;
   if (timelineHoverIndex === null) return;
   timelineHoverIndex = null;
   renderTimeline(trace.frames[index]);
@@ -1982,6 +3067,14 @@ function timelineWheel(event) {{
 function setupTimelineWheel() {{
   const svg = document.querySelector(".timeline-svg");
   if (svg) svg.addEventListener("wheel", timelineWheel, {{ passive: false }});
+}}
+
+function setupTimelineDragEvents() {{
+  window.addEventListener("mousemove", event => updateTimelineDrag(event));
+  window.addEventListener("mouseup", timelineMouseUp);
+  window.addEventListener("blur", () => {{
+    timelineDrag = null;
+  }});
 }}
 
 function scheduleTimelineResizeRender() {{
@@ -2025,6 +3118,41 @@ function signalMarkerTop(price, panel) {{
   return firstCenter + ((topPrice - signalPrice) / step) * (secondCenter - firstCenter);
 }}
 
+function orderPriceMarkers(frame, panel) {{
+  const bookInstrument = panel.dataset.instrument || "";
+  const markers = [];
+  for (const order of simulationOrderState(frame).orderMarkers) {{
+    if (order.instrument !== bookInstrument) continue;
+    const price = finiteNumber(order.price);
+    const top = price === null ? null : signalMarkerTop(price, panel);
+    if (top === null) continue;
+    const color = sideColor(order.side);
+    const label = escapeHtml(orderMarkerText(order));
+    const stateClass = escapeHtml(order.markerKind || "active");
+    markers.push(
+      `<div class="order-marker ${{stateClass}}" style="--order-color:${{color}}; top:${{top}}px"><span class="action-marker-label">${{label}}</span></div>`
+    );
+  }}
+  return markers;
+}}
+
+function renderStrategyPosition(frame, book, panel) {{
+  const badge = panel.querySelector("[data-strategy-position]");
+  if (!badge) return;
+  const instrument = book.instrument || "";
+  const position = simulationPositionsThroughPacket(frame.packet_index).get(instrument);
+  if (position === undefined) {{
+    badge.hidden = true;
+    badge.textContent = "";
+    return;
+  }}
+  const shown = formatActionNumber(position);
+  badge.hidden = false;
+  badge.textContent = `pos ${{shown}}`;
+  badge.title = `Current strategy position for ${{instrument || "this order book"}}`;
+  badge.setAttribute("aria-label", `Current strategy position: ${{shown}}`);
+}}
+
 function renderSignalMarkers(frame, panel) {{
   const layer = panel.querySelector(".book-marker-layer");
   const scroll = panel.querySelector(".book-scroll");
@@ -2043,6 +3171,7 @@ function renderSignalMarkers(frame, panel) {{
       `<div class="signal-marker" style="--signal-color:${{color}}; top:${{top}}px"></div>`
     );
   }});
+  markers.push(...orderPriceMarkers(frame, panel));
   layer.innerHTML = markers.join("");
 }}
 
@@ -2052,6 +3181,7 @@ function renderBook(book, frame, panel, layout = null) {{
   const tbody = panel.querySelector(".book");
   if (!tbody) return;
   tbody.innerHTML = rows.join("");
+  renderStrategyPosition(frame, book, panel);
   if (!layout) centerBookAtMidpoint(book, panel);
   renderSignalMarkers(frame, panel);
 }}
@@ -2129,6 +3259,7 @@ function render() {{
   updateUrl(frame);
   renderOrderBooks(frame);
   renderTimeline(frame);
+  renderActions(frame);
   renderSignals(frame);
   renderUpdate(frame);
   $("prev-update").disabled = !hasUpdateInCurrentPacket(-1);
@@ -2150,6 +3281,7 @@ async function boot() {{
   timelineModel = buildTimelineModel();
   timelineView = timelineModel?.samples?.length ? fullTimelineView(timelineModel.samples.length) : null;
   setupTimelineResize();
+  setupTimelineDragEvents();
   index = frameIndexFromUrl();
   $("prev-update").onclick = () => moveUpdateInPacket(-1);
   $("next-update").onclick = () => moveUpdateInPacket(1);

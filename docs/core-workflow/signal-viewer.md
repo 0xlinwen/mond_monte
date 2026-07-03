@@ -6,6 +6,7 @@ Status: describes current signal viewer behavior.
 
 - [Quick Start](#quick-start)
 - [Python Usage](#python-usage)
+- [Simulation Events](#simulation-events)
 - [Reading The Viewer](#reading-the-viewer)
 - [Troubleshooting](#troubleshooting)
 
@@ -92,6 +93,10 @@ Useful options:
 - `market_data_config_path`: override `MARKET_DATA_CONFIG` for this run.
 - `binary_path`: use a prebuilt `signal_dump` binary or command.
 - `book_depth`: choose how many book levels the trace records.
+- `actions_csv`: overlay a strategy simulation's `actions.csv` on the trace.
+  If a sibling `fills.csv` exists, the viewer loads it automatically.
+- `fills_csv`: explicitly overlay a strategy simulation's fills when they are
+  not next to `actions_csv`.
 - `source_from_cloud=True`: fetch the required feed partitions from object
   storage before building the trace. The helper uses the same manifest and
   rclone-backed fetch path as the historical research tooling.
@@ -123,6 +128,31 @@ build_signal_viewer(
 )
 ```
 
+## Simulation Events
+
+To debug a simulated strategy decision, run the simulation for the same window
+you want to inspect, then open the signal viewer on the strategy's top-level
+valuation signal or signals:
+
+```python
+result = simulation.run(repo)
+
+build_signal_viewer(
+    ["KURU.MONUSDC", "COINBASE.MONUSD"],
+    [valuation],
+    "2026-06-29 01:00:00Z",
+    "2026-06-29 01:14:57Z",
+    actions_csv=result.actions_csv,
+)
+```
+
+The viewer reads the runtime simulation `actions.csv` and, when available, the
+matching `fills.csv`. It associates each simulation event inside the trace
+window with the nearest end-of-packet frame and leaves events outside the trace
+window unmatched. This keeps the usual signal-debugging workflow intact while
+showing simulated submits, cancels, fills, actor metadata, position, fair value,
+and book context beside the packet that produced them.
+
 ## Reading The Viewer
 
 The viewer shows one frame at a time:
@@ -132,8 +162,11 @@ The viewer shows one frame at a time:
   signal phase for a packet.
 - Each order book panel shows bid quantity, price, and ask quantity. Multiple
   panels are shown side by side in a horizontal strip. When dense ladders for
-  multiple instruments have close midpoints, their price rows share one aligned
-  grid and one vertical scroll.
+  multiple instruments have close midpoints and the same inferred price
+  granularity, their price rows share one aligned grid and one vertical scroll.
+  Quantity columns infer a compact decimal precision and round away tiny
+  floating-point artifacts from the trace. Bid and ask quantities align on the
+  decimal point, including whole-number quantities with an implicit decimal.
 - The order book updated by the current market update, or by the packet shown
   on an end-of-packet frame, gets a subtle yellow highlight.
 - Signal rows highlight when the end-of-packet notification list says a signal
@@ -144,10 +177,15 @@ The viewer shows one frame at a time:
   best ask, and the first top-level signal value at each end-of-packet frame.
   Series are drawn as step lines, holding each value until the next packet
   sample.
-  Scrolling over the timeline zooms horizontally around the cursor; horizontal
-  trackpad scrolling pans the zoomed range. The chart fills the available panel
-  width and redraws after browser or panel resizes. A bottom overview bar shows
-  the visible zoom window relative to the full trace.
+  If `actions_csv` is supplied, the timeline also marks simulation submits and
+  cancels. New orders are triangles, cancels are squares, bid-side order events
+  are blue, and offer-side order events are red. When fills are loaded, they are
+  purple triangles at the fill price and packet time.
+  Scrolling over the timeline zooms horizontally around the cursor. Horizontal
+  trackpad scrolling or dragging the main chart pans the zoomed range side to
+  side. The chart fills the available panel width and redraws after browser or
+  panel resizes. A bottom zoom pane previews the full trace with a draggable
+  visible-window selector and resize handles.
 - The timeline draws dotted y-grid lines and left-edge ticks at visible book
   price levels. Hovering snaps a target indicator to the nearest packet and
   shows the packet number, valuation value, and
@@ -156,6 +194,12 @@ The viewer shows one frame at a time:
   selected packet when the cursor is outside the chart.
 - The Timeline, Signals, and Update panels can be collapsed by clicking their
   headers.
+- When simulation events are loaded, the Simulation Events panel lists the
+  current packet's actions and fills. The traded order book also shows active
+  simulated orders. Orders submitted on the current packet use a heavier marker;
+  orders cancelled on the current packet use a lighter dashed marker at their
+  previous price. The relevant order book header shows the current strategy
+  position, with a tooltip identifying it as the current position.
 - Price-valued signals are drawn as horizontal markers on each visible book
   when their value falls inside that book's visible price window.
 

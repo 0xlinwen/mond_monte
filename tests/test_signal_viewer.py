@@ -16,6 +16,8 @@ from algo_trading.signals import Constant, Expression, PriceForSize
 
 
 class SignalViewerTests(unittest.TestCase):
+    FIXTURES = Path(__file__).parent / "fixtures"
+
     def test_build_signal_viewer_writes_trace_and_serves_ui(self) -> None:
         with TemporaryDirectory() as root:
             fake_signal_dump = Path(root) / "fake_signal_dump.py"
@@ -82,6 +84,17 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertNotIn("<th class=\"bid\">Bid</th>", html)
                 self.assertIn("let bookDisplayMeta = new Map()", html)
                 self.assertIn("function decimalPlaces(value)", html)
+                self.assertIn("function quantityDecimalPlaces(value)", html)
+                self.assertIn("Math.abs(value - rounded) <= tolerance", html)
+                self.assertIn("kind === \"price\" ? decimalPlaces(value) : quantityDecimalPlaces(value)", html)
+                self.assertIn("function formatBookQuantity(value, decimals)", html)
+                self.assertIn('shown.includes(".") ? shown.replace(/[.]?0+$/, "") : shown', html)
+                self.assertIn("function bookQuantityParts(value, decimals)", html)
+                self.assertIn("function quantityCell(value, cls, meta)", html)
+                self.assertIn("quantityIntegerWidthCh", html)
+                self.assertIn("quantityFractionWidthCh", html)
+                self.assertIn("grid-template-columns:", html)
+                self.assertIn("quantity-dot empty", html)
                 self.assertIn("function inferBookDisplayMeta(frames)", html)
                 self.assertIn("bookDisplayMeta = inferBookDisplayMeta(trace.frames)", html)
                 self.assertIn("return Number(value).toFixed(decimals)", html)
@@ -143,6 +156,9 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertIn("aria-label=\"Toggle dark mode\"", html)
                 self.assertIn("class=\"moon-icon\"", html)
                 self.assertIn(".moon-icon::after", html)
+                self.assertIn("--bid: #2563eb", html)
+                self.assertIn("data-strategy-position hidden title=\"Current strategy position\"", html)
+                self.assertIn(".strategy-position", html)
                 self.assertIn("display: flex", html)
                 self.assertIn("justify-content: flex-end", html)
                 self.assertIn(":root[data-theme=\"dark\"]", html)
@@ -177,12 +193,18 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertIn("padding: 6px 0", html)
                 self.assertIn("let timelineView = null", html)
                 self.assertIn("let timelineHoverIndex = null", html)
+                self.assertIn("let timelineDrag = null", html)
+                self.assertIn("let timelineSuppressClick = false", html)
                 self.assertIn("let timelineResizeTimer = null", html)
                 self.assertIn("let timelineResizeObserver = null", html)
                 self.assertIn("let timelineSvgWidth = 720", html)
                 self.assertIn("const TIMELINE_WIDTH_FALLBACK = 720", html)
                 self.assertIn("const TIMELINE_MIN_WIDTH = 320", html)
                 self.assertIn("const TIMELINE_PAD = { left: 8, right: 8", html)
+                self.assertIn("const TIMELINE_HEIGHT = 238", html)
+                self.assertIn("const TIMELINE_OVERVIEW_TOP = 202", html)
+                self.assertIn("const TIMELINE_OVERVIEW_HANDLE_WIDTH = 8", html)
+                self.assertIn("const TIMELINE_DRAG_THRESHOLD_PX = 3", html)
                 self.assertIn("const TIMELINE_MIN_SPAN = 8", html)
                 self.assertIn("const TIMELINE_ZOOM_IN_FACTOR = 0.9", html)
                 self.assertIn("const TIMELINE_ZOOM_OUT_FACTOR = 1.12", html)
@@ -215,15 +237,26 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertNotIn("<rect x=\"${labelX.toFixed(2)}\"", html)
                 self.assertIn("const labelIndex = targetSample ? targetIndex : selectedIndex", html)
                 self.assertIn("const labelSample = targetSample || selectedSample", html)
-                self.assertIn("function timelineZoomIndicator()", html)
+                self.assertIn("function timelineOverviewPath(samples, key)", html)
+                self.assertIn("function timelineZoomPane()", html)
+                self.assertIn("class=\"timeline-overview-window\"", html)
+                self.assertIn("class=\"timeline-overview-handle\"", html)
+                self.assertIn("Timeline overview. Drag the highlighted window", html)
+                self.assertNotIn("function timelineZoomIndicator()", html)
                 self.assertIn("function readableTimelineTimestamp(sample)", html)
                 self.assertIn("function timelineHover(event)", html)
                 self.assertIn("function timelineHoverLeave()", html)
                 self.assertIn("function renderTimeline(frame)", html)
                 self.assertIn("function timelineClick(event)", html)
+                self.assertIn("function timelineMouseDown(event)", html)
+                self.assertIn("function updateTimelineDrag(event)", html)
+                self.assertIn("function timelineMouseUp()", html)
                 self.assertIn("function timelineWheel(event)", html)
                 self.assertIn("function setupTimelineWheel()", html)
+                self.assertIn("function setupTimelineDragEvents()", html)
                 self.assertIn("addEventListener(\"wheel\", timelineWheel, { passive: false })", html)
+                self.assertIn("window.addEventListener(\"mousemove\", event => updateTimelineDrag(event))", html)
+                self.assertIn("window.addEventListener(\"mouseup\", timelineMouseUp)", html)
                 self.assertIn(
                     "event.deltaY > 0 ? TIMELINE_ZOOM_OUT_FACTOR : TIMELINE_ZOOM_IN_FACTOR",
                     html,
@@ -235,6 +268,7 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertIn("timelineResizeObserver.observe(target)", html)
                 self.assertIn("timelineResizeTimer = window.setTimeout", html)
                 self.assertIn("onclick=\"timelineClick(event)\"", html)
+                self.assertIn("onmousedown=\"timelineMouseDown(event)\"", html)
                 self.assertIn("onmousemove=\"timelineHover(event)\"", html)
                 self.assertIn("onmouseleave=\"timelineHoverLeave()\"", html)
                 self.assertIn("target packet", html)
@@ -243,6 +277,7 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertIn("timelineModel = buildTimelineModel()", html)
                 self.assertIn("timelineView = timelineModel?.samples?.length ? fullTimelineView", html)
                 self.assertIn("setupTimelineResize()", html)
+                self.assertIn("setupTimelineDragEvents()", html)
                 self.assertIn("Best bid", html)
                 self.assertIn("Best ask", html)
                 self.assertIn("Valuation", html)
@@ -277,12 +312,15 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertIn("packet_instruments", html)
                 self.assertIn("function priceCellClass(bidQuantity, askQuantity", html)
                 self.assertIn("function bookRow(bidQuantity, price, askQuantity, meta", html)
-                self.assertIn("cell(bidQuantity, \"bid\", meta.quantityDecimals)", html)
-                self.assertIn("cell(askQuantity, \"ask\", meta.quantityDecimals)", html)
+                self.assertIn("quantityCell(bidQuantity, \"bid\", meta)", html)
+                self.assertIn("quantityCell(askQuantity, \"ask\", meta)", html)
                 self.assertIn("const DENSE_LEVEL_LIMIT = 50", html)
                 self.assertIn("function renderDenseBook(book, meta, layout = null)", html)
                 self.assertIn("function denseBookWindow", html)
                 self.assertIn("function alignedBookLayout(books)", html)
+                self.assertIn("function sharedAlignedBookStep(books)", html)
+                self.assertIn("steps.every(step => step === steps[0])", html)
+                self.assertIn("if (step === null) return null", html)
                 self.assertIn("function closeBookMidpoints(midpoints)", html)
                 self.assertIn("function setupSharedBookScroll(aligned)", html)
                 self.assertIn("function centerAlignedBooks(layout)", html)
@@ -329,6 +367,115 @@ class SignalViewerTests(unittest.TestCase):
                     [{"id": signal.id, "label": signal.readable_str(), "children": []}],
                 )
                 self.assertIn(server.url, stdout.getvalue())
+            finally:
+                server.shutdown()
+
+    def test_build_signal_viewer_loads_simulation_actions_from_fixture(self) -> None:
+        with TemporaryDirectory() as root:
+            fake_signal_dump = Path(root) / "fake_signal_dump.py"
+            fake_signal_dump.write_text(_FAKE_SIGNAL_DUMP, encoding="utf-8")
+            fake_signal_dump.chmod(0o755)
+
+            actions_csv = (
+                self.FIXTURES
+                / "simulations/kuru_coinbase_2026-06-29_010000_011457/actions.csv"
+            )
+            signal = PriceForSize("KURU.MONUSDC", target_qty=10000, metric="mean")
+            server = build_signal_viewer(
+                "KURU.MONUSDC",
+                [signal],
+                "2026-06-29 01:00:00Z",
+                "2026-06-29 01:01:00Z",
+                binary_path=[sys.executable, fake_signal_dump],
+                book_depth=2,
+                actions_csv=actions_csv,
+                open_browser=False,
+                block=False,
+            )
+            try:
+                trace = json.loads(server.trace_path.read_text())
+                self.assertEqual(trace["simulation_actions_source"], str(actions_csv))
+                self.assertEqual(
+                    trace["simulation_fills_source"],
+                    str(actions_csv.with_name("fills.csv")),
+                )
+                actions = trace["simulation_actions"]
+                fills = trace["simulation_fills"]
+                self.assertEqual(len(actions), 27)
+                self.assertEqual(len(fills), 11)
+
+                first = actions[0]
+                self.assertEqual(first["timestamp_ns"], 1782694800678981011)
+                self.assertEqual(first["timestamp"], "2026-06-29T01:00:00.678981011Z")
+                self.assertEqual(first["strategy_id"], "Strategy:default")
+                self.assertEqual(first["actor_type"], "Quoter")
+                self.assertEqual(first["action_type"], "submit")
+                self.assertEqual(first["instrument"], "KURU.MONUSDC")
+                self.assertEqual(first["side"], "buy")
+                self.assertAlmostEqual(first["price"], 0.018754)
+                self.assertEqual(first["quantity"], 1000.0)
+                self.assertTrue(first["fair_value_is_valid"])
+                self.assertAlmostEqual(first["fair_value"], 0.018755)
+                self.assertEqual(first["frame_index"], 1)
+                self.assertEqual(first["packet_index"], 0)
+
+                cancel = next(
+                    action for action in actions if action["action_type"] == "cancel"
+                )
+                self.assertIsNone(cancel["price"])
+                self.assertIsNone(cancel["quantity"])
+                self.assertIsNone(cancel["frame_index"])
+                self.assertIsNone(cancel["packet_index"])
+
+                first_fill = fills[0]
+                self.assertEqual(first_fill["timestamp_ns"], 1782694800678981011)
+                self.assertEqual(first_fill["transaction_hash"], "sim-fill-1")
+                self.assertEqual(first_fill["client_order_id"], "Strategy:default|Quoter:826a584ccfbbd1c1|sell|2")
+                self.assertEqual(first_fill["side"], "sell")
+                self.assertAlmostEqual(first_fill["price"], 0.018765)
+                self.assertEqual(first_fill["quantity"], 1000.0)
+                self.assertEqual(first_fill["remaining_quantity"], 0.0)
+                self.assertEqual(first_fill["frame_index"], 1)
+                self.assertEqual(first_fill["packet_index"], 0)
+
+                with urlopen(server.url, timeout=2) as response:
+                    html = response.read().decode("utf-8")
+                self.assertIn("Simulation Events", html)
+                self.assertIn("data-panel=\"actions\"", html)
+                self.assertIn("onclick=\"togglePanel('actions')\"", html)
+                self.assertIn("function simulationActions()", html)
+                self.assertIn("function simulationFills()", html)
+                self.assertIn("function renderActions(frame)", html)
+                self.assertIn("function orderPriceMarkers(frame, panel)", html)
+                self.assertIn("function simulationOrderState(frame)", html)
+                self.assertIn("function simulationPositionValue(event)", html)
+                self.assertIn("function simulationPositionsThroughPacket(packetIndex)", html)
+                self.assertIn("function renderStrategyPosition(frame, book, panel)", html)
+                self.assertIn("strategy_position_after_fill", html)
+                self.assertIn("Current strategy position for", html)
+                self.assertIn("function timelineActionMarkers()", html)
+                self.assertIn("function timelineFillMarkers(range)", html)
+                self.assertIn("trace?.simulation_actions", html)
+                self.assertIn("trace?.simulation_fills", html)
+                self.assertIn("renderActions(frame)", html)
+                self.assertIn("Orders/cancels</span>", html)
+                self.assertIn("Fills</span>", html)
+                self.assertIn("No simulation events for this packet", html)
+                self.assertIn("const TIMELINE_FILL_COLOR = \"#9333ea\"", html)
+                self.assertIn(".order-marker.submit", html)
+                self.assertIn(".order-marker.cancel", html)
+                self.assertIn("timelineTrianglePath", html)
+
+                with urlopen(f"{server.url}trace.json", timeout=2) as response:
+                    served_trace = json.loads(response.read())
+                self.assertEqual(
+                    served_trace["simulation_actions"][0]["client_order_id"],
+                    "Strategy:default|Quoter:826a584ccfbbd1c1|buy|1",
+                )
+                self.assertEqual(
+                    served_trace["simulation_fills"][0]["transaction_hash"],
+                    "sim-fill-1",
+                )
             finally:
                 server.shutdown()
 
