@@ -1036,6 +1036,7 @@ fn apply_fill(
         });
     }
 
+    let was_pending_cancel = order.status == OrderStatus::PendingCancel;
     order.fill_ids.insert(fill_id.to_owned());
     order.filled_quantity += quantity;
     order.remaining_quantity = (order.remaining_quantity - quantity).max(0.0);
@@ -1048,6 +1049,8 @@ fn apply_fill(
         order.pending_price = None;
         order.pending_quantity = None;
         OrderStatus::Filled
+    } else if was_pending_cancel {
+        OrderStatus::PendingCancel
     } else {
         OrderStatus::PartiallyFilled
     };
@@ -1335,6 +1338,68 @@ mod tests {
             manager.live_order(&client_order_id).unwrap().status,
             OrderStatus::Canceled
         );
+    }
+
+    #[test]
+    fn pending_cancel_remains_cancelable_after_partial_fill() {
+        let mut manager = OrderManager::new("Strategy:test");
+        let submit_requests = manager
+            .apply_intents(
+                [OrderIntent::SubmitLimit {
+                    actor_id: ActorId::from("Quoter:q1"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Sell,
+                    price: 101.0,
+                    quantity: 7.0,
+                }],
+                100,
+            )
+            .unwrap();
+        let client_order_id = submit_requests[0].client_order_id().clone();
+
+        manager
+            .apply_order_event(OrderEvent::Accepted {
+                timestamp: 101,
+                client_order_id: client_order_id.clone(),
+                venue_order_id: VenueOrderId::from("venue-1"),
+            })
+            .unwrap();
+        manager
+            .apply_intents(
+                [OrderIntent::Cancel {
+                    actor_id: ActorId::from("Quoter:q1"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Sell,
+                }],
+                102,
+            )
+            .unwrap();
+
+        manager
+            .apply_order_event(OrderEvent::Filled {
+                timestamp: 103,
+                client_order_id: client_order_id.clone(),
+                fill_id: "fill-1".to_owned(),
+                side: Side::Sell,
+                price: 101.0,
+                quantity: 3.0,
+                fee_quote: 0.0,
+            })
+            .unwrap();
+        let order = manager.live_order(&client_order_id).unwrap();
+        assert_eq!(order.status, OrderStatus::PendingCancel);
+        assert_eq!(order.remaining_quantity, 4.0);
+
+        manager
+            .apply_order_event(OrderEvent::CancelAccepted {
+                timestamp: 104,
+                client_order_id: client_order_id.clone(),
+            })
+            .unwrap();
+        let order = manager.live_order(&client_order_id).unwrap();
+        assert_eq!(order.status, OrderStatus::Canceled);
+        assert_eq!(order.remaining_quantity, 0.0);
+        assert_eq!(order.filled_quantity, 3.0);
     }
 
     #[test]

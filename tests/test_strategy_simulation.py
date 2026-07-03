@@ -182,6 +182,71 @@ class StrategySimulationTests(unittest.TestCase):
             }
             self.assertEqual(response_deltas_ns, {400_000_000})
 
+    def test_perpl_midpoint_quoter_simulation_matches_fixtures(self) -> None:
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+
+        expected_dir = (
+            self.FIXTURES
+            / "simulations/perpl_midpoint_2026-06-29_010000_011457"
+        )
+        with TemporaryDirectory() as tmp:
+            output = SimulationOutput(
+                actions_csv=Path(tmp) / "actions.csv",
+                responses_csv=Path(tmp) / "responses.csv",
+            )
+
+            result = self._perpl_simulation(output).run(self.REPO_ROOT, cargo=cargo)
+            expected_result = json.loads((expected_dir / "result.json").read_text())
+
+            self.assertEqual(result.summary, expected_result)
+            self.assertEqual(result.summary["num_orders_sent"], 2)
+            self.assertEqual(result.summary["num_orders_cancelled"], 2)
+            self.assertEqual(result.summary["num_fills"], 0)
+            self.assertEqual(result.summary["ending_position"], 0.0)
+            self.assertAlmostEqual(result.summary["pnl"], 0.0)
+            self.assertEqual(
+                output.actions_csv.read_text(),
+                (expected_dir / "actions.csv").read_text(),
+            )
+            self.assertEqual(
+                output.responses_csv.read_text(),
+                (expected_dir / "responses.csv").read_text(),
+            )
+            with output.actions_csv.open() as handle:
+                action_rows = list(csv.DictReader(handle))
+            self.assertEqual(len(action_rows), 4)
+            self.assertEqual({row["actor_type"] for row in action_rows}, {"Quoter"})
+            self.assertEqual({row["prod_strategy_id"] for row in action_rows}, {"0"})
+            self.assertEqual({row["instrument"] for row in action_rows}, {"PERPL.MONAUSDP"})
+            self.assertEqual(
+                [
+                    row["client_order_id"]
+                    for row in action_rows
+                    if row["action_type"] == "submit"
+                ],
+                ["1", "2"],
+            )
+
+            with output.responses_csv.open() as handle:
+                response_rows = list(csv.DictReader(handle))
+            response_types = [row["response_type"] for row in response_rows]
+            self.assertEqual(response_types.count("accepted"), 2)
+            self.assertEqual(response_types.count("cancel_accepted"), 2)
+            self.assertEqual(response_types.count("fill"), 0)
+            self.assertEqual({row["prod_strategy_id"] for row in response_rows}, {"0"})
+            accepted = next(
+                row for row in response_rows if row["response_type"] == "accepted"
+            )
+            self.assertEqual(accepted["client_order_id"], "1")
+            self.assertEqual(accepted["actor_type"], "Quoter")
+            self.assertEqual(accepted["instrument"], "PERPL.MONAUSDP")
+            self.assertEqual(accepted["side"], "buy")
+            self.assertTrue(accepted["price"])
+            self.assertTrue(accepted["quantity"])
+            self.assertTrue(accepted["remaining_quantity"])
+
     def _simulation(
         self,
         output: SimulationOutput,
@@ -221,6 +286,40 @@ class StrategySimulationTests(unittest.TestCase):
             ),
             instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
             tick_sizes={"KURU.MONUSDC": 0.000001},
+            pnl_valuation=valuation.id,
+        )
+
+    def _perpl_simulation(self, output: SimulationOutput) -> StrategySimulation:
+        valuation = Midpoint("PERPL.MONAUSDP")
+        quoter = Quoter(
+            valuation=valuation,
+            instrument="PERPL.MONAUSDP",
+            quantity=100,
+            max_position=300,
+            baseline_edge_bps=1,
+            prop_skew_entry=0,
+            prop_skew_exit=0,
+            prop_maintain=0,
+            price_change_mode="cancel_and_submit",
+        )
+        strategy = Strategy(
+            actors=[quoter],
+            pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1000},
+            max_short_position=1000,
+        )
+        return StrategySimulation(
+            strategy=strategy,
+            market_data_root=self.FIXTURES / "market_data",
+            start_ns=self.START_NS,
+            end_ns=self.END_NS,
+            output=output,
+            simulator=SimulatorConfig(
+                "PERPL.MONAUSDP",
+                submit_latency_to_md_ms=400,
+                cancel_latency_to_md_ms=400,
+            ),
+            instruments=["PERPL.MONAUSDP"],
+            tick_sizes={"PERPL.MONAUSDP": 0.000001},
             pnl_valuation=valuation.id,
         )
 

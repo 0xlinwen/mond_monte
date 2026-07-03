@@ -1,0 +1,5 @@
+timestamp,response_type,strategy_id,prod_strategy_id,actor_id,actor_type,client_order_id,venue_order_id,transaction_hash,instrument,side,price,quantity,remaining_quantity,fee_quote,strategy_position_after_fill,fair_value_signal_id,fair_value,fair_value_is_valid,fill_edge_bps,best_bid_price,best_bid_quantity,best_ask_price,best_ask_quantity
+1782694800400000000,accepted,Strategy:default,0,Quoter:96451e5d70912a15,Quoter,1,sim-1,,PERPL.MONAUSDP,buy,0.018668999999999998,100,100,0,0,Midpoint:ab284dee1860e88e,0.0186715,true,,0.018671,132582,0.018672,222870
+1782694800400000000,accepted,Strategy:default,0,Quoter:96451e5d70912a15,Quoter,2,sim-2,,PERPL.MONAUSDP,sell,0.018674,100,100,0,0,Midpoint:ab284dee1860e88e,0.0186715,true,,0.018671,132582,0.018672,222870
+1782694811400000000,cancel_accepted,Strategy:default,0,Quoter:96451e5d70912a15,Quoter,1,,,PERPL.MONAUSDP,buy,0.018668999999999998,100,0,0,0,Midpoint:ab284dee1860e88e,0.0186715,false,,0.018776,133148,,
+1782694811400000000,cancel_accepted,Strategy:default,0,Quoter:96451e5d70912a15,Quoter,2,,,PERPL.MONAUSDP,sell,0.018674,100,0,0,0,Midpoint:ab284dee1860e88e,0.0186715,false,,0.018776,133148,,

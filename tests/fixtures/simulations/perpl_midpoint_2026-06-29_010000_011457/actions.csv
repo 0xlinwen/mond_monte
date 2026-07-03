@@ -1,0 +1,5 @@
+timestamp,strategy_id,prod_strategy_id,actor_id,actor_type,strategy_mode,action_type,client_order_id,instrument,side,price,quantity,order_type,time_in_force,position_instr,strategy_position,fair_value_signal_id,fair_value,fair_value_is_valid,best_bid_price,best_bid_quantity,best_ask_price,best_ask_quantity
+1782694800000000000,Strategy:default,0,Quoter:96451e5d70912a15,Quoter,normal,submit,1,PERPL.MONAUSDP,buy,0.018668999999999998,100,limit,gtc,0,0,Midpoint:ab284dee1860e88e,0.0186715,true,0.018671,132582,0.018672,222870
+1782694800000000000,Strategy:default,0,Quoter:96451e5d70912a15,Quoter,normal,submit,2,PERPL.MONAUSDP,sell,0.018674,100,limit,gtc,0,0,Midpoint:ab284dee1860e88e,0.0186715,true,0.018671,132582,0.018672,222870
+1782694811000000000,Strategy:default,0,Quoter:96451e5d70912a15,Quoter,stopped,cancel,1,PERPL.MONAUSDP,buy,0.018668999999999998,100,limit,gtc,0,0,Midpoint:ab284dee1860e88e,0.0186715,false,0.018776,133148,,
+1782694811000000000,Strategy:default,0,Quoter:96451e5d70912a15,Quoter,stopped,cancel,2,PERPL.MONAUSDP,sell,0.018674,100,limit,gtc,0,0,Midpoint:ab284dee1860e88e,0.0186715,false,0.018776,133148,,
