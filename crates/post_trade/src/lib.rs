@@ -146,6 +146,14 @@ pub struct ActionRecord {
 
 impl ActionRecord {
     pub fn from_order_request(request: &OrderRequest, context: DecisionContextRecord) -> Self {
+        Self::from_order_request_with_live_order(request, context, None)
+    }
+
+    pub fn from_order_request_with_live_order(
+        request: &OrderRequest,
+        context: DecisionContextRecord,
+        live_order: Option<&LiveOrder>,
+    ) -> Self {
         match request {
             OrderRequest::Submit(request) => Self {
                 timestamp: request.timestamp,
@@ -174,29 +182,35 @@ impl ActionRecord {
                 bbo: context.bbo,
                 top_level_signals: context.top_level_signals,
             },
-            OrderRequest::Cancel(request) => Self {
-                timestamp: request.timestamp,
-                strategy_id: context.strategy_id,
-                prod_strategy_id: context.prod_strategy_id,
-                actor_id: request.actor_id.clone(),
-                actor_type: context.actor_type,
-                strategy_mode: context.strategy_mode,
-                action_type: ActionType::Cancel,
-                client_order_id: Some(request.client_order_id.clone()),
-                instrument: request.instrument.clone(),
-                side: request.side,
-                price: None,
-                quantity: None,
-                order_type: None,
-                time_in_force: None,
-                strategy_position: context.strategy_position,
-                position_instr: context.position_instr,
-                fair_value_signal_id: context.fair_value_signal_id,
-                fair_value: context.fair_value,
-                fair_value_is_valid: context.fair_value_is_valid,
-                bbo: context.bbo,
-                top_level_signals: context.top_level_signals,
-            },
+            OrderRequest::Cancel(request) => {
+                let order_price = live_order.map(|order| order.price);
+                let order_quantity = live_order.map(|order| order.remaining_quantity);
+                let order_type = live_order.map(|order| order.order_type);
+                let time_in_force = live_order.map(|order| order.time_in_force);
+                Self {
+                    timestamp: request.timestamp,
+                    strategy_id: context.strategy_id,
+                    prod_strategy_id: context.prod_strategy_id,
+                    actor_id: request.actor_id.clone(),
+                    actor_type: context.actor_type,
+                    strategy_mode: context.strategy_mode,
+                    action_type: ActionType::Cancel,
+                    client_order_id: Some(request.client_order_id.clone()),
+                    instrument: request.instrument.clone(),
+                    side: request.side,
+                    price: order_price,
+                    quantity: order_quantity,
+                    order_type,
+                    time_in_force,
+                    strategy_position: context.strategy_position,
+                    position_instr: context.position_instr,
+                    fair_value_signal_id: context.fair_value_signal_id,
+                    fair_value: context.fair_value,
+                    fair_value_is_valid: context.fair_value_is_valid,
+                    bbo: context.bbo,
+                    top_level_signals: context.top_level_signals,
+                }
+            }
         }
     }
 }
@@ -421,6 +435,31 @@ mod tests {
             record.fill_edge_bps.unwrap(),
             (100.0 / 99.0 - 1.0) * 10_000.0,
         );
+    }
+
+    #[test]
+    fn cancel_action_record_captures_live_order_details() {
+        let live_order = live_order(Side::Buy, 900.0);
+        let request = OrderRequest::Cancel(algo_mm_execution::CancelOrderRequest {
+            timestamp: 300,
+            client_order_id: live_order.client_order_id.clone(),
+            venue_order_id: live_order.venue_order_id.clone(),
+            actor_id: live_order.actor_id.clone(),
+            instrument: live_order.instrument.clone(),
+            side: live_order.side,
+        });
+
+        let record = ActionRecord::from_order_request_with_live_order(
+            &request,
+            context(),
+            Some(&live_order),
+        );
+
+        assert_eq!(record.action_type, ActionType::Cancel);
+        assert_eq!(record.price, Some(99.0));
+        assert_eq!(record.quantity, Some(900.0));
+        assert_eq!(record.order_type, Some(OrderType::Limit));
+        assert_eq!(record.time_in_force, Some(TimeInForce::Gtc));
     }
 
     #[test]

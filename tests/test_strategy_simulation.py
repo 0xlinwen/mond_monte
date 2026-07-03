@@ -82,12 +82,39 @@ class StrategySimulationTests(unittest.TestCase):
                 output.responses_csv.read_text(),
                 (expected_dir / "responses.csv").read_text(),
             )
+            with output.actions_csv.open() as handle:
+                action_rows = list(csv.DictReader(handle))
+            submit_ids = [
+                row["client_order_id"]
+                for row in action_rows
+                if row["action_type"] == "submit"
+            ]
+            self.assertEqual(
+                submit_ids,
+                [str(index) for index in range(1, len(submit_ids) + 1)],
+            )
+            cancel = next(row for row in action_rows if row["action_type"] == "cancel")
+            self.assertTrue(cancel["price"])
+            self.assertTrue(cancel["quantity"])
+            self.assertEqual(cancel["order_type"], "limit")
+            self.assertEqual(cancel["time_in_force"], "gtc")
+
             with output.responses_csv.open() as handle:
                 response_rows = list(csv.DictReader(handle))
             response_types = [row["response_type"] for row in response_rows]
             self.assertEqual(response_types.count("accepted"), 18)
             self.assertEqual(response_types.count("cancel_accepted"), 7)
             self.assertEqual(response_types.count("fill"), 11)
+            accepted = next(
+                row for row in response_rows if row["response_type"] == "accepted"
+            )
+            self.assertEqual(accepted["client_order_id"], "1")
+            self.assertEqual(accepted["actor_type"], "Quoter")
+            self.assertEqual(accepted["instrument"], "KURU.MONUSDC")
+            self.assertEqual(accepted["side"], "buy")
+            self.assertTrue(accepted["price"])
+            self.assertTrue(accepted["quantity"])
+            self.assertTrue(accepted["remaining_quantity"])
 
     def test_kuru_coinbase_aggressor_simulation_matches_fixtures(self) -> None:
         cargo = shutil.which("cargo")
@@ -128,6 +155,10 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual({row["prod_strategy_id"] for row in action_rows}, {"0"})
             self.assertEqual({row["action_type"] for row in action_rows}, {"ioc_submit"})
             self.assertEqual({row["time_in_force"] for row in action_rows}, {"ioc"})
+            self.assertEqual(
+                [row["client_order_id"] for row in action_rows],
+                [str(index) for index in range(1, len(action_rows) + 1)],
+            )
             action_timestamps = {
                 row["client_order_id"]: int(row["timestamp"]) for row in action_rows
             }

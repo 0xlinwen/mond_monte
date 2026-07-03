@@ -422,15 +422,15 @@ class SignalViewerTests(unittest.TestCase):
                 cancel = next(
                     action for action in actions if action["action_type"] == "cancel"
                 )
-                self.assertIsNone(cancel["price"])
-                self.assertIsNone(cancel["quantity"])
+                self.assertAlmostEqual(cancel["price"], 0.018756)
+                self.assertEqual(cancel["quantity"], 1000.0)
                 self.assertEqual(cancel["frame_index"], 1)
                 self.assertEqual(cancel["packet_index"], 0)
 
                 first_fill = fills[0]
                 self.assertEqual(first_fill["timestamp_ns"], 1782694801078981011)
                 self.assertEqual(first_fill["transaction_hash"], "sim-fill-1")
-                self.assertEqual(first_fill["client_order_id"], "Strategy:default|Quoter:826a584ccfbbd1c1|sell|2")
+                self.assertEqual(first_fill["client_order_id"], "2")
                 self.assertEqual(first_fill["side"], "sell")
                 self.assertAlmostEqual(first_fill["price"], 0.018766)
                 self.assertEqual(first_fill["quantity"], 1000.0)
@@ -470,7 +470,7 @@ class SignalViewerTests(unittest.TestCase):
                     served_trace = json.loads(response.read())
                 self.assertEqual(
                     served_trace["simulation_actions"][0]["client_order_id"],
-                    "Strategy:default|Quoter:826a584ccfbbd1c1|buy|1",
+                    "1",
                 )
                 self.assertEqual(
                     served_trace["simulation_fills"][0]["transaction_hash"],

@@ -319,7 +319,13 @@ impl StrategyEngine {
             .iter()
             .filter_map(|request| {
                 self.decision_context_for_request(request, fair_values, &books)
-                    .map(|context| ActionRecord::from_order_request(request, context))
+                    .map(|context| {
+                        ActionRecord::from_order_request_with_live_order(
+                            request,
+                            context,
+                            self.order_manager.live_order(request.client_order_id()),
+                        )
+                    })
             })
             .collect()
     }
