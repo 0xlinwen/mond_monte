@@ -350,7 +350,8 @@ impl PerplOrderBookState {
                     .as_order_book_update()
                     .expect("Perpl upsert_order must return a book update")
                     .clone();
-                let trade_update = TradeUpdate::new(timestamp, previous.side, price, filled_lot);
+                let taker_side = opposite_side(previous.side);
+                let trade_update = TradeUpdate::new(timestamp, taker_side, price, filled_lot);
                 Ok(vec![MarketDataUpdate::perpl_maker_order_filled(
                     instrument,
                     PerplMakerOrderFilledUpdate {
@@ -359,7 +360,7 @@ impl PerplOrderBookState {
                         order_id,
                         account_id,
                         maker_side: previous.side,
-                        taker_side: opposite_side(previous.side),
+                        taker_side,
                         price_raw,
                         price,
                         filled_lot_raw,
@@ -896,7 +897,10 @@ mod tests {
         assert_eq!(book.orders[&PerplOrderKey::new(900, 12)].price, 0.021098);
 
         match updates[0].as_trade_update() {
-            Some(trade) => assert_eq!(trade.price, 0.021000),
+            Some(trade) => {
+                assert_eq!(trade.side, Side::Sell);
+                assert_eq!(trade.price, 0.021000);
+            }
             None => panic!("expected trade update"),
         }
     }
