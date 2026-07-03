@@ -1705,7 +1705,9 @@ function packetFrameIndex(packetOrdinal) {{
 function marketUpdateFrameEntriesInPacket(packetIndex) {{
   return trace.frames
     .map((frame, frameIndex) => ({{ frame, frameIndex }}))
-    .filter(entry => entry.frame.packet_index === packetIndex && entry.frame.kind === "market_update");
+    .filter(entry => entry.frame.packet_index === packetIndex && (
+      entry.frame.kind === "market_update" || entry.frame.kind === "end_of_packet"
+    ));
 }}
 
 function marketUpdateFrameInCurrentPacket(dir) {{
@@ -3499,9 +3501,13 @@ function updateFieldRows(frame) {{
 }}
 
 function selectedMarketUpdateFrameIndex(frame, entries) {{
-  if (frame.kind === "market_update") return index;
+  if (entries.some(entry => entry.frameIndex === index)) return index;
   if (!entries.length) return null;
   return entries[entries.length - 1].frameIndex;
+}}
+
+function updateOrdinalLabel(frame) {{
+  return frame.kind === "end_of_packet" ? "EOP" : `#${{updatePosition(frame)}}`;
 }}
 
 function renderMarketUpdateRow(entry, selectedFrameIndex = index) {{
@@ -3510,7 +3516,7 @@ function renderMarketUpdateRow(entry, selectedFrameIndex = index) {{
   const title = updateTitle(frame);
   return `<button type="button" class="market-update-row${{selected}}" data-frame-index="${{entry.frameIndex}}" onclick="selectMarketUpdate(${{entry.frameIndex}})">
     <div class="market-update-row-header">
-      <span class="pill">#${{updatePosition(frame)}}</span>
+      <span class="pill">${{updateOrdinalLabel(frame)}}</span>
       <span class="market-update-row-title">${{escapeHtml(title)}}</span>
     </div>
     <div class="market-update-detail">${{updateFieldRows(frame)}}</div>
@@ -3531,7 +3537,7 @@ function syncSelectedMarketUpdate() {{
 
 function selectMarketUpdate(frameIndex) {{
   const nextFrame = trace.frames[frameIndex];
-  if (!nextFrame || nextFrame.kind !== "market_update") return;
+  if (!nextFrame || (nextFrame.kind !== "market_update" && nextFrame.kind !== "end_of_packet")) return;
   index = frameIndex;
   render();
 }}
