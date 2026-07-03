@@ -954,7 +954,23 @@ button:disabled {{ opacity: 0.35; cursor: default; }}
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 2px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}}
+.frame-timestamp {{
+  background: var(--signal-key-bg);
+  border: 1px solid var(--signal-key-line);
+  border-radius: 6px;
+  color: var(--text);
+  display: inline-flex;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.25;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: 5px 8px;
+  white-space: normal;
 }}
 main {{
   display: grid;
@@ -1407,11 +1423,16 @@ th {{
   color: var(--muted);
   font-size: 11px;
 }}
-.keyboard-hint {{
+.page-footer {{
   color: var(--muted);
   font-size: 12px;
   padding: 0 24px 18px;
   text-align: center;
+}}
+.run-range {{
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }}
 pre {{
   margin: 0;
@@ -1433,8 +1454,7 @@ pre {{
 <header>
   <div>
     <h1 id="title"></h1>
-    <div class="status" id="range"></div>
-    <div class="status frame-meta"><span id="frame-title"></span><span class="pill" id="frame-kind"></span></div>
+    <div class="status frame-meta"><span class="frame-timestamp" id="frame-title"></span><span class="pill" id="frame-kind"></span></div>
     <div class="book-controls global-book-controls">
       <label class="toggle"><input id="hide-empty-levels" type="checkbox">Hide empty levels</label>
     </div>
@@ -1480,7 +1500,10 @@ pre {{
     </section>
   </div>
 </main>
-<footer class="keyboard-hint">Use left/right arrows to move between packets; up/down arrows move within the current packet.</footer>
+<footer class="page-footer">
+  <div class="keyboard-hint">Use left/right arrows to move between packets; up/down arrows move within the current packet.</div>
+  <div class="status run-range" id="range"></div>
+</footer>
 <script>
 const pageTitle = {title_json};
 let trace = null;
@@ -2790,6 +2813,18 @@ function timelineIndexInView(sampleIndex) {{
   return sampleIndex >= view.start && sampleIndex <= view.end;
 }}
 
+function keepTimelineIndexInView(sampleIndex) {{
+  if (!timelineModel?.samples?.length || !Number.isFinite(sampleIndex) || sampleIndex < 0) return;
+  const view = currentTimelineView();
+  if (sampleIndex >= view.start && sampleIndex <= view.end) return;
+  const span = view.end - view.start;
+  if (sampleIndex < view.start) {{
+    timelineView = normalizedTimelineView({{ start: sampleIndex, end: sampleIndex + span }});
+  }} else {{
+    timelineView = normalizedTimelineView({{ start: sampleIndex - span, end: sampleIndex }});
+  }}
+}}
+
 function timelinePointCircles(sample, sampleIndex, range, radius = 3.5) {{
   if (!sample || !timelineIndexInView(sampleIndex)) return "";
   const x = timelineX(sampleIndex).toFixed(2);
@@ -2831,6 +2866,13 @@ function timelineIndicator(sample, sampleIndex, color, range, dash = "") {{
   const dashAttr = dash ? ` stroke-dasharray="${{dash}}"` : "";
   const radius = dash ? 3.5 : 4.5;
   return `<line x1="${{x}}" y1="${{TIMELINE_PAD.top}}" x2="${{x}}" y2="${{timelinePlotBottom()}}" stroke="${{color}}" stroke-width="1.2"${{dashAttr}}></line>${{timelinePointCircles(sample, sampleIndex, range, radius)}}`;
+}}
+
+function timelineCurrentPacketMarker(sample, sampleIndex) {{
+  if (!sample || !timelineIndexInView(sampleIndex)) return "";
+  const x = timelineX(sampleIndex).toFixed(2);
+  const title = escapeHtml(`current packet ${{sample.packetOrdinal}} | ${{readableTimelineTimestamp(sample)}}`);
+  return `<g class="timeline-current-packet"><title>${{title}}</title><line x1="${{x}}" y1="${{TIMELINE_PAD.top}}" x2="${{x}}" y2="${{timelinePlotBottom()}}" stroke="var(--muted)" stroke-width="1.6" stroke-dasharray="1 4" stroke-linecap="round" opacity="0.95"></line></g>`;
 }}
 
 function timelineTrianglePath(x, y, direction, size) {{
@@ -2955,9 +2997,9 @@ function renderTimeline(frame) {{
     return;
   }}
   timelineSvgWidth = measureTimelineWidth();
-  currentTimelineView();
-  const yRange = timelineVisibleValueRange();
   const selectedIndex = selectedTimelineIndex(frame);
+  keepTimelineIndexInView(selectedIndex);
+  const yRange = timelineVisibleValueRange();
   const selectedSample = selectedIndex >= 0 ? timelineModel.samples[selectedIndex] : null;
   const targetIndex = validTimelineHoverIndex();
   const targetSample = targetIndex >= 0 ? timelineModel.samples[targetIndex] : null;
@@ -2969,18 +3011,16 @@ function renderTimeline(frame) {{
       <span class="timeline-legend-item"><span class="timeline-swatch" style="background:${{TIMELINE_BID_COLOR}}"></span>Best bid</span>
       <span class="timeline-legend-item"><span class="timeline-swatch" style="background:${{TIMELINE_ASK_COLOR}}"></span>Best ask</span>
       <span class="timeline-legend-item"><span class="timeline-swatch" style="background:${{TIMELINE_VALUATION_COLOR}}"></span>Valuation</span>
-      ${{simulationActions().length ? `<span class="timeline-legend-item"><span class="timeline-swatch" style="background:${{TIMELINE_BID_COLOR}}"></span>Orders/cancels</span>` : ""}}
-      ${{simulationFills().length ? `<span class="timeline-legend-item"><span class="timeline-swatch" style="background:${{TIMELINE_FILL_COLOR}}"></span>Fills</span>` : ""}}
       <span class="status">${{escapeHtml(targetText)}}</span>
     </div>
-    <svg class="timeline-svg" viewBox="0 0 ${{timelineSvgWidth}} ${{TIMELINE_HEIGHT}}" role="img" aria-label="Best bid, best ask, valuation, and zoom overview over end-of-packet frames" onclick="timelineClick(event)" onmousedown="timelineMouseDown(event)" onmousemove="timelineHover(event)" onmouseleave="timelineHoverLeave()">
+    <svg class="timeline-svg" viewBox="0 0 ${{timelineSvgWidth}} ${{TIMELINE_HEIGHT}}" role="img" aria-label="Best bid, best ask, valuation, current packet, and zoom overview over end-of-packet frames" onclick="timelineClick(event)" onmousedown="timelineMouseDown(event)" onmousemove="timelineHover(event)" onmouseleave="timelineHoverLeave()">
       ${{timelineYGrid(yRange)}}
       <path d="${{timelinePath(timelineModel.samples, "bid", yRange.minValue, yRange.maxValue)}}" fill="none" stroke="${{TIMELINE_BID_COLOR}}" stroke-width="1.8"></path>
       <path d="${{timelinePath(timelineModel.samples, "ask", yRange.minValue, yRange.maxValue)}}" fill="none" stroke="${{TIMELINE_ASK_COLOR}}" stroke-width="1.8"></path>
       <path d="${{timelinePath(timelineModel.samples, "valuation", yRange.minValue, yRange.maxValue)}}" fill="none" stroke="${{TIMELINE_VALUATION_COLOR}}" stroke-width="1.8"></path>
       ${{timelineActionMarkers()}}
       ${{timelineFillMarkers(yRange)}}
-      ${{timelineIndicator(selectedSample, selectedIndex, "var(--muted)", yRange, "3 3")}}
+      ${{timelineCurrentPacketMarker(selectedSample, selectedIndex)}}
       ${{timelineIndicator(targetSample, targetIndex, "var(--text)", yRange)}}
       ${{timelineValuationLabel(labelSample, labelIndex, yRange)}}
       ${{timelineZoomPane()}}

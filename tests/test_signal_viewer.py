@@ -136,12 +136,29 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertIn("function moveUpdateInPacket(dir)", html)
                 self.assertIn("function frameTimestamp(frame)", html)
                 self.assertIn("${frame.timestamp_ns} [${frame.timestamp}]", html)
+                self.assertIn("class=\"frame-timestamp\" id=\"frame-title\"", html)
+                self.assertIn(".frame-timestamp", html)
+                self.assertIn("font-size: 16px", html)
+                self.assertIn("font-family: ui-monospace", html)
+                self.assertIn("border: 1px solid var(--signal-key-line)", html)
+                self.assertIn("overflow-wrap: anywhere", html)
                 self.assertIn("if (event.key === \"ArrowLeft\") movePacket(-1)", html)
                 self.assertIn("if (event.key === \"ArrowRight\") movePacket(1)", html)
                 self.assertIn("if (event.key === \"ArrowUp\") moveUpdateInPacket(-1)", html)
                 self.assertIn("if (event.key === \"ArrowDown\") moveUpdateInPacket(1)", html)
                 self.assertIn(
                     "Use left/right arrows to move between packets; up/down arrows move within the current packet.",
+                    html,
+                )
+                self.assertIn("class=\"page-footer\"", html)
+                self.assertIn("class=\"status run-range\" id=\"range\"", html)
+                self.assertLess(html.index("</main>"), html.index("id=\"range\""))
+                self.assertLess(
+                    html.index("Use left/right arrows to move between packets"),
+                    html.index("id=\"range\""),
+                )
+                self.assertIn(
+                    "${viewerInstruments().join(\", \")} | ${trace.start} -> ${trace.end}",
                     html,
                 )
                 self.assertIn("packet-navigator", html)
@@ -234,6 +251,17 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertNotIn("stroke=\"#f6f7fa\"", html)
                 self.assertIn("pieces.push(`H${x}V${y}`)", html)
                 self.assertIn("function timelineValuationLabel(sample, sampleIndex, range)", html)
+                self.assertIn("function timelineCurrentPacketMarker(sample, sampleIndex)", html)
+                self.assertIn("function keepTimelineIndexInView(sampleIndex)", html)
+                self.assertIn("class=\"timeline-current-packet\"", html)
+                self.assertIn("stroke=\"var(--muted)\" stroke-width=\"1.6\"", html)
+                self.assertIn("stroke-dasharray=\"1 4\"", html)
+                self.assertIn("stroke-linecap=\"round\"", html)
+                self.assertIn("timelineCurrentPacketMarker(selectedSample, selectedIndex)", html)
+                self.assertIn("keepTimelineIndexInView(selectedIndex)", html)
+                self.assertIn("timelineView = normalizedTimelineView({ start: sampleIndex - span, end: sampleIndex })", html)
+                self.assertNotIn("timeline-swatch current-packet", html)
+                self.assertNotIn("Current packet</span>", html)
                 self.assertNotIn("<rect x=\"${labelX.toFixed(2)}\"", html)
                 self.assertIn("const labelIndex = targetSample ? targetIndex : selectedIndex", html)
                 self.assertIn("const labelSample = targetSample || selectedSample", html)
@@ -468,8 +496,8 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertIn("trace?.simulation_actions", html)
                 self.assertIn("trace?.simulation_fills", html)
                 self.assertIn("renderActions(frame)", html)
-                self.assertIn("Orders/cancels</span>", html)
-                self.assertIn("Fills</span>", html)
+                self.assertNotIn("Orders/cancels</span>", html)
+                self.assertNotIn("Fills</span>", html)
                 self.assertIn("No simulation events for this packet", html)
                 self.assertIn("const TIMELINE_FILL_COLOR = \"#9333ea\"", html)
                 self.assertIn(".order-marker.submit", html)
