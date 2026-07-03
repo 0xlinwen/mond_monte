@@ -9,16 +9,18 @@ The important callback phases are:
 - market-update callbacks for book and trade updates.
 - pre-reset end-of-packet callbacks for packet-final Signal values.
 - after-packet cleanup callbacks for transient or impulse state.
-- synthetic clock callbacks used by SignalDump when clock samples happen
-  between market-data packets.
+- synthetic clock callbacks from `VenueEventLoop`, used by SignalDump,
+  historical simulation, and live runtime when signal `TimeClock`s or sampler
+  clocks fire between market-data packets.
 
 See [Packet Lifecycle](../architecture/packet-lifecycle.md) for the detailed order
 of operations.
 
 ## Valuation Layer
 
-The valuation layer contains Feeds, Signals, and the event loop that propagates
-updates through the dependency graph.
+The valuation layer contains Feeds and Signals. `VenueEventLoop` orders packets
+and clock ticks before mode-specific handlers call into `MarketDataEngine` and
+the valuation dependency graph.
 
 ## Feeds
 

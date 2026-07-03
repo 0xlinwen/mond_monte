@@ -33,7 +33,8 @@ from algo_trading.capture import (
   minimum quantity.
 - `ClockSampler`: fires at absolute `interval_ms` clock boundaries strictly
   after the capture start and before the capture end. SignalDump emits a clock
-  row even when no market-data packet arrives at that timestamp.
+  row even when no market-data packet arrives at that timestamp. Internally,
+  these are timer-clock tokens on the shared `VenueEventLoop`.
 - `EOPSignalSampler`: fires at end of packet when a signal crosses an absolute
   or relative threshold.
 - `ImpulseSampler`: fires during market-data update processing when its
@@ -84,6 +85,11 @@ such as `Accumulator`, can also drive `SignalLookahead`.
 
 ## Packet Timing
 
+SignalDump uses the same `VenueEventLoop` as historical simulation and live
+runtime. The loop delivers historical `MarketDataPacket`s and scheduled clock
+ticks to SignalDump's handler; the handler owns sampling, lookahead, and CSV
+output behavior.
+
 SignalDump writes at most one `BookSampler` or `TradeSampler` row for a
 market-data packet. That row is written after all updates in the packet have run
 through the Signal graph, and before pre-reset end-of-packet Signal callbacks.
@@ -101,6 +107,22 @@ values or Signals derived from those impulse values.
 SignalDump does not write rows during after-packet impulse cleanup. Cleanup
 resets impulse Signals for the next packet after capture has already had its
 chance to observe the packet-final state.
+
+If a market-data packet and a clock tick have the same timestamp, the shared
+event loop delivers the packet first and the clock tick second. Packets with the
+same timestamp are processed together before the clock tick at that timestamp,
+so clocked signals do not observe a partially applied timestamp.
+
+Signal `TimeClock`s are different from `ClockSampler`s:
+
+- `TimeClock` is a Signal. It pulses to `1.0` on its configured absolute
+  interval, can drive downstream Signals such as `EMA` or `Accumulator`, then
+  cleans back to `0.0` after packet-tail consumers observe the tick.
+- `ClockSampler` is a sampler trigger. It marks a row as sampled at fixed
+  intervals, even if no market-data packet arrived.
+
+When both fire at the same timestamp, SignalDump writes one row with the
+`ClockSampler` column set and captures the pre-cleanup `TimeClock` value.
 
 ## Capture Specs
 

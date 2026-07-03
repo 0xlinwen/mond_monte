@@ -1138,6 +1138,132 @@ fn engine_warmup_updates_market_data_without_trading() {
 }
 
 #[test]
+fn engine_time_clock_updates_clocked_valuation_and_trades_after_start() {
+    let config = StrategyConfig::from_json(
+        r#"
+        {
+          "actors": [
+            {
+              "id": "Quoter:clocked",
+              "type": "Quoter",
+              "valuation": "EMA:clocked",
+              "instrument": "KURU.MONUSDC",
+              "quantity": 1000,
+              "max_position": 100000,
+              "baseline_edge_bps": 2,
+              "prop_skew_entry": 0.5,
+              "prop_skew_exit": 0.25,
+              "prop_maintain": 0.3
+            }
+          ],
+          "signals": [
+            {
+              "id": "Midpoint:fair",
+              "type": "Midpoint",
+              "instrument": "REF.MONUSDC"
+            },
+            {
+              "id": "TimeClock:1s",
+              "type": "TimeClock",
+              "interval_seconds": 1.0
+            },
+            {
+              "id": "Constant:length",
+              "type": "Constant",
+              "value": 10
+            },
+            {
+              "id": "EMA:clocked",
+              "type": "EMA",
+              "input": "Midpoint:fair",
+              "clock": "TimeClock:1s",
+              "length": "Constant:length"
+            }
+          ],
+          "feeds": [
+            {
+              "instrument": "KURU.MONUSDC"
+            },
+            {
+              "instrument": "REF.MONUSDC"
+            }
+          ],
+          "starting_position": 0,
+          "pnl_monitor_params": {
+            "drawdown_reduce": 500,
+            "drawdown_shutdown": 1500
+          }
+        }
+        "#,
+    )
+    .unwrap();
+    let mut engine = StrategyEngine::from_config(
+        &config,
+        &RuntimeBuildOptions::new(0.01),
+        &SignalRegistry::with_builtins(),
+    )
+    .unwrap();
+    let start_ns = 1_000_000_000;
+
+    for packet in [
+        MarketDataPacket::book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(1, Side::Buy, 99.0, 0.0, 10_000.0),
+        ),
+        MarketDataPacket::book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(2, Side::Sell, 101.0, 0.0, 10_000.0),
+        ),
+        MarketDataPacket::book_update(
+            "KURU.MONUSDC",
+            BookUpdate::new(3, Side::Buy, 99.0, 0.0, 10_000.0),
+        ),
+        MarketDataPacket::book_update(
+            "KURU.MONUSDC",
+            BookUpdate::new(4, Side::Sell, 101.0, 0.0, 10_000.0),
+        ),
+    ] {
+        let cycle = engine
+            .on_market_data_packet_with_start_time(packet, start_ns)
+            .unwrap();
+        assert!(cycle.order_requests.is_empty());
+        assert!(cycle.metrics.is_none());
+    }
+    assert!(
+        !engine
+            .market_data
+            .signal_snapshot(&SignalId::from("EMA:clocked"))
+            .unwrap()
+            .is_valid
+    );
+
+    let clock_cycle = engine
+        .on_time_clock_with_start_time(start_ns, start_ns)
+        .unwrap();
+
+    assert!(clock_cycle.metrics.is_some());
+    assert_eq!(clock_cycle.order_requests.len(), 2);
+    assert_eq!(
+        engine
+            .market_data
+            .signal_snapshot(&SignalId::from("EMA:clocked")),
+        Some(SignalSnapshot {
+            value: SignalValue::Number(100.0),
+            is_valid: true,
+        })
+    );
+    assert_eq!(
+        engine
+            .market_data
+            .signal_snapshot(&SignalId::from("TimeClock:1s")),
+        Some(SignalSnapshot {
+            value: SignalValue::Number(0.0),
+            is_valid: true,
+        })
+    );
+}
+
+#[test]
 fn engine_applies_order_events_to_execution_and_strategy_state() {
     let config = StrategyConfig::from_json(
         r#"

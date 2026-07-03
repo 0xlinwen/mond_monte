@@ -93,9 +93,14 @@ A simulation spec includes:
 
 ### Runtime Path
 
-The simulation runner reads historical market-data files, applies each packet to
+The simulation runner reads historical market-data files, sends replay packets
+through the shared `VenueEventLoop`, applies each packet or `TimeClock` tick to
 the same `MarketDataEngine` path used by SignalDump and live strategy code, and
 lets the Strategy generate orders from updated Signals and Actors.
+
+If `init_ns` is earlier than `start_ns`, replay packets and clock ticks before
+`start_ns` warm up Feed and Signal state without sending orders. Once the run
+reaches `start_ns`, the same packet/clock ordering drives simulated trading.
 
 Orders are applied to `algo-mm-simulator`, which emits normalized accepts,
 rejects, cancels, and fills. The Strategy consumes those order events just as it

@@ -1,6 +1,6 @@
 use super::*;
 use algo_mm_core::Side;
-use algo_mm_engine::{BookSnapshot, KuruTradeOrderUpdate, MarketDataUpdate};
+use algo_mm_engine::{BookSnapshot, KuruTradeOrderUpdate, MarketDataUpdate, VenueEventLoop};
 use algo_mm_feed::{BookUpdate, FeedBookLevel, OrderBookUpdate, TradeUpdate};
 use std::collections::BTreeSet;
 
@@ -191,10 +191,7 @@ fn trade_sampler_can_sample_once_at_end_of_packet() {
 #[test]
 fn end_of_packet_trace_update_lists_packet_exchanges() {
     let packet = MarketDataPacket::new(vec![
-        MarketDataUpdate::trade_update(
-            "KURU.MONUSDC",
-            TradeUpdate::new(100, Side::Buy, 1.0, 7.0),
-        ),
+        MarketDataUpdate::trade_update("KURU.MONUSDC", TradeUpdate::new(100, Side::Buy, 1.0, 7.0)),
         MarketDataUpdate::trade_update(
             "COINBASE.MONUSD",
             TradeUpdate::new(100, Side::Sell, 1.0, 3.0),
@@ -205,10 +202,7 @@ fn end_of_packet_trace_update_lists_packet_exchanges() {
         ),
     ]);
 
-    let update = trace_end_of_packet_update(
-        packet_exchanges(&packet),
-        packet_instruments(&packet),
-    );
+    let update = trace_end_of_packet_update(packet_exchanges(&packet), packet_instruments(&packet));
 
     assert_eq!(update.update_type, "end_of_packet");
     assert_eq!(update.instrument, None);
@@ -219,12 +213,15 @@ fn end_of_packet_trace_update_lists_packet_exchanges() {
     );
     assert_eq!(
         update.packet_instruments,
-        Some(vec!["COINBASE.MONUSD".to_owned(), "KURU.MONUSDC".to_owned()])
+        Some(vec![
+            "COINBASE.MONUSD".to_owned(),
+            "KURU.MONUSDC".to_owned()
+        ])
     );
 }
 
 #[test]
-fn trace_clock_runtime_drives_ema_before_cleanup() {
+fn time_clock_trace_drives_ema_before_cleanup() {
     let json = r#"{
           "samplers": [],
           "signals": [
@@ -252,12 +249,7 @@ fn trace_clock_runtime_drives_ema_before_cleanup() {
         &SignalRegistry::with_builtins(),
     )
     .unwrap();
-    let mut clock_runtime = TraceClockRuntime::new(&config, 0, 3_000_000_000).unwrap();
-
-    let timestamp_ns = clock_runtime
-        .next_time_clock_timestamp_before(1_000_000_000, true)
-        .unwrap();
-    clock_runtime.advance_time_clocks_at(timestamp_ns);
+    let timestamp_ns = 1_000_000_000;
     let mut notifications = market_data.on_time_clock(timestamp_ns);
     notifications.extend(market_data.on_before_end_of_packet());
 
@@ -266,9 +258,11 @@ fn trace_clock_runtime_drives_ema_before_cleanup() {
         .unwrap();
     assert!(ema.is_valid);
     assert_eq!(ema.value.as_f64(), Some(10.0));
-    assert!(notifications
-        .iter()
-        .any(|notification| notification.id == SignalId::from("EMA:clocked")));
+    assert!(
+        notifications
+            .iter()
+            .any(|notification| notification.id == SignalId::from("EMA:clocked"))
+    );
 
     let mut cleanup_notifications = market_data.on_time_clock_cleanup();
     cleanup_notifications.extend(market_data.on_after_packet());
@@ -559,30 +553,20 @@ fn clock_sampler_injects_rows_at_absolute_intervals() {
     .unwrap();
     let mut data_capture = DataCaptureProcess::new(&config, 0, 3_000_000_000).unwrap();
 
-    apply_trade_packet_with_clock(&mut market_data, &mut data_capture, 100, Side::Buy, 1.0);
-    apply_trade_packet_with_clock(&mut market_data, &mut data_capture, 500, Side::Buy, 1.0);
-    apply_trade_packet_with_clock(
+    run_capture_packets_with_event_loop(
+        &config,
         &mut market_data,
         &mut data_capture,
-        1_000_000_000,
-        Side::Buy,
-        1.0,
+        0,
+        3_000_000_000,
+        vec![
+            trade_packet(100, Side::Buy, 1.0),
+            trade_packet(500, Side::Buy, 1.0),
+            trade_packet(1_000_000_000, Side::Buy, 1.0),
+            trade_packet(1_500_000_000, Side::Buy, 1.0),
+            trade_packet(2_000_000_000, Side::Buy, 1.0),
+        ],
     );
-    apply_trade_packet_with_clock(
-        &mut market_data,
-        &mut data_capture,
-        1_500_000_000,
-        Side::Buy,
-        1.0,
-    );
-    apply_trade_packet_with_clock(
-        &mut market_data,
-        &mut data_capture,
-        2_000_000_000,
-        Side::Buy,
-        1.0,
-    );
-    data_capture.emit_remaining_clock_samples(&mut market_data);
 
     assert_eq!(
         data_capture.to_csv(),
@@ -616,7 +600,14 @@ fn clock_sampler_injects_rows_when_no_packets_arrive() {
     .unwrap();
     let mut data_capture = DataCaptureProcess::new(&config, 500_000_000, 3_000_000_000).unwrap();
 
-    data_capture.emit_remaining_clock_samples(&mut market_data);
+    run_capture_packets_with_event_loop(
+        &config,
+        &mut market_data,
+        &mut data_capture,
+        500_000_000,
+        3_000_000_000,
+        Vec::new(),
+    );
 
     assert_eq!(
         data_capture.to_csv(),
@@ -661,7 +652,14 @@ fn time_clock_drives_signals_on_clock_rows() {
     .unwrap();
     let mut data_capture = DataCaptureProcess::new(&config, 0, 3_000_000_000).unwrap();
 
-    data_capture.emit_remaining_clock_samples(&mut market_data);
+    run_capture_packets_with_event_loop(
+        &config,
+        &mut market_data,
+        &mut data_capture,
+        0,
+        3_000_000_000,
+        Vec::new(),
+    );
 
     assert_eq!(
         data_capture.to_csv(),
@@ -703,7 +701,14 @@ fn time_clock_ticks_run_packet_end_signals_before_sampling() {
     .unwrap();
     let mut data_capture = DataCaptureProcess::new(&config, 0, 3_000_000_000).unwrap();
 
-    data_capture.emit_remaining_clock_samples(&mut market_data);
+    run_capture_packets_with_event_loop(
+        &config,
+        &mut market_data,
+        &mut data_capture,
+        0,
+        3_000_000_000,
+        Vec::new(),
+    );
 
     assert_eq!(
         data_capture.to_csv(),
@@ -770,15 +775,33 @@ fn apply_trade_packet(
     data_capture.on_end_of_packet(timestamp_ns, market_data);
 }
 
-fn apply_trade_packet_with_clock(
+fn run_capture_packets_with_event_loop(
+    config: &DataCaptureConfig,
     market_data: &mut MarketDataEngine,
     data_capture: &mut DataCaptureProcess,
-    timestamp_ns: Timestamp,
-    side: Side,
-    size: f64,
+    start_ns: Timestamp,
+    end_ns: Timestamp,
+    packets: Vec<MarketDataPacket>,
 ) {
-    data_capture.emit_clock_samples_before(timestamp_ns, market_data);
-    apply_trade_packet(market_data, data_capture, timestamp_ns, side, size);
-    market_data.on_after_packet();
-    data_capture.emit_clock_samples_at(timestamp_ns, market_data);
+    let mut event_loop = VenueEventLoop::new(
+        start_ns,
+        end_ns,
+        capture_event_loop_clock_config(config, start_ns).unwrap(),
+    )
+    .unwrap();
+    {
+        let mut handler = SignalDumpCsvHandler {
+            market_data,
+            data_capture,
+        };
+        event_loop.run_replay(packets, &mut handler).unwrap();
+    }
+    data_capture.fulfill_remaining_time_lookaheads(market_data);
+}
+
+fn trade_packet(timestamp_ns: Timestamp, side: Side, size: f64) -> MarketDataPacket {
+    MarketDataPacket::trade_update(
+        "KURU.MONUSDC",
+        TradeUpdate::new(timestamp_ns, side, 1.0, size),
+    )
 }

@@ -445,7 +445,10 @@ Signals and Actors should receive read-only context objects. They should not mut
 
 ## 6. Event Loop And Dependency Graph
 
-The initial implementation should use a single deterministic event loop for Strategy logic. Network I/O can run in async tasks, but normalized events should be serialized into one Strategy event queue before they mutate state.
+The implementation uses a shared deterministic event-loop boundary for
+normalized market-data packets and clock ticks. Network I/O can run in async
+tasks, but normalized events should be serialized into `MarketDataPacket`s
+before they mutate Feed, Signal, Strategy, or DataCapture state.
 
 ### Target Graph Model
 
@@ -465,7 +468,17 @@ The target architecture is a unified graph where Feeds, Signals, and Actors are 
 
 ### Current Implementation Model
 
-The current Rust code shares market-data processing through `MarketDataEngine`.
+The current Rust code shares event ordering through `VenueEventLoop` and
+market-data processing through `MarketDataEngine`.
+
+`VenueEventLoop` is the boundary between packet sources and terminal consumers:
+
+- `run_replay` consumes historical packets from `HistoricalReplayRun`.
+- `process_live_packet` consumes one live packet at a time.
+- Signal `TimeClock` intervals are parsed from signal configs.
+- Callers can add timer clocks. SignalDump uses these for `ClockSampler`s.
+- Mode-specific handlers decide whether a packet/tick drives DataCapture,
+  Strategy simulation, or live Strategy execution.
 
 `MarketDataEngine` is the boundary between normalized packet sources and downstream Strategy or DataCapture logic:
 
@@ -479,9 +492,14 @@ Historical packet production sits outside `MarketDataEngine`:
 
 - `HistoricalMarketDataReader` reads exchange-specific Avro files and converts rows into normalized packets for one instrument, preserving the order in the Avro files.
 - `HistoricalReplayRun` owns a historical run's feed list and replay time range. It loads one stream per feed and merges streams by the timestamp of each stream head, using configured feed order for ties, while preserving order within each feed stream.
-- Historical SignalDump and historical Strategy replay both use this shared reader/replay boundary before handing packets to `MarketDataEngine`.
+- Historical SignalDump and historical Strategy replay both use this shared
+  reader/replay boundary before handing packets to `VenueEventLoop`.
 
-Live packet production should use an equivalent live reader or adapter outside `MarketDataEngine`. The live reader is responsible for exchange transport and normalization; `MarketDataEngine` remains responsible for Feed mutation and Signal propagation after a normalized packet exists.
+Live packet production uses an equivalent live reader or adapter outside
+`MarketDataEngine`. The live reader is responsible for exchange transport and
+normalization; `VenueEventLoop` owns packet/clock ordering after a normalized
+packet exists; `MarketDataEngine` remains responsible for Feed mutation and
+Signal propagation.
 
 ```mermaid
 flowchart TD
@@ -490,7 +508,8 @@ flowchart TD
     HistoricalReader --> Replay[HistoricalReplayRun]
     LiveReader --> Packet[MarketDataPacket]
     Replay --> Packet
-    Packet --> Engine[MarketDataEngine]
+    Packet --> Loop[VenueEventLoop]
+    Loop --> Engine[MarketDataEngine]
     Engine --> Feed[Persistent Feed]
     Engine --> Signals[ValuationRuntime topological Signal walk]
     Signals --> Strategy[Strategy terminal subscriber]

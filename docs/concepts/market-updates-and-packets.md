@@ -13,6 +13,11 @@ Historical parsers restore those files into Rust structs before replay,
 SignalDump, simulation, or diagnostics consume them. Each exchange has its own
 parser in [`crates/market_data`](../../crates/market_data).
 
+Replay and live runtime both pass normalized packets through
+`algo_mm_engine::VenueEventLoop`, which orders packets against scheduled signal
+`TimeClock`s and caller-defined timer clocks before handing events to the
+terminal consumer.
+
 See [Market Update Types](../architecture/market-update-types.md) for
 the Rust type hierarchy and [Packet Lifecycle](../architecture/packet-lifecycle.md)
 for callback ordering inside one packet.

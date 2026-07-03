@@ -5,6 +5,7 @@ Status: describes current Rust packet lifecycle behavior.
 ## Table of Contents
 
 - [Main Objects](#main-objects)
+- [Event Loop Boundary](#event-loop-boundary)
 - [Packet Boundary](#packet-boundary)
 - [Market Update Processing](#market-update-processing)
 - [Strategy Consumer](#strategy-consumer)
@@ -25,6 +26,10 @@ SignalDump/DataCapture.
   timestamp.
 - `MarketDataUpdate`: a snapshot, book/order-book update, trade update, or
   combined order/trade update.
+- `VenueEventLoop`: venue-neutral replay/live event loop. It orders market-data
+  packets against scheduled clock ticks and calls a mode-specific handler.
+- `ClockTick`: a synthetic event-loop tick. It may represent one or more
+  signal `TimeClock`s and/or one or more opaque timer-clock tokens.
 - `MarketDataEngine`: owns startup-constructed `Feed`s and a
   `ValuationRuntime`.
 - `Feed`: owns the current buy and sell books for one instrument plus Signal
@@ -35,6 +40,28 @@ SignalDump/DataCapture.
   PnL/risk state, and the `OrderManager`.
 - `DataCaptureProcess`: terminal SignalDump consumer. It owns samplers,
   capture columns, lookaheads, and output rows.
+
+## Event Loop Boundary
+
+`VenueEventLoop` sits immediately above terminal consumers. It is shared by
+SignalDump, historical strategy simulation, and live runtime.
+
+Historical runs call `VenueEventLoop::run_replay` with packets produced by
+`HistoricalReplayRun`. Live runtime calls `VenueEventLoop::process_live_packet`
+with one normalized live packet at a time.
+
+The loop owns clock scheduling, not domain behavior:
+
+1. Signal `TimeClock` intervals are parsed from signal configs.
+2. Optional timer clocks can be added by a caller. SignalDump uses timer-clock
+   tokens for `ClockSampler`s.
+3. Before a packet at timestamp `t`, the loop emits all clock ticks strictly
+   before `t`.
+4. It then delivers all market-data packets with timestamp `t`.
+5. After those packets, it emits clock ticks at exactly `t`.
+
+That same ordering applies to replay and live processing. It prevents a
+timestamp-aligned clock tick from observing half of a packet.
 
 ## Packet Boundary
 
@@ -50,11 +77,12 @@ Each packet has three runtime regions:
    impulse-style Signals and recomputes Signals that depend on those resets.
    Actors do not run here, and SignalDump does not write sampler rows here.
 
-SignalDump can also create synthetic clock packets from `TimeClock` signals.
-These packets have no market-data update region, but they do run the
-end-of-packet observation and after-packet cleanup regions. That lets
-packet-scoped Signals such as `Accumulator` react to fixed-time clock pulses in
-the same lifecycle phase they use for real market-data packets.
+`VenueEventLoop` can also emit synthetic clock ticks from `TimeClock` signals.
+These ticks have no market-data update region, but handlers that feed them into
+`MarketDataEngine` still run the end-of-packet observation and after-packet
+cleanup regions. That lets packet-scoped Signals such as `Accumulator` react to
+fixed-time clock pulses in the same lifecycle phase they use for real
+market-data packets.
 
 ## Market Update Processing
 
@@ -120,10 +148,17 @@ Feed and Signal processing:
 Actors are terminal consumers. Nothing in the Signal graph depends on Actor
 output.
 
+For `TimeClock` ticks, strategy mode calls `StrategyEngine::on_time_clock`.
+This updates the Signal graph, evaluates Actors from clock-driven Signal
+changes, then runs the same end-of-packet Actor callback path used after real
+market-data packets. In historical simulation, clock ticks before `start_ns`
+warm up market-data and Signal state without sending orders.
+
 ## DataCapture Consumer
 
-In SignalDump mode, `HistoricalSignalDumpRun` applies each normalized update to
-`MarketDataEngine` and immediately gives the returned cycles to
+In SignalDump mode, `HistoricalSignalDumpRun` receives packets and clock ticks
+from `VenueEventLoop`. For market-data packets, it applies each normalized
+update to `MarketDataEngine` and immediately gives the returned cycles to
 `DataCaptureProcess::on_market_data_update`.
 
 During market update processing, DataCapture does this:
@@ -141,11 +176,11 @@ These rows are market-update rows. They are written before pre-reset
 end-of-packet callbacks, so they do not include changes produced by
 `on_before_end_of_packet`.
 
-Clock samples are injected separately at configured absolute intervals. A clock
-row can be emitted even when no market-data packet arrived at that timestamp.
-If the capture spec includes `TimeClock` signals, SignalDump also advances
-those clocks on their configured absolute intervals. A synthetic time-clock
-packet runs in this order:
+Clock samples are timer-clock tokens in `VenueEventLoop`. A clock row can be
+emitted even when no market-data packet arrived at that timestamp. If the
+capture spec includes `TimeClock` signals, the same event-loop tick also
+advances those clocks on their configured absolute intervals. A synthetic
+time-clock packet runs in this order:
 
 1. `MarketDataEngine::on_time_clock` sets matching `TimeClock` signals to
    `1.0` and propagates normal Signal dependencies.
@@ -166,8 +201,8 @@ from the clock tick have already run. Rows written between ticks see the
 post-cleanup `TimeClock` value while rolling packet-tail state remains held.
 
 When a market-data packet and a synthetic clock tick have the same timestamp,
-SignalDump processes the market-data packet first, including its EOP and
-after-packet phases, then processes the synthetic clock packet at that same
+the shared event loop delivers the market-data packet first, including its EOP
+and after-packet phases, then delivers the synthetic clock tick at that same
 timestamp.
 
 ## End-Of-Packet

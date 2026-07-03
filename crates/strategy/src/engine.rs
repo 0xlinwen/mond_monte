@@ -149,6 +149,45 @@ impl StrategyEngine {
         }
     }
 
+    pub fn on_time_clock(
+        &mut self,
+        timestamp: Timestamp,
+    ) -> Result<StrategyEngineCycle, OrderManagerError> {
+        let force_actor_evaluation = !self.strategy.state.launch_fair_value_initialized;
+        let signal_notifications = self.market_data.on_time_clock(timestamp);
+        let mut strategy_cycle =
+            self.collect_cycle(signal_notifications, timestamp, force_actor_evaluation)?;
+        self.collect_time_clock_tail(timestamp, &mut strategy_cycle)?;
+        Ok(strategy_cycle)
+    }
+
+    pub fn warm_up_time_clock(&mut self, timestamp: Timestamp) -> StrategyEngineCycle {
+        let signal_notifications = self.market_data.on_time_clock(timestamp);
+        let end_of_packet_signal_notifications = self.market_data.on_before_end_of_packet();
+        self.market_data.on_time_clock_cleanup();
+        self.market_data.on_after_packet();
+        StrategyEngineCycle {
+            signal_notifications,
+            end_of_packet_signal_notifications,
+            metrics: None,
+            order_intents: Vec::new(),
+            order_requests: Vec::new(),
+            action_records: Vec::new(),
+        }
+    }
+
+    pub fn on_time_clock_with_start_time(
+        &mut self,
+        timestamp: Timestamp,
+        start_ns: Timestamp,
+    ) -> Result<StrategyEngineCycle, OrderManagerError> {
+        if timestamp < start_ns {
+            Ok(self.warm_up_time_clock(timestamp))
+        } else {
+            self.on_time_clock(timestamp)
+        }
+    }
+
     pub fn on_market_data_packet_with_start_time(
         &mut self,
         packet: MarketDataPacket,
@@ -283,6 +322,39 @@ impl StrategyEngine {
         }
 
         cycle.end_of_packet_signal_notifications = signal_notifications;
+        self.market_data.on_after_packet();
+        Ok(())
+    }
+
+    fn collect_time_clock_tail(
+        &mut self,
+        timestamp: Timestamp,
+        cycle: &mut StrategyEngineCycle,
+    ) -> Result<(), OrderManagerError> {
+        let signal_notifications = self.market_data.on_before_end_of_packet();
+        if !signal_notifications.is_empty() {
+            let fair_values = self.signal_snapshots();
+            self.strategy.sync_resting_orders(&self.order_manager);
+            let order_intents = self
+                .strategy
+                .collect_actor_intents_from_end_of_packet_updates(
+                    &fair_values,
+                    &self.aggregate_books(),
+                    &signal_notifications,
+                );
+            let order_requests = self
+                .order_manager
+                .apply_intents(order_intents.clone(), timestamp)?;
+            let action_records = self.action_records_for_requests(&order_requests, &fair_values);
+            self.strategy.sync_resting_orders(&self.order_manager);
+
+            cycle.order_intents.extend(order_intents);
+            cycle.order_requests.extend(order_requests);
+            cycle.action_records.extend(action_records);
+        }
+
+        cycle.end_of_packet_signal_notifications = signal_notifications;
+        self.market_data.on_time_clock_cleanup();
         self.market_data.on_after_packet();
         Ok(())
     }

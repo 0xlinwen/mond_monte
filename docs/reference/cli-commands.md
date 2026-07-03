@@ -13,6 +13,7 @@ Status: lists current CLI entry points.
 
 ```sh
 cargo run -p algo-mm-signal-dump --bin signal_dump -- --help
+cargo run -p algo-mm-runtime --bin strategy_simulation_replay -- --help
 cargo run -p algo-mm-market-data --bin feed_replay -- --help
 PYTHONPATH=src python3 scripts/hourly_market_stats.py --help
 ```

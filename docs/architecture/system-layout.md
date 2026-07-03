@@ -35,7 +35,11 @@ The target production system has four major process families:
 3. Strategy Runner
 4. Signal Dump Mode
 
-The important architectural rule is that live market data capture, historical backpopulation, live strategy execution, historical strategy simulation, and signal research all share the same normalized market-data representation. Signal Dump Mode reads historical market-data files through the replay parser; it is not a live market data consumer.
+The important architectural rule is that live market data capture, historical
+backpopulation, live strategy execution, historical strategy simulation, and
+signal research all share the same normalized market-data representation and
+event-loop ordering. Signal Dump Mode reads historical market-data files through
+the replay parser; it is not a live market data consumer.
 
 ## 1. Process Layout
 
@@ -170,7 +174,16 @@ Strategy running and Signal Dump Mode use the same Signal infrastructure. Signal
 
 When a Feed update or upstream Signal update changes the graph, dependent Signals are updated by walking the relevant topologically sorted order. This ensures that a Signal which depends on another Signal observes the dependency's current value, both in Strategy Runner mode and in Signal Dump Mode.
 
-Downstream processing starts at a normalized packet boundary. Historical files are read by `HistoricalMarketDataReader` and sequenced by `HistoricalReplayRun`; live streams should use an equivalent live reader outside the strategy engine. Both paths produce `MarketDataPacket` values. `MarketDataEngine` then applies those packets to persistent Feeds and runs the same topologically sorted Signal graph.
+Downstream processing starts at a normalized packet boundary. Historical files
+are read by `HistoricalMarketDataReader` and sequenced by `HistoricalReplayRun`;
+live streams use an equivalent live adapter outside the strategy engine. Both
+paths produce `MarketDataPacket` values.
+
+`VenueEventLoop` is the shared boundary between packet sources and terminal
+consumers. It orders market-data packets against scheduled `TimeClock` ticks and
+caller-defined timer clocks. `MarketDataEngine` then applies those packets or
+clock ticks to persistent Feeds and runs the same topologically sorted Signal
+graph.
 
 ```mermaid
 flowchart TD
@@ -179,7 +192,8 @@ flowchart TD
     HistoricalReader --> Replay[HistoricalReplayRun]
     LiveReader --> Packet[MarketDataPacket]
     Replay --> Packet
-    Packet --> Engine[MarketDataEngine]
+    Packet --> Loop[VenueEventLoop]
+    Loop --> Engine[MarketDataEngine]
     Engine --> Feeds[Persistent Feeds]
     Engine --> Signals[Topologically sorted Signals]
     Signals --> Strategy[Strategy Runner terminal subscriber]
@@ -243,8 +257,12 @@ In live mode, the Strategy Runner consumes updates from the Market Data Publishe
 Responsibilities:
 
 - Subscribe to the required exchange, instrument, and feed streams from the live market data bus.
+- Package live updates as `MarketDataPacket`s and run them through
+  `VenueEventLoop::process_live_packet`.
 - Maintain local Feed state from normalized publisher updates.
 - Recompute Signals through the shared topologically sorted Signal dependency graph as their dependencies become dirty.
+- Advance configured `TimeClock` signals through the same event-loop scheduling
+  rules as replay.
 - Run Strategy Actors against the latest Feed, Signal, position, and risk state.
 - Convert Actor output into order intents.
 - Send live order placement and cancellation requests through the configured exchange execution adapter.
@@ -266,6 +284,8 @@ without reordering packets within one feed.
 Responsibilities:
 
 - Replay persisted market data deterministically across the configured feed set.
+- Run replay packets through the same `VenueEventLoop` used by live runtime and
+  Signal Dump Mode.
 - Maintain the same Feed and topologically sorted Signal graph used in live mode.
 - Run the same Strategy Actors used in live mode.
 - Route order requests to an Exchange Simulator instead of a live exchange adapter.
@@ -304,6 +324,7 @@ Samplers are Feed subscribers. The DataCapture process depends on its configured
 Responsibilities:
 
 - Read historical market-data files through the shared historical reader/replay path.
+- Run packets and clock ticks through the shared `VenueEventLoop`.
 - Run the same Feed and Signal implementations used by Strategy execution.
 - Maintain the same kind of topologically sorted Signal dependency graph used by Strategy Runner.
 - Capture configured Signal values at configured sampler events.
@@ -352,6 +373,7 @@ Historical simulation:
 historical market-data files
   -> HistoricalMarketDataReader
   -> HistoricalReplayRun
+  -> VenueEventLoop
   -> Strategy Runner historical mode
   -> Exchange Simulator
   -> post-trade records and research outputs
@@ -363,6 +385,7 @@ Signal research:
 historical market-data files
   -> HistoricalMarketDataReader
   -> HistoricalReplayRun
+  -> VenueEventLoop
   -> Signal Dump Mode
   -> Feed and Signal graph
   -> sampled Signal dataset
@@ -386,6 +409,7 @@ Strategy running:
 
 - Owns Strategy state, Actors, risk transitions, and order intent generation.
 - Owns a `MarketDataEngine`, which owns Feed state and Signal state for the run.
+- Uses `VenueEventLoop` for packet and clock ordering.
 - Owns live execution routing in live mode.
 - Owns simulation routing in historical mode.
 - Does not own live market data capture in production.
@@ -394,6 +418,7 @@ Signal dumping:
 
 - Owns historical Signal sampling.
 - Reads historical market-data files.
+- Uses `VenueEventLoop` for packet, `TimeClock`, and sampler-clock ordering.
 - Uses `MarketDataEngine` Feed and Signal infrastructure.
 - Does not own Actors, Strategy state, order execution, or exchange simulation.
 
@@ -413,6 +438,8 @@ backpopulation, and live archive capture for several CEX feeds:
 - Feed and Signal abstractions.
 - Actor-driven order intent generation.
 - Execution boundaries and order management.
+- `VenueEventLoop` shared by Signal Dump Mode, historical strategy simulation,
+  and live runtime packet processing.
 - Kuru-specific market data and execution adapter boundaries.
 - Kuru and Perpl market-data backfill writers for historical files.
 - Binance, Bybit, Coinbase, Hyperliquid, Lighter, and OKX live archive writer

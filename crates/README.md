@@ -55,8 +55,8 @@ These are the boundaries this workspace should move toward as it grows:
 - `signal_dump` contains sampling and lookahead logic for turning market-data
   packets plus signals into research rows.
 - `engine` owns normalized market-data packets, subscriptions, callbacks, and
-  the central market-data processing loop shared by historical replay, signal
-  dumping, and live trading.
+  the venue-neutral event loop shared by historical replay, signal dumping,
+  simulation, and live trading.
 - `actors` and `strategy` contain trading behavior: actor definitions, strategy
   logic, risk gates, PnL, and drawdown controls.
 - `simulator` contains venue-agnostic exchange simulation for backtests. It
@@ -100,6 +100,11 @@ updates/packets, owns feed and signal callback dispatch, applies packet updates
 to feed state, and exposes signal snapshots/notifications to consumers such as
 strategy runtime, replay tools, or `signal_dump`.
 
+It also owns `VenueEventLoop`, the shared venue-neutral event loop used by
+SignalDump, historical simulation, and live runtime. The loop orders packets
+against scheduled `TimeClock` ticks and caller-defined timer clocks, while
+mode-specific handlers own sampling, strategy, execution, or logging behavior.
+
 ### `actors`
 
 Strategy actors that turn signal context and book context into order intents.
@@ -140,7 +145,9 @@ for the queue-position and fill-matching rules.
 
 Live/runtime assembly. It turns `RuntimeConfig` into a configured strategy
 runner, venue adapter, feed, and post-trade sink. The operator-facing binary
-currently lives here as `algo_mm_bot`.
+currently lives here as `algo_mm_bot`. Runtime should wire venue adapters,
+strategy runners, post-trade sinks, and `engine::VenueEventLoop`; it should not
+own packet ordering rules itself.
 
 ## Integration Crates
 
@@ -176,13 +183,15 @@ The exchange parsers and Avro helpers still live in `market_data`.
 
 Research row generation over historical market data. This crate owns sampler and
 lookahead evaluation and the `signal_dump` binary. It reads packets through
-`market_data::replay` and evaluates signals through the current market-data
-engine, but the sampling/lookahead policy lives here.
+`market_data::replay` and the shared `engine::VenueEventLoop`, then evaluates
+signals through the current market-data engine. The sampling/lookahead policy
+lives here.
 
 ## Boundary Rules
 
 - Keep `core`, `feed`, and `execution` venue-agnostic.
 - Put normalized packet processing and signal callback dispatch in `engine`.
+- Put packet/clock event-loop ordering in `engine::VenueEventLoop`.
 - Put live exchange protocol adapters in `venues`.
 - Put persisted market-data formats and replay readers in `market_data`.
 - Put continuously running market-data capture binaries in

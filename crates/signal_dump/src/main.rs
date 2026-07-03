@@ -4,7 +4,8 @@ mod samplers;
 use algo_mm_config::DataCaptureConfig;
 use algo_mm_core::{BookEvent, BookLevel, InstrumentId, Side, SignalId, Timestamp};
 use algo_mm_engine::{
-    MarketDataEngine, MarketDataEngineCycle, MarketDataPacket, MarketDataUpdate, SourceExchange,
+    ClockTick, EventLoopClockConfig, EventLoopHandler, MarketDataEngine, MarketDataEngineCycle,
+    MarketDataPacket, MarketDataUpdate, SourceExchange, VenueEventLoop,
 };
 use algo_mm_market_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
 #[cfg(feature = "profiling")]
@@ -209,6 +210,7 @@ fn print_usage() {
 
 struct HistoricalSignalDumpRun {
     replay: HistoricalReplayRun,
+    event_loop: VenueEventLoop,
     market_data: MarketDataEngine,
     data_capture: DataCaptureProcess,
 }
@@ -345,11 +347,8 @@ impl HistoricalSignalDumpRun {
         let instruments = feed_instruments_from_config(&config)?;
         #[cfg(feature = "profiling")]
         let profiling_enabled = profiling_enabled_from_env();
-        let market_data = MarketDataEngine::from_signal_configs(
-            &config.signals,
-            instruments.clone(),
-            &registry,
-        )?;
+        let market_data =
+            MarketDataEngine::from_signal_configs(&config.signals, instruments.clone(), &registry)?;
         #[cfg(feature = "profiling")]
         let market_data = {
             let mut market_data = market_data;
@@ -357,6 +356,7 @@ impl HistoricalSignalDumpRun {
             market_data
         };
         let data_capture = DataCaptureProcess::new(&config, start_ns, end_ns)?;
+        let clock_config = capture_event_loop_clock_config(&config, start_ns)?;
         #[cfg(feature = "profiling")]
         let data_capture = {
             let mut data_capture = data_capture;
@@ -375,9 +375,11 @@ impl HistoricalSignalDumpRun {
             replay.set_profiling_enabled(profiling_enabled);
             replay
         };
+        let event_loop = VenueEventLoop::new(init_ns, end_ns, clock_config)?;
 
         Ok(Self {
             replay,
+            event_loop,
             market_data,
             data_capture,
         })
@@ -399,39 +401,13 @@ impl HistoricalSignalDumpRun {
             self.data_capture.profile.updates_loaded =
                 packets.iter().map(|packet| packet.len() as u64).sum();
         }
-        let mut iter = packets.into_iter().peekable();
-        while let Some(packet) = iter.next() {
-            let packet_timestamp = packet.timestamp();
-            self.data_capture
-                .emit_clock_samples_before(packet_timestamp, &mut self.market_data);
-            self.data_capture
-                .fulfill_time_lookaheads_before(packet_timestamp, &self.market_data);
-            apply_packet_to_capture(packet, &mut self.market_data, &mut self.data_capture);
-            finish_packet_capture(
-                packet_timestamp,
-                &mut self.market_data,
-                &mut self.data_capture,
-            );
-
-            while iter
-                .peek()
-                .is_some_and(|next| next.timestamp() == packet_timestamp)
-            {
-                let packet = iter.next().expect("peeked packet is present");
-                apply_packet_to_capture(packet, &mut self.market_data, &mut self.data_capture);
-                finish_packet_capture(
-                    packet_timestamp,
-                    &mut self.market_data,
-                    &mut self.data_capture,
-                );
-            }
-            self.data_capture
-                .emit_clock_samples_at(packet_timestamp, &mut self.market_data);
-            self.data_capture
-                .fulfill_time_lookaheads_at(packet_timestamp, &self.market_data);
+        {
+            let mut handler = SignalDumpCsvHandler {
+                market_data: &mut self.market_data,
+                data_capture: &mut self.data_capture,
+            };
+            self.event_loop.run_replay(packets, &mut handler)?;
         }
-        self.data_capture
-            .emit_remaining_clock_samples(&mut self.market_data);
         self.data_capture
             .fulfill_remaining_time_lookaheads(&self.market_data);
 
@@ -457,10 +433,48 @@ impl HistoricalSignalDumpRun {
     }
 }
 
+struct SignalDumpCsvHandler<'a> {
+    market_data: &'a mut MarketDataEngine,
+    data_capture: &'a mut DataCaptureProcess,
+}
+
+impl EventLoopHandler for SignalDumpCsvHandler<'_> {
+    type Error = anyhow::Error;
+
+    fn on_clock_tick(&mut self, tick: ClockTick) -> Result<()> {
+        self.data_capture.on_clock_tick(tick, self.market_data);
+        Ok(())
+    }
+
+    fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<()> {
+        let packet_timestamp = packet.timestamp();
+        self.data_capture
+            .fulfill_time_lookaheads_before(packet_timestamp, self.market_data);
+        apply_packet_to_capture(packet, self.market_data, self.data_capture);
+        finish_packet_capture(packet_timestamp, self.market_data, self.data_capture);
+        Ok(())
+    }
+}
+
+fn capture_event_loop_clock_config(
+    config: &DataCaptureConfig,
+    start_ns: Timestamp,
+) -> Result<EventLoopClockConfig> {
+    let mut clock_config = EventLoopClockConfig::from_signal_configs(&config.signals)?;
+    for (sampler_index, sampler_config) in config.samplers.iter().enumerate() {
+        let sampler = SamplerNode::from_config(sampler_config)?;
+        if let Some(interval_ns) = sampler.clock_interval_ns() {
+            clock_config =
+                clock_config.with_timer_clock(sampler_index, interval_ns, Some(start_ns))?;
+        }
+    }
+    Ok(clock_config)
+}
+
 struct HistoricalSignalTraceRun {
     replay: HistoricalReplayRun,
+    event_loop: VenueEventLoop,
     market_data: MarketDataEngine,
-    clock_runtime: TraceClockRuntime,
     start_ns: Timestamp,
     end_ns: Timestamp,
     viewer_instruments: Vec<InstrumentId>,
@@ -570,55 +584,6 @@ struct TraceNotification {
     validity_changed: bool,
 }
 
-struct TraceClockRuntime {
-    time_clocks: Vec<TimeClockRuntime>,
-    end_ns: Timestamp,
-}
-
-impl TraceClockRuntime {
-    fn new(config: &DataCaptureConfig, start_ns: Timestamp, end_ns: Timestamp) -> Result<Self> {
-        let time_clocks = time_clock_intervals_from_config(config)?
-            .into_iter()
-            .map(|interval_ns| TimeClockRuntime {
-                interval_ns,
-                next_timestamp_ns: first_clock_tick_after(start_ns, interval_ns),
-            })
-            .collect();
-        Ok(Self {
-            time_clocks,
-            end_ns,
-        })
-    }
-
-    fn next_time_clock_timestamp_before(
-        &self,
-        cutoff_ns: Timestamp,
-        include_cutoff: bool,
-    ) -> Option<Timestamp> {
-        self.time_clocks
-            .iter()
-            .map(|clock| clock.next_timestamp_ns)
-            .filter(|timestamp_ns| *timestamp_ns < self.end_ns)
-            .filter(|timestamp_ns| {
-                if include_cutoff {
-                    *timestamp_ns <= cutoff_ns
-                } else {
-                    *timestamp_ns < cutoff_ns
-                }
-            })
-            .min()
-    }
-
-    fn advance_time_clocks_at(&mut self, timestamp_ns: Timestamp) {
-        for clock in &mut self.time_clocks {
-            if clock.next_timestamp_ns == timestamp_ns {
-                clock.next_timestamp_ns =
-                    clock.next_timestamp_ns.saturating_add(clock.interval_ns);
-            }
-        }
-    }
-}
-
 impl HistoricalSignalTraceRun {
     fn new(
         config: DataCaptureConfig,
@@ -654,7 +619,11 @@ impl HistoricalSignalTraceRun {
         }
         let signal_labels = signal_labels_from_config(&config);
         let signal_ids = config.capture_signals.clone();
-        let clock_runtime = TraceClockRuntime::new(&config, start_ns, end_ns)?;
+        let event_loop = VenueEventLoop::new(
+            init_ns,
+            end_ns,
+            EventLoopClockConfig::from_signal_configs(&config.signals)?,
+        )?;
         let market_data =
             MarketDataEngine::from_signal_configs(&config.signals, instruments.clone(), &registry)?;
         let replay = HistoricalReplayRun::new(
@@ -666,8 +635,8 @@ impl HistoricalSignalTraceRun {
 
         Ok(Self {
             replay,
+            event_loop,
             market_data,
-            clock_runtime,
             start_ns,
             end_ns,
             viewer_instruments,
@@ -678,59 +647,20 @@ impl HistoricalSignalTraceRun {
 
     fn run_json(&mut self, book_depth: usize) -> Result<String> {
         let packets = self.replay.load_packets()?;
-        let mut next_synthetic_packet_index = packets.len();
         let mut frames = Vec::new();
         let mut frame_index = 0usize;
-
-        let mut iter = packets.into_iter().enumerate().peekable();
-        while let Some((packet_index, packet)) = iter.next() {
-            let packet_timestamp = packet.timestamp();
-            self.emit_time_clock_trace_frames_until(
-                packet_timestamp,
-                false,
-                &mut frames,
-                &mut frame_index,
-                &mut next_synthetic_packet_index,
+        let mut event_loop = self.event_loop.clone();
+        {
+            let mut handler = SignalTraceReplayHandler {
+                run: self,
+                frames: &mut frames,
+                frame_index: &mut frame_index,
+                next_packet_index: 0,
+                next_synthetic_packet_index: packets.len(),
                 book_depth,
-            );
-            self.apply_packet_to_trace(
-                packet_index,
-                packet,
-                &mut frames,
-                &mut frame_index,
-                book_depth,
-            );
-
-            while iter
-                .peek()
-                .is_some_and(|(_, next)| next.timestamp() == packet_timestamp)
-            {
-                let (packet_index, packet) = iter.next().expect("peeked packet is present");
-                self.apply_packet_to_trace(
-                    packet_index,
-                    packet,
-                    &mut frames,
-                    &mut frame_index,
-                    book_depth,
-                );
-            }
-            self.emit_time_clock_trace_frames_until(
-                packet_timestamp,
-                true,
-                &mut frames,
-                &mut frame_index,
-                &mut next_synthetic_packet_index,
-                book_depth,
-            );
+            };
+            event_loop.run_replay(packets, &mut handler)?;
         }
-        self.emit_time_clock_trace_frames_until(
-            self.end_ns,
-            false,
-            &mut frames,
-            &mut frame_index,
-            &mut next_synthetic_packet_index,
-            book_depth,
-        );
 
         let output = SignalTraceOutput {
             schema_version: 1,
@@ -763,8 +693,7 @@ impl HistoricalSignalTraceRun {
         let packet_update_count = packet.len();
         let packet_exchanges = packet_exchanges(&packet);
         let packet_instruments = packet_instruments(&packet);
-        let packet_in_range =
-            packet_timestamp >= self.start_ns && packet_timestamp < self.end_ns;
+        let packet_in_range = packet_timestamp >= self.start_ns && packet_timestamp < self.end_ns;
 
         for (packet_update_index, update) in packet.into_updates().into_iter().enumerate() {
             let timestamp_ns = update.timestamp();
@@ -809,50 +738,36 @@ impl HistoricalSignalTraceRun {
         self.market_data.on_after_packet();
     }
 
-    fn emit_time_clock_trace_frames_until(
+    fn apply_time_clock_to_trace(
         &mut self,
-        cutoff_ns: Timestamp,
-        include_cutoff: bool,
+        timestamp_ns: Timestamp,
+        packet_index: usize,
         frames: &mut Vec<TraceFrame>,
         frame_index: &mut usize,
-        next_synthetic_packet_index: &mut usize,
         book_depth: usize,
     ) {
-        loop {
-            let Some(timestamp_ns) = self
-                .clock_runtime
-                .next_time_clock_timestamp_before(cutoff_ns, include_cutoff)
-            else {
-                break;
-            };
-            self.clock_runtime.advance_time_clocks_at(timestamp_ns);
-
-            let mut notifications =
-                trace_notifications(&self.market_data.on_time_clock(timestamp_ns));
-            notifications.extend(trace_notifications(
-                &self.market_data.on_before_end_of_packet(),
+        let mut notifications = trace_notifications(&self.market_data.on_time_clock(timestamp_ns));
+        notifications.extend(trace_notifications(
+            &self.market_data.on_before_end_of_packet(),
+        ));
+        if timestamp_ns >= self.start_ns && timestamp_ns < self.end_ns {
+            frames.push(self.trace_frame(
+                *frame_index,
+                "end_of_packet",
+                packet_index,
+                None,
+                0,
+                timestamp_ns,
+                Some(trace_time_clock_update()),
+                notifications,
+                book_depth,
             ));
-            if timestamp_ns >= self.start_ns && timestamp_ns < self.end_ns {
-                frames.push(self.trace_frame(
-                    *frame_index,
-                    "end_of_packet",
-                    *next_synthetic_packet_index,
-                    None,
-                    0,
-                    timestamp_ns,
-                    Some(trace_time_clock_update()),
-                    notifications,
-                    book_depth,
-                ));
-                *frame_index += 1;
-            }
-            *next_synthetic_packet_index =
-                (*next_synthetic_packet_index).saturating_add(1);
-
-            let mut cleanup_notifications = self.market_data.on_time_clock_cleanup();
-            cleanup_notifications.extend(self.market_data.on_after_packet());
-            drop(cleanup_notifications);
+            *frame_index += 1;
         }
+
+        let mut cleanup_notifications = self.market_data.on_time_clock_cleanup();
+        cleanup_notifications.extend(self.market_data.on_after_packet());
+        drop(cleanup_notifications);
     }
 
     fn trace_frame(
@@ -908,6 +823,46 @@ impl HistoricalSignalTraceRun {
                     .unwrap_or_else(|| id.to_string()),
             })
             .collect()
+    }
+}
+
+struct SignalTraceReplayHandler<'a> {
+    run: &'a mut HistoricalSignalTraceRun,
+    frames: &'a mut Vec<TraceFrame>,
+    frame_index: &'a mut usize,
+    next_packet_index: usize,
+    next_synthetic_packet_index: usize,
+    book_depth: usize,
+}
+
+impl EventLoopHandler for SignalTraceReplayHandler<'_> {
+    type Error = anyhow::Error;
+
+    fn on_clock_tick(&mut self, tick: ClockTick) -> Result<()> {
+        if tick.time_clock {
+            self.run.apply_time_clock_to_trace(
+                tick.timestamp_ns,
+                self.next_synthetic_packet_index,
+                self.frames,
+                self.frame_index,
+                self.book_depth,
+            );
+            self.next_synthetic_packet_index = self.next_synthetic_packet_index.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<()> {
+        let packet_index = self.next_packet_index;
+        self.next_packet_index = self.next_packet_index.saturating_add(1);
+        self.run.apply_packet_to_trace(
+            packet_index,
+            packet,
+            self.frames,
+            self.frame_index,
+            self.book_depth,
+        );
+        Ok(())
     }
 }
 
@@ -1117,35 +1072,10 @@ fn feed_instruments_from_config(
     Ok(instruments)
 }
 
-fn time_clock_intervals_from_config(config: &DataCaptureConfig) -> Result<Vec<Timestamp>> {
-    let mut intervals = BTreeSet::new();
-    for signal in &config.signals {
-        if signal.signal_type.as_deref() != Some("TimeClock") {
-            continue;
-        }
-        let interval_seconds = signal
-            .params
-            .get("interval_seconds")
-            .and_then(JsonValue::as_f64)
-            .ok_or_else(|| anyhow!("TimeClock.interval_seconds must be a positive number"))?;
-        if !interval_seconds.is_finite() || interval_seconds <= 0.0 {
-            bail!("TimeClock.interval_seconds must be positive and finite");
-        }
-        let interval_ns = (interval_seconds * 1_000_000_000.0).round();
-        if !interval_ns.is_finite() || interval_ns < 1.0 || interval_ns > Timestamp::MAX as f64 {
-            bail!("TimeClock.interval_seconds must map to a positive timestamp interval");
-        }
-        intervals.insert(interval_ns as Timestamp);
-    }
-    Ok(intervals.into_iter().collect())
-}
-
 struct DataCaptureProcess {
     start_ns: Timestamp,
     end_ns: Timestamp,
     samplers: Vec<SamplerNode>,
-    clock_samplers: Vec<ClockSamplerRuntime>,
-    time_clocks: Vec<TimeClockRuntime>,
     lookaheads: Vec<LookaheadNode>,
     lookahead_instances: Vec<LookaheadInstance>,
     bbo_by_instrument: BTreeMap<InstrumentId, CaptureBbo>,
@@ -1155,17 +1085,6 @@ struct DataCaptureProcess {
     rows: Vec<CaptureRow>,
     #[cfg(feature = "profiling")]
     profile: SignalDumpProfile,
-}
-
-struct ClockSamplerRuntime {
-    sampler_index: usize,
-    interval_ns: Timestamp,
-    next_timestamp_ns: Timestamp,
-}
-
-struct TimeClockRuntime {
-    interval_ns: Timestamp,
-    next_timestamp_ns: Timestamp,
 }
 
 struct CaptureRow {
@@ -1191,26 +1110,6 @@ impl DataCaptureProcess {
         if samplers.is_empty() {
             bail!("SignalDump requires at least one sampler");
         }
-        let clock_samplers = samplers
-            .iter()
-            .enumerate()
-            .filter_map(|(sampler_index, sampler)| {
-                sampler
-                    .clock_interval_ns()
-                    .map(|interval_ns| ClockSamplerRuntime {
-                        sampler_index,
-                        interval_ns,
-                        next_timestamp_ns: first_clock_tick_after(start_ns, interval_ns),
-                    })
-            })
-            .collect::<Vec<_>>();
-        let time_clocks = time_clock_intervals_from_config(config)?
-            .into_iter()
-            .map(|interval_ns| TimeClockRuntime {
-                interval_ns,
-                next_timestamp_ns: first_clock_tick_after(start_ns, interval_ns),
-            })
-            .collect::<Vec<_>>();
 
         let signals_by_id = config
             .signals
@@ -1243,8 +1142,6 @@ impl DataCaptureProcess {
             start_ns,
             end_ns,
             samplers,
-            clock_samplers,
-            time_clocks,
             lookaheads,
             lookahead_instances: Vec::new(),
             bbo_by_instrument: BTreeMap::new(),
@@ -1386,91 +1283,40 @@ impl DataCaptureProcess {
         self.packet_dirty_signals.clear();
     }
 
-    fn emit_clock_samples_before(
-        &mut self,
-        timestamp_ns: Timestamp,
-        engine: &mut MarketDataEngine,
-    ) {
-        self.emit_clock_samples_until(timestamp_ns, false, engine);
-    }
-
-    fn emit_clock_samples_at(&mut self, timestamp_ns: Timestamp, engine: &mut MarketDataEngine) {
-        self.emit_clock_samples_until(timestamp_ns, true, engine);
-    }
-
-    fn emit_remaining_clock_samples(&mut self, engine: &mut MarketDataEngine) {
-        self.emit_clock_samples_until(self.end_ns, false, engine);
-    }
-
-    fn emit_clock_samples_until(
-        &mut self,
-        cutoff_ns: Timestamp,
-        include_cutoff: bool,
-        engine: &mut MarketDataEngine,
-    ) {
+    fn on_clock_tick(&mut self, tick: ClockTick, engine: &mut MarketDataEngine) {
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
-        loop {
-            let Some(next_timestamp_ns) =
-                self.next_clock_timestamp_before(cutoff_ns, include_cutoff)
-            else {
-                break;
-            };
 
-            let mut sampler_fired = vec![false; self.samplers.len()];
-            for clock in &mut self.clock_samplers {
-                if clock.next_timestamp_ns == next_timestamp_ns {
-                    sampler_fired[clock.sampler_index] = true;
-                    clock.next_timestamp_ns =
-                        clock.next_timestamp_ns.saturating_add(clock.interval_ns);
-                }
-            }
-            let mut time_clock_fired = false;
-            for clock in &mut self.time_clocks {
-                if clock.next_timestamp_ns == next_timestamp_ns {
-                    time_clock_fired = true;
-                    clock.next_timestamp_ns =
-                        clock.next_timestamp_ns.saturating_add(clock.interval_ns);
-                }
-            }
-            if time_clock_fired {
-                let notifications = engine.on_time_clock(next_timestamp_ns);
-                self.record_signal_notifications(&notifications);
-                run_before_end_of_packet_capture(engine, self);
-                self.update_end_of_packet_samplers(&mut sampler_fired, engine);
-            }
-            if sampler_fired.iter().any(|fired| *fired) {
-                self.append_row(next_timestamp_ns, sampler_fired, engine);
-            }
-            if time_clock_fired {
-                let cleanup_notifications = engine.on_time_clock_cleanup();
-                run_after_packet_capture_with_notifications(engine, self, cleanup_notifications);
+        self.fulfill_time_lookaheads_before(tick.timestamp_ns, engine);
+
+        let mut sampler_fired = vec![false; self.samplers.len()];
+        for sampler_index in tick.timer_tokens {
+            if let Some(fired) = sampler_fired.get_mut(sampler_index) {
+                *fired = true;
             }
         }
+        if tick.time_clock {
+            let notifications = engine.on_time_clock(tick.timestamp_ns);
+            self.record_signal_notifications(&notifications);
+            run_before_end_of_packet_capture(engine, self);
+            self.update_end_of_packet_samplers(&mut sampler_fired, engine);
+        }
+        if tick.timestamp_ns >= self.start_ns
+            && tick.timestamp_ns < self.end_ns
+            && sampler_fired.iter().any(|fired| *fired)
+        {
+            self.append_row(tick.timestamp_ns, sampler_fired, engine);
+        }
+        if tick.time_clock {
+            let cleanup_notifications = engine.on_time_clock_cleanup();
+            run_after_packet_capture_with_notifications(engine, self, cleanup_notifications);
+        }
+        self.fulfill_time_lookaheads_at(tick.timestamp_ns, engine);
+
         #[cfg(feature = "profiling")]
         if let Some(start) = start {
             self.profile.clock_samples.record(start.elapsed());
         }
-    }
-
-    fn next_clock_timestamp_before(
-        &self,
-        cutoff_ns: Timestamp,
-        include_cutoff: bool,
-    ) -> Option<Timestamp> {
-        self.clock_samplers
-            .iter()
-            .map(|clock| clock.next_timestamp_ns)
-            .chain(self.time_clocks.iter().map(|clock| clock.next_timestamp_ns))
-            .filter(|timestamp_ns| *timestamp_ns < self.end_ns)
-            .filter(|timestamp_ns| {
-                if include_cutoff {
-                    *timestamp_ns <= cutoff_ns
-                } else {
-                    *timestamp_ns < cutoff_ns
-                }
-            })
-            .min()
     }
 
     fn fulfill_time_lookaheads_before(
@@ -1716,15 +1562,6 @@ impl CaptureRow {
                 .map(|value| value.clone().unwrap_or_default()),
         );
         columns.join(",")
-    }
-}
-
-fn first_clock_tick_after(start_ns: Timestamp, interval_ns: Timestamp) -> Timestamp {
-    let remainder = start_ns % interval_ns;
-    if remainder == 0 {
-        start_ns.saturating_add(interval_ns)
-    } else {
-        start_ns.saturating_add(interval_ns - remainder)
     }
 }
 

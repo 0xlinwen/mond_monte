@@ -85,6 +85,27 @@ where
         Ok(cycle)
     }
 
+    pub fn on_time_clock(
+        &mut self,
+        timestamp: Timestamp,
+    ) -> Result<StrategyEngineCycle, StrategyRunnerError<S::Error>> {
+        let cycle = self.engine.on_time_clock(timestamp)?;
+        self.handle_market_data_cycle_outputs(&cycle)?;
+        Ok(cycle)
+    }
+
+    pub fn on_time_clock_with_start_time(
+        &mut self,
+        timestamp: Timestamp,
+        start_ns: Timestamp,
+    ) -> Result<StrategyEngineCycle, StrategyRunnerError<S::Error>> {
+        let cycle = self
+            .engine
+            .on_time_clock_with_start_time(timestamp, start_ns)?;
+        self.handle_market_data_cycle_outputs(&cycle)?;
+        Ok(cycle)
+    }
+
     pub fn on_order_event(
         &mut self,
         event: OrderEvent,

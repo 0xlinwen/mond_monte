@@ -1,12 +1,18 @@
 use algo_mm_config::StrategyConfig;
 use algo_mm_core::{InstrumentId, OrderType, Side, SignalId, TimeInForce, Timestamp};
+use algo_mm_engine::{
+    ClockTick, EventLoopClockConfig, EventLoopHandler, MarketDataPacket, VenueEventLoop,
+};
 use algo_mm_execution::{OrderEvent, OrderRequest};
 use algo_mm_market_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
 use algo_mm_post_trade::{
     ActionRecord, ActionType, FillRecord, InMemoryPostTradeSink, PostTradeRecord,
 };
 use algo_mm_simulator::{OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig};
-use algo_mm_strategy::{RuntimeBuildOptions, StrategyEngine, StrategyMetrics, StrategyRunner};
+use algo_mm_strategy::{
+    RuntimeBuildOptions, StrategyEngine, StrategyEngineCycle, StrategyEngineOrderEventCycle,
+    StrategyMetrics, StrategyRunner,
+};
 use algo_mm_valuation::SignalRegistry;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -155,8 +161,7 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
         )
         .with_fill_delta_vs_md_ms(spec.simulator.fill_delta_vs_md_ms),
     );
-    let mut runner = StrategyRunner::new(engine, simulator, InMemoryPostTradeSink::new());
-    let prod_strategy_id = runner.engine.prod_strategy_id;
+    let runner = StrategyRunner::new(engine, simulator, InMemoryPostTradeSink::new());
     let replay = HistoricalReplayRun::new(
         HistoricalMarketDataReader::new(
             Some(spec.market_data_root.clone()),
@@ -166,161 +171,184 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
         spec.init_ns.unwrap_or(spec.start_ns),
         spec.end_ns,
     )?;
+    let mut event_loop = VenueEventLoop::new(
+        spec.init_ns.unwrap_or(spec.start_ns),
+        spec.end_ns,
+        EventLoopClockConfig::from_signal_configs(&spec.strategy.signals)?,
+    )?;
+    let mut handler = SimulationReplayHandler::new(runner, spec.start_ns);
+    let run_summary = event_loop.run_replay(replay.load_packets()?, &mut handler)?;
 
-    let mut packets_seen = 0usize;
-    let mut packets_in_window = 0usize;
-    let mut submitted_orders = 0usize;
-    let mut cancel_requests = 0usize;
-    let mut cancelled_orders = 0usize;
-    let mut filled_orders = 0usize;
-    let mut last_metrics = None;
-    let mut responses = Vec::new();
+    handler.runner.venue.advance_to(spec.end_ns);
+    handler.poll_venue_and_record("at end")?;
 
-    for packet in replay.load_packets()? {
-        let timestamp = packet.timestamp();
-        if timestamp >= spec.end_ns {
-            break;
-        }
-        packets_seen += 1;
-        if timestamp >= spec.start_ns {
-            packets_in_window += 1;
-        }
-
-        runner.venue.on_market_data_packet(&packet);
-        for cycle in runner
-            .poll_venue()
-            .map_err(|error| anyhow!("failed to poll simulator before packet: {error:?}"))?
-        {
-            count_order_requests(
-                &cycle.order_requests,
-                &mut submitted_orders,
-                &mut cancel_requests,
-            );
-            count_order_event(
-                cycle.applied_order_event.as_ref(),
-                &mut cancelled_orders,
-                &mut filled_orders,
-            );
-            record_response(
-                cycle.applied_order_event.as_ref(),
-                cycle.fill_record.as_ref(),
-                prod_strategy_id,
-                &mut responses,
-            );
-            record_latest_metrics(cycle.metrics, &mut last_metrics);
-        }
-
-        let cycle = runner
-            .on_market_data_packet_with_start_time(packet, spec.start_ns)
-            .map_err(|error| anyhow!("failed to process strategy packet: {error:?}"))?;
-        record_latest_metrics(cycle.metrics, &mut last_metrics);
-        count_order_requests(
-            &cycle.order_requests,
-            &mut submitted_orders,
-            &mut cancel_requests,
-        );
-
-        runner.venue.advance_to(timestamp);
-        for cycle in runner
-            .poll_venue()
-            .map_err(|error| anyhow!("failed to poll simulator after packet: {error:?}"))?
-        {
-            count_order_requests(
-                &cycle.order_requests,
-                &mut submitted_orders,
-                &mut cancel_requests,
-            );
-            count_order_event(
-                cycle.applied_order_event.as_ref(),
-                &mut cancelled_orders,
-                &mut filled_orders,
-            );
-            record_response(
-                cycle.applied_order_event.as_ref(),
-                cycle.fill_record.as_ref(),
-                prod_strategy_id,
-                &mut responses,
-            );
-            record_latest_metrics(cycle.metrics, &mut last_metrics);
-        }
-    }
-
-    runner.venue.advance_to(spec.end_ns);
-    for cycle in runner
-        .poll_venue()
-        .map_err(|error| anyhow!("failed to poll simulator at end: {error:?}"))?
-    {
-        count_order_requests(
-            &cycle.order_requests,
-            &mut submitted_orders,
-            &mut cancel_requests,
-        );
-        count_order_event(
-            cycle.applied_order_event.as_ref(),
-            &mut cancelled_orders,
-            &mut filled_orders,
-        );
-        record_response(
-            cycle.applied_order_event.as_ref(),
-            cycle.fill_record.as_ref(),
-            prod_strategy_id,
-            &mut responses,
-        );
-        record_latest_metrics(cycle.metrics, &mut last_metrics);
-    }
-
-    if packets_seen == 0 {
+    if run_summary.packets_seen == 0 {
         bail!("historical replay loaded no packets");
     }
-    if packets_in_window == 0 {
+    if handler.packets_in_window == 0 {
         bail!("historical replay loaded no packets in the requested simulation window");
     }
 
-    let simulator_submitted_orders = runner
+    let simulator_submitted_orders = handler
+        .runner
         .venue
         .order_log()
         .iter()
         .filter(|record| record.event == "submit_requested")
         .count();
-    let simulator_fills = runner.venue.fill_log().len();
+    let simulator_fills = handler.runner.venue.fill_log().len();
     let (action_submits, action_cancels, post_trade_fills, response_fills) =
         write_simulation_csv_logs(
-            runner.post_trade_sink.records(),
-            &responses,
+            handler.runner.post_trade_sink.records(),
+            &handler.responses,
             &spec.output.actions_csv,
             &spec.output.responses_csv,
         )?;
-    if submitted_orders != simulator_submitted_orders {
+    if handler.submitted_orders != simulator_submitted_orders {
         bail!(
-            "strategy submitted {submitted_orders} orders but simulator logged {simulator_submitted_orders}"
+            "strategy submitted {} orders but simulator logged {simulator_submitted_orders}",
+            handler.submitted_orders
         );
     }
-    if submitted_orders != action_submits {
+    if handler.submitted_orders != action_submits {
         bail!(
-            "strategy submitted {submitted_orders} orders but wrote {action_submits} submit actions"
+            "strategy submitted {} orders but wrote {action_submits} submit actions",
+            handler.submitted_orders
         );
     }
-    if cancel_requests != action_cancels {
+    if handler.cancel_requests != action_cancels {
         bail!(
-            "strategy requested {cancel_requests} cancels but wrote {action_cancels} cancel actions"
+            "strategy requested {} cancels but wrote {action_cancels} cancel actions",
+            handler.cancel_requests
         );
     }
-    if filled_orders != post_trade_fills
+    if handler.filled_orders != post_trade_fills
         || simulator_fills != post_trade_fills
         || response_fills != post_trade_fills
     {
         bail!(
-            "fill count mismatch: strategy={filled_orders} simulator={simulator_fills} post_trade={post_trade_fills} responses={response_fills}"
+            "fill count mismatch: strategy={} simulator={simulator_fills} post_trade={post_trade_fills} responses={response_fills}",
+            handler.filled_orders
         );
     }
 
     Ok(SimulationSummary {
-        pnl: final_pnl(&runner.engine, last_metrics)?,
-        num_orders_sent: submitted_orders,
-        num_orders_cancelled: cancelled_orders,
-        num_fills: filled_orders,
-        ending_position: runner.engine.strategy.state.position(),
+        pnl: final_pnl(&handler.runner.engine, handler.last_metrics)?,
+        num_orders_sent: handler.submitted_orders,
+        num_orders_cancelled: handler.cancelled_orders,
+        num_fills: handler.filled_orders,
+        ending_position: handler.runner.engine.strategy.state.position(),
     })
+}
+
+struct SimulationReplayHandler {
+    runner: StrategyRunner<OrderBookExchangeSimulator, InMemoryPostTradeSink>,
+    start_ns: Timestamp,
+    submitted_orders: usize,
+    cancel_requests: usize,
+    cancelled_orders: usize,
+    filled_orders: usize,
+    packets_in_window: usize,
+    last_metrics: Option<StrategyMetrics>,
+    responses: Vec<SimulationResponseRecord>,
+}
+
+impl SimulationReplayHandler {
+    fn new(
+        runner: StrategyRunner<OrderBookExchangeSimulator, InMemoryPostTradeSink>,
+        start_ns: Timestamp,
+    ) -> Self {
+        Self {
+            runner,
+            start_ns,
+            submitted_orders: 0,
+            cancel_requests: 0,
+            cancelled_orders: 0,
+            filled_orders: 0,
+            packets_in_window: 0,
+            last_metrics: None,
+            responses: Vec::new(),
+        }
+    }
+
+    fn record_strategy_cycle(&mut self, cycle: &StrategyEngineCycle) {
+        record_latest_metrics(cycle.metrics, &mut self.last_metrics);
+        count_order_requests(
+            &cycle.order_requests,
+            &mut self.submitted_orders,
+            &mut self.cancel_requests,
+        );
+    }
+
+    fn poll_venue_and_record(&mut self, context: &str) -> Result<()> {
+        for cycle in self
+            .runner
+            .poll_venue()
+            .map_err(|error| anyhow!("failed to poll simulator {context}: {error:?}"))?
+        {
+            self.record_order_event_cycle(&cycle);
+        }
+        Ok(())
+    }
+
+    fn record_order_event_cycle(&mut self, cycle: &StrategyEngineOrderEventCycle) {
+        count_order_requests(
+            &cycle.order_requests,
+            &mut self.submitted_orders,
+            &mut self.cancel_requests,
+        );
+        count_order_event(
+            cycle.applied_order_event.as_ref(),
+            &mut self.cancelled_orders,
+            &mut self.filled_orders,
+        );
+        record_response(
+            cycle.applied_order_event.as_ref(),
+            cycle.fill_record.as_ref(),
+            self.runner.engine.prod_strategy_id,
+            &mut self.responses,
+        );
+        record_latest_metrics(cycle.metrics, &mut self.last_metrics);
+    }
+}
+
+impl EventLoopHandler for SimulationReplayHandler {
+    type Error = anyhow::Error;
+
+    fn on_clock_tick(&mut self, tick: ClockTick) -> Result<()> {
+        if !tick.time_clock {
+            return Ok(());
+        }
+        self.runner.venue.advance_to(tick.timestamp_ns);
+        self.poll_venue_and_record("before time clock")?;
+
+        let cycle = self
+            .runner
+            .on_time_clock_with_start_time(tick.timestamp_ns, self.start_ns)
+            .map_err(|error| anyhow!("failed to process time clock: {error:?}"))?;
+        self.record_strategy_cycle(&cycle);
+
+        self.runner.venue.advance_to(tick.timestamp_ns);
+        self.poll_venue_and_record("after time clock")
+    }
+
+    fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<()> {
+        let timestamp = packet.timestamp();
+        if timestamp >= self.start_ns {
+            self.packets_in_window += 1;
+        }
+        self.runner.venue.on_market_data_packet(&packet);
+        self.poll_venue_and_record("before packet")?;
+
+        let cycle = self
+            .runner
+            .on_market_data_packet_with_start_time(packet, self.start_ns)
+            .map_err(|error| anyhow!("failed to process strategy packet: {error:?}"))?;
+        self.record_strategy_cycle(&cycle);
+
+        self.runner.venue.advance_to(timestamp);
+        self.poll_venue_and_record("after packet")
+    }
 }
 
 fn count_order_requests(
