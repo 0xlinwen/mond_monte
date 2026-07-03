@@ -94,9 +94,11 @@ Useful options:
 - `binary_path`: use a prebuilt `signal_dump` binary or command.
 - `book_depth`: choose how many book levels the trace records.
 - `actions_csv`: overlay a strategy simulation's `actions.csv` on the trace.
-  If a sibling `fills.csv` exists, the viewer loads it automatically.
+  If a sibling `responses.csv` exists, the viewer loads its fill rows
+  automatically.
 - `fills_csv`: explicitly overlay a strategy simulation's fills when they are
-  not next to `actions_csv`.
+  not next to `actions_csv`. This may point at either a legacy `fills.csv` or a
+  current `responses.csv`.
 - `source_from_cloud=True`: fetch the required feed partitions from object
   storage before building the trace. The helper uses the same manifest and
   rclone-backed fetch path as the historical research tooling.
@@ -147,7 +149,7 @@ build_signal_viewer(
 ```
 
 The viewer reads the runtime simulation `actions.csv` and, when available, the
-matching `fills.csv`. It associates each simulation event inside the trace
+matching `responses.csv`. It associates each simulation event inside the trace
 window with the nearest end-of-packet frame and leaves events outside the trace
 window unmatched. This keeps the usual signal-debugging workflow intact while
 showing simulated submits, cancels, fills, actor metadata, position, fair value,

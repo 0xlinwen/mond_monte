@@ -31,12 +31,12 @@ class SimulatorConfig:
 @dataclass(frozen=True)
 class SimulationOutput:
     actions_csv: Path
-    fills_csv: Path
+    responses_csv: Path
 
     def to_dict(self) -> JsonObject:
         return {
             "actions_csv": str(self.actions_csv),
-            "fills_csv": str(self.fills_csv),
+            "responses_csv": str(self.responses_csv),
         }
 
 
@@ -44,7 +44,7 @@ class SimulationOutput:
 class SimulationResult:
     summary: JsonObject
     actions_csv: Path
-    fills_csv: Path
+    responses_csv: Path
     stdout: str
     stderr: str
 
@@ -95,7 +95,7 @@ class StrategySimulation:
         env: Mapping[str, str] | None = None,
     ) -> SimulationResult:
         self.output.actions_csv.parent.mkdir(parents=True, exist_ok=True)
-        self.output.fills_csv.parent.mkdir(parents=True, exist_ok=True)
+        self.output.responses_csv.parent.mkdir(parents=True, exist_ok=True)
         config_path = self.output.actions_csv.parent / "simulation.json"
         config_path.write_text(self.to_json(), encoding="utf-8")
 
@@ -131,7 +131,7 @@ class StrategySimulation:
         return SimulationResult(
             summary=json.loads(completed.stdout),
             actions_csv=self.output.actions_csv,
-            fills_csv=self.output.fills_csv,
+            responses_csv=self.output.responses_csv,
             stdout=completed.stdout,
             stderr=completed.stderr,
         )

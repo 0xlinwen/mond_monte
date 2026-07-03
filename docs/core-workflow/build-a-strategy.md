@@ -107,7 +107,7 @@ Simulation writes:
 
 - `actions.csv`: strategy submits, cancels, and IOC submits with the decision
   context.
-- `fills.csv`: simulated fills with fair value and book context.
+- `responses.csv`: simulated order acceptances, cancel acceptances, and fills.
 - a summary JSON containing aggregate counts, PnL, and ending position.
 
 See [`crates/simulator/README.md`](../../crates/simulator/README.md) for
@@ -156,7 +156,7 @@ strategy = Strategy(
 
 output = SimulationOutput(
     actions_csv=repo / "target/simulation/actions.csv",
-    fills_csv=repo / "target/simulation/fills.csv",
+    responses_csv=repo / "target/simulation/responses.csv",
 )
 
 simulation = StrategySimulation(
@@ -173,11 +173,11 @@ simulation = StrategySimulation(
 
 result = simulation.run(repo)
 actions = list(csv.DictReader(result.actions_csv.open()))
-fills = list(csv.DictReader(result.fills_csv.open()))
+responses = list(csv.DictReader(result.responses_csv.open()))
 
 print(result.summary)
 print(actions[:3])
-print(fills[:3])
+print(responses[:3])
 ```
 
 `simulation.run(...)` writes a JSON config next to the requested outputs and
@@ -188,7 +188,8 @@ runs the `strategy_simulation_replay` binary from `algo-mm-runtime`. The returne
   and `ending_position`.
 - `actions_csv`: path to the strategy action records. These include
   `position_instr`, the strategy's instrument position at the action timestamp.
-- `fills_csv`: path to the strategy fill records.
+- `responses_csv`: path to order response records, including order acceptances,
+  cancel acceptances, and fills.
 
 Use the returned paths with `csv.DictReader`, pandas, DuckDB, or any other CSV
 reader when the caller wants rows in memory rather than files on disk.
@@ -198,7 +199,7 @@ reader when the caller wants rows in memory rather than files on disk.
 Before live trading:
 
 - simulate on an out-of-sample period from fitting.
-- inspect action and fill records for bad fills, unexpected cancels, and
+- inspect action and response records for bad fills, unexpected cancels, and
   periods where the strategy was active with stale or invalid fair value.
 - use interesting fills as starting points for investigation in
   [Signal Viewer](signal-viewer.md).

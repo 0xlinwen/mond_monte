@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 import shutil
 from pathlib import Path
@@ -26,7 +27,7 @@ class StrategySimulationTests(unittest.TestCase):
         simulation = self._simulation(
             SimulationOutput(
                 actions_csv=Path("/tmp/actions.csv"),
-                fills_csv=Path("/tmp/fills.csv"),
+                responses_csv=Path("/tmp/responses.csv"),
             )
         )
 
@@ -55,7 +56,7 @@ class StrategySimulationTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             output = SimulationOutput(
                 actions_csv=Path(tmp) / "actions.csv",
-                fills_csv=Path(tmp) / "fills.csv",
+                responses_csv=Path(tmp) / "responses.csv",
             )
 
             result = self._simulation(
@@ -76,9 +77,15 @@ class StrategySimulationTests(unittest.TestCase):
                 (expected_dir / "actions.csv").read_text(),
             )
             self.assertEqual(
-                output.fills_csv.read_text(),
-                (expected_dir / "fills.csv").read_text(),
+                output.responses_csv.read_text(),
+                (expected_dir / "responses.csv").read_text(),
             )
+            with output.responses_csv.open() as handle:
+                response_rows = list(csv.DictReader(handle))
+            response_types = [row["response_type"] for row in response_rows]
+            self.assertEqual(response_types.count("accepted"), 18)
+            self.assertEqual(response_types.count("cancel_accepted"), 7)
+            self.assertEqual(response_types.count("fill"), 11)
 
     def _simulation(
         self,

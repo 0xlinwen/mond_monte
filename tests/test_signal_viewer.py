@@ -397,11 +397,11 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertEqual(trace["simulation_actions_source"], str(actions_csv))
                 self.assertEqual(
                     trace["simulation_fills_source"],
-                    str(actions_csv.with_name("fills.csv")),
+                    str(actions_csv.with_name("responses.csv")),
                 )
                 actions = trace["simulation_actions"]
                 fills = trace["simulation_fills"]
-                self.assertEqual(len(actions), 27)
+                self.assertEqual(len(actions), 26)
                 self.assertEqual(len(fills), 11)
 
                 first = actions[0]
@@ -424,15 +424,15 @@ class SignalViewerTests(unittest.TestCase):
                 )
                 self.assertIsNone(cancel["price"])
                 self.assertIsNone(cancel["quantity"])
-                self.assertIsNone(cancel["frame_index"])
-                self.assertIsNone(cancel["packet_index"])
+                self.assertEqual(cancel["frame_index"], 1)
+                self.assertEqual(cancel["packet_index"], 0)
 
                 first_fill = fills[0]
-                self.assertEqual(first_fill["timestamp_ns"], 1782694800678981011)
+                self.assertEqual(first_fill["timestamp_ns"], 1782694801078981011)
                 self.assertEqual(first_fill["transaction_hash"], "sim-fill-1")
                 self.assertEqual(first_fill["client_order_id"], "Strategy:default|Quoter:826a584ccfbbd1c1|sell|2")
                 self.assertEqual(first_fill["side"], "sell")
-                self.assertAlmostEqual(first_fill["price"], 0.018765)
+                self.assertAlmostEqual(first_fill["price"], 0.018766)
                 self.assertEqual(first_fill["quantity"], 1000.0)
                 self.assertEqual(first_fill["remaining_quantity"], 0.0)
                 self.assertEqual(first_fill["frame_index"], 1)

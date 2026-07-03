@@ -117,7 +117,7 @@ struct SimulatorSpec {
 #[derive(Clone, Debug, Deserialize)]
 struct OutputSpec {
     actions_csv: PathBuf,
-    fills_csv: PathBuf,
+    responses_csv: PathBuf,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -166,6 +166,7 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
     let mut cancelled_orders = 0usize;
     let mut filled_orders = 0usize;
     let mut last_metrics = None;
+    let mut responses = Vec::new();
 
     for packet in replay.load_packets()? {
         let timestamp = packet.timestamp();
@@ -191,6 +192,11 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
                 cycle.applied_order_event.as_ref(),
                 &mut cancelled_orders,
                 &mut filled_orders,
+            );
+            record_response(
+                cycle.applied_order_event.as_ref(),
+                cycle.fill_record.as_ref(),
+                &mut responses,
             );
             record_latest_metrics(cycle.metrics, &mut last_metrics);
         }
@@ -220,6 +226,11 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
                 &mut cancelled_orders,
                 &mut filled_orders,
             );
+            record_response(
+                cycle.applied_order_event.as_ref(),
+                cycle.fill_record.as_ref(),
+                &mut responses,
+            );
             record_latest_metrics(cycle.metrics, &mut last_metrics);
         }
     }
@@ -239,6 +250,11 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
             &mut cancelled_orders,
             &mut filled_orders,
         );
+        record_response(
+            cycle.applied_order_event.as_ref(),
+            cycle.fill_record.as_ref(),
+            &mut responses,
+        );
         record_latest_metrics(cycle.metrics, &mut last_metrics);
     }
 
@@ -256,11 +272,13 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
         .filter(|record| record.event == "submit_requested")
         .count();
     let simulator_fills = runner.venue.fill_log().len();
-    let (action_submits, action_cancels, post_trade_fills) = write_post_trade_csv_logs(
-        runner.post_trade_sink.records(),
-        &spec.output.actions_csv,
-        &spec.output.fills_csv,
-    )?;
+    let (action_submits, action_cancels, post_trade_fills, response_fills) =
+        write_simulation_csv_logs(
+            runner.post_trade_sink.records(),
+            &responses,
+            &spec.output.actions_csv,
+            &spec.output.responses_csv,
+        )?;
     if submitted_orders != simulator_submitted_orders {
         bail!(
             "strategy submitted {submitted_orders} orders but simulator logged {simulator_submitted_orders}"
@@ -276,9 +294,12 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
             "strategy requested {cancel_requests} cancels but wrote {action_cancels} cancel actions"
         );
     }
-    if filled_orders != post_trade_fills || simulator_fills != post_trade_fills {
+    if filled_orders != post_trade_fills
+        || simulator_fills != post_trade_fills
+        || response_fills != post_trade_fills
+    {
         bail!(
-            "fill count mismatch: strategy={filled_orders} simulator={simulator_fills} post_trade={post_trade_fills}"
+            "fill count mismatch: strategy={filled_orders} simulator={simulator_fills} post_trade={post_trade_fills} responses={response_fills}"
         );
     }
 
@@ -337,11 +358,57 @@ fn final_pnl(engine: &StrategyEngine, last_metrics: Option<StrategyMetrics>) -> 
         .ok_or_else(|| anyhow!("strategy produced no valid PnL valuation during simulation"))
 }
 
-fn write_post_trade_csv_logs(
+#[derive(Clone, Debug)]
+enum SimulationResponseRecord {
+    Accepted {
+        timestamp: Timestamp,
+        client_order_id: String,
+        venue_order_id: String,
+    },
+    CancelAccepted {
+        timestamp: Timestamp,
+        client_order_id: String,
+    },
+    Fill(FillRecord),
+}
+
+fn record_response(
+    event: Option<&OrderEvent>,
+    fill_record: Option<&FillRecord>,
+    responses: &mut Vec<SimulationResponseRecord>,
+) {
+    match event {
+        Some(OrderEvent::Accepted {
+            timestamp,
+            client_order_id,
+            venue_order_id,
+        }) => responses.push(SimulationResponseRecord::Accepted {
+            timestamp: *timestamp,
+            client_order_id: client_order_id.to_string(),
+            venue_order_id: venue_order_id.to_string(),
+        }),
+        Some(OrderEvent::CancelAccepted {
+            timestamp,
+            client_order_id,
+        }) => responses.push(SimulationResponseRecord::CancelAccepted {
+            timestamp: *timestamp,
+            client_order_id: client_order_id.to_string(),
+        }),
+        Some(OrderEvent::Filled { .. }) => {
+            if let Some(fill_record) = fill_record {
+                responses.push(SimulationResponseRecord::Fill(fill_record.clone()));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn write_simulation_csv_logs(
     records: &[PostTradeRecord],
+    responses: &[SimulationResponseRecord],
     action_log_path: &Path,
-    fill_log_path: &Path,
-) -> io::Result<(usize, usize, usize)> {
+    response_log_path: &Path,
+) -> io::Result<(usize, usize, usize, usize)> {
     let actions = records
         .iter()
         .filter_map(|record| match record {
@@ -368,6 +435,10 @@ fn write_post_trade_csv_logs(
     let cancels = actions
         .iter()
         .filter(|record| record.action_type == ActionType::Cancel)
+        .count();
+    let response_fills = responses
+        .iter()
+        .filter(|record| matches!(record, SimulationResponseRecord::Fill(_)))
         .count();
 
     write_csv(
@@ -399,13 +470,15 @@ fn write_post_trade_csv_logs(
         actions.into_iter().map(action_csv_row),
     )?;
     write_csv(
-        fill_log_path,
+        response_log_path,
         &[
             "timestamp",
+            "response_type",
             "strategy_id",
             "actor_id",
             "actor_type",
             "client_order_id",
+            "venue_order_id",
             "transaction_hash",
             "instrument",
             "side",
@@ -423,10 +496,10 @@ fn write_post_trade_csv_logs(
             "best_ask_price",
             "best_ask_quantity",
         ],
-        fills.iter().map(|record| fill_csv_row(record)),
+        responses.iter().map(response_csv_row),
     )?;
 
-    Ok((submits, cancels, fills.len()))
+    Ok((submits, cancels, fills.len(), response_fills))
 }
 
 fn action_csv_row(record: &ActionRecord) -> Vec<String> {
@@ -464,29 +537,80 @@ fn action_csv_row(record: &ActionRecord) -> Vec<String> {
     ]
 }
 
-fn fill_csv_row(record: &FillRecord) -> Vec<String> {
+fn response_csv_row(record: &SimulationResponseRecord) -> Vec<String> {
+    match record {
+        SimulationResponseRecord::Accepted {
+            timestamp,
+            client_order_id,
+            venue_order_id,
+        } => response_event_csv_row(
+            *timestamp,
+            "accepted",
+            client_order_id,
+            Some(venue_order_id.as_str()),
+        ),
+        SimulationResponseRecord::CancelAccepted {
+            timestamp,
+            client_order_id,
+        } => response_event_csv_row(*timestamp, "cancel_accepted", client_order_id, None),
+        SimulationResponseRecord::Fill(record) => vec![
+            record.timestamp.to_string(),
+            "fill".to_owned(),
+            record.strategy_id.to_string(),
+            record.actor_id.to_string(),
+            record.actor_type.clone(),
+            record.client_order_id.to_string(),
+            String::new(),
+            record.transaction_hash.clone(),
+            record.instrument.to_string(),
+            side_text(record.side).to_owned(),
+            record.price.to_string(),
+            record.quantity.to_string(),
+            record.remaining_quantity.to_string(),
+            record.fee_quote.to_string(),
+            record.strategy_position_after_fill.to_string(),
+            record.fair_value_signal_id.to_string(),
+            record.fair_value.to_string(),
+            record.fair_value_is_valid.to_string(),
+            option_to_string(record.fill_edge_bps),
+            option_to_string(record.bbo.best_bid_price),
+            option_to_string(record.bbo.best_bid_quantity),
+            option_to_string(record.bbo.best_ask_price),
+            option_to_string(record.bbo.best_ask_quantity),
+        ],
+    }
+}
+
+fn response_event_csv_row(
+    timestamp: Timestamp,
+    response_type: &str,
+    client_order_id: &str,
+    venue_order_id: Option<&str>,
+) -> Vec<String> {
     vec![
-        record.timestamp.to_string(),
-        record.strategy_id.to_string(),
-        record.actor_id.to_string(),
-        record.actor_type.clone(),
-        record.client_order_id.to_string(),
-        record.transaction_hash.clone(),
-        record.instrument.to_string(),
-        side_text(record.side).to_owned(),
-        record.price.to_string(),
-        record.quantity.to_string(),
-        record.remaining_quantity.to_string(),
-        record.fee_quote.to_string(),
-        record.strategy_position_after_fill.to_string(),
-        record.fair_value_signal_id.to_string(),
-        record.fair_value.to_string(),
-        record.fair_value_is_valid.to_string(),
-        option_to_string(record.fill_edge_bps),
-        option_to_string(record.bbo.best_bid_price),
-        option_to_string(record.bbo.best_bid_quantity),
-        option_to_string(record.bbo.best_ask_price),
-        option_to_string(record.bbo.best_ask_quantity),
+        timestamp.to_string(),
+        response_type.to_owned(),
+        String::new(),
+        String::new(),
+        String::new(),
+        client_order_id.to_owned(),
+        venue_order_id.unwrap_or_default().to_owned(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
     ]
 }
 

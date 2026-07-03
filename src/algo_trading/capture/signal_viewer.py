@@ -285,8 +285,11 @@ def _simulation_fills_path(
 ) -> Path | None:
     if fills_csv is not None:
         return Path(fills_csv)
-    sibling = actions_csv.with_name("fills.csv")
-    return sibling if sibling.is_file() else None
+    responses_sibling = actions_csv.with_name("responses.csv")
+    if responses_sibling.is_file():
+        return responses_sibling
+    fills_sibling = actions_csv.with_name("fills.csv")
+    return fills_sibling if fills_sibling.is_file() else None
 
 
 def _simulation_actions_from_csv(path: Path) -> list[JsonObject]:
@@ -345,6 +348,9 @@ def _simulation_fills_from_csv(path: Path) -> list[JsonObject]:
                 for value in row.values()
                 if value is not None
             ):
+                continue
+            response_type = (row.get("response_type") or "").strip()
+            if response_type and response_type != "fill":
                 continue
             timestamp_ns = _parse_simulation_action_timestamp(
                 row.get("timestamp"),

@@ -131,7 +131,8 @@ instead:
 
 - `actions.csv` records strategy actions, including `position_instr` at the
   action timestamp.
-- `fills.csv` records strategy fill records.
+- `responses.csv` records simulated order acceptances, cancel acceptances, and
+  fills.
 
 The Python `StrategySimulation` helper configures those output paths and returns
 the parsed simulator summary JSON.
