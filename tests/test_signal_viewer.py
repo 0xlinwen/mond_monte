@@ -402,7 +402,7 @@ class SignalViewerTests(unittest.TestCase):
                 actions = trace["simulation_actions"]
                 fills = trace["simulation_fills"]
                 self.assertEqual(len(actions), 26)
-                self.assertEqual(len(fills), 11)
+                self.assertEqual(len(fills), 10)
 
                 first = actions[0]
                 self.assertEqual(first["timestamp_ns"], 1782694800678981011)
@@ -446,6 +446,16 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertIn("function simulationActions()", html)
                 self.assertIn("function simulationFills()", html)
                 self.assertIn("function renderActions(frame)", html)
+                self.assertIn("function actionBadgeClass(action)", html)
+                self.assertIn("function fillBadgeClass(fill)", html)
+                self.assertIn(".action-badge.bid.submit", html)
+                self.assertIn(".action-badge.bid.cancel", html)
+                self.assertIn(".action-badge.ask.submit", html)
+                self.assertIn(".action-badge.ask.cancel", html)
+                self.assertIn(".action-badge.buy.fill", html)
+                self.assertIn(".action-badge.sell.fill", html)
+                self.assertIn("escapeHtml(actionBadgeClass(action))", html)
+                self.assertIn("escapeHtml(fillBadgeClass(fill))", html)
                 self.assertIn("function orderPriceMarkers(frame, panel)", html)
                 self.assertIn("function simulationOrderState(frame)", html)
                 self.assertIn("function simulationPositionValue(event)", html)

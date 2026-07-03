@@ -6,9 +6,7 @@ import unittest
 
 from algo_trading.market_data.fixtures import (
     DEFAULT_END_PADDING_SECONDS,
-    DEFAULT_REPLAY_LOOKBACK_SECONDS,
     DEFAULT_SEGMENT_SECONDS,
-    DEFAULT_START_PADDING_SECONDS,
     FixtureRequest,
     build_fixture_plan,
 )
@@ -17,7 +15,7 @@ NS_PER_SECOND = 1_000_000_000
 
 
 class MarketDataFixtureTests(unittest.TestCase):
-    def test_fixture_plan_expands_requested_window_for_replay_seed(self) -> None:
+    def test_fixture_plan_starts_at_seed_snapshot_before_requested_window(self) -> None:
         start_ns = 1_782_694_800_000_000_000
         end_ns = 1_782_695_697_083_282_205
         with TemporaryDirectory() as tmp:
@@ -38,9 +36,7 @@ class MarketDataFixtureTests(unittest.TestCase):
 
             plan = build_fixture_plan(request)
 
-            expected_start = start_ns - (
-                DEFAULT_REPLAY_LOOKBACK_SECONDS + DEFAULT_START_PADDING_SECONDS
-            ) * NS_PER_SECOND
+            expected_start = start_ns - 60 * NS_PER_SECOND
             expected_end = end_ns + DEFAULT_END_PADDING_SECONDS * NS_PER_SECOND
             self.assertEqual(plan.backfill_plan.request.write_start_ns, expected_start)
             self.assertEqual(plan.backfill_plan.request.write_end_ns, expected_end)
@@ -58,6 +54,7 @@ class MarketDataFixtureTests(unittest.TestCase):
             )
             self.assertEqual(plan.to_dict()["requested_start_ns"], start_ns)
             self.assertEqual(plan.to_dict()["requested_end_ns"], end_ns)
+            self.assertEqual(plan.to_dict()["seed_snapshot_ns"], expected_start)
 
     def test_fixture_plan_requires_warmup_source(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -81,8 +78,8 @@ class MarketDataFixtureTests(unittest.TestCase):
             root = Path(tmp)
             request = FixtureRequest(
                 exchange="kuru",
-                start_ns=10_000_000_000,
-                end_ns=20_000_000_000,
+                start_ns=130_000_000_000,
+                end_ns=140_000_000_000,
                 market_data_root=root / "fixtures" / "market_data",
                 staging_root=root / "staging",
                 repo_root=Path("/repo"),
@@ -97,8 +94,8 @@ class MarketDataFixtureTests(unittest.TestCase):
 
             plan = build_fixture_plan(request)
 
-            self.assertEqual(plan.backfill_plan.request.write_start_ns, 4_000_000_000)
-            self.assertEqual(plan.backfill_plan.request.write_end_ns, 22_000_000_000)
+            self.assertEqual(plan.backfill_plan.request.write_start_ns, 119_000_000_000)
+            self.assertEqual(plan.backfill_plan.request.write_end_ns, 142_000_000_000)
             self.assertEqual(plan.backfill_plan.writer_env["SEGMENT_SECONDS"], "60")
 
 

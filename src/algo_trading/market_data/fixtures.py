@@ -15,8 +15,9 @@ from algo_trading.market_data.backfill import (
 )
 
 NS_PER_SECOND = 1_000_000_000
+MINUTE_NS = 60 * NS_PER_SECOND
 DEFAULT_REPLAY_LOOKBACK_SECONDS = 3 * 60 * 60
-DEFAULT_START_PADDING_SECONDS = 60
+DEFAULT_START_PADDING_SECONDS = 0
 DEFAULT_END_PADDING_SECONDS = 60
 DEFAULT_SEGMENT_SECONDS = 15 * 60
 
@@ -66,9 +67,15 @@ class FixtureRequest:
             raise ValueError("segment_seconds must be positive")
 
     @property
+    def seed_snapshot_ns(self) -> int:
+        if self.start_ns == 0:
+            return 0
+        return ((self.start_ns - 1) // MINUTE_NS) * MINUTE_NS
+
+    @property
     def write_start_ns(self) -> int:
-        expand_seconds = self.replay_lookback_seconds + self.start_padding_seconds
-        return max(0, self.start_ns - expand_seconds * NS_PER_SECOND)
+        padding_ns = self.start_padding_seconds * NS_PER_SECOND
+        return max(0, self.seed_snapshot_ns - padding_ns)
 
     @property
     def write_end_ns(self) -> int:
@@ -119,6 +126,7 @@ class FixturePlan:
                 "recipe": "fixture",
                 "requested_start_ns": self.request.start_ns,
                 "requested_end_ns": self.request.end_ns,
+                "seed_snapshot_ns": self.request.seed_snapshot_ns,
                 "replay_lookback_seconds": self.request.replay_lookback_seconds,
                 "start_padding_seconds": self.request.start_padding_seconds,
                 "end_padding_seconds": self.request.end_padding_seconds,
@@ -242,13 +250,16 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
         "--replay-lookback-seconds",
         type=int,
         default=DEFAULT_REPLAY_LOOKBACK_SECONDS,
-        help="seconds before --start covered for replay snapshot discovery",
+        help=(
+            "warmup horizon metadata; persisted fixtures start at the seed snapshot "
+            "before --start"
+        ),
     )
     parser.add_argument(
         "--start-padding-seconds",
         type=int,
         default=DEFAULT_START_PADDING_SECONDS,
-        help="extra persisted seconds before the replay lookback",
+        help="extra persisted seconds before the seed snapshot",
     )
     parser.add_argument(
         "--end-padding-seconds",

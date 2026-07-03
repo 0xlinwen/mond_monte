@@ -36,13 +36,15 @@ Common flow:
 
 Use `scripts/market_data_fixture.py` when creating checked-in Kuru or Perpl
 market-data fixtures for replay, Signal Viewer, or strategy-simulation tests.
-The fixture command takes the requested test window, then writes a wider data
-window so replay can load a seed snapshot at or before the requested start and
-still see all incremental events after that snapshot's chain position.
+The fixture command takes the requested test window, writes the last minute
+snapshot strictly before the requested start, then writes all incremental events
+after that seed snapshot through a small post-window pad. Replay warmup is
+handled by the seed checkpoint or replay start block; the full warmup horizon is
+not persisted into the checked-in fixture.
 
 By default, the fixture recipe:
 
-- stores from `start - 3h - 60s` through `end + 60s`
+- stores from the seed snapshot minute before `start` through `end + 60s`
 - sets `SEGMENT_SECONDS=900` so generated files use 15-minute segments
 - requires `--seed-checkpoint` or `--replay-start-block`, avoiding cold books
 - supports both `--exchange kuru` and `--exchange perpl`
@@ -62,10 +64,10 @@ PYTHONPATH=src python3 scripts/market_data_fixture.py plan \
 ```
 
 Change `plan` to `run` to generate the fixture. Choose a replay start block or
-seed checkpoint that is early enough to warm the in-memory book before the
-expanded write window begins. The command still reports the requested start/end
-separately from the widened `WRITE_START_NS` / `WRITE_END_NS` passed to the
-writer.
+seed checkpoint that is early enough to warm the in-memory book before the seed
+snapshot is written. The command reports the requested start/end separately from
+the persisted `seed_snapshot_ns`, `WRITE_START_NS`, and `WRITE_END_NS` passed to
+the writer.
 
 ## References
 

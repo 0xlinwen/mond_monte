@@ -763,6 +763,18 @@ def _viewer_html(title: str) -> str:
   --action-cancel: #b45309;
   --action-ioc-submit: #0e7490;
   --fill: #9333ea;
+  --event-bid: #2563eb;
+  --event-bid-soft: rgba(37, 99, 235, 0.12);
+  --event-bid-muted: rgba(37, 99, 235, 0.56);
+  --event-bid-muted-soft: rgba(37, 99, 235, 0.07);
+  --event-ask: #dc2626;
+  --event-ask-soft: rgba(220, 38, 38, 0.12);
+  --event-ask-muted: rgba(220, 38, 38, 0.56);
+  --event-ask-muted-soft: rgba(220, 38, 38, 0.07);
+  --event-fill-buy: #16a34a;
+  --event-fill-buy-soft: rgba(22, 163, 74, 0.12);
+  --event-fill-sell: #9333ea;
+  --event-fill-sell-soft: rgba(147, 51, 234, 0.12);
   --button-bg: #ffffff;
   --chart-bg: #ffffff;
   --changed-bg: #e8f0fb;
@@ -797,6 +809,18 @@ def _viewer_html(title: str) -> str:
   --action-cancel: #fbbf24;
   --action-ioc-submit: #67e8f9;
   --fill: #c084fc;
+  --event-bid: #60a5fa;
+  --event-bid-soft: rgba(96, 165, 250, 0.16);
+  --event-bid-muted: rgba(96, 165, 250, 0.58);
+  --event-bid-muted-soft: rgba(96, 165, 250, 0.09);
+  --event-ask: #f87171;
+  --event-ask-soft: rgba(248, 113, 113, 0.16);
+  --event-ask-muted: rgba(248, 113, 113, 0.58);
+  --event-ask-muted-soft: rgba(248, 113, 113, 0.09);
+  --event-fill-buy: #4ade80;
+  --event-fill-buy-soft: rgba(74, 222, 128, 0.14);
+  --event-fill-sell: #c084fc;
+  --event-fill-sell-soft: rgba(192, 132, 252, 0.15);
   --button-bg: #172033;
   --chart-bg: #0f172a;
   --changed-bg: #1e3a5f;
@@ -1229,6 +1253,7 @@ th {{
   padding: 6px 8px;
 }}
 .action-badge {{
+  background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 999px;
   font-size: 11px;
@@ -1240,6 +1265,38 @@ th {{
 .action-badge.cancel {{ color: var(--action-cancel); }}
 .action-badge.ioc_submit {{ color: var(--action-ioc-submit); }}
 .action-badge.fill {{ color: var(--fill); }}
+.action-badge.bid.submit,
+.action-badge.bid.ioc_submit {{
+  background: var(--event-bid-soft);
+  border-color: var(--event-bid);
+  color: var(--event-bid);
+}}
+.action-badge.bid.cancel {{
+  background: var(--event-bid-muted-soft);
+  border-color: var(--event-bid-muted);
+  color: var(--event-bid-muted);
+}}
+.action-badge.ask.submit,
+.action-badge.ask.ioc_submit {{
+  background: var(--event-ask-soft);
+  border-color: var(--event-ask);
+  color: var(--event-ask);
+}}
+.action-badge.ask.cancel {{
+  background: var(--event-ask-muted-soft);
+  border-color: var(--event-ask-muted);
+  color: var(--event-ask-muted);
+}}
+.action-badge.buy.fill {{
+  background: var(--event-fill-buy-soft);
+  border-color: var(--event-fill-buy);
+  color: var(--event-fill-buy);
+}}
+.action-badge.sell.fill {{
+  background: var(--event-fill-sell-soft);
+  border-color: var(--event-fill-sell);
+  color: var(--event-fill-sell);
+}}
 .action-main {{
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   min-width: 0;
@@ -2107,6 +2164,28 @@ function actionTypeClass(action) {{
   return String(action?.action_type || "action").replace(/[^a-z0-9_-]/gi, "-");
 }}
 
+function actionSideClass(action) {{
+  const side = String(action?.side || "").toLowerCase();
+  if (side === "buy" || side === "bid") return "bid";
+  if (side === "sell" || side === "ask") return "ask";
+  return "";
+}}
+
+function fillSideClass(fill) {{
+  const side = String(fill?.side || "").toLowerCase();
+  if (side === "buy" || side === "bid") return "buy";
+  if (side === "sell" || side === "ask") return "sell";
+  return "";
+}}
+
+function actionBadgeClass(action) {{
+  return ["action-badge", actionTypeClass(action), actionSideClass(action)].filter(Boolean).join(" ");
+}}
+
+function fillBadgeClass(fill) {{
+  return ["action-badge", "fill", fillSideClass(fill)].filter(Boolean).join(" ");
+}}
+
 function displayActionType(action) {{
   return String(action?.action_type || "action").replaceAll("_", " ");
 }}
@@ -2228,13 +2307,13 @@ function renderSimulationEventRow(event) {{
 function renderActionRow(action) {{
   const mainText = actionMainText(action);
   const metaText = actionMetaText(action);
-  return `<div class="action-row"><span class="action-badge ${{escapeHtml(actionTypeClass(action))}}">${{escapeHtml(displayActionType(action))}}</span><div class="action-main" title="${{escapeHtml(mainText)}}">${{escapeHtml(mainText)}}</div><div class="action-meta" title="${{escapeHtml(metaText)}}">${{escapeHtml(metaText)}}</div></div>`;
+  return `<div class="action-row"><span class="${{escapeHtml(actionBadgeClass(action))}}">${{escapeHtml(displayActionType(action))}}</span><div class="action-main" title="${{escapeHtml(mainText)}}">${{escapeHtml(mainText)}}</div><div class="action-meta" title="${{escapeHtml(metaText)}}">${{escapeHtml(metaText)}}</div></div>`;
 }}
 
 function renderFillRow(fill) {{
   const mainText = fillMainText(fill);
   const metaText = fillMetaText(fill);
-  return `<div class="action-row"><span class="action-badge fill">fill</span><div class="action-main" title="${{escapeHtml(mainText)}}">${{escapeHtml(mainText)}}</div><div class="action-meta" title="${{escapeHtml(metaText)}}">${{escapeHtml(metaText)}}</div></div>`;
+  return `<div class="action-row"><span class="${{escapeHtml(fillBadgeClass(fill))}}">fill</span><div class="action-main" title="${{escapeHtml(mainText)}}">${{escapeHtml(mainText)}}</div><div class="action-meta" title="${{escapeHtml(metaText)}}">${{escapeHtml(metaText)}}</div></div>`;
 }}
 
 function simulationEventRank(event) {{

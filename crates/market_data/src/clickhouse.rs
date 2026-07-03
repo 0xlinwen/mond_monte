@@ -2,7 +2,7 @@ use crate::evm_rpc::{RpcBlockInfo, RpcLog, to_hex_quantity};
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::{Client as HttpClient, Url};
 use serde::{Deserialize, de::DeserializeOwned};
-use tokio::time::Duration;
+use tokio::time::{Duration, sleep};
 
 pub struct ClickHouseClient {
     http: HttpClient,
@@ -126,26 +126,46 @@ LIMIT 1
             request = request.basic_auth(username, self.password.as_deref());
         }
 
-        let response = request
-            .send()
-            .await
-            .context("failed to send ClickHouse query")?;
-        let status = response.status();
-        let body = response
-            .text()
-            .await
-            .context("failed to read ClickHouse response body")?;
-        if !status.is_success() {
-            bail!("ClickHouse query failed with HTTP {status}: {body}");
+        for attempt in 0..6 {
+            let response = match request
+                .try_clone()
+                .context("failed to clone ClickHouse query")?
+                .send()
+                .await
+            {
+                Ok(response) => response,
+                Err(error) if attempt < 5 => {
+                    sleep(Duration::from_millis(250 * (attempt + 1))).await;
+                    eprintln!("retrying ClickHouse query after send error: {error}");
+                    continue;
+                }
+                Err(error) => return Err(error).context("failed to send ClickHouse query"),
+            };
+            let status = response.status();
+            let body = match response.text().await {
+                Ok(body) => body,
+                Err(error) if attempt < 5 => {
+                    sleep(Duration::from_millis(250 * (attempt + 1))).await;
+                    eprintln!("retrying ClickHouse query after read error: {error}");
+                    continue;
+                }
+                Err(error) => return Err(error).context("failed to read ClickHouse response body"),
+            };
+            if !status.is_success() {
+                bail!("ClickHouse query failed with HTTP {status}: {body}");
+            }
+
+            return body
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(|line| {
+                    serde_json::from_str(line)
+                        .with_context(|| format!("failed to decode ClickHouse JSONEachRow: {line}"))
+                })
+                .collect();
         }
 
-        body.lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| {
-                serde_json::from_str(line)
-                    .with_context(|| format!("failed to decode ClickHouse JSONEachRow: {line}"))
-            })
-            .collect()
+        unreachable!("ClickHouse query retry loop should return or error")
     }
 }
 
