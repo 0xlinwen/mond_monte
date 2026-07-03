@@ -14,7 +14,7 @@ class Midpoint(Signal):
     def instrument(self) -> str:
         return str(self.params["instrument"])
 
-    def readable_str(self) -> str:
+    def _readable_str(self) -> str:
         return f"Midpoint({self.instrument})"
 
     @property
@@ -63,7 +63,7 @@ class BookField(Signal):
     def level(self) -> int:
         return int(self.params["level"])
 
-    def readable_str(self) -> str:
+    def _readable_str(self) -> str:
         return (
             "BookField("
             f"{self.instrument}, {self.side}.{self.field}[{self.level}]"
@@ -114,13 +114,19 @@ class PriceForSize(Signal):
     def invalid_if_out_of_size(self) -> bool:
         return bool(self.params["invalid_if_out_of_size"])
 
-    def readable_str(self) -> str:
+    def _readable_str(self) -> str:
         suffix = "" if self.invalid_if_out_of_size else ", invalid_if_out_of_size=False"
         return (
             "PriceForSize("
             f"{self.instrument}, qty={self.target_qty}, metric={self.metric}{suffix}"
             ")"
         )
+
+    def _compact_readable_str(self) -> str:
+        parts = [self.instrument, f"qty={self.target_qty}"]
+        if self.metric != "mean":
+            parts.append(f"metric={self.metric}")
+        return f"PriceForSize({', '.join(parts)})"
 
     @property
     def required_instruments(self) -> set[str]:
@@ -166,7 +172,7 @@ class PriceForNotional(Signal):
     def invalid_if_out_of_size(self) -> bool:
         return bool(self.params["invalid_if_out_of_size"])
 
-    def readable_str(self) -> str:
+    def _readable_str(self) -> str:
         suffix = "" if self.invalid_if_out_of_size else ", invalid_if_out_of_size=False"
         return (
             "PriceForNotional("
@@ -174,6 +180,12 @@ class PriceForNotional(Signal):
             f"metric={self.metric}{suffix}"
             ")"
         )
+
+    def _compact_readable_str(self) -> str:
+        parts = [self.instrument, f"notional={self.target_notional}"]
+        if self.metric != "mean":
+            parts.append(f"metric={self.metric}")
+        return f"PriceForNotional({', '.join(parts)})"
 
     @property
     def required_instruments(self) -> set[str]:
@@ -213,7 +225,7 @@ class PriceForRestingQuantity(Signal):
     def levels(self) -> int:
         return int(self.params["levels"])
 
-    def readable_str(self) -> str:
+    def _readable_str(self) -> str:
         return (
             "PriceForRestingQuantity("
             f"{self.instrument}, metric={self.metric}, levels={self.levels}"

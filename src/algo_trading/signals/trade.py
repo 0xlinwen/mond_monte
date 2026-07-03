@@ -25,7 +25,7 @@ class TradeAttrImpulse(Signal):
     def attr(self) -> str:
         return str(self.params["attr"])
 
-    def readable_str(self) -> str:
+    def _readable_str(self) -> str:
         return f"TradeAttrImpulse({self.instrument}, {self.attr})"
 
     @property
@@ -53,7 +53,7 @@ class TradePacketAccumulatorImpulse(Signal):
     def attr(self) -> str:
         return str(self.params["attr"])
 
-    def readable_str(self) -> str:
+    def _readable_str(self) -> str:
         return f"TradePacketAccumulatorImpulse({self.instrument}, {self.attr})"
 
     @property
