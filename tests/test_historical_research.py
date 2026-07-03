@@ -16,6 +16,7 @@ from algo_trading.capture.historical_research import (
     HistoricalResearchConfig,
     RemoteHistoricalResearchClient,
     RemoteHistoricalResearchConfig,
+    _run_checked,
     main,
     partitions_for_range,
 )
@@ -30,6 +31,26 @@ from algo_trading.strategy import (
 
 
 class HistoricalResearchTests(unittest.TestCase):
+    def test_run_checked_includes_stdout_and_stderr_on_failure(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "historical research command failed") as error:
+            _run_checked(
+                [
+                    "python3",
+                    "-c",
+                    (
+                        "import sys; "
+                        "print('out text'); "
+                        "print('err text', file=sys.stderr); "
+                        "sys.exit(7)"
+                    ),
+                ]
+            )
+
+        message = str(error.exception)
+        self.assertIn("returncode: 7", message)
+        self.assertIn("out text", message)
+        self.assertIn("err text", message)
+
     def test_partitions_for_range_splits_by_day_and_deduplicates(self) -> None:
         partitions = partitions_for_range(
             ["KURU.MONUSDC", "KURU.MONUSDC", "COINBASE.MONUSD"],

@@ -700,7 +700,16 @@ def _read_json(path: Path) -> JsonObject:
 
 
 def _run_checked(argv: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, text=True, capture_output=True, check=True)
+    result = subprocess.run(argv, text=True, capture_output=True, check=False)
+    if result.returncode != 0:
+        raise RuntimeError(
+            "historical research command failed\n"
+            f"returncode: {result.returncode}\n"
+            f"command: {shlex.join(argv)}\n"
+            f"stdout:\n{result.stdout}\n"
+            f"stderr:\n{result.stderr}"
+        )
+    return result
 
 
 def _arg_parser() -> argparse.ArgumentParser:
