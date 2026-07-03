@@ -110,6 +110,8 @@ struct SimulatorSpec {
     submit_latency_to_md_ms: u64,
     #[serde(default)]
     cancel_latency_to_md_ms: u64,
+    #[serde(default)]
+    fill_delta_vs_md_ms: i64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -143,7 +145,8 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
         OrderBookExchangeSimulatorConfig::new(
             spec.simulator.submit_latency_to_md_ms,
             spec.simulator.cancel_latency_to_md_ms,
-        ),
+        )
+        .with_fill_delta_vs_md_ms(spec.simulator.fill_delta_vs_md_ms),
     );
     let mut runner = StrategyRunner::new(engine, simulator, InMemoryPostTradeSink::new());
     let replay = HistoricalReplayRun::new(

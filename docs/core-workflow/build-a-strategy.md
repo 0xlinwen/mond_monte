@@ -86,7 +86,8 @@ A simulation spec includes:
 - historical feed instruments.
 - the simulation time window.
 - the executable instrument.
-- tick sizes and simulator latency parameters.
+- tick sizes and simulator timing parameters for submits, cancels, and fill
+  notifications.
 - output paths for action and fill CSVs.
 - the Signal ID used for PnL valuation.
 
@@ -164,7 +165,7 @@ simulation = StrategySimulation(
     start_ns=1782694800000000000,
     end_ns=1782694860000000000,
     output=output,
-    simulator=SimulatorConfig("KURU.MONUSDC"),
+    simulator=SimulatorConfig("KURU.MONUSDC", fill_delta_vs_md_ms=-25),
     instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
     tick_sizes={"KURU.MONUSDC": 0.000001},
     pnl_valuation=valuation.id,

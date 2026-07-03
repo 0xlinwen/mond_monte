@@ -17,12 +17,14 @@ class SimulatorConfig:
     instrument: str
     submit_latency_to_md_ms: int = 0
     cancel_latency_to_md_ms: int = 0
+    fill_delta_vs_md_ms: int = 0
 
     def to_dict(self) -> JsonObject:
         return {
             "instrument": self.instrument,
             "submit_latency_to_md_ms": self.submit_latency_to_md_ms,
             "cancel_latency_to_md_ms": self.cancel_latency_to_md_ms,
+            "fill_delta_vs_md_ms": self.fill_delta_vs_md_ms,
         }
 
 

@@ -681,6 +681,11 @@ fn apply_accepted(
             order.updated_timestamp = timestamp;
             Ok(true)
         }
+        OrderStatus::PendingCancel => {
+            order.venue_order_id = Some(venue_order_id);
+            order.updated_timestamp = timestamp;
+            Ok(true)
+        }
         OrderStatus::Live | OrderStatus::PartiallyFilled => Ok(false),
         _ => Err(invalid_transition(order, "accepted")),
     }
@@ -930,6 +935,64 @@ mod tests {
         let order = manager.live_order(&client_order_id).unwrap();
         assert_eq!(order.status, OrderStatus::Canceled);
         assert_eq!(order.remaining_quantity, 0.0);
+    }
+
+    #[test]
+    fn pending_cancel_can_receive_late_accept() {
+        let mut manager = OrderManager::new("Strategy:test");
+        let submit_requests = manager
+            .apply_intents(
+                [OrderIntent::SubmitLimit {
+                    actor_id: ActorId::from("Quoter:q1"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Sell,
+                    price: 101.0,
+                    quantity: 7.0,
+                }],
+                100,
+            )
+            .unwrap();
+        let client_order_id = submit_requests[0].client_order_id().clone();
+
+        manager
+            .apply_intents(
+                [OrderIntent::Cancel {
+                    actor_id: ActorId::from("Quoter:q1"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Sell,
+                }],
+                101,
+            )
+            .unwrap();
+        assert_eq!(
+            manager.live_order(&client_order_id).unwrap().status,
+            OrderStatus::PendingCancel
+        );
+
+        let applied = manager
+            .apply_order_event(OrderEvent::Accepted {
+                timestamp: 102,
+                client_order_id: client_order_id.clone(),
+                venue_order_id: VenueOrderId::from("venue-1"),
+            })
+            .unwrap();
+
+        assert!(applied.is_some());
+        let order = manager.live_order(&client_order_id).unwrap();
+        assert_eq!(order.status, OrderStatus::PendingCancel);
+        assert_eq!(order.venue_order_id, Some(VenueOrderId::from("venue-1")));
+        assert_eq!(order.updated_timestamp, 102);
+
+        manager
+            .apply_order_event(OrderEvent::CancelAccepted {
+                timestamp: 103,
+                client_order_id: client_order_id.clone(),
+            })
+            .unwrap();
+        assert_eq!(
+            manager.live_order(&client_order_id).unwrap().status,
+            OrderStatus::Canceled
+        );
     }
 
     #[test]

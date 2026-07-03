@@ -14,8 +14,12 @@ Order requests are applied in market-data time:
 
 - Submit requests become visible after `submit_latency_to_md_ms`.
 - Cancel requests become visible after `cancel_latency_to_md_ms`.
+- Fill notifications are timestamped at the source market-data timestamp plus
+  `fill_delta_vs_md_ms`, which may be positive or negative.
 - Pending submissions can be canceled before they become visible.
 - Accepted orders are live only after the simulator emits the accept event.
+- Filled orders leave the simulated exchange state at the source market-data
+  timestamp, regardless of the fill notification timestamp.
 
 The simulator does not create synthetic market-data updates. It records simulated
 order and fill events separately from source market data.

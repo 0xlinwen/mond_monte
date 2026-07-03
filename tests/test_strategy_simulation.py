@@ -40,6 +40,7 @@ class StrategySimulationTests(unittest.TestCase):
                 "instrument": "KURU.MONUSDC",
                 "submit_latency_to_md_ms": 0,
                 "cancel_latency_to_md_ms": 0,
+                "fill_delta_vs_md_ms": 0,
             },
         )
         self.assertEqual(payload["tick_sizes"], {"KURU.MONUSDC": 0.000001})
@@ -57,15 +58,19 @@ class StrategySimulationTests(unittest.TestCase):
                 fills_csv=Path(tmp) / "fills.csv",
             )
 
-            result = self._simulation(output).run(self.REPO_ROOT, cargo=cargo)
+            result = self._simulation(
+                output,
+                submit_latency_to_md_ms=400,
+                cancel_latency_to_md_ms=400,
+            ).run(self.REPO_ROOT, cargo=cargo)
             expected_result = json.loads((expected_dir / "result.json").read_text())
 
             self.assertEqual(result.summary, expected_result)
-            self.assertEqual(result.summary["num_orders_sent"], 19)
-            self.assertEqual(result.summary["num_orders_cancelled"], 8)
+            self.assertEqual(result.summary["num_orders_sent"], 18)
+            self.assertEqual(result.summary["num_orders_cancelled"], 7)
             self.assertEqual(result.summary["num_fills"], 11)
             self.assertEqual(result.summary["ending_position"], -10_000.0)
-            self.assertAlmostEqual(result.summary["pnl"], 0.21110486414400498)
+            self.assertAlmostEqual(result.summary["pnl"], 0.1431048641439645)
             self.assertEqual(
                 output.actions_csv.read_text(),
                 (expected_dir / "actions.csv").read_text(),
@@ -75,7 +80,14 @@ class StrategySimulationTests(unittest.TestCase):
                 (expected_dir / "fills.csv").read_text(),
             )
 
-    def _simulation(self, output: SimulationOutput) -> StrategySimulation:
+    def _simulation(
+        self,
+        output: SimulationOutput,
+        *,
+        submit_latency_to_md_ms: int = 0,
+        cancel_latency_to_md_ms: int = 0,
+        fill_delta_vs_md_ms: int = 0,
+    ) -> StrategySimulation:
         valuation = Midpoint("COINBASE.MONUSD")
         quoter = Quoter(
             valuation=valuation,
@@ -98,7 +110,12 @@ class StrategySimulationTests(unittest.TestCase):
             start_ns=self.START_NS,
             end_ns=self.END_NS,
             output=output,
-            simulator=SimulatorConfig("KURU.MONUSDC"),
+            simulator=SimulatorConfig(
+                "KURU.MONUSDC",
+                submit_latency_to_md_ms=submit_latency_to_md_ms,
+                cancel_latency_to_md_ms=cancel_latency_to_md_ms,
+                fill_delta_vs_md_ms=fill_delta_vs_md_ms,
+            ),
             instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
             tick_sizes={"KURU.MONUSDC": 0.000001},
             pnl_valuation=valuation.id,

@@ -25,6 +25,7 @@ const QTY_EPSILON: f64 = 1e-9;
 pub struct OrderBookExchangeSimulatorConfig {
     pub submit_latency_to_md_ms: u64,
     pub cancel_latency_to_md_ms: u64,
+    pub fill_delta_vs_md_ms: i64,
 }
 
 impl OrderBookExchangeSimulatorConfig {
@@ -32,7 +33,13 @@ impl OrderBookExchangeSimulatorConfig {
         Self {
             submit_latency_to_md_ms,
             cancel_latency_to_md_ms,
+            fill_delta_vs_md_ms: 0,
         }
+    }
+
+    pub fn with_fill_delta_vs_md_ms(mut self, fill_delta_vs_md_ms: i64) -> Self {
+        self.fill_delta_vs_md_ms = fill_delta_vs_md_ms;
+        self
     }
 
     fn submit_latency_ns(self) -> Timestamp {
@@ -41,6 +48,15 @@ impl OrderBookExchangeSimulatorConfig {
 
     fn cancel_latency_ns(self) -> Timestamp {
         self.cancel_latency_to_md_ms.saturating_mul(NS_PER_MS)
+    }
+
+    fn fill_visible_timestamp(self, timestamp: Timestamp) -> Timestamp {
+        let delta_ns = self.fill_delta_vs_md_ms.saturating_mul(NS_PER_MS as i64);
+        if delta_ns >= 0 {
+            timestamp.saturating_add(delta_ns as u64)
+        } else {
+            timestamp.saturating_sub(delta_ns.unsigned_abs())
+        }
     }
 }
 
@@ -87,6 +103,20 @@ struct PendingCancel {
     visible_timestamp: Timestamp,
     sequence: u64,
     cancel: GenericCancel,
+}
+
+#[derive(Clone, Debug)]
+struct PendingOrderEvent {
+    visible_timestamp: Timestamp,
+    sequence: u64,
+    event: OrderEvent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DueAction {
+    Submission(usize),
+    Cancel(usize),
+    OrderEvent(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -351,6 +381,7 @@ pub struct OrderBookExchangeSimulator {
     next_fill_sequence: u64,
     pending_submissions: Vec<PendingSubmission>,
     pending_cancels: Vec<PendingCancel>,
+    pending_order_events: Vec<PendingOrderEvent>,
     live_orders: BTreeMap<ClientOrderId, SimulatedOrder>,
     real_queues: BTreeMap<LevelKey, VecDeque<OrderId>>,
     real_order_locations: BTreeMap<OrderId, LevelKey>,
@@ -374,6 +405,7 @@ impl OrderBookExchangeSimulator {
             next_fill_sequence: 1,
             pending_submissions: Vec::new(),
             pending_cancels: Vec::new(),
+            pending_order_events: Vec::new(),
             live_orders: BTreeMap::new(),
             real_queues: BTreeMap::new(),
             real_order_locations: BTreeMap::new(),
@@ -544,25 +576,30 @@ impl OrderBookExchangeSimulator {
         loop {
             let submit = self.next_due_submission(timestamp);
             let cancel = self.next_due_cancel(timestamp);
-            match (submit, cancel) {
-                (Some((submit_index, submit_key)), Some((cancel_index, cancel_key))) => {
-                    if submit_key <= cancel_key {
-                        let pending = self.pending_submissions.remove(submit_index);
-                        self.activate_submission(pending);
-                    } else {
-                        let pending = self.pending_cancels.remove(cancel_index);
-                        self.activate_cancel(pending);
-                    }
-                }
-                (Some((submit_index, _)), None) => {
+            let event = self.next_due_order_event(timestamp);
+            let due = [
+                submit.map(|(index, key)| (DueAction::Submission(index), key)),
+                cancel.map(|(index, key)| (DueAction::Cancel(index), key)),
+                event.map(|(index, key)| (DueAction::OrderEvent(index), key)),
+            ]
+            .into_iter()
+            .flatten()
+            .min_by_key(|(_, key)| *key);
+
+            match due {
+                Some((DueAction::Submission(submit_index), _)) => {
                     let pending = self.pending_submissions.remove(submit_index);
                     self.activate_submission(pending);
                 }
-                (None, Some((cancel_index, _))) => {
+                Some((DueAction::Cancel(cancel_index), _)) => {
                     let pending = self.pending_cancels.remove(cancel_index);
                     self.activate_cancel(pending);
                 }
-                (None, None) => break,
+                Some((DueAction::OrderEvent(event_index), _)) => {
+                    let pending = self.pending_order_events.remove(event_index);
+                    self.events.push_back(pending.event);
+                }
+                None => break,
             }
         }
     }
@@ -984,15 +1021,26 @@ impl OrderBookExchangeSimulator {
             remaining_size,
             fully_filled,
         });
-        self.events.push_back(OrderEvent::Filled {
-            timestamp,
+        let visible_timestamp = self.config.fill_visible_timestamp(timestamp);
+        let fill_event = OrderEvent::Filled {
+            timestamp: visible_timestamp,
             client_order_id: local_order_id.clone(),
             fill_id,
             side,
             price,
             quantity: fill_quantity,
             fee_quote: 0.0,
-        });
+        };
+        if visible_timestamp <= timestamp {
+            self.events.push_back(fill_event);
+        } else {
+            let sequence = self.next_sequence();
+            self.pending_order_events.push(PendingOrderEvent {
+                visible_timestamp,
+                sequence,
+                event: fill_event,
+            });
+        }
         if fully_filled {
             self.live_orders.remove(local_order_id);
             self.remove_pending_cancels_for(local_order_id);
@@ -1264,6 +1312,15 @@ impl OrderBookExchangeSimulator {
 
     fn next_due_cancel(&self, timestamp: Timestamp) -> Option<(usize, (Timestamp, u64))> {
         self.pending_cancels
+            .iter()
+            .enumerate()
+            .filter(|(_, pending)| pending.visible_timestamp <= timestamp)
+            .map(|(index, pending)| (index, (pending.visible_timestamp, pending.sequence)))
+            .min_by_key(|(_, key)| *key)
+    }
+
+    fn next_due_order_event(&self, timestamp: Timestamp) -> Option<(usize, (Timestamp, u64))> {
+        self.pending_order_events
             .iter()
             .enumerate()
             .filter(|(_, pending)| pending.visible_timestamp <= timestamp)
@@ -1624,6 +1681,85 @@ mod tests {
             }]
         );
         assert!(simulator.live_order(&local_order_id).is_none());
+    }
+
+    #[test]
+    fn fill_event_waits_for_positive_fill_delta() {
+        let mut simulator = OrderBookExchangeSimulator::new(
+            "KURU.MONUSDC",
+            OrderBookExchangeSimulatorConfig::new(0, 0).with_fill_delta_vs_md_ms(5),
+        );
+        let local_order_id = ClientOrderId::from("local-1");
+        simulator
+            .submit_order(
+                1,
+                GenericOrder::new(local_order_id.clone(), Side::Sell, 101.0, 10.0),
+            )
+            .unwrap();
+        simulator.advance_to(1);
+        simulator.poll_order_events();
+
+        simulator.on_trade_update(
+            &InstrumentId::from("KURU.MONUSDC"),
+            &TradeUpdate::new(2, Side::Buy, 101.0, 10.0),
+        );
+
+        assert!(simulator.poll_order_events().is_empty());
+        assert!(simulator.live_order(&local_order_id).is_none());
+        assert_eq!(simulator.fill_log()[0].timestamp, 2);
+
+        simulator.advance_to(5_000_001);
+        assert!(simulator.poll_order_events().is_empty());
+
+        simulator.advance_to(5_000_002);
+        assert_eq!(
+            simulator.poll_order_events(),
+            vec![OrderEvent::Filled {
+                timestamp: 5_000_002,
+                client_order_id: local_order_id,
+                fill_id: "sim-fill-1".to_owned(),
+                side: Side::Sell,
+                price: 101.0,
+                quantity: 10.0,
+                fee_quote: 0.0,
+            }]
+        );
+    }
+
+    #[test]
+    fn fill_event_timestamp_allows_negative_fill_delta() {
+        let mut simulator = OrderBookExchangeSimulator::new(
+            "KURU.MONUSDC",
+            OrderBookExchangeSimulatorConfig::new(0, 0).with_fill_delta_vs_md_ms(-5),
+        );
+        let local_order_id = ClientOrderId::from("local-1");
+        simulator
+            .submit_order(
+                5_000_000,
+                GenericOrder::new(local_order_id.clone(), Side::Sell, 101.0, 10.0),
+            )
+            .unwrap();
+        simulator.advance_to(5_000_000);
+        simulator.poll_order_events();
+
+        simulator.on_trade_update(
+            &InstrumentId::from("KURU.MONUSDC"),
+            &TradeUpdate::new(5_000_002, Side::Buy, 101.0, 10.0),
+        );
+
+        assert_eq!(simulator.fill_log()[0].timestamp, 5_000_002);
+        assert_eq!(
+            simulator.poll_order_events(),
+            vec![OrderEvent::Filled {
+                timestamp: 2,
+                client_order_id: local_order_id,
+                fill_id: "sim-fill-1".to_owned(),
+                side: Side::Sell,
+                price: 101.0,
+                quantity: 10.0,
+                fee_quote: 0.0,
+            }]
+        );
     }
 
     #[test]
