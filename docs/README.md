@@ -38,6 +38,7 @@ Start with the full research workflow in
 - [Use the Signal Library](core-workflow/signal-library.md)
 - [Capture Data with SignalDump](core-workflow/signal-dump.md)
 - [Use Signal Viewer](core-workflow/signal-viewer.md)
+- [Use Market Data Viewer](core-workflow/market-data-viewer.md)
 - [Fit a Model](core-workflow/fitting-a-model.md)
 - [Build a Strategy and Simulate](core-workflow/build-a-strategy.md)
 - [Conduct Post-Trade Analysis](core-workflow/post-trade-analysis.md)

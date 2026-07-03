@@ -15,6 +15,7 @@ pub mod evm_rpc;
 pub mod hyperliquid;
 pub mod kuru;
 pub mod lighter;
+pub mod live_publish;
 pub mod okx;
 pub mod perpl;
 pub mod replay;

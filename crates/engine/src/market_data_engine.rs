@@ -391,6 +391,13 @@ impl MarketDataEngine {
         self.feeds.insert(instrument, feed);
     }
 
+    pub fn ensure_feed(&mut self, instrument: impl Into<InstrumentId>) {
+        let instrument = instrument.into();
+        if !self.feeds.contains_key(&instrument) {
+            self.insert_empty_feed(instrument);
+        }
+    }
+
     pub fn from_signal_configs_and_feeds(
         configs: &[SignalConfig],
         feeds: &[FeedConfig],

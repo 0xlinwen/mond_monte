@@ -1,5 +1,9 @@
 use crate::avro_files::{finalize_avro_file, live_segment_end_for, live_segment_start_for};
 use crate::config_refresh::{recv_refresh, spawn_config_watcher};
+use crate::live_publish::{
+    BestEffortNatsPublisher, LiveBookLevel, LiveEnvelopeMeta, LiveMarketDataUpdate,
+    new_publisher_session_id,
+};
 use algo_mm_core::Side;
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Codec, Schema, Writer, types::Value};
@@ -47,6 +51,8 @@ struct CategoryApp {
     markets: HashMap<String, MarketRuntime>,
     min_event_timestamp_ns: i64,
     orderbook_depth: u16,
+    publisher: BestEffortNatsPublisher,
+    publisher_session_id: String,
 }
 
 impl CategoryApp {
@@ -54,6 +60,8 @@ impl CategoryApp {
         let lookback_ns = config.initial_lookback.as_nanos().min(i64::MAX as u128) as i64;
         let capture_start_ns = now_timestamp_ns()?;
         let min_event_timestamp_ns = capture_start_ns.saturating_sub(lookback_ns);
+        let publisher = BestEffortNatsPublisher::from_env("bybit-market-data-writer");
+        let publisher_session_id = new_publisher_session_id("bybit");
         let mut apps = Vec::new();
         for category in [BybitCategory::Spot, BybitCategory::Linear] {
             let markets = config
@@ -65,6 +73,8 @@ impl CategoryApp {
                         market.symbol.clone(),
                         MarketRuntime {
                             config: market.clone(),
+                            publisher: publisher.clone(),
+                            publisher_session_id: publisher_session_id.clone(),
                             writer: RotatingAvroWriter::new(
                                 schema,
                                 config.avro_codec.codec(),
@@ -89,6 +99,8 @@ impl CategoryApp {
                 markets,
                 min_event_timestamp_ns,
                 orderbook_depth: config.orderbook_depth,
+                publisher: publisher.clone(),
+                publisher_session_id: publisher_session_id.clone(),
             });
         }
         if apps.is_empty() {
@@ -242,6 +254,8 @@ impl CategoryApp {
             market.symbol.clone(),
             MarketRuntime {
                 config: market.clone(),
+                publisher: self.publisher.clone(),
+                publisher_session_id: self.publisher_session_id.clone(),
                 writer: RotatingAvroWriter::new(
                     self.schema,
                     config.avro_codec.codec(),
@@ -373,6 +387,8 @@ impl CategoryApp {
 
 struct MarketRuntime {
     config: MarketConfig,
+    publisher: BestEffortNatsPublisher,
+    publisher_session_id: String,
     writer: RotatingAvroWriter,
     sequence_number: i64,
 }
@@ -382,8 +398,59 @@ impl MarketRuntime {
         let sequence_number = self.sequence_number;
         self.sequence_number += 1;
         let timestamp_ns = event.timestamp_ns;
+        let live_event = event.clone();
         let value = event.to_avro(sequence_number);
-        self.writer.append(timestamp_ns, value)
+        self.writer.append(timestamp_ns, value)?;
+        self.publish_live_event(live_event, sequence_number);
+        Ok(())
+    }
+
+    fn publish_live_event(&self, event: BybitEvent, sequence_number: i64) {
+        let meta = LiveEnvelopeMeta::new(
+            "BYBIT",
+            event.category.instrument_symbol(&event.symbol),
+            sequence_number,
+            &self.publisher_session_id,
+            event.timestamp_ns,
+            event.received_timestamp_ns,
+        )
+        .with_market_type(event.category.as_str())
+        .with_source_sequence(event.source_sequence);
+        let updates = match event.payload {
+            BybitPayload::Snapshot { bids, asks } => vec![LiveMarketDataUpdate::BookSnapshot {
+                bids: bids
+                    .into_iter()
+                    .map(|level| LiveBookLevel::new(level.price, level.size))
+                    .collect(),
+                asks: asks
+                    .into_iter()
+                    .map(|level| LiveBookLevel::new(level.price, level.size))
+                    .collect(),
+            }],
+            BybitPayload::L2Update { changes } => changes
+                .into_iter()
+                .map(|change| LiveMarketDataUpdate::BookDelta {
+                    side: change.side.into(),
+                    price: change.price,
+                    qty_before: None,
+                    qty_after: change.size,
+                    level: None,
+                })
+                .collect(),
+            BybitPayload::Trade {
+                side,
+                price,
+                size,
+                trade_id,
+                ..
+            } => vec![LiveMarketDataUpdate::Trade {
+                side: side.into(),
+                price,
+                quantity: size,
+                trade_id: Some(trade_id),
+            }],
+        };
+        self.publisher.publish_envelope(meta, updates);
     }
 }
 

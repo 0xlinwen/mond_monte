@@ -7,6 +7,10 @@ use crate::evm_rpc::{
     EvmRpcClient, RpcBlockInfo as BlockInfo, RpcLog, hex_seconds_to_ns, parse_hex_u64,
     parse_new_head_message,
 };
+use crate::live_publish::{
+    BestEffortNatsPublisher, LiveBookLevel, LiveEnvelopeMeta, LiveMarketDataUpdate, LiveSide,
+    new_publisher_session_id,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Codec, Decimal, Schema, Writer, types::Value};
 use chrono::{Datelike, TimeZone, Utc};
@@ -17,7 +21,7 @@ use num_traits::{ToPrimitive, Zero};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     env,
     fs::{self, File, OpenOptions},
     io::BufWriter,
@@ -79,6 +83,8 @@ struct App {
     next_block: u64,
     latest_head: u64,
     block_cache: HashMap<u64, BlockInfo>,
+    publisher: BestEffortNatsPublisher,
+    publisher_session_id: String,
 }
 
 struct KuruConfigRefresh {
@@ -112,6 +118,8 @@ impl App {
         if clickhouse.is_some() {
             eprintln!("using ClickHouse as the Kuru historical log source");
         }
+        let publisher = BestEffortNatsPublisher::from_env("kuru-market-data-writer");
+        let publisher_session_id = new_publisher_session_id("kuru");
         let latest_head = if let (Some(end_block), Some(_)) = (config.end_block, &clickhouse) {
             end_block
         } else {
@@ -174,6 +182,9 @@ impl App {
                 MarketRuntime {
                     config: market_cfg.clone(),
                     params,
+                    publisher: publisher.clone(),
+                    publisher_session_id: publisher_session_id.clone(),
+                    live_sequence_number: 0,
                     orders,
                     last_position: cp_market
                         .and_then(|market| market.last_position.clone())
@@ -197,6 +208,8 @@ impl App {
             next_block,
             latest_head,
             block_cache: HashMap::new(),
+            publisher,
+            publisher_session_id,
         };
 
         app.seed_snapshot_cursors(confirmed_head).await?;
@@ -348,6 +361,9 @@ impl App {
             MarketRuntime {
                 config: market_cfg,
                 params,
+                publisher: self.publisher.clone(),
+                publisher_session_id: self.publisher_session_id.clone(),
+                live_sequence_number: 0,
                 orders,
                 last_position: cp_market
                     .and_then(|market| market.last_position.clone())
@@ -579,6 +595,7 @@ impl App {
                         market.config.symbol
                     )
                 })?;
+            market.publish_live_incremental_event(&event);
         }
 
         self.checkpoint.last_position = Some(PersistedPosition::from_event(&event));
@@ -601,6 +618,7 @@ impl App {
                         .with_context(|| {
                             format!("failed to append snapshot row for {}", market.config.symbol)
                         })?;
+                    market.publish_live_snapshot(snapshot_time);
                 }
             }
         }
@@ -731,6 +749,9 @@ impl App {
 struct MarketRuntime {
     config: MarketConfig,
     params: MarketParams,
+    publisher: BestEffortNatsPublisher,
+    publisher_session_id: String,
+    live_sequence_number: i64,
     orders: HashMap<u64, ActiveOrder>,
     last_position: Option<PersistedPosition>,
     last_snapshot_minute_ns: Option<i64>,
@@ -749,6 +770,161 @@ impl MarketRuntime {
             return true;
         }
         false
+    }
+
+    fn publish_live_incremental_event(&mut self, event: &DecodedEvent) {
+        match self.live_incremental_updates(event) {
+            Ok(updates) => self.publish_live_updates(event.timestamp_ns, updates),
+            Err(error) => eprintln!(
+                "failed to build Kuru live market-data update for {}: {error:#}",
+                self.config.symbol
+            ),
+        }
+    }
+
+    fn publish_live_snapshot(&mut self, snapshot_time_ns: i64) {
+        match self.live_snapshot_update() {
+            Ok(update) => self.publish_live_updates(snapshot_time_ns, vec![update]),
+            Err(error) => eprintln!(
+                "failed to build Kuru live market-data snapshot for {}: {error:#}",
+                self.config.symbol
+            ),
+        }
+    }
+
+    fn publish_live_updates(&mut self, timestamp_ns: i64, updates: Vec<LiveMarketDataUpdate>) {
+        let sequence_number = self.live_sequence_number;
+        self.live_sequence_number += 1;
+        let meta = LiveEnvelopeMeta::new(
+            "KURU",
+            live_instrument_symbol(&self.config.symbol),
+            sequence_number,
+            &self.publisher_session_id,
+            timestamp_ns,
+            timestamp_ns,
+        )
+        .with_market_type("spot");
+        self.publisher.publish_envelope(meta, updates);
+    }
+
+    fn live_incremental_updates(&self, event: &DecodedEvent) -> Result<Vec<LiveMarketDataUpdate>> {
+        match &event.payload {
+            EventPayload::OrderCreated {
+                order_id,
+                side,
+                price_raw,
+                size_raw,
+                ..
+            } => {
+                let price = price_raw_to_f64(*price_raw, self.params.price_precision)?;
+                let size = scaled_biguint_to_f64(size_raw, &self.params.size_precision)?;
+                Ok(vec![LiveMarketDataUpdate::OrderBookDelta {
+                    side: side.live_side(),
+                    price,
+                    qty_before: None,
+                    qty_after: size,
+                    order_id: order_id.to_string(),
+                    order_qty_after: size,
+                    previous_order_side: None,
+                    previous_order_price: None,
+                }])
+            }
+            EventPayload::OrderCanceled {
+                order_id,
+                side,
+                price_raw,
+                ..
+            } => {
+                let price = price_raw_to_f64(*price_raw, self.params.price_precision)?;
+                Ok(vec![LiveMarketDataUpdate::OrderBookDelta {
+                    side: side.live_side(),
+                    price,
+                    qty_before: None,
+                    qty_after: 0.0,
+                    order_id: order_id.to_string(),
+                    order_qty_after: 0.0,
+                    previous_order_side: None,
+                    previous_order_price: None,
+                }])
+            }
+            EventPayload::Trade {
+                order_id,
+                side,
+                price_raw,
+                filled_size_raw,
+                remaining_size_raw,
+                ..
+            } => {
+                let maker_order = self.orders.get(order_id);
+                let maker_side = maker_order
+                    .map(|order| order.side)
+                    .unwrap_or_else(|| side.opposite());
+                let maker_price = maker_order
+                    .map(|order| price_raw_to_f64(order.price_raw, self.params.price_precision))
+                    .transpose()?
+                    .unwrap_or(scaled_biguint_to_f64(price_raw, &pow10_biguint(18))?);
+                let trade_price = scaled_biguint_to_f64(price_raw, &pow10_biguint(18))?;
+                let filled_size =
+                    scaled_biguint_to_f64(filled_size_raw, &self.params.size_precision)?;
+                let remaining_size =
+                    scaled_biguint_to_f64(remaining_size_raw, &self.params.size_precision)?;
+                Ok(vec![
+                    LiveMarketDataUpdate::OrderBookDelta {
+                        side: maker_side.live_side(),
+                        price: maker_price,
+                        qty_before: None,
+                        qty_after: remaining_size,
+                        order_id: order_id.to_string(),
+                        order_qty_after: remaining_size,
+                        previous_order_side: None,
+                        previous_order_price: None,
+                    },
+                    LiveMarketDataUpdate::Trade {
+                        side: side.live_side(),
+                        price: trade_price,
+                        quantity: filled_size,
+                        trade_id: Some(format!(
+                            "{}:{}",
+                            hash_hex(&event.transaction_hash),
+                            event.log_index
+                        )),
+                    },
+                ])
+            }
+        }
+    }
+
+    fn live_snapshot_update(&self) -> Result<LiveMarketDataUpdate> {
+        let mut bid_levels: BTreeMap<u64, BigUint> = BTreeMap::new();
+        let mut ask_levels: BTreeMap<u64, BigUint> = BTreeMap::new();
+        for order in self.orders.values() {
+            let levels = match order.side {
+                Side::Buy => &mut bid_levels,
+                Side::Sell => &mut ask_levels,
+            };
+            let entry = levels.entry(order.price_raw).or_insert_with(BigUint::zero);
+            *entry += &order.size_raw;
+        }
+        let bids = bid_levels
+            .iter()
+            .rev()
+            .map(|(price_raw, size_raw)| {
+                Ok(LiveBookLevel::new(
+                    price_raw_to_f64(*price_raw, self.params.price_precision)?,
+                    scaled_biguint_to_f64(size_raw, &self.params.size_precision)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let asks = ask_levels
+            .iter()
+            .map(|(price_raw, size_raw)| {
+                Ok(LiveBookLevel::new(
+                    price_raw_to_f64(*price_raw, self.params.price_precision)?,
+                    scaled_biguint_to_f64(size_raw, &self.params.size_precision)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(LiveMarketDataUpdate::BookSnapshot { bids, asks })
     }
 }
 
@@ -782,6 +958,20 @@ impl Side {
         match self {
             Side::Buy => Value::Enum(1, "Buy".to_string()),
             Side::Sell => Value::Enum(2, "Sell".to_string()),
+        }
+    }
+
+    fn live_side(self) -> LiveSide {
+        match self {
+            Side::Buy => LiveSide::Buy,
+            Side::Sell => LiveSide::Sell,
+        }
+    }
+
+    fn opposite(self) -> Self {
+        match self {
+            Side::Buy => Side::Sell,
+            Side::Sell => Side::Buy,
         }
     }
 }
@@ -1761,6 +1951,39 @@ fn snapshot_order_value(order: &ActiveOrder, params: &MarketParams) -> Result<Va
     ]))
 }
 
+fn live_instrument_symbol(symbol: &str) -> String {
+    let normalized = symbol
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .flat_map(char::to_uppercase)
+        .collect::<String>();
+    if normalized.is_empty() {
+        "UNKNOWN".to_string()
+    } else {
+        normalized
+    }
+}
+
+fn price_raw_to_f64(raw: u64, scale: u64) -> Result<f64> {
+    if scale == 0 {
+        bail!("price scale must be positive");
+    }
+    Ok(raw as f64 / scale as f64)
+}
+
+fn scaled_biguint_to_f64(raw: &BigUint, scale: &BigUint) -> Result<f64> {
+    if scale.is_zero() {
+        bail!("decimal scale must be positive");
+    }
+    let numerator = raw
+        .to_f64()
+        .ok_or_else(|| anyhow!("decimal numerator does not fit in f64"))?;
+    let denominator = scale
+        .to_f64()
+        .ok_or_else(|| anyhow!("decimal scale does not fit in f64"))?;
+    Ok(numerator / denominator)
+}
+
 fn decimal_value_from_biguint(value: &BigUint) -> Value {
     Value::Decimal(Decimal::from(encode_decimal_bytes(value)))
 }
@@ -2145,6 +2368,9 @@ mod tests {
                 price_precision: 100_000_000,
                 size_precision: BigUint::from(1_000_000_000u64),
             },
+            publisher: BestEffortNatsPublisher::disabled(),
+            publisher_session_id: "test-session".to_string(),
+            live_sequence_number: 0,
             orders: HashMap::new(),
             last_position: Some(PersistedPosition {
                 block_number: 82779718,

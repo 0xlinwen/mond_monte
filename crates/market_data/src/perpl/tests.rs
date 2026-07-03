@@ -30,6 +30,9 @@ fn test_market() -> MarketConfig {
 fn test_runtime(market: MarketConfig) -> MarketRuntime {
     MarketRuntime {
         config: market.clone(),
+        publisher: BestEffortNatsPublisher::disabled(),
+        publisher_session_id: "test-session".to_string(),
+        live_sequence_number: 0,
         orders: HashMap::new(),
         next_queue_sequence: 1,
         last_snapshot_minute_ns: None,
@@ -238,6 +241,9 @@ fn reducer_places_fills_and_cancels_order() {
     let market = test_market();
     let mut runtime = MarketRuntime {
         config: market.clone(),
+        publisher: BestEffortNatsPublisher::disabled(),
+        publisher_session_id: "test-session".to_string(),
+        live_sequence_number: 0,
         orders: HashMap::new(),
         next_queue_sequence: 1,
         last_snapshot_minute_ns: None,

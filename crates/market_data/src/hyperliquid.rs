@@ -1,5 +1,9 @@
 use crate::avro_files::{finalize_avro_file, live_segment_end_for, live_segment_start_for};
 use crate::config_refresh::{recv_refresh, spawn_config_watcher};
+use crate::live_publish::{
+    BestEffortNatsPublisher, LiveBookLevel, LiveEnvelopeMeta, LiveMarketDataUpdate, LiveSide,
+    new_publisher_session_id,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Codec, Schema, Writer, types::Value};
 use chrono::{Datelike, TimeZone, Utc};
@@ -39,6 +43,8 @@ struct App {
     schema: &'static Schema,
     markets: HashMap<String, MarketRuntime>,
     min_event_timestamp_ns: i64,
+    publisher: BestEffortNatsPublisher,
+    publisher_session_id: String,
 }
 
 impl App {
@@ -46,6 +52,8 @@ impl App {
         let lookback_ns = config.initial_lookback.as_nanos().min(i64::MAX as u128) as i64;
         let capture_start_ns = now_timestamp_ns()?;
         let min_event_timestamp_ns = capture_start_ns.saturating_sub(lookback_ns);
+        let publisher = BestEffortNatsPublisher::from_env("hyperliquid-market-data-writer");
+        let publisher_session_id = new_publisher_session_id("hyperliquid");
         let markets = config
             .markets
             .iter()
@@ -54,6 +62,8 @@ impl App {
                     market.coin.clone(),
                     MarketRuntime {
                         config: market.clone(),
+                        publisher: publisher.clone(),
+                        publisher_session_id: publisher_session_id.clone(),
                         writer: RotatingAvroWriter::new(
                             schema,
                             config.avro_codec.codec(),
@@ -72,6 +82,8 @@ impl App {
             schema,
             markets,
             min_event_timestamp_ns,
+            publisher,
+            publisher_session_id,
         })
     }
 
@@ -211,6 +223,8 @@ impl App {
             market.coin.clone(),
             MarketRuntime {
                 config: market.clone(),
+                publisher: self.publisher.clone(),
+                publisher_session_id: self.publisher_session_id.clone(),
                 writer: RotatingAvroWriter::new(
                     self.schema,
                     config.avro_codec.codec(),
@@ -351,6 +365,8 @@ impl App {
 
 struct MarketRuntime {
     config: MarketConfig,
+    publisher: BestEffortNatsPublisher,
+    publisher_session_id: String,
     writer: RotatingAvroWriter,
     sequence_number: i64,
 }
@@ -360,8 +376,51 @@ impl MarketRuntime {
         let sequence_number = self.sequence_number;
         self.sequence_number += 1;
         let timestamp_ns = event.timestamp_ns;
+        let live_event = event.clone();
         let value = event.to_avro(sequence_number);
-        self.writer.append(timestamp_ns, value)
+        self.writer.append(timestamp_ns, value)?;
+        self.publish_live_event(live_event, sequence_number);
+        Ok(())
+    }
+
+    fn publish_live_event(&self, event: HyperliquidEvent, sequence_number: i64) {
+        let meta = LiveEnvelopeMeta::new(
+            "HYPERLIQUID",
+            self.config.symbol.clone(),
+            sequence_number,
+            &self.publisher_session_id,
+            event.timestamp_ns,
+            event.received_timestamp_ns,
+        )
+        .with_market_type("perp");
+        let updates = match event.payload {
+            HyperliquidPayload::L2Book { bids, asks } => vec![LiveMarketDataUpdate::BookSnapshot {
+                bids: bids
+                    .into_iter()
+                    .map(|level| LiveBookLevel::new(level.price, level.size))
+                    .collect(),
+                asks: asks
+                    .into_iter()
+                    .map(|level| LiveBookLevel::new(level.price, level.size))
+                    .collect(),
+            }],
+            HyperliquidPayload::Bbo { .. } => vec![LiveMarketDataUpdate::Status {
+                message: "bbo".to_string(),
+            }],
+            HyperliquidPayload::Trade {
+                side,
+                price,
+                size,
+                trade_id,
+                ..
+            } => vec![LiveMarketDataUpdate::Trade {
+                side: side.live_side(),
+                price,
+                quantity: size,
+                trade_id: Some(trade_id),
+            }],
+        };
+        self.publisher.publish_envelope(meta, updates);
     }
 }
 
@@ -622,6 +681,13 @@ impl Side {
         match self {
             Self::Buy => Value::Enum(1, "Buy".to_string()),
             Self::Sell => Value::Enum(2, "Sell".to_string()),
+        }
+    }
+
+    fn live_side(self) -> LiveSide {
+        match self {
+            Self::Buy => LiveSide::Buy,
+            Self::Sell => LiveSide::Sell,
         }
     }
 }
