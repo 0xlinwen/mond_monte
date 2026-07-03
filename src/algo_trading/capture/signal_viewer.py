@@ -786,6 +786,9 @@ def _viewer_html(title: str) -> str:
   --soft-line: #edf0f5;
   --signal-key-bg: #f8fafc;
   --signal-key-line: #dbe2ee;
+  --selected-update-bg: #fff9df;
+  --selected-update-line: #d7b85b;
+  --selected-update-shadow: rgba(215, 184, 91, 0.16);
   --updating-bg: #fffdf0;
   --updating-line: #d6b84f;
   --updating-shadow: rgba(214, 184, 79, 0.24);
@@ -832,6 +835,9 @@ def _viewer_html(title: str) -> str:
   --soft-line: #243247;
   --signal-key-bg: #0f172a;
   --signal-key-line: #334155;
+  --selected-update-bg: #2f2a1a;
+  --selected-update-line: #a98b2e;
+  --selected-update-shadow: rgba(169, 139, 46, 0.16);
   --updating-bg: #3b3112;
   --updating-line: #a88722;
   --updating-shadow: rgba(168, 135, 34, 0.24);
@@ -841,9 +847,14 @@ body {{
   margin: 0;
   background: var(--bg);
   color: var(--text);
+  display: flex;
+  flex-direction: column;
   font: 13px/1.4 ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  height: 100vh;
+  overflow: hidden;
 }}
 header {{
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -973,11 +984,14 @@ button:disabled {{ opacity: 0.35; cursor: default; }}
   white-space: normal;
 }}
 main {{
+  flex: 1 1 auto;
   display: grid;
-  grid-template-columns: max-content minmax(360px, 1fr);
+  grid-template-columns: minmax(320px, max-content) minmax(520px, 1fr);
   gap: 12px;
+  min-height: 0;
+  overflow: hidden;
   padding: 12px;
-  align-items: start;
+  align-items: stretch;
 }}
 section {{
   background: var(--panel);
@@ -991,10 +1005,10 @@ section[hidden] {{ display: none; }}
   grid-auto-flow: column;
   grid-auto-columns: max-content;
   gap: 12px;
-  grid-row: 1 / span 2;
   align-items: flex-start;
-  overflow-x: auto;
-  max-width: calc(100vw - 24px);
+  min-height: 0;
+  overflow: auto;
+  max-width: min(48vw, calc(100vw - 24px));
   padding-bottom: 2px;
 }}
 .order-books.aligned-books .book-scroll.shared-scroll-follower {{
@@ -1209,6 +1223,59 @@ th {{
   overflow-wrap: anywhere;
 }}
 .update-key {{ color: var(--muted); }}
+.market-update-list {{
+  display: grid;
+  gap: 8px;
+}}
+.market-update-row {{
+  background: var(--row-bg);
+  border: 1px solid var(--soft-line);
+  border-radius: 6px;
+  color: var(--text);
+  cursor: pointer;
+  display: grid;
+  font-size: 11px;
+  gap: 4px;
+  height: auto;
+  padding: 6px;
+  text-align: left;
+  width: 100%;
+}}
+.market-update-row:hover {{
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}}
+.market-update-row.selected {{
+  background: var(--selected-update-bg);
+  border-color: var(--selected-update-line);
+  box-shadow: 0 0 0 2px var(--selected-update-shadow) inset;
+}}
+.market-update-row-header {{
+  align-items: center;
+  display: flex;
+  gap: 7px;
+  min-width: 0;
+}}
+.market-update-row-title {{
+  font-weight: 650;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}}
+.market-update-detail {{
+  background: color-mix(in srgb, var(--panel) 78%, transparent);
+  border-top: 1px solid var(--soft-line);
+  padding-top: 4px;
+}}
+.market-update-detail .update-grid {{
+  font-size: 10px;
+  line-height: 1.3;
+}}
+.market-update-empty {{
+  color: var(--muted);
+  padding: 8px 0;
+}}
 .signals {{
   display: grid;
   gap: 8px;
@@ -1408,13 +1475,61 @@ th {{
   height: 12px;
   width: 18px;
 }}
-.detail-column {{
+.everything-pane {{
   display: grid;
   gap: 12px;
-  align-self: start;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+  min-width: 0;
+}}
+.everything-else-1 {{
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(260px, 1fr) minmax(380px, 2fr);
+  min-height: 0;
+  min-width: 0;
+}}
+.everything-else-2 {{
+  display: grid;
+  gap: 12px;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}}
+.timeline-panel,
+.update-panel,
+.actions-panel,
+.signals-panel {{
+  min-height: 0;
+}}
+.update-panel {{
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}}
+.update-panel > .content {{
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }}
 .signals-panel .content {{
   min-height: 76px;
+}}
+.section-heading {{
+  align-items: center;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}}
+.section-meta {{
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
 }}
 .pill {{
   border: 1px solid var(--line);
@@ -1425,6 +1540,7 @@ th {{
 }}
 .page-footer {{
   color: var(--muted);
+  flex: 0 0 auto;
   font-size: 12px;
   padding: 0 24px 18px;
   text-align: center;
@@ -1441,9 +1557,13 @@ pre {{
   font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }}
 @media (max-width: 1180px) {{
+  body {{ height: auto; overflow: auto; }}
   header {{ align-items: flex-start; flex-direction: column; }}
-  main {{ grid-template-columns: 1fr; }}
-  .order-books {{ grid-row: auto; }}
+  main {{ grid-template-columns: 1fr; overflow: visible; }}
+  .order-books {{ max-width: calc(100vw - 24px); overflow: auto; }}
+  .everything-pane,
+  .everything-else-1,
+  .everything-else-2 {{ grid-template-columns: 1fr; max-height: none; overflow: visible; padding-right: 0; }}
   .header-actions {{ justify-content: flex-end; width: 100%; }}
   .progress {{ text-align: left; }}
   .update-grid {{ grid-template-columns: minmax(100px, 0.42fr) minmax(0, 1fr); }}
@@ -1464,12 +1584,12 @@ pre {{
       <div class="toolbar">
         <div class="nav-stack">
           <button class="packet-jump" id="prev-eop" title="Previous packet">&laquo;</button>
-          <button class="update-step" id="prev-update" title="Previous update in packet">&lsaquo;</button>
+          <button class="update-step" id="prev-update" title="Previous MarketUpdate in packet">&uarr;</button>
         </div>
         <span class="status progress" id="position"></span>
         <div class="nav-stack">
           <button class="packet-jump" id="next-eop" title="Next packet">&raquo;</button>
-          <button class="update-step" id="next-update" title="Next update in packet">&rsaquo;</button>
+          <button class="update-step" id="next-update" title="Next MarketUpdate in packet">&darr;</button>
         </div>
       </div>
     </div>
@@ -1478,26 +1598,30 @@ pre {{
 </header>
 <main>
   <div class="order-books" id="order-books"></div>
-  <div class="detail-column">
+  <div class="everything-pane">
     <section class="timeline-panel collapsible-panel" data-panel="timeline">
       <div class="section-title" onclick="togglePanel('timeline')"><span>Timeline</span><button class="collapse-toggle" type="button" aria-expanded="true" title="Collapse Timeline">-</button></div>
       <div class="content"><div id="timeline"></div></div>
     </section>
-    <section class="actions-panel collapsible-panel" data-panel="actions" hidden>
-      <div class="section-title" onclick="togglePanel('actions')"><span>Simulation Events</span><button class="collapse-toggle" type="button" aria-expanded="true" title="Collapse Actions">-</button></div>
-      <div class="content"><div id="actions"></div></div>
-    </section>
-    <section class="signals-panel collapsible-panel" data-panel="signals">
-      <div class="section-title" onclick="togglePanel('signals')"><span>Signals</span><button class="collapse-toggle" type="button" aria-expanded="true" title="Collapse Signals">-</button></div>
-      <div class="content">
-        <div class="signals" id="signals"></div>
-        <div class="signal-note"><span class="changed-swatch"></span>Blue signal rows changed on this packet.</div>
+    <div class="everything-else-1">
+      <section class="update-panel collapsible-panel" data-panel="update">
+        <div class="section-title" onclick="togglePanel('update')"><span class="section-heading"><span>MarketUpdates</span><span class="section-meta" id="market-updates-timestamp"></span></span><button class="collapse-toggle" type="button" aria-expanded="true" title="Collapse MarketUpdates">-</button></div>
+        <div class="content"><div id="update"></div></div>
+      </section>
+      <div class="everything-else-2">
+        <section class="actions-panel collapsible-panel" data-panel="actions" hidden>
+          <div class="section-title" onclick="togglePanel('actions')"><span>Simulation Events</span><button class="collapse-toggle" type="button" aria-expanded="true" title="Collapse Actions">-</button></div>
+          <div class="content"><div id="actions"></div></div>
+        </section>
+        <section class="signals-panel collapsible-panel" data-panel="signals">
+          <div class="section-title" onclick="togglePanel('signals')"><span>Signals</span><button class="collapse-toggle" type="button" aria-expanded="true" title="Collapse Signals">-</button></div>
+          <div class="content">
+            <div class="signals" id="signals"></div>
+            <div class="signal-note"><span class="changed-swatch"></span>Blue signal rows changed on this packet.</div>
+          </div>
+        </section>
       </div>
-    </section>
-    <section class="update-panel collapsible-panel" data-panel="update">
-      <div class="section-title" onclick="togglePanel('update')"><span>Update</span><button class="collapse-toggle" type="button" aria-expanded="true" title="Collapse Update">-</button></div>
-      <div class="content"><div class="update-grid" id="update"></div></div>
-    </section>
+    </div>
   </div>
 </main>
 <footer class="page-footer">
@@ -1562,13 +1686,6 @@ function setupThemeToggle() {{
   }};
 }}
 
-function findFrame(start, dir, predicate) {{
-  for (let i = start + dir; i >= 0 && i < trace.frames.length; i += dir) {{
-    if (predicate(trace.frames[i])) return i;
-  }}
-  return start;
-}}
-
 function defaultFrameIndex() {{
   const found = trace.frames.findIndex(frame => (
     packetPosition(frame) === 0 && frame.kind === "end_of_packet"
@@ -1585,13 +1702,32 @@ function packetFrameIndex(packetOrdinal) {{
   return firstInPacket >= 0 ? firstInPacket : index;
 }}
 
-function frameInCurrentPacket(dir) {{
+function marketUpdateFrameEntriesInPacket(packetIndex) {{
+  return trace.frames
+    .map((frame, frameIndex) => ({{ frame, frameIndex }}))
+    .filter(entry => entry.frame.packet_index === packetIndex && entry.frame.kind === "market_update");
+}}
+
+function marketUpdateFrameInCurrentPacket(dir) {{
   const packetIndex = trace.frames[index].packet_index;
-  return findFrame(index, dir, frame => frame.packet_index === packetIndex);
+  const entries = marketUpdateFrameEntriesInPacket(packetIndex);
+  if (!entries.length) return index;
+  const currentPosition = entries.findIndex(entry => entry.frameIndex === index);
+  const nextPosition = currentPosition >= 0
+    ? currentPosition + dir
+    : dir < 0 ? entries.length - 1 : 0;
+  if (nextPosition < 0 || nextPosition >= entries.length) return index;
+  return entries[nextPosition].frameIndex;
 }}
 
 function hasUpdateInCurrentPacket(dir) {{
-  return frameInCurrentPacket(dir) !== index;
+  const packetIndex = trace.frames[index].packet_index;
+  const entries = marketUpdateFrameEntriesInPacket(packetIndex);
+  if (!entries.length) return false;
+  const currentPosition = entries.findIndex(entry => entry.frameIndex === index);
+  if (currentPosition < 0) return true;
+  const nextPosition = currentPosition + dir;
+  return nextPosition >= 0 && nextPosition < entries.length;
 }}
 
 function hasPacket(dir) {{
@@ -1600,7 +1736,7 @@ function hasPacket(dir) {{
 }}
 
 function moveUpdateInPacket(dir) {{
-  index = frameInCurrentPacket(dir);
+  index = marketUpdateFrameInCurrentPacket(dir);
   render();
 }}
 
@@ -3344,11 +3480,72 @@ function formatUpdateValue(value) {{
   return String(value);
 }}
 
-function renderUpdate(frame) {{
+function packetMarketUpdateEntries(frame) {{
+  return marketUpdateFrameEntriesInPacket(frame.packet_index);
+}}
+
+function updateTitle(frame) {{
+  const update = updatePayload(frame);
+  const kind = update.update_type || update.kind || frame.kind;
+  return String(kind);
+}}
+
+function updateFieldRows(frame) {{
   const rows = Object.entries(updatePayload(frame)).filter(([, value]) => value !== null && value !== undefined);
-  $("update").innerHTML = rows.map(([key, value]) => (
+  if (!rows.length) return `<div class="market-update-empty">No update payload</div>`;
+  return `<div class="update-grid">${{rows.map(([key, value]) => (
     `<div class="update-key">${{escapeHtml(key)}}</div><div class="update-value">${{escapeHtml(formatUpdateValue(value))}}</div>`
-  )).join("");
+  )).join("")}}</div>`;
+}}
+
+function selectedMarketUpdateFrameIndex(frame, entries) {{
+  if (frame.kind === "market_update") return index;
+  if (!entries.length) return null;
+  return entries[entries.length - 1].frameIndex;
+}}
+
+function renderMarketUpdateRow(entry, selectedFrameIndex = index) {{
+  const frame = entry.frame;
+  const selected = entry.frameIndex === selectedFrameIndex ? " selected" : "";
+  const title = updateTitle(frame);
+  return `<button type="button" class="market-update-row${{selected}}" data-frame-index="${{entry.frameIndex}}" onclick="selectMarketUpdate(${{entry.frameIndex}})">
+    <div class="market-update-row-header">
+      <span class="pill">#${{updatePosition(frame)}}</span>
+      <span class="market-update-row-title">${{escapeHtml(title)}}</span>
+    </div>
+    <div class="market-update-detail">${{updateFieldRows(frame)}}</div>
+  </button>`;
+}}
+
+function renderMarketUpdatesTimestamp(frame, updates) {{
+  const target = $("market-updates-timestamp");
+  if (!target) return;
+  const timestampFrame = updates.length ? updates[0].frame : frame;
+  target.textContent = frameTimestamp(timestampFrame);
+}}
+
+function syncSelectedMarketUpdate() {{
+  const selected = document.querySelector(".market-update-row.selected");
+  if (selected) selected.scrollIntoView({{ block: "nearest" }});
+}}
+
+function selectMarketUpdate(frameIndex) {{
+  const nextFrame = trace.frames[frameIndex];
+  if (!nextFrame || nextFrame.kind !== "market_update") return;
+  index = frameIndex;
+  render();
+}}
+
+function renderUpdate(frame) {{
+  const updates = packetMarketUpdateEntries(frame);
+  renderMarketUpdatesTimestamp(frame, updates);
+  if (!updates.length) {{
+    $("update").innerHTML = updateFieldRows(frame);
+    return;
+  }}
+  const selectedFrameIndex = selectedMarketUpdateFrameIndex(frame, updates);
+  $("update").innerHTML = `<div class="market-update-list">${{updates.map(entry => renderMarketUpdateRow(entry, selectedFrameIndex)).join("")}}</div>`;
+  syncSelectedMarketUpdate();
 }}
 
 function renderSignals(frame) {{
