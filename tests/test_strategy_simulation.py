@@ -36,6 +36,14 @@ class StrategySimulationTests(unittest.TestCase):
 
         self.assertEqual(payload["market_data_root"], str(self.FIXTURES / "market_data"))
         self.assertNotIn("prod_strategy_id", payload["strategy"])
+        self.assertEqual(
+            payload["output"],
+            {
+                "actions_csv": "/tmp/actions.csv",
+                "responses_csv": "/tmp/responses.csv",
+                "states_csv": "/tmp/states.csv",
+            },
+        )
         self.assertEqual(payload["instruments"], ["KURU.MONUSDC", "COINBASE.MONUSD"])
         self.assertEqual(
             payload["simulator"],
@@ -88,6 +96,10 @@ class StrategySimulationTests(unittest.TestCase):
                 output.responses_csv.read_text(),
                 (expected_dir / "responses.csv").read_text(),
             )
+            self.assertEqual(
+                output.states_csv_path.read_text(),
+                (expected_dir / "states.csv").read_text(),
+            )
             with output.actions_csv.open() as handle:
                 action_rows = list(csv.DictReader(handle))
             submit_ids = [
@@ -121,6 +133,10 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertTrue(accepted["price"])
             self.assertTrue(accepted["quantity"])
             self.assertTrue(accepted["remaining_quantity"])
+            with output.states_csv_path.open() as handle:
+                state_rows = list(csv.DictReader(handle))
+            self.assertTrue(state_rows)
+            self.assertEqual(state_rows[0]["state"], "normal")
 
     def test_kuru_coinbase_aggressor_simulation_matches_fixtures(self) -> None:
         cargo = shutil.which("cargo")
@@ -154,6 +170,10 @@ class StrategySimulationTests(unittest.TestCase):
                 output.responses_csv.read_text(),
                 (expected_dir / "responses.csv").read_text(),
             )
+            self.assertEqual(
+                output.states_csv_path.read_text(),
+                (expected_dir / "states.csv").read_text(),
+            )
             with output.actions_csv.open() as handle:
                 action_rows = list(csv.DictReader(handle))
             self.assertTrue(action_rows)
@@ -181,6 +201,10 @@ class StrategySimulationTests(unittest.TestCase):
                 for row in response_rows
             }
             self.assertEqual(response_deltas_ns, {400_000_000})
+            with output.states_csv_path.open() as handle:
+                state_rows = list(csv.DictReader(handle))
+            self.assertTrue(state_rows)
+            self.assertEqual(state_rows[0]["state"], "normal")
 
     def test_perpl_midpoint_quoter_simulation_matches_fixtures(self) -> None:
         cargo = shutil.which("cargo")
@@ -214,6 +238,10 @@ class StrategySimulationTests(unittest.TestCase):
                 output.responses_csv.read_text(),
                 (expected_dir / "responses.csv").read_text(),
             )
+            self.assertEqual(
+                output.states_csv_path.read_text(),
+                (expected_dir / "states.csv").read_text(),
+            )
             with output.actions_csv.open() as handle:
                 action_rows = list(csv.DictReader(handle))
             self.assertEqual(len(action_rows), 4)
@@ -246,6 +274,10 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertTrue(accepted["price"])
             self.assertTrue(accepted["quantity"])
             self.assertTrue(accepted["remaining_quantity"])
+            with output.states_csv_path.open() as handle:
+                state_rows = list(csv.DictReader(handle))
+            self.assertEqual([row["state"] for row in state_rows], ["normal", "stopped"])
+            self.assertEqual(state_rows[-1]["fair_value_is_valid"], "false")
 
     def _simulation(
         self,

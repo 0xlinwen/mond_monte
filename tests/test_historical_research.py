@@ -368,6 +368,7 @@ class HistoricalResearchTests(unittest.TestCase):
                     for name, text in {
                         "actions.csv": "timestamp,action_type\n1,submit\n",
                         "responses.csv": "timestamp,response_type\n1,accepted\n",
+                        "states.csv": "timestamp,state\n1,normal\n",
                         "summary.json": json.dumps(
                             {
                                 "pnl": 0.0,
@@ -408,6 +409,10 @@ class HistoricalResearchTests(unittest.TestCase):
                 "timestamp,response_type\n1,accepted\n",
             )
             self.assertEqual(
+                output.states_csv_path.read_text(),
+                "timestamp,state\n1,normal\n",
+            )
+            self.assertEqual(
                 (root / "summary.json").read_text(),
                 json.dumps(
                     {
@@ -438,6 +443,11 @@ class HistoricalResearchTests(unittest.TestCase):
                         "simulation_KURU.MONUSDC_1782018000000000000_1782018300000000000/"
                         "responses.csv"
                     ),
+                    "states_csv": (
+                        "/data/historical_outputs/"
+                        "simulation_KURU.MONUSDC_1782018000000000000_1782018300000000000/"
+                        "states.csv"
+                    ),
                 },
             )
 
@@ -463,6 +473,7 @@ class HistoricalResearchTests(unittest.TestCase):
                 remote_run,
             )
             self.assertIn("summary.json", remote_run)
+            self.assertIn("states.csv", remote_run)
             self.assertIn("tar -czf", remote_run)
 
     def test_cli_partitions_prints_needed_partitions(self) -> None:

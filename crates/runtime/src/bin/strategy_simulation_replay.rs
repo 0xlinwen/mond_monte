@@ -11,7 +11,7 @@ use algo_mm_post_trade::{
 use algo_mm_simulator::{OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig};
 use algo_mm_strategy::{
     RuntimeBuildOptions, StrategyEngine, StrategyEngineCycle, StrategyEngineOrderEventCycle,
-    StrategyMetrics, StrategyRunner,
+    StrategyMetrics, StrategyMode, StrategyRunner, StrategyState,
 };
 use algo_mm_valuation::SignalRegistry;
 use anyhow::{Context, Result, anyhow, bail};
@@ -126,6 +126,16 @@ struct SimulatorSpec {
 struct OutputSpec {
     actions_csv: PathBuf,
     responses_csv: PathBuf,
+    #[serde(default)]
+    states_csv: Option<PathBuf>,
+}
+
+impl OutputSpec {
+    fn states_csv_path(&self) -> PathBuf {
+        self.states_csv
+            .clone()
+            .unwrap_or_else(|| self.actions_csv.with_file_name("states.csv"))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -180,7 +190,7 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
     let run_summary = event_loop.run_replay(replay.load_packets()?, &mut handler)?;
 
     handler.runner.venue.advance_to(spec.end_ns);
-    handler.poll_venue_and_record("at end")?;
+    handler.poll_venue_and_record("at end", spec.end_ns)?;
 
     if run_summary.packets_seen == 0 {
         bail!("historical replay loaded no packets");
@@ -201,8 +211,10 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
         write_simulation_csv_logs(
             handler.runner.post_trade_sink.records(),
             &handler.responses,
+            &handler.state_records,
             &spec.output.actions_csv,
             &spec.output.responses_csv,
+            &spec.output.states_csv_path(),
         )?;
     if handler.submitted_orders != simulator_submitted_orders {
         bail!(
@@ -251,6 +263,7 @@ struct SimulationReplayHandler {
     packets_in_window: usize,
     last_metrics: Option<StrategyMetrics>,
     responses: Vec<SimulationResponseRecord>,
+    state_records: Vec<SimulationStateRecord>,
 }
 
 impl SimulationReplayHandler {
@@ -268,11 +281,18 @@ impl SimulationReplayHandler {
             packets_in_window: 0,
             last_metrics: None,
             responses: Vec::new(),
+            state_records: Vec::new(),
         }
     }
 
-    fn record_strategy_cycle(&mut self, cycle: &StrategyEngineCycle) {
-        record_latest_metrics(cycle.metrics, &mut self.last_metrics);
+    fn record_strategy_cycle(&mut self, timestamp: Timestamp, cycle: &StrategyEngineCycle) {
+        record_latest_metrics_and_state(
+            timestamp,
+            cycle.metrics,
+            &self.runner.engine.strategy.state,
+            &mut self.last_metrics,
+            &mut self.state_records,
+        );
         count_order_requests(
             &cycle.order_requests,
             &mut self.submitted_orders,
@@ -280,18 +300,22 @@ impl SimulationReplayHandler {
         );
     }
 
-    fn poll_venue_and_record(&mut self, context: &str) -> Result<()> {
+    fn poll_venue_and_record(&mut self, context: &str, fallback_timestamp: Timestamp) -> Result<()> {
         for cycle in self
             .runner
             .poll_venue()
             .map_err(|error| anyhow!("failed to poll simulator {context}: {error:?}"))?
         {
-            self.record_order_event_cycle(&cycle);
+            self.record_order_event_cycle(&cycle, fallback_timestamp);
         }
         Ok(())
     }
 
-    fn record_order_event_cycle(&mut self, cycle: &StrategyEngineOrderEventCycle) {
+    fn record_order_event_cycle(
+        &mut self,
+        cycle: &StrategyEngineOrderEventCycle,
+        fallback_timestamp: Timestamp,
+    ) {
         count_order_requests(
             &cycle.order_requests,
             &mut self.submitted_orders,
@@ -308,7 +332,18 @@ impl SimulationReplayHandler {
             self.runner.engine.prod_strategy_id,
             &mut self.responses,
         );
-        record_latest_metrics(cycle.metrics, &mut self.last_metrics);
+        let event_timestamp = cycle
+            .applied_order_event
+            .as_ref()
+            .map(OrderEvent::timestamp)
+            .unwrap_or(fallback_timestamp);
+        record_latest_metrics_and_state(
+            event_timestamp,
+            cycle.metrics,
+            &self.runner.engine.strategy.state,
+            &mut self.last_metrics,
+            &mut self.state_records,
+        );
     }
 }
 
@@ -320,16 +355,16 @@ impl EventLoopHandler for SimulationReplayHandler {
             return Ok(());
         }
         self.runner.venue.advance_to(tick.timestamp_ns);
-        self.poll_venue_and_record("before time clock")?;
+        self.poll_venue_and_record("before time clock", tick.timestamp_ns)?;
 
         let cycle = self
             .runner
             .on_time_clock_with_start_time(tick.timestamp_ns, self.start_ns)
             .map_err(|error| anyhow!("failed to process time clock: {error:?}"))?;
-        self.record_strategy_cycle(&cycle);
+        self.record_strategy_cycle(tick.timestamp_ns, &cycle);
 
         self.runner.venue.advance_to(tick.timestamp_ns);
-        self.poll_venue_and_record("after time clock")
+        self.poll_venue_and_record("after time clock", tick.timestamp_ns)
     }
 
     fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<()> {
@@ -338,16 +373,16 @@ impl EventLoopHandler for SimulationReplayHandler {
             self.packets_in_window += 1;
         }
         self.runner.venue.on_market_data_packet(&packet);
-        self.poll_venue_and_record("before packet")?;
+        self.poll_venue_and_record("before packet", timestamp)?;
 
         let cycle = self
             .runner
             .on_market_data_packet_with_start_time(packet, self.start_ns)
             .map_err(|error| anyhow!("failed to process strategy packet: {error:?}"))?;
-        self.record_strategy_cycle(&cycle);
+        self.record_strategy_cycle(timestamp, &cycle);
 
         self.runner.venue.advance_to(timestamp);
-        self.poll_venue_and_record("after packet")
+        self.poll_venue_and_record("after packet", timestamp)
     }
 }
 
@@ -377,12 +412,23 @@ fn count_order_event(
     }
 }
 
-fn record_latest_metrics(
+fn record_latest_metrics_and_state(
+    timestamp: Timestamp,
     metrics: Option<StrategyMetrics>,
+    state: &StrategyState,
     last_metrics: &mut Option<StrategyMetrics>,
+    state_records: &mut Vec<SimulationStateRecord>,
 ) {
-    if metrics.is_some() {
-        *last_metrics = metrics;
+    let mode_changed = state_records
+        .last()
+        .is_some_and(|record| record.mode != state.mode);
+    let initial_mode_ready =
+        state_records.is_empty() && (metrics.is_some() || state.mode != StrategyMode::Normal);
+    if initial_mode_ready || mode_changed {
+        state_records.push(SimulationStateRecord::new(timestamp, state, metrics));
+    }
+    if let Some(metrics) = metrics {
+        *last_metrics = Some(metrics);
     }
 }
 
@@ -422,6 +468,34 @@ enum SimulationResponseRecord {
         client_order_id: String,
     },
     Fill(FillRecord),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SimulationStateRecord {
+    timestamp: Timestamp,
+    mode: StrategyMode,
+    position: f64,
+    pnl: Option<f64>,
+    high_water_mark: f64,
+    drawdown: Option<f64>,
+    fair_value: Option<f64>,
+    fair_value_is_valid: bool,
+}
+
+impl SimulationStateRecord {
+    fn new(timestamp: Timestamp, state: &StrategyState, metrics: Option<StrategyMetrics>) -> Self {
+        Self {
+            timestamp,
+            mode: state.mode,
+            position: metrics.map_or_else(|| state.position(), |metrics| metrics.position),
+            pnl: metrics.map(|metrics| metrics.pnl),
+            high_water_mark: metrics
+                .map_or(state.high_water_mark, |metrics| metrics.high_water_mark),
+            drawdown: metrics.map(|metrics| metrics.drawdown),
+            fair_value: metrics.map(|metrics| metrics.fair_value),
+            fair_value_is_valid: metrics.is_some(),
+        }
+    }
 }
 
 fn record_response(
@@ -478,8 +552,10 @@ fn record_response(
 fn write_simulation_csv_logs(
     records: &[PostTradeRecord],
     responses: &[SimulationResponseRecord],
+    states: &[SimulationStateRecord],
     action_log_path: &Path,
     response_log_path: &Path,
+    state_log_path: &Path,
 ) -> io::Result<(usize, usize, usize, usize)> {
     let actions = records
         .iter()
@@ -576,6 +652,20 @@ fn write_simulation_csv_logs(
         responses
             .iter()
             .map(|record| response_csv_row(record, &csv_context)),
+    )?;
+    write_csv(
+        state_log_path,
+        &[
+            "timestamp",
+            "state",
+            "position",
+            "pnl",
+            "high_water_mark",
+            "drawdown",
+            "fair_value",
+            "fair_value_is_valid",
+        ],
+        states.iter().map(state_csv_row),
     )?;
 
     Ok((submits, cancels, fills.len(), response_fills))
@@ -770,6 +860,19 @@ fn response_csv_row(
             option_to_string(record.bbo.best_ask_quantity),
         ],
     }
+}
+
+fn state_csv_row(record: &SimulationStateRecord) -> Vec<String> {
+    vec![
+        record.timestamp.to_string(),
+        strategy_mode_text(record.mode.into()).to_owned(),
+        record.position.to_string(),
+        option_to_string(record.pnl),
+        record.high_water_mark.to_string(),
+        option_to_string(record.drawdown),
+        option_to_string(record.fair_value),
+        record.fair_value_is_valid.to_string(),
+    ]
 }
 
 fn response_event_csv_row(

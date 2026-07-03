@@ -331,11 +331,12 @@ class RemoteHistoricalResearchClient:
     ) -> SimulationResult:
         runner = runner or _run_checked
         payload = simulation_spec_dict(simulation)
-        local_actions_path, local_responses_path = _local_simulation_output_paths(
-            payload
+        local_actions_path, local_responses_path, local_states_path = (
+            _local_simulation_output_paths(payload)
         )
         local_actions_path.parent.mkdir(parents=True, exist_ok=True)
         local_responses_path.parent.mkdir(parents=True, exist_ok=True)
+        local_states_path.parent.mkdir(parents=True, exist_ok=True)
 
         instruments = _simulation_instruments(payload)
         start = payload.get("start_ns")
@@ -348,6 +349,7 @@ class RemoteHistoricalResearchClient:
         remote_spec_path = _posix_join(remote_dir, "simulation.json")
         remote_actions_path = _posix_join(remote_dir, "actions.csv")
         remote_responses_path = _posix_join(remote_dir, "responses.csv")
+        remote_states_path = _posix_join(remote_dir, "states.csv")
         remote_summary_path = _posix_join(remote_dir, "summary.json")
         remote_archive_path = _posix_join(remote_dir, "results.tar.gz")
         payload["market_data_root"] = str(self.config.market_data_root)
@@ -355,6 +357,7 @@ class RemoteHistoricalResearchClient:
             **payload["output"],
             "actions_csv": remote_actions_path,
             "responses_csv": remote_responses_path,
+            "states_csv": remote_states_path,
         }
 
         with tempfile.TemporaryDirectory(prefix="algo-mm-remote-simulation-") as tmpdir:
@@ -399,7 +402,12 @@ class RemoteHistoricalResearchClient:
                             _remote_tar_command(
                                 remote_dir,
                                 remote_archive_path,
-                                ["actions.csv", "responses.csv", "summary.json"],
+                                [
+                                    "actions.csv",
+                                    "responses.csv",
+                                    "states.csv",
+                                    "summary.json",
+                                ],
                             ),
                         ],
                     )
@@ -421,6 +429,7 @@ class RemoteHistoricalResearchClient:
                 archive_path,
                 actions_csv=local_actions_path,
                 responses_csv=local_responses_path,
+                states_csv=local_states_path,
             )
             copy_elapsed = time.perf_counter() - copy_start
 
@@ -435,6 +444,7 @@ class RemoteHistoricalResearchClient:
             summary=summary,
             actions_csv=local_actions_path,
             responses_csv=local_responses_path,
+            states_csv=local_states_path,
             stdout=json.dumps(summary, separators=(",", ":")),
             stderr="",
         )
@@ -587,15 +597,18 @@ def _local_output_path(
     raise ValueError("remote capture requires output_path or a spec with output_path")
 
 
-def _local_simulation_output_paths(payload: JsonObject) -> tuple[Path, Path]:
+def _local_simulation_output_paths(payload: JsonObject) -> tuple[Path, Path, Path]:
     output = payload.get("output")
     if not isinstance(output, dict):
         raise ValueError("remote simulation requires output paths")
     actions_csv = output.get("actions_csv")
     responses_csv = output.get("responses_csv")
+    states_csv = output.get("states_csv")
     if not isinstance(actions_csv, str) or not isinstance(responses_csv, str):
         raise ValueError("remote simulation requires actions_csv and responses_csv")
-    return Path(actions_csv), Path(responses_csv)
+    if not isinstance(states_csv, str):
+        states_csv = str(Path(actions_csv).with_name("states.csv"))
+    return Path(actions_csv), Path(responses_csv), Path(states_csv)
 
 
 def _simulation_instruments(payload: JsonObject) -> list[str]:
@@ -676,13 +689,16 @@ def _extract_remote_simulation_results(
     *,
     actions_csv: Path,
     responses_csv: Path,
+    states_csv: Path,
 ) -> None:
     summary_path = actions_csv.parent / "summary.json"
     actions_csv.parent.mkdir(parents=True, exist_ok=True)
     responses_csv.parent.mkdir(parents=True, exist_ok=True)
+    states_csv.parent.mkdir(parents=True, exist_ok=True)
     destinations = {
         "actions.csv": actions_csv,
         "responses.csv": responses_csv,
+        "states.csv": states_csv,
         "summary.json": summary_path,
     }
     with tarfile.open(archive_path, "r:gz") as archive:
