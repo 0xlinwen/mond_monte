@@ -11,8 +11,21 @@ from algo_trading.fitting import (
     fitted_delta_signal,
     signal_dump_timestamp,
 )
-from algo_trading.fit_signals import MidpointFitSignal, PriceForNotionalFitSignal
-from algo_trading.signals import Constant, LinearCombination, Midpoint, PriceForNotional
+from algo_trading.fit_signals import (
+    MidpointFitSignal,
+    PriceForNotionalFitSignal,
+    SpreadFilteredMidpointFitSignal,
+)
+from algo_trading.signals import (
+    BookField,
+    Cond,
+    Constant,
+    Expression,
+    Invalid,
+    LinearCombination,
+    Midpoint,
+    PriceForNotional,
+)
 
 
 class FittingHelperTests(unittest.TestCase):
@@ -88,6 +101,26 @@ class FittingHelperTests(unittest.TestCase):
             features.feature_specs["cbs_pfn_1000_minus_cbs_midpoint"].subtracted_signal,
             "cbs_midpoint",
         )
+
+    def test_spread_filtered_midpoint_fit_signal_gates_midpoint_on_relative_spread(
+        self,
+    ) -> None:
+        fit_signal = SpreadFilteredMidpointFitSignal("OKX.MONUSDT")
+
+        bid = BookField("OKX.MONUSDT", "bid", "price")
+        ask = BookField("OKX.MONUSDT", "ask", "price")
+        spread_ok = Expression("(s1 - s0) * 2 / (s1 + s0) <= 0.01", [bid, ask])
+        expected = Cond(spread_ok, Midpoint("OKX.MONUSDT"), Invalid())
+
+        self.assertEqual(fit_signal.name, "spread_filtered_midpt_0.01_OKX.MONUSDT")
+        self.assertEqual(
+            fit_signal.parameters,
+            {"instrument": "OKX.MONUSDT", "max_relative_spread": 0.01},
+        )
+        self.assertTrue(fit_signal.price_centered)
+        self.assertFalse(fit_signal.zero_centered)
+        self.assertEqual(fit_signal.get_signal(), expected)
+        self.assertEqual(expected.required_instruments, {"OKX.MONUSDT"})
 
     def test_fitted_delta_signal_flattens_subtractions_and_filters_zeros(self) -> None:
         base = Midpoint("COINBASE.MONUSD")

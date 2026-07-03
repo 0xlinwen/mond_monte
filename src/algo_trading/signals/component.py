@@ -179,6 +179,19 @@ class Constant(Signal):
 
 
 @dataclass(frozen=True)
+class Invalid(Signal):
+    def __init__(self) -> None:
+        super().__init__(name="Invalid")
+
+    def _readable_str(self) -> str:
+        return "Invalid()"
+
+    @property
+    def required_instruments(self) -> set[str]:
+        return set()
+
+
+@dataclass(frozen=True)
 class TimeClock(Signal):
     def __init__(self, interval_seconds: int | float) -> None:
         super().__init__(
@@ -508,6 +521,7 @@ __all__ = [
     "EMA",
     "Expression",
     "Hold",
+    "Invalid",
     "LinearCombination",
     "PreviousPacket",
     "TimeClock",

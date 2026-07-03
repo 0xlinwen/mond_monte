@@ -194,4 +194,68 @@ mod tests {
             Some(SignalValue::Number(0.0))
         );
     }
+
+    #[test]
+    fn cond_validity_follows_selected_branch() {
+        let mut runtime = ValuationRuntime::from_configs(
+            &[
+                signal_config(
+                    "TradeAttrImpulse:signed_quantity",
+                    "TradeAttrImpulse",
+                    vec![
+                        ("instrument", Value::String("EX.A".to_owned())),
+                        ("attr", Value::String("signed_quantity".to_owned())),
+                    ],
+                ),
+                signal_config(
+                    "Constant:selected",
+                    "Constant",
+                    vec![("value", Value::from(7.0))],
+                ),
+                signal_config("Invalid:none", "Invalid", vec![]),
+                signal_config(
+                    "Cond:maybe_selected",
+                    "Cond",
+                    vec![
+                        (
+                            "condition",
+                            Value::String("TradeAttrImpulse:signed_quantity".to_owned()),
+                        ),
+                        (
+                            "signal_if_true",
+                            Value::String("Constant:selected".to_owned()),
+                        ),
+                        ("signal_if_false", Value::String("Invalid:none".to_owned())),
+                    ],
+                ),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+
+        assert!(!runtime.is_valid(&SignalId::from("Cond:maybe_selected")));
+
+        let mut feed = Feed::new("EX.A");
+        runtime.apply_feed_subscriptions(&mut feed);
+        let updates = runtime.on_trade_update(&FeedTradeUpdate::new(
+            feed,
+            TradeUpdate::new(1, Side::Buy, 10.25, 7.5),
+        ));
+
+        assert_notification(&updates, "Cond:maybe_selected", true, true);
+        assert!(runtime.is_valid(&SignalId::from("Cond:maybe_selected")));
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("Cond:maybe_selected")),
+            Some(SignalValue::Number(7.0))
+        );
+
+        let updates = runtime.on_after_packet();
+
+        assert_notification(&updates, "Cond:maybe_selected", false, true);
+        assert!(!runtime.is_valid(&SignalId::from("Cond:maybe_selected")));
+        assert_eq!(
+            runtime.signal_value(&SignalId::from("Cond:maybe_selected")),
+            Some(SignalValue::Number(7.0))
+        );
+    }
 }

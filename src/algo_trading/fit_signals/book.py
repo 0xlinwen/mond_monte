@@ -4,7 +4,15 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from algo_trading.fit_signals.base import FitSignal
-from algo_trading.signals import Midpoint, PriceForNotional, PriceForRestingQuantity
+from algo_trading.signals import (
+    BookField,
+    Cond,
+    Expression,
+    Invalid,
+    Midpoint,
+    PriceForNotional,
+    PriceForRestingQuantity,
+)
 
 
 @dataclass(frozen=True)
@@ -21,6 +29,29 @@ class MidpointFitSignal(FitSignal):
 
     def get_signal(self) -> Midpoint:
         return Midpoint(self.instrument)
+
+
+@dataclass(frozen=True)
+class SpreadFilteredMidpointFitSignal(FitSignal):
+    """Fit signal for midpoint, invalid when relative spread is too wide."""
+
+    instrument: str
+    max_relative_spread: int | float = 0.01
+
+    price_centered: ClassVar[bool] = True
+
+    @property
+    def name(self) -> str:
+        return f"spread_filtered_midpt_{self.max_relative_spread}_{self.instrument}"
+
+    def get_signal(self) -> Cond:
+        bid = BookField(self.instrument, "bid", "price")
+        ask = BookField(self.instrument, "ask", "price")
+        spread_ok = Expression(
+            f"(s1 - s0) * 2 / (s1 + s0) <= {self.max_relative_spread}",
+            [bid, ask],
+        )
+        return Cond(spread_ok, Midpoint(self.instrument), Invalid())
 
 
 @dataclass(frozen=True)

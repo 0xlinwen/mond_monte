@@ -33,6 +33,7 @@ from algo_trading.signals import (
     EMA,
     Expression,
     Hold,
+    Invalid,
     LinearCombination,
     MarketDataCounter,
     Midpoint,
@@ -65,6 +66,19 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(payload["metric"], "mean")
         self.assertEqual(payload["invalid_if_out_of_size"], True)
         self.assertEqual(signal.required_instruments, {"COINBASE.MONUSD"})
+
+    def test_invalid_signal_to_json_has_no_required_instruments(self) -> None:
+        signal = Invalid()
+
+        self.assertEqual(
+            signal.to_json(),
+            {
+                "id": signal.id,
+                "type": "Invalid",
+            },
+        )
+        self.assertTrue(signal.id.startswith("Invalid:"))
+        self.assertEqual(signal.required_instruments, set())
 
     def test_signal_add_returns_expression_over_both_inputs(self) -> None:
         left = Midpoint("COINBASE.MONUSD")
@@ -683,6 +697,7 @@ class DataCaptureSpecTests(unittest.TestCase):
 
         cases = [
             (coinbase, {"COINBASE.MONUSD"}),
+            (Invalid(), set()),
             (okx, {"OKX.MONUSDT"}),
             (BookField("KURU.MONUSDC", "bid", "price"), {"KURU.MONUSDC"}),
             (BlockchainAttr("KURU.MONUSDC", "BlockNumber"), {"KURU.MONUSDC"}),
