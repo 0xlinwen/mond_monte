@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import unittest
 
+from algo_trading.fit_signals import SpreadFilteredMidpointFitSignal
 from algo_trading.strategy import Aggressor, Quoter
 from algo_trading.signals import LinearCombination, Midpoint, PriceForSize
 from algo_trading.strategy import Strategy, StrategyRun
@@ -184,6 +185,39 @@ class StrategyDefinitionTests(unittest.TestCase):
         self.assertNotIn("init_ts", payload)
         self.assertNotIn("start_ts", payload)
         self.assertNotIn("end_ts", payload)
+
+    def test_strategy_pnl_valuation_adds_signal_closure_and_feeds(self) -> None:
+        actor_valuation = Midpoint("OKX.MONUSDT")
+        pnl_valuation = SpreadFilteredMidpointFitSignal("COINBASE.MONUSDC").get_signal()
+        quoter = Quoter(
+            valuation=actor_valuation,
+            instrument="KURU.MONUSDC",
+            quantity=1000,
+            max_position=100_000,
+            baseline_edge_bps=2,
+            prop_skew_entry=0.5,
+            prop_skew_exit=0.25,
+            prop_maintain=0.3,
+        )
+
+        payload = Strategy(
+            actors=[quoter],
+            pnl_valuation=pnl_valuation,
+            pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1500},
+        ).to_dict()
+
+        signal_ids = {signal["id"] for signal in payload["signals"]}
+        self.assertEqual(payload["pnl_valuation"], pnl_valuation.id)
+        self.assertIn(actor_valuation.id, signal_ids)
+        self.assertTrue({signal.id for signal in pnl_valuation.closure()} <= signal_ids)
+        self.assertEqual(
+            payload["feeds"],
+            [
+                {"instrument": "COINBASE.MONUSDC"},
+                {"instrument": "KURU.MONUSDC"},
+                {"instrument": "OKX.MONUSDT"},
+            ],
+        )
 
     def test_strategy_run_wraps_strategy_with_window(self) -> None:
         midpoint = Midpoint("OKX.MONUSDT")

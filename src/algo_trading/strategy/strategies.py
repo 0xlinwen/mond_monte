@@ -4,6 +4,8 @@ from dataclasses import dataclass
 import json
 from typing import Any, Mapping, Sequence
 
+from algo_trading.signals import Signal
+
 from .actors import Actor
 
 JsonObject = dict[str, Any]
@@ -16,6 +18,7 @@ class Strategy:
     starting_position: int | float = 0
     max_short_position: int | float | None = None
     feeds: Sequence[Mapping[str, Any]] | None = None
+    pnl_valuation: Signal | str | None = None
 
     def to_dict(self) -> JsonObject:
         signal_objects = self._signal_closure()
@@ -28,17 +31,24 @@ class Strategy:
         }
         if self.max_short_position is not None:
             payload["max_short_position"] = self.max_short_position
+        if self.pnl_valuation is not None:
+            payload["pnl_valuation"] = (
+                self.pnl_valuation.id
+                if isinstance(self.pnl_valuation, Signal)
+                else self.pnl_valuation
+            )
         return payload
 
     def to_json(self, *, indent: int | None = 2) -> str:
         return json.dumps(self.to_dict(), indent=indent)
 
     def _signal_closure(self) -> list[Signal]:
-        from algo_trading.signals import Signal
-
         signals: dict[str, Signal] = {}
         for actor in self.actors:
             for signal in actor.signal_closure():
+                signals.setdefault(signal.id, signal)
+        if isinstance(self.pnl_valuation, Signal):
+            for signal in self.pnl_valuation.closure():
                 signals.setdefault(signal.id, signal)
         return list(signals.values())
 

@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from algo_trading.fit_signals import SpreadFilteredMidpointFitSignal
 from algo_trading.signals import Midpoint
 from algo_trading.strategy import (
     Aggressor,
@@ -322,10 +323,12 @@ class StrategySimulationTests(unittest.TestCase):
         )
 
     def _perpl_simulation(self, output: SimulationOutput) -> StrategySimulation:
-        valuation = Midpoint("PERPL.MONAUSDP")
+        instrument = "PERPL.MONAUSDP"
+        valuation = Midpoint(instrument)
+        pnl_valuation = SpreadFilteredMidpointFitSignal(instrument).get_signal()
         quoter = Quoter(
             valuation=valuation,
-            instrument="PERPL.MONAUSDP",
+            instrument=instrument,
             quantity=100,
             max_position=300,
             baseline_edge_bps=1,
@@ -336,6 +339,7 @@ class StrategySimulationTests(unittest.TestCase):
         )
         strategy = Strategy(
             actors=[quoter],
+            pnl_valuation=pnl_valuation,
             pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1000},
             max_short_position=1000,
         )
@@ -346,13 +350,12 @@ class StrategySimulationTests(unittest.TestCase):
             end_ns=self.END_NS,
             output=output,
             simulator=SimulatorConfig(
-                "PERPL.MONAUSDP",
+                instrument,
                 submit_latency_to_md_ms=400,
                 cancel_latency_to_md_ms=400,
             ),
-            instruments=["PERPL.MONAUSDP"],
-            tick_sizes={"PERPL.MONAUSDP": 0.000001},
-            pnl_valuation=valuation.id,
+            instruments=[instrument],
+            tick_sizes={instrument: 0.000001},
         )
 
     def _aggressor_simulation(self, output: SimulationOutput) -> StrategySimulation:

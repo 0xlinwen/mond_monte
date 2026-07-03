@@ -73,6 +73,7 @@ fn parses_valid_strategy_json() {
 
     assert_eq!(config.actors.len(), 2);
     assert_eq!(config.signals.len(), 3);
+    assert_eq!(config.pnl_valuation, None);
     assert_eq!(config.feeds.len(), 3);
     assert_eq!(
         config.signals[2].dependencies(),
@@ -80,6 +81,31 @@ fn parses_valid_strategy_json() {
             SignalId::from("Midpoint:okx"),
             SignalId::from("PriceForSize:coinbase")
         ])
+    );
+}
+
+#[test]
+fn parses_strategy_pnl_valuation() {
+    let json = VALID_STRATEGY.replace(
+        "      \"pnl_monitor_params\": {",
+        "      \"pnl_valuation\": \"Midpoint:okx\",\n      \"pnl_monitor_params\": {",
+    );
+
+    let config = StrategyConfig::from_json(&json).unwrap();
+
+    assert_eq!(config.pnl_valuation, Some(SignalId::from("Midpoint:okx")));
+}
+
+#[test]
+fn rejects_unknown_strategy_pnl_valuation() {
+    let json = VALID_STRATEGY.replace(
+        "      \"pnl_monitor_params\": {",
+        "      \"pnl_valuation\": \"Midpoint:missing\",\n      \"pnl_monitor_params\": {",
+    );
+
+    assert_validation_message_contains(
+        StrategyConfig::from_json(&json),
+        "unknown PnL valuation signal Midpoint:missing",
     );
 }
 

@@ -59,7 +59,7 @@ impl fmt::Display for StrategyEngineBuildError {
             Self::Valuation(error) => error.fmt(f),
             Self::MissingPnlValuation => write!(
                 f,
-                "missing PnL valuation: set RuntimeBuildOptions::pnl_valuation or configure at least one Actor valuation"
+                "missing PnL valuation: set RuntimeBuildOptions::pnl_valuation, strategy.pnl_valuation, or configure at least one Actor valuation"
             ),
             Self::UnknownPnlValuation(signal) => {
                 write!(f, "unknown PnL valuation signal {signal}")
@@ -480,6 +480,9 @@ fn pnl_valuation_for_config(
     options: &RuntimeBuildOptions,
 ) -> Result<SignalId, StrategyEngineBuildError> {
     if let Some(pnl_valuation) = &options.pnl_valuation {
+        return Ok(pnl_valuation.clone());
+    }
+    if let Some(pnl_valuation) = &config.pnl_valuation {
         return Ok(pnl_valuation.clone());
     }
 

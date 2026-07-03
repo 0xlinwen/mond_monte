@@ -152,6 +152,7 @@ quoter = Quoter(
 
 strategy = Strategy(
     actors=[quoter],
+    pnl_valuation=valuation,
     pnl_monitor_params={
         "drawdown_reduce": 500,
         "drawdown_shutdown": 1_000,
@@ -173,7 +174,6 @@ simulation = StrategySimulation(
     simulator=SimulatorConfig("KURU.MONUSDC", fill_delta_vs_md_ms=-25),
     instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
     tick_sizes={"KURU.MONUSDC": 0.000001},
-    pnl_valuation=valuation.id,
 )
 
 result = simulation.run(repo)

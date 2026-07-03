@@ -8,6 +8,8 @@ gains/losses and the marked value of open base inventory.
 
 Strategy PnL starts at zero when the process launches. The Strategy tracks
 realized quote PnL from fills and marks its current base position to fair value.
+The mark comes from `pnl_valuation` when configured, or from the first Actor
+valuation when `pnl_valuation` is omitted.
 
 If `starting_position` is nonzero, the Strategy records the launch fair value as
 the initial mark for that starting position. This makes PnL equal to zero at

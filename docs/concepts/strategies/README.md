@@ -65,17 +65,20 @@ The generated Strategy JSON fully specifies the Strategy.
 It has these top-level keys:
 
 - `actors`: a list of Actor configs.
-- `signals`: a generated list of Signal configs referenced by Actor valuations.
+- `signals`: a generated list of Signal configs referenced by Actor valuations
+  and the optional PnL valuation.
 - `starting_position`: optional Strategy starting position in base units.
   Defaults to `0`.
 - `max_short_position`: optional absolute maximum short exposure in base units,
   measured across Strategy position and working offer-side orders.
+- `pnl_valuation`: optional Signal id used by the PnL monitor to mark open
+  inventory. Defaults to the first Actor valuation if omitted.
 - `pnl_monitor_params`: PnL monitor parameters.
 
 In the Python helper library, `Strategy` is constructed from Actors and PnL
-monitor parameters. It does not take an explicit `signals` parameter. The
-top-level `signals` list is derived from the Signal dependencies referenced by
-Actor valuations.
+monitor parameters, plus an optional `pnl_valuation`. It does not take an
+explicit `signals` parameter. The top-level `signals` list is derived from the
+Signal dependencies referenced by Actor valuations and `pnl_valuation`.
 
 An Actor config has these fields:
 

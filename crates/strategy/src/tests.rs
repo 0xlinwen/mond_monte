@@ -765,6 +765,83 @@ fn from_config_builds_runtime_with_actor_valuations() {
 }
 
 #[test]
+fn engine_uses_strategy_pnl_valuation_unless_runtime_overrides_it() {
+    let config = StrategyConfig::from_json(
+        r#"
+        {
+          "actors": [
+            {
+              "id": "Quoter:json",
+              "type": "Quoter",
+              "valuation": "Midpoint:actor",
+              "instrument": "KURU.MONUSDC",
+              "quantity": 1000,
+              "max_position": 100000,
+              "baseline_edge_bps": 2,
+              "prop_skew_entry": 0.5,
+              "prop_skew_exit": 0.25,
+              "prop_maintain": 0.3
+            }
+          ],
+          "signals": [
+            {
+              "id": "Midpoint:actor",
+              "type": "Midpoint",
+              "instrument": "OKX.MONUSDT"
+            },
+            {
+              "id": "Midpoint:pnl",
+              "type": "Midpoint",
+              "instrument": "COINBASE.MONUSD"
+            }
+          ],
+          "feeds": [
+            {
+              "instrument": "COINBASE.MONUSD"
+            },
+            {
+              "instrument": "KURU.MONUSDC"
+            },
+            {
+              "instrument": "OKX.MONUSDT"
+            }
+          ],
+          "starting_position": 0,
+          "max_short_position": 10000,
+          "pnl_valuation": "Midpoint:pnl",
+          "pnl_monitor_params": {
+            "drawdown_reduce": 500,
+            "drawdown_shutdown": 1500
+          }
+        }
+        "#,
+    )
+    .unwrap();
+
+    let strategy_pnl_engine = StrategyEngine::from_config(
+        &config,
+        &RuntimeBuildOptions::new(0.01),
+        &SignalRegistry::with_builtins(),
+    )
+    .unwrap();
+    assert_eq!(
+        strategy_pnl_engine.pnl_valuation,
+        SignalId::from("Midpoint:pnl")
+    );
+
+    let override_pnl_engine = StrategyEngine::from_config(
+        &config,
+        &RuntimeBuildOptions::new(0.01).with_pnl_valuation("Midpoint:actor"),
+        &SignalRegistry::with_builtins(),
+    )
+    .unwrap();
+    assert_eq!(
+        override_pnl_engine.pnl_valuation,
+        SignalId::from("Midpoint:actor")
+    );
+}
+
+#[test]
 fn engine_processes_book_events_through_valuation_and_strategy() {
     let config = StrategyConfig::from_json(
         r#"

@@ -60,6 +60,7 @@ impl Default for ValidationRegistry {
                 "Midpoint",
                 "LinearCombination",
                 "Constant",
+                "Invalid",
                 "Cond",
                 "TimeClock",
                 "EMA",
@@ -68,6 +69,7 @@ impl Default for ValidationRegistry {
                 "Expression",
                 "Accumulator",
                 "Hold",
+                "PreviousPacket",
                 "BookField",
                 "BlockchainAttr",
                 "TradeAttrImpulse",
@@ -748,6 +750,7 @@ pub(crate) fn validate_strategy_venue_compatibility(
 pub(crate) fn validate_pnl_valuation(
     pnl_valuation: Option<&SignalId>,
     strategy: &StrategyConfig,
+    path: impl Into<String>,
     errors: &mut Vec<ValidationError>,
 ) {
     let Some(pnl_valuation) = pnl_valuation else {
@@ -759,7 +762,7 @@ pub(crate) fn validate_pnl_valuation(
         .any(|signal| signal.id.as_ref() == Some(pnl_valuation))
     {
         errors.push(ValidationError::new(
-            "pnl_valuation",
+            path,
             format!("unknown PnL valuation signal {pnl_valuation}"),
         ));
     }
