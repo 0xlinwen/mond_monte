@@ -1,4 +1,4 @@
-use algo_mm_actors::{OrderIntent, RestingOrder};
+use algo_mm_actors::{ActorOrderStatus, OrderIntent, RestingOrder};
 use algo_mm_core::{
     ActorId, ClientOrderId, InstrumentId, OrderType, Side, StrategyId, TimeInForce, Timestamp,
     VenueOrderId,
@@ -13,6 +13,7 @@ pub enum OrderStatus {
     PartiallyFilled,
     Filled,
     PendingCancel,
+    PendingModify,
     Canceled,
     Rejected,
     Expired,
@@ -36,6 +37,8 @@ pub struct LiveOrder {
     pub status: OrderStatus,
     pub created_timestamp: Timestamp,
     pub updated_timestamp: Timestamp,
+    pub pending_price: Option<f64>,
+    pub pending_quantity: Option<f64>,
     fill_ids: BTreeSet<String>,
 }
 
@@ -47,14 +50,26 @@ impl LiveOrder {
                 | OrderStatus::Live
                 | OrderStatus::PartiallyFilled
                 | OrderStatus::PendingCancel
+                | OrderStatus::PendingModify
         )
     }
 
     pub fn is_cancelable(&self) -> bool {
         matches!(
             self.status,
-            OrderStatus::PendingSubmit | OrderStatus::Live | OrderStatus::PartiallyFilled
+            OrderStatus::PendingSubmit
+                | OrderStatus::Live
+                | OrderStatus::PartiallyFilled
+                | OrderStatus::PendingModify
         ) && self.time_in_force == TimeInForce::Gtc
+    }
+
+    pub fn is_modifiable(&self) -> bool {
+        matches!(
+            self.status,
+            OrderStatus::Live | OrderStatus::PartiallyFilled
+        ) && self.order_type == OrderType::Limit
+            && self.time_in_force == TimeInForce::Gtc
     }
 
     pub fn is_resting(&self) -> bool {
@@ -65,6 +80,7 @@ impl LiveOrder {
 #[derive(Clone, Debug, PartialEq)]
 pub enum OrderRequest {
     Submit(SubmitOrderRequest),
+    Modify(ModifyOrderRequest),
     Cancel(CancelOrderRequest),
 }
 
@@ -72,6 +88,7 @@ impl OrderRequest {
     pub fn client_order_id(&self) -> &ClientOrderId {
         match self {
             Self::Submit(request) => &request.client_order_id,
+            Self::Modify(request) => &request.client_order_id,
             Self::Cancel(request) => &request.client_order_id,
         }
     }
@@ -86,6 +103,18 @@ pub struct SubmitOrderRequest {
     pub side: Side,
     pub order_type: OrderType,
     pub time_in_force: TimeInForce,
+    pub price: f64,
+    pub quantity: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModifyOrderRequest {
+    pub timestamp: Timestamp,
+    pub client_order_id: ClientOrderId,
+    pub venue_order_id: Option<VenueOrderId>,
+    pub actor_id: ActorId,
+    pub instrument: InstrumentId,
+    pub side: Side,
     pub price: f64,
     pub quantity: f64,
 }
@@ -128,6 +157,45 @@ impl From<&SubmitOrderRequest> for GenericOrder {
     fn from(request: &SubmitOrderRequest) -> Self {
         Self::new(
             request.client_order_id.clone(),
+            request.side,
+            request.price,
+            request.quantity,
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GenericModify {
+    pub local_order_id: ClientOrderId,
+    pub exchange_order_id: Option<VenueOrderId>,
+    pub side: Side,
+    pub price: f64,
+    pub size: f64,
+}
+
+impl GenericModify {
+    pub fn new(
+        local_order_id: impl Into<ClientOrderId>,
+        exchange_order_id: Option<VenueOrderId>,
+        side: Side,
+        price: f64,
+        size: f64,
+    ) -> Self {
+        Self {
+            local_order_id: local_order_id.into(),
+            exchange_order_id,
+            side,
+            price,
+            size,
+        }
+    }
+}
+
+impl From<&ModifyOrderRequest> for GenericModify {
+    fn from(request: &ModifyOrderRequest) -> Self {
+        Self::new(
+            request.client_order_id.clone(),
+            request.venue_order_id.clone(),
             request.side,
             request.price,
             request.quantity,
@@ -183,6 +251,17 @@ pub enum OrderEvent {
         client_order_id: ClientOrderId,
         reason: String,
     },
+    ModifyAccepted {
+        timestamp: Timestamp,
+        client_order_id: ClientOrderId,
+        price: f64,
+        quantity: f64,
+    },
+    ModifyRejected {
+        timestamp: Timestamp,
+        client_order_id: ClientOrderId,
+        reason: String,
+    },
     Filled {
         timestamp: Timestamp,
         client_order_id: ClientOrderId,
@@ -213,6 +292,12 @@ impl OrderEvent {
             | Self::CancelRejected {
                 client_order_id, ..
             }
+            | Self::ModifyAccepted {
+                client_order_id, ..
+            }
+            | Self::ModifyRejected {
+                client_order_id, ..
+            }
             | Self::Filled {
                 client_order_id, ..
             }
@@ -228,6 +313,8 @@ impl OrderEvent {
             | Self::Rejected { timestamp, .. }
             | Self::CancelAccepted { timestamp, .. }
             | Self::CancelRejected { timestamp, .. }
+            | Self::ModifyAccepted { timestamp, .. }
+            | Self::ModifyRejected { timestamp, .. }
             | Self::Filled { timestamp, .. }
             | Self::Expired { timestamp, .. } => *timestamp,
         }
@@ -300,12 +387,14 @@ impl std::error::Error for ExecutionError {}
 
 pub trait ExecutionVenue {
     fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError>;
+    fn modify(&mut self, request: ModifyOrderRequest) -> Result<(), ExecutionError>;
     fn cancel(&mut self, request: CancelOrderRequest) -> Result<(), ExecutionError>;
     fn poll(&mut self) -> Vec<OrderEvent>;
 
     fn send(&mut self, request: OrderRequest) -> Result<(), ExecutionError> {
         match request {
             OrderRequest::Submit(request) => self.submit(request),
+            OrderRequest::Modify(request) => self.modify(request),
             OrderRequest::Cancel(request) => self.cancel(request),
         }
     }
@@ -313,6 +402,7 @@ pub trait ExecutionVenue {
 
 pub trait Gateway {
     type ExchangeOrder;
+    type ExchangeModify;
     type ExchangeCancel;
 
     fn submit_order(
@@ -320,6 +410,11 @@ pub trait Gateway {
         timestamp: Timestamp,
         order: GenericOrder,
     ) -> Result<Self::ExchangeOrder, ExecutionError>;
+    fn modify_order(
+        &mut self,
+        timestamp: Timestamp,
+        modify: GenericModify,
+    ) -> Result<Self::ExchangeModify, ExecutionError>;
     fn cancel_order(
         &mut self,
         timestamp: Timestamp,
@@ -356,6 +451,11 @@ impl ExecutionVenue for RecordingExecutionVenue {
 
     fn cancel(&mut self, request: CancelOrderRequest) -> Result<(), ExecutionError> {
         self.requests.push(OrderRequest::Cancel(request));
+        Ok(())
+    }
+
+    fn modify(&mut self, request: ModifyOrderRequest) -> Result<(), ExecutionError> {
+        self.requests.push(OrderRequest::Modify(request));
         Ok(())
     }
 
@@ -413,8 +513,9 @@ impl OrderManager {
             })
             .map(|order| RestingOrder {
                 side: order.side,
-                price: order.price,
-                quantity: order.remaining_quantity,
+                price: order.pending_price.unwrap_or(order.price),
+                quantity: order.pending_quantity.unwrap_or(order.remaining_quantity),
+                status: actor_order_status(order.status),
             })
             .collect()
     }
@@ -467,6 +568,19 @@ impl OrderManager {
                         timestamp,
                     )?);
                 }
+                OrderIntent::ModifyLimit {
+                    actor_id,
+                    instrument,
+                    side,
+                    price,
+                    quantity,
+                } => {
+                    if let Some(request) =
+                        self.modify_one(&actor_id, &instrument, side, price, quantity, timestamp)?
+                    {
+                        requests.push(request);
+                    }
+                }
                 OrderIntent::Cancel {
                     actor_id,
                     instrument,
@@ -518,6 +632,15 @@ impl OrderManager {
             OrderEvent::CancelRejected {
                 timestamp, reason, ..
             } => apply_cancel_rejected(order, *timestamp, reason)?,
+            OrderEvent::ModifyAccepted {
+                timestamp,
+                price,
+                quantity,
+                ..
+            } => apply_modify_accepted(order, *timestamp, *price, *quantity)?,
+            OrderEvent::ModifyRejected {
+                timestamp, reason, ..
+            } => apply_modify_rejected(order, *timestamp, reason)?,
             OrderEvent::Filled {
                 timestamp,
                 fill_id,
@@ -561,6 +684,8 @@ impl OrderManager {
             status: OrderStatus::PendingSubmit,
             created_timestamp: timestamp,
             updated_timestamp: timestamp,
+            pending_price: None,
+            pending_quantity: None,
             fill_ids: BTreeSet::new(),
         };
         self.orders.insert(client_order_id.clone(), order);
@@ -600,6 +725,36 @@ impl OrderManager {
         };
 
         self.cancel_by_id(&client_order_id, timestamp).map(Some)
+    }
+
+    fn modify_one(
+        &mut self,
+        actor_id: &ActorId,
+        instrument: &InstrumentId,
+        side: Side,
+        price: f64,
+        quantity: f64,
+        timestamp: Timestamp,
+    ) -> Result<Option<OrderRequest>, OrderManagerError> {
+        validate_positive_finite("price", price)?;
+        validate_positive_finite("quantity", quantity)?;
+
+        let Some(client_order_id) = self
+            .orders
+            .iter()
+            .find(|(_, order)| {
+                &order.actor_id == actor_id
+                    && &order.instrument == instrument
+                    && order.side == side
+                    && order.is_modifiable()
+            })
+            .map(|(client_order_id, _)| client_order_id.clone())
+        else {
+            return Ok(None);
+        };
+
+        self.modify_by_id(&client_order_id, price, quantity, timestamp)
+            .map(Some)
     }
 
     fn cancel_all_for_actor(
@@ -644,6 +799,8 @@ impl OrderManager {
         }
 
         order.status = OrderStatus::PendingCancel;
+        order.pending_price = None;
+        order.pending_quantity = None;
         order.updated_timestamp = timestamp;
 
         Ok(OrderRequest::Cancel(CancelOrderRequest {
@@ -653,6 +810,43 @@ impl OrderManager {
             actor_id: order.actor_id.clone(),
             instrument: order.instrument.clone(),
             side: order.side,
+        }))
+    }
+
+    fn modify_by_id(
+        &mut self,
+        client_order_id: &ClientOrderId,
+        price: f64,
+        quantity: f64,
+        timestamp: Timestamp,
+    ) -> Result<OrderRequest, OrderManagerError> {
+        let order = self
+            .orders
+            .get_mut(client_order_id)
+            .ok_or_else(|| OrderManagerError::UnknownOrder(client_order_id.clone()))?;
+
+        if !order.is_modifiable() {
+            return Err(OrderManagerError::InvalidTransition {
+                client_order_id: client_order_id.clone(),
+                status: order.status,
+                event: "modify",
+            });
+        }
+
+        order.status = OrderStatus::PendingModify;
+        order.pending_price = Some(price);
+        order.pending_quantity = Some(quantity);
+        order.updated_timestamp = timestamp;
+
+        Ok(OrderRequest::Modify(ModifyOrderRequest {
+            timestamp,
+            client_order_id: order.client_order_id.clone(),
+            venue_order_id: order.venue_order_id.clone(),
+            actor_id: order.actor_id.clone(),
+            instrument: order.instrument.clone(),
+            side: order.side,
+            price,
+            quantity,
         }))
     }
 
@@ -682,6 +876,11 @@ fn apply_accepted(
             Ok(true)
         }
         OrderStatus::PendingCancel => {
+            order.venue_order_id = Some(venue_order_id);
+            order.updated_timestamp = timestamp;
+            Ok(true)
+        }
+        OrderStatus::PendingModify => {
             order.venue_order_id = Some(venue_order_id);
             order.updated_timestamp = timestamp;
             Ok(true)
@@ -716,6 +915,8 @@ fn apply_cancel_accepted(
         OrderStatus::PendingCancel => {
             order.status = OrderStatus::Canceled;
             order.remaining_quantity = 0.0;
+            order.pending_price = None;
+            order.pending_quantity = None;
             order.updated_timestamp = timestamp;
             Ok(true)
         }
@@ -744,6 +945,57 @@ fn apply_cancel_rejected(
     }
 }
 
+fn apply_modify_accepted(
+    order: &mut LiveOrder,
+    timestamp: Timestamp,
+    price: f64,
+    quantity: f64,
+) -> Result<bool, OrderManagerError> {
+    validate_positive_finite("price", price)?;
+    validate_positive_finite("quantity", quantity)?;
+
+    match order.status {
+        OrderStatus::PendingModify => {
+            order.price = price;
+            order.remaining_quantity = quantity;
+            order.quantity = order.filled_quantity + quantity;
+            order.status = if order.filled_quantity > 0.0 {
+                OrderStatus::PartiallyFilled
+            } else {
+                OrderStatus::Live
+            };
+            order.pending_price = None;
+            order.pending_quantity = None;
+            order.updated_timestamp = timestamp;
+            Ok(true)
+        }
+        OrderStatus::Live | OrderStatus::PartiallyFilled => Ok(false),
+        _ => Err(invalid_transition(order, "modify_accepted")),
+    }
+}
+
+fn apply_modify_rejected(
+    order: &mut LiveOrder,
+    timestamp: Timestamp,
+    _reason: &str,
+) -> Result<bool, OrderManagerError> {
+    match order.status {
+        OrderStatus::PendingModify => {
+            order.status = if order.filled_quantity > 0.0 {
+                OrderStatus::PartiallyFilled
+            } else {
+                OrderStatus::Live
+            };
+            order.pending_price = None;
+            order.pending_quantity = None;
+            order.updated_timestamp = timestamp;
+            Ok(true)
+        }
+        OrderStatus::Live | OrderStatus::PartiallyFilled => Ok(false),
+        _ => Err(invalid_transition(order, "modify_rejected")),
+    }
+}
+
 fn apply_fill(
     order: &mut LiveOrder,
     timestamp: Timestamp,
@@ -767,6 +1019,7 @@ fn apply_fill(
             | OrderStatus::Live
             | OrderStatus::PartiallyFilled
             | OrderStatus::PendingCancel
+            | OrderStatus::PendingModify
     ) {
         return Err(invalid_transition(order, "filled"));
     }
@@ -786,9 +1039,14 @@ fn apply_fill(
     order.fill_ids.insert(fill_id.to_owned());
     order.filled_quantity += quantity;
     order.remaining_quantity = (order.remaining_quantity - quantity).max(0.0);
+    if let Some(pending_quantity) = &mut order.pending_quantity {
+        *pending_quantity = (*pending_quantity - quantity).max(0.0);
+    }
     order.fee_quote += fee_quote;
     order.status = if order.remaining_quantity <= f64::EPSILON {
         order.remaining_quantity = 0.0;
+        order.pending_price = None;
+        order.pending_quantity = None;
         OrderStatus::Filled
     } else {
         OrderStatus::PartiallyFilled
@@ -802,9 +1060,12 @@ fn apply_expired(order: &mut LiveOrder, timestamp: Timestamp) -> Result<bool, Or
         OrderStatus::PendingSubmit
         | OrderStatus::Live
         | OrderStatus::PartiallyFilled
-        | OrderStatus::PendingCancel => {
+        | OrderStatus::PendingCancel
+        | OrderStatus::PendingModify => {
             order.status = OrderStatus::Expired;
             order.remaining_quantity = 0.0;
+            order.pending_price = None;
+            order.pending_quantity = None;
             order.updated_timestamp = timestamp;
             Ok(true)
         }
@@ -847,6 +1108,20 @@ fn side_label(side: Side) -> &'static str {
     match side {
         Side::Buy => "buy",
         Side::Sell => "sell",
+    }
+}
+
+fn actor_order_status(status: OrderStatus) -> ActorOrderStatus {
+    match status {
+        OrderStatus::PendingSubmit => ActorOrderStatus::PendingSubmit,
+        OrderStatus::Live => ActorOrderStatus::Live,
+        OrderStatus::PartiallyFilled => ActorOrderStatus::PartiallyFilled,
+        OrderStatus::Filled => ActorOrderStatus::Filled,
+        OrderStatus::PendingCancel => ActorOrderStatus::PendingCancel,
+        OrderStatus::PendingModify => ActorOrderStatus::PendingModify,
+        OrderStatus::Canceled => ActorOrderStatus::Canceled,
+        OrderStatus::Rejected => ActorOrderStatus::Rejected,
+        OrderStatus::Expired => ActorOrderStatus::Expired,
     }
 }
 
@@ -935,6 +1210,73 @@ mod tests {
         let order = manager.live_order(&client_order_id).unwrap();
         assert_eq!(order.status, OrderStatus::Canceled);
         assert_eq!(order.remaining_quantity, 0.0);
+    }
+
+    #[test]
+    fn modify_limit_marks_pending_and_updates_on_acceptance() {
+        let mut manager = manager_with_live_bid();
+        let client_order_id = ClientOrderId::from("Strategy:test|Quoter:q1|buy|1");
+
+        let requests = manager
+            .apply_intents(
+                [OrderIntent::ModifyLimit {
+                    actor_id: ActorId::from("Quoter:q1"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Buy,
+                    price: 99.25,
+                    quantity: 6.0,
+                }],
+                120,
+            )
+            .unwrap();
+
+        assert_eq!(
+            requests,
+            vec![OrderRequest::Modify(ModifyOrderRequest {
+                timestamp: 120,
+                client_order_id: client_order_id.clone(),
+                venue_order_id: Some(VenueOrderId::from("venue-1")),
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+                price: 99.25,
+                quantity: 6.0,
+            })]
+        );
+        assert_eq!(
+            manager.live_order(&client_order_id).unwrap().status,
+            OrderStatus::PendingModify
+        );
+        assert_eq!(
+            manager.resting_orders_for(
+                &ActorId::from("Quoter:q1"),
+                &InstrumentId::from("KURU.MONUSDC")
+            ),
+            vec![RestingOrder {
+                side: Side::Buy,
+                price: 99.25,
+                quantity: 6.0,
+                status: ActorOrderStatus::PendingModify,
+            }]
+        );
+
+        let applied = manager
+            .apply_order_event(OrderEvent::ModifyAccepted {
+                timestamp: 130,
+                client_order_id: client_order_id.clone(),
+                price: 99.25,
+                quantity: 6.0,
+            })
+            .unwrap();
+
+        assert!(applied.is_some());
+        let order = manager.live_order(&client_order_id).unwrap();
+        assert_eq!(order.status, OrderStatus::Live);
+        assert_eq!(order.price, 99.25);
+        assert_eq!(order.quantity, 6.0);
+        assert_eq!(order.remaining_quantity, 6.0);
+        assert_eq!(order.pending_price, None);
+        assert_eq!(order.pending_quantity, None);
     }
 
     #[test]
@@ -1166,6 +1508,7 @@ mod tests {
                 side: Side::Buy,
                 price: 99.5,
                 quantity: 10.0,
+                status: ActorOrderStatus::Live,
             }]
         );
     }

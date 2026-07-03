@@ -4,19 +4,44 @@ use crate::helpers::{
     clipped_quantity, maintains_edge, round_down_to_tick, round_up_to_tick, side_allowed,
     skewed_edges,
 };
-use crate::{Actor, ActorContext, ActorParams, OrderIntent, StrategyMode};
+use crate::{
+    Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, ActorParams,
+    OrderIntent, RestingOrder, StrategyMode,
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum QuoterPriceChangeMode {
+    CancelThenSubmit,
+    #[default]
+    CancelAndSubmit,
+    Modify,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Quoter {
     params: ActorParams,
     prop_maintain: f64,
+    price_change_mode: QuoterPriceChangeMode,
 }
 
 impl Quoter {
     pub fn new(params: ActorParams, prop_maintain: f64) -> Self {
+        Self::with_price_change_mode(
+            params,
+            prop_maintain,
+            QuoterPriceChangeMode::CancelAndSubmit,
+        )
+    }
+
+    pub fn with_price_change_mode(
+        params: ActorParams,
+        prop_maintain: f64,
+        price_change_mode: QuoterPriceChangeMode,
+    ) -> Self {
         Self {
             params,
             prop_maintain,
+            price_change_mode,
         }
     }
 }
@@ -94,6 +119,17 @@ impl Actor for Quoter {
             self.cancel_all()
         }
     }
+
+    fn on_order_event(&self, ctx: &ActorContext, event: &ActorOrderEvent) -> Vec<OrderIntent> {
+        if self.price_change_mode != QuoterPriceChangeMode::CancelThenSubmit {
+            return Vec::new();
+        }
+        if !matches!(event.event, ActorOrderEventKind::CancelAccepted) {
+            return Vec::new();
+        }
+
+        self.on_signal_update(ctx)
+    }
 }
 
 impl Quoter {
@@ -118,7 +154,7 @@ impl Quoter {
             return;
         }
 
-        let resting = ctx.resting_orders.iter().find(|order| order.side == side);
+        let resting = preferred_resting_order(&ctx.resting_orders, side);
         let Some(resting) = resting else {
             intents.push(OrderIntent::SubmitLimit {
                 actor_id: self.params.id.clone(),
@@ -139,6 +175,16 @@ impl Quoter {
         if !maintains_edge(side, resting.price, fair_value, cancel_edge_bps)
             || resting.quantity > desired_quantity
         {
+            self.reprice_side(side, desired_price, desired_quantity, intents);
+        }
+    }
+
+    fn cancel_side(&self, ctx: &ActorContext, side: Side, intents: &mut Vec<OrderIntent>) {
+        if ctx
+            .resting_orders
+            .iter()
+            .any(|order| order.side == side && order.status != ActorOrderStatus::PendingCancel)
+        {
             intents.push(OrderIntent::Cancel {
                 actor_id: self.params.id.clone(),
                 instrument: self.params.instrument.clone(),
@@ -147,13 +193,65 @@ impl Quoter {
         }
     }
 
-    fn cancel_side(&self, ctx: &ActorContext, side: Side, intents: &mut Vec<OrderIntent>) {
-        if ctx.resting_orders.iter().any(|order| order.side == side) {
-            intents.push(OrderIntent::Cancel {
-                actor_id: self.params.id.clone(),
-                instrument: self.params.instrument.clone(),
-                side,
-            });
+    fn reprice_side(
+        &self,
+        side: Side,
+        desired_price: f64,
+        desired_quantity: f64,
+        intents: &mut Vec<OrderIntent>,
+    ) {
+        match self.price_change_mode {
+            QuoterPriceChangeMode::CancelThenSubmit => {
+                intents.push(OrderIntent::Cancel {
+                    actor_id: self.params.id.clone(),
+                    instrument: self.params.instrument.clone(),
+                    side,
+                });
+            }
+            QuoterPriceChangeMode::CancelAndSubmit => {
+                intents.push(OrderIntent::Cancel {
+                    actor_id: self.params.id.clone(),
+                    instrument: self.params.instrument.clone(),
+                    side,
+                });
+                intents.push(OrderIntent::SubmitLimit {
+                    actor_id: self.params.id.clone(),
+                    instrument: self.params.instrument.clone(),
+                    side,
+                    price: desired_price,
+                    quantity: desired_quantity,
+                });
+            }
+            QuoterPriceChangeMode::Modify => {
+                intents.push(OrderIntent::ModifyLimit {
+                    actor_id: self.params.id.clone(),
+                    instrument: self.params.instrument.clone(),
+                    side,
+                    price: desired_price,
+                    quantity: desired_quantity,
+                });
+            }
         }
+    }
+}
+
+fn preferred_resting_order(resting_orders: &[RestingOrder], side: Side) -> Option<&RestingOrder> {
+    resting_orders
+        .iter()
+        .filter(|order| order.side == side)
+        .min_by_key(|order| resting_order_priority(order.status))
+}
+
+fn resting_order_priority(status: ActorOrderStatus) -> u8 {
+    match status {
+        ActorOrderStatus::PendingSubmit
+        | ActorOrderStatus::PendingModify
+        | ActorOrderStatus::Live
+        | ActorOrderStatus::PartiallyFilled => 0,
+        ActorOrderStatus::PendingCancel => 1,
+        ActorOrderStatus::Filled
+        | ActorOrderStatus::Canceled
+        | ActorOrderStatus::Rejected
+        | ActorOrderStatus::Expired => 2,
     }
 }

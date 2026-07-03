@@ -302,6 +302,19 @@ fn rejects_quoter_without_prop_maintain() {
 }
 
 #[test]
+fn rejects_invalid_quoter_price_change_mode() {
+    let json = VALID_STRATEGY.replace(
+        "\"prop_maintain\": 0.3",
+        "\"prop_maintain\": 0.3, \"price_change_mode\": \"cancelish\"",
+    );
+
+    assert_validation_message_contains(
+        StrategyConfig::from_json(&json),
+        "Quoter:q1.price_change_mode: must be one of cancel_then_submit, cancel_and_submit, modify",
+    );
+}
+
+#[test]
 fn parses_valid_data_capture_json() {
     let json = r#"
         {

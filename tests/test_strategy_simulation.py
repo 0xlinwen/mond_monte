@@ -48,6 +48,12 @@ class StrategySimulationTests(unittest.TestCase):
         )
         self.assertEqual(payload["tick_sizes"], {"KURU.MONUSDC": 0.000001})
         self.assertEqual(payload["pnl_valuation"], "Midpoint:28a51140ae0ab274")
+        self.assertEqual(
+            SimulatorConfig("KURU.MONUSDC", modify_latency_to_md_ms=125).to_dict()[
+                "modify_latency_to_md_ms"
+            ],
+            125,
+        )
 
     def test_kuru_coinbase_quoter_simulation_matches_fixtures(self) -> None:
         cargo = shutil.which("cargo")
@@ -69,11 +75,11 @@ class StrategySimulationTests(unittest.TestCase):
             expected_result = json.loads((expected_dir / "result.json").read_text())
 
             self.assertEqual(result.summary, expected_result)
-            self.assertEqual(result.summary["num_orders_sent"], 18)
-            self.assertEqual(result.summary["num_orders_cancelled"], 7)
-            self.assertEqual(result.summary["num_fills"], 10)
+            self.assertEqual(result.summary["num_orders_sent"], 21)
+            self.assertEqual(result.summary["num_orders_cancelled"], 8)
+            self.assertEqual(result.summary["num_fills"], 12)
             self.assertEqual(result.summary["ending_position"], -10_000.0)
-            self.assertAlmostEqual(result.summary["pnl"], 0.13999999999995794)
+            self.assertAlmostEqual(result.summary["pnl"], 0.20199999999996976)
             self.assertEqual(
                 output.actions_csv.read_text(),
                 (expected_dir / "actions.csv").read_text(),
@@ -102,9 +108,9 @@ class StrategySimulationTests(unittest.TestCase):
             with output.responses_csv.open() as handle:
                 response_rows = list(csv.DictReader(handle))
             response_types = [row["response_type"] for row in response_rows]
-            self.assertEqual(response_types.count("accepted"), 18)
-            self.assertEqual(response_types.count("cancel_accepted"), 7)
-            self.assertEqual(response_types.count("fill"), 10)
+            self.assertEqual(response_types.count("accepted"), 21)
+            self.assertEqual(response_types.count("cancel_accepted"), 8)
+            self.assertEqual(response_types.count("fill"), 12)
             accepted = next(
                 row for row in response_rows if row["response_type"] == "accepted"
             )
@@ -194,6 +200,7 @@ class StrategySimulationTests(unittest.TestCase):
             prop_skew_entry=0,
             prop_skew_exit=0,
             prop_maintain=0,
+            price_change_mode="cancel_and_submit",
         )
         strategy = Strategy(
             actors=[quoter],

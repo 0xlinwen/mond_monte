@@ -111,6 +111,8 @@ struct SimulatorSpec {
     #[serde(default)]
     cancel_latency_to_md_ms: u64,
     #[serde(default)]
+    modify_latency_to_md_ms: Option<u64>,
+    #[serde(default)]
     fill_delta_vs_md_ms: i64,
 }
 
@@ -145,6 +147,11 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
         OrderBookExchangeSimulatorConfig::new(
             spec.simulator.submit_latency_to_md_ms,
             spec.simulator.cancel_latency_to_md_ms,
+        )
+        .with_modify_latency_to_md_ms(
+            spec.simulator
+                .modify_latency_to_md_ms
+                .unwrap_or(spec.simulator.cancel_latency_to_md_ms),
         )
         .with_fill_delta_vs_md_ms(spec.simulator.fill_delta_vs_md_ms),
     );
@@ -324,6 +331,7 @@ fn count_order_requests(
     for request in requests {
         match request {
             OrderRequest::Submit(_) => *submitted_orders += 1,
+            OrderRequest::Modify(_) => {}
             OrderRequest::Cancel(_) => *cancel_requests += 1,
         }
     }
@@ -375,6 +383,11 @@ enum SimulationResponseRecord {
         prod_strategy_id: u64,
         client_order_id: String,
     },
+    ModifyAccepted {
+        timestamp: Timestamp,
+        prod_strategy_id: u64,
+        client_order_id: String,
+    },
     Expired {
         timestamp: Timestamp,
         prod_strategy_id: u64,
@@ -404,6 +417,15 @@ fn record_response(
             timestamp,
             client_order_id,
         }) => responses.push(SimulationResponseRecord::CancelAccepted {
+            timestamp: *timestamp,
+            prod_strategy_id,
+            client_order_id: client_order_id.to_string(),
+        }),
+        Some(OrderEvent::ModifyAccepted {
+            timestamp,
+            client_order_id,
+            ..
+        }) => responses.push(SimulationResponseRecord::ModifyAccepted {
             timestamp: *timestamp,
             prod_strategy_id,
             client_order_id: client_order_id.to_string(),
@@ -535,6 +557,7 @@ struct SimulationCsvContext<'a> {
     display_client_order_ids: BTreeMap<String, String>,
     submit_actions: BTreeMap<String, &'a ActionRecord>,
     cancel_actions: BTreeMap<String, &'a ActionRecord>,
+    modify_actions: BTreeMap<String, &'a ActionRecord>,
 }
 
 impl<'a> SimulationCsvContext<'a> {
@@ -542,6 +565,7 @@ impl<'a> SimulationCsvContext<'a> {
         let mut display_client_order_ids = BTreeMap::new();
         let mut submit_actions = BTreeMap::new();
         let mut cancel_actions = BTreeMap::new();
+        let mut modify_actions = BTreeMap::new();
 
         for action in actions {
             let Some(client_order_id) = action.client_order_id.as_ref() else {
@@ -559,6 +583,9 @@ impl<'a> SimulationCsvContext<'a> {
                 ActionType::Cancel => {
                     cancel_actions.insert(raw_id, *action);
                 }
+                ActionType::Modify => {
+                    modify_actions.insert(raw_id, *action);
+                }
             }
         }
 
@@ -566,6 +593,7 @@ impl<'a> SimulationCsvContext<'a> {
             display_client_order_ids,
             submit_actions,
             cancel_actions,
+            modify_actions,
         }
     }
 
@@ -582,6 +610,10 @@ impl<'a> SimulationCsvContext<'a> {
 
     fn cancel_action(&self, client_order_id: &str) -> Option<&'a ActionRecord> {
         self.cancel_actions.get(client_order_id).copied()
+    }
+
+    fn modify_action(&self, client_order_id: &str) -> Option<&'a ActionRecord> {
+        self.modify_actions.get(client_order_id).copied()
     }
 }
 
@@ -655,6 +687,19 @@ fn response_csv_row(
             client_order_id,
             None,
             context.cancel_action(client_order_id),
+            context,
+        ),
+        SimulationResponseRecord::ModifyAccepted {
+            timestamp,
+            prod_strategy_id,
+            client_order_id,
+        } => response_event_csv_row(
+            *timestamp,
+            "modify_accepted",
+            *prod_strategy_id,
+            client_order_id,
+            None,
+            context.modify_action(client_order_id),
             context,
         ),
         SimulationResponseRecord::Expired {
@@ -769,6 +814,7 @@ fn response_event_csv_row(
 fn response_event_remaining_quantity(response_type: &str, action: &ActionRecord) -> String {
     match response_type {
         "accepted" => option_to_string(action.quantity),
+        "modify_accepted" => option_to_string(action.quantity),
         "cancel_accepted" => "0".to_owned(),
         _ => String::new(),
     }
@@ -828,6 +874,7 @@ fn action_type_text(action_type: ActionType) -> &'static str {
         ActionType::Submit => "submit",
         ActionType::Cancel => "cancel",
         ActionType::IocSubmit => "ioc_submit",
+        ActionType::Modify => "modify",
     }
 }
 

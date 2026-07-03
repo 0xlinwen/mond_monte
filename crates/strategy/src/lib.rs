@@ -22,6 +22,11 @@ pub enum StrategyBuildError {
         owner: String,
         field: &'static str,
     },
+    InvalidField {
+        owner: String,
+        field: &'static str,
+        message: String,
+    },
     UnknownActorType {
         owner: String,
         actor_type: String,
@@ -44,6 +49,13 @@ impl fmt::Display for StrategyBuildError {
             }
             Self::InvalidNumericField { owner, field } => {
                 write!(f, "{owner}.{field}: must be a finite number")
+            }
+            Self::InvalidField {
+                owner,
+                field,
+                message,
+            } => {
+                write!(f, "{owner}.{field}: {message}")
             }
             Self::UnknownActorType { owner, actor_type } => {
                 write!(f, "{owner}.type: unknown actor type {actor_type}")

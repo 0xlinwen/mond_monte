@@ -2,7 +2,8 @@ use algo_mm_core::{
     ClientOrderId, InstrumentId, OrderType, Side, TimeInForce, Timestamp, VenueOrderId,
 };
 use algo_mm_execution::{
-    CancelOrderRequest, ExecutionError, ExecutionVenue, OrderEvent, SubmitOrderRequest,
+    CancelOrderRequest, ExecutionError, ExecutionVenue, ModifyOrderRequest, OrderEvent,
+    SubmitOrderRequest,
 };
 use algo_mm_feed::{BookUpdate, Feed, FeedBookLevel, TradeUpdate};
 use futures_util::{SinkExt, StreamExt};
@@ -249,6 +250,19 @@ pub struct KuruCancelOrderRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KuruModifyOrderRequest {
+    pub timestamp: Timestamp,
+    pub client_order_id: ClientOrderId,
+    pub venue_order_id: VenueOrderId,
+    pub instrument: InstrumentId,
+    pub market_address: String,
+    pub side: Side,
+    pub is_buy: bool,
+    pub price: f64,
+    pub size: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum KuruOrderEvent {
     Accepted {
         timestamp: Timestamp,
@@ -265,6 +279,17 @@ pub enum KuruOrderEvent {
         client_order_id: ClientOrderId,
     },
     CancelRejected {
+        timestamp: Timestamp,
+        client_order_id: ClientOrderId,
+        reason: String,
+    },
+    ModifyAccepted {
+        timestamp: Timestamp,
+        client_order_id: ClientOrderId,
+        price: f64,
+        quantity: f64,
+    },
+    ModifyRejected {
         timestamp: Timestamp,
         client_order_id: ClientOrderId,
         reason: String,
@@ -526,6 +551,26 @@ impl From<KuruOrderEvent> for OrderEvent {
                 client_order_id,
                 reason,
             },
+            KuruOrderEvent::ModifyAccepted {
+                timestamp,
+                client_order_id,
+                price,
+                quantity,
+            } => Self::ModifyAccepted {
+                timestamp,
+                client_order_id,
+                price,
+                quantity,
+            },
+            KuruOrderEvent::ModifyRejected {
+                timestamp,
+                client_order_id,
+                reason,
+            } => Self::ModifyRejected {
+                timestamp,
+                client_order_id,
+                reason,
+            },
             KuruOrderEvent::Filled {
                 timestamp,
                 client_order_id,
@@ -740,6 +785,7 @@ impl std::error::Error for KuruClientError {}
 pub trait KuruExecutionClient {
     fn submit_limit(&mut self, request: KuruLimitOrderRequest) -> Result<(), KuruClientError>;
     fn submit_ioc(&mut self, request: KuruIocOrderRequest) -> Result<(), KuruClientError>;
+    fn modify_order(&mut self, request: KuruModifyOrderRequest) -> Result<(), KuruClientError>;
     fn cancel_order(&mut self, request: KuruCancelOrderRequest) -> Result<(), KuruClientError>;
     fn poll_events(&mut self) -> Vec<KuruOrderEvent>;
 }
@@ -942,6 +988,11 @@ impl<C: KuruExecutionClient> ExecutionVenue for KuruExecutionVenue<C> {
         self.client.cancel_order(request).map_err(client_error)
     }
 
+    fn modify(&mut self, request: ModifyOrderRequest) -> Result<(), ExecutionError> {
+        let request = to_kuru_modify_order(&request, &self.market).map_err(request_error)?;
+        self.client.modify_order(request).map_err(client_error)
+    }
+
     fn poll(&mut self) -> Vec<OrderEvent> {
         self.pending_events
             .extend(self.client.poll_events().into_iter().map(OrderEvent::from));
@@ -1036,6 +1087,34 @@ pub fn to_kuru_cancel_order(
         market_address: market.market_address.clone(),
         side: request.side,
         is_buy: side_to_is_buy(request.side),
+    })
+}
+
+pub fn to_kuru_modify_order(
+    request: &ModifyOrderRequest,
+    market: &KuruMarket,
+) -> Result<KuruModifyOrderRequest, KuruRequestError> {
+    ensure_market_instrument(&request.instrument, market)?;
+    ensure_positive("price", request.price)?;
+    ensure_positive("size", request.quantity)?;
+    let venue_order_id =
+        request
+            .venue_order_id
+            .clone()
+            .ok_or_else(|| KuruRequestError::MissingVenueOrderId {
+                client_order_id: request.client_order_id.clone(),
+            })?;
+
+    Ok(KuruModifyOrderRequest {
+        timestamp: request.timestamp,
+        client_order_id: request.client_order_id.clone(),
+        venue_order_id,
+        instrument: request.instrument.clone(),
+        market_address: market.market_address.clone(),
+        side: request.side,
+        is_buy: side_to_is_buy(request.side),
+        price: request.price,
+        size: request.quantity,
     })
 }
 
@@ -1220,6 +1299,7 @@ mod tests {
     enum KuruCall {
         SubmitLimit(KuruLimitOrderRequest),
         SubmitIoc(KuruIocOrderRequest),
+        Modify(KuruModifyOrderRequest),
         Cancel(KuruCancelOrderRequest),
     }
 
@@ -1244,6 +1324,11 @@ mod tests {
 
         fn submit_ioc(&mut self, request: KuruIocOrderRequest) -> Result<(), KuruClientError> {
             self.calls.push(KuruCall::SubmitIoc(request));
+            self.next_error.take().map_or(Ok(()), Err)
+        }
+
+        fn modify_order(&mut self, request: KuruModifyOrderRequest) -> Result<(), KuruClientError> {
+            self.calls.push(KuruCall::Modify(request));
             self.next_error.take().map_or(Ok(()), Err)
         }
 
@@ -1373,6 +1458,40 @@ mod tests {
                 market_address: "0xmarket".to_owned(),
                 side: Side::Sell,
                 is_buy: false,
+            })]
+        );
+    }
+
+    #[test]
+    fn modify_submit_maps_venue_order_id_to_kuru_modify() {
+        let market = market();
+        let mut venue = KuruExecutionVenue::new(FakeKuruClient::default(), market);
+
+        venue
+            .modify(ModifyOrderRequest {
+                timestamp: 250,
+                client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|sell|1"),
+                venue_order_id: Some(VenueOrderId::from("11560335")),
+                actor_id: algo_mm_core::ActorId::from("Quoter:q"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+                price: 101.25,
+                quantity: 7.0,
+            })
+            .unwrap();
+
+        assert_eq!(
+            venue.client().calls,
+            vec![KuruCall::Modify(KuruModifyOrderRequest {
+                timestamp: 250,
+                client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|sell|1"),
+                venue_order_id: VenueOrderId::from("11560335"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                market_address: "0xmarket".to_owned(),
+                side: Side::Sell,
+                is_buy: false,
+                price: 101.25,
+                size: 7.0,
             })]
         );
     }

@@ -17,15 +17,19 @@ class SimulatorConfig:
     instrument: str
     submit_latency_to_md_ms: int = 0
     cancel_latency_to_md_ms: int = 0
+    modify_latency_to_md_ms: int | None = None
     fill_delta_vs_md_ms: int = 0
 
     def to_dict(self) -> JsonObject:
-        return {
+        payload: JsonObject = {
             "instrument": self.instrument,
             "submit_latency_to_md_ms": self.submit_latency_to_md_ms,
             "cancel_latency_to_md_ms": self.cancel_latency_to_md_ms,
             "fill_delta_vs_md_ms": self.fill_delta_vs_md_ms,
         }
+        if self.modify_latency_to_md_ms is not None:
+            payload["modify_latency_to_md_ms"] = self.modify_latency_to_md_ms
+        return payload
 
 
 @dataclass(frozen=True)

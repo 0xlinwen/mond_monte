@@ -1,7 +1,7 @@
 use super::*;
 use algo_mm_actors::{
     Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, ActorParams,
-    Aggressor, OrderIntent, Quoter,
+    Aggressor, OrderIntent, Quoter, RestingOrder,
 };
 use algo_mm_config::{SignalConfig, StrategyConfig};
 use algo_mm_core::{
@@ -226,6 +226,104 @@ fn runtime_blocks_sell_intents_that_would_exceed_max_short_position() {
         runtime
             .collect_actor_intents(fair_value(100.0, true), &books)
             .is_empty()
+    );
+}
+
+#[test]
+fn runtime_treats_cancel_and_replacement_sell_as_repricing_for_short_limits() {
+    let mut state = flat_state(DrawdownParams::new(500.0, 1500.0)).with_max_short_position(1000.0);
+    state.position = -900.0;
+
+    let mut runtime = StrategyRuntime::new(state);
+    runtime.add_actor(
+        ActorSlot::new(
+            Box::new(StaticIntentActor::new(
+                "Actor:test",
+                vec![
+                    OrderIntent::Cancel {
+                        actor_id: ActorId::from("Actor:test"),
+                        instrument: InstrumentId::from("KURU.MONUSDC"),
+                        side: Side::Sell,
+                    },
+                    OrderIntent::SubmitLimit {
+                        actor_id: ActorId::from("Actor:test"),
+                        instrument: InstrumentId::from("KURU.MONUSDC"),
+                        side: Side::Sell,
+                        price: 101.0,
+                        quantity: 100.0,
+                    },
+                ],
+            )),
+            "Midpoint:fair",
+            "KURU.MONUSDC",
+            0.01,
+        )
+        .with_resting_orders(vec![RestingOrder {
+            side: Side::Sell,
+            price: 100.0,
+            quantity: 100.0,
+            status: ActorOrderStatus::Live,
+        }]),
+    );
+
+    assert_eq!(
+        runtime.collect_actor_intents(fair_value(100.0, true), &books()),
+        vec![
+            OrderIntent::Cancel {
+                actor_id: ActorId::from("Actor:test"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+            },
+            OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Actor:test"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+                price: 101.0,
+                quantity: 100.0,
+            },
+        ]
+    );
+}
+
+#[test]
+fn runtime_short_limit_for_modify_counts_only_added_sell_quantity() {
+    let mut state = flat_state(DrawdownParams::new(500.0, 1500.0)).with_max_short_position(1000.0);
+    state.position = -880.0;
+
+    let mut runtime = StrategyRuntime::new(state);
+    runtime.add_actor(
+        ActorSlot::new(
+            Box::new(StaticIntentActor::new(
+                "Actor:test",
+                vec![OrderIntent::ModifyLimit {
+                    actor_id: ActorId::from("Actor:test"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Sell,
+                    price: 101.0,
+                    quantity: 120.0,
+                }],
+            )),
+            "Midpoint:fair",
+            "KURU.MONUSDC",
+            0.01,
+        )
+        .with_resting_orders(vec![RestingOrder {
+            side: Side::Sell,
+            price: 100.0,
+            quantity: 100.0,
+            status: ActorOrderStatus::Live,
+        }]),
+    );
+
+    assert_eq!(
+        runtime.collect_actor_intents(fair_value(100.0, true), &books()),
+        vec![OrderIntent::ModifyLimit {
+            actor_id: ActorId::from("Actor:test"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            side: Side::Sell,
+            price: 101.0,
+            quantity: 120.0,
+        }]
     );
 }
 
@@ -1126,6 +1224,7 @@ fn engine_applies_order_events_to_execution_and_strategy_state() {
             assert_eq!(request.time_in_force, TimeInForce::Gtc);
             (request.client_order_id.clone(), request.price)
         }
+        OrderRequest::Modify(_) => panic!("expected submit request"),
         OrderRequest::Cancel(_) => panic!("expected submit request"),
     };
     assert_eq!(
@@ -1289,6 +1388,7 @@ fn runner_dispatches_requests_and_writes_post_trade_records() {
 
     let buy_request = match &runner.venue.requests()[0] {
         OrderRequest::Submit(request) => request.clone(),
+        OrderRequest::Modify(_) => panic!("expected submit request"),
         OrderRequest::Cancel(_) => panic!("expected submit request"),
     };
     runner.venue.push_event(OrderEvent::Accepted {
@@ -1418,6 +1518,34 @@ impl Actor for ProbeActor {
         } else {
             Vec::new()
         }
+    }
+}
+
+struct StaticIntentActor {
+    id: ActorId,
+    intents: Vec<OrderIntent>,
+}
+
+impl StaticIntentActor {
+    fn new(id: impl Into<ActorId>, intents: Vec<OrderIntent>) -> Self {
+        Self {
+            id: id.into(),
+            intents,
+        }
+    }
+}
+
+impl Actor for StaticIntentActor {
+    fn id(&self) -> &ActorId {
+        &self.id
+    }
+
+    fn on_signal_update(&self, _ctx: &ActorContext) -> Vec<OrderIntent> {
+        self.intents.clone()
+    }
+
+    fn on_signal_valid_update(&self, _ctx: &ActorContext) -> Vec<OrderIntent> {
+        Vec::new()
     }
 }
 

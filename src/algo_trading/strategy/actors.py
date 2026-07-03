@@ -67,6 +67,7 @@ class Actor:
 @dataclass(frozen=True)
 class Quoter(Actor):
     prop_maintain: int | float
+    price_change_mode: str
 
     def __init__(
         self,
@@ -78,6 +79,7 @@ class Quoter(Actor):
         prop_skew_entry: int | float,
         prop_skew_exit: int | float,
         prop_maintain: int | float,
+        price_change_mode: str = "cancel_and_submit",
     ) -> None:
         object.__setattr__(self, "type", "Quoter")
         object.__setattr__(self, "valuation", valuation)
@@ -88,9 +90,14 @@ class Quoter(Actor):
         object.__setattr__(self, "prop_skew_entry", prop_skew_entry)
         object.__setattr__(self, "prop_skew_exit", prop_skew_exit)
         object.__setattr__(self, "prop_maintain", prop_maintain)
+        object.__setattr__(self, "price_change_mode", price_change_mode)
 
     def _params_for_hash(self) -> JsonObject:
-        return {**super()._params_for_hash(), "prop_maintain": self.prop_maintain}
+        return {
+            **super()._params_for_hash(),
+            "prop_maintain": self.prop_maintain,
+            "price_change_mode": self.price_change_mode,
+        }
 
 
 @dataclass(frozen=True)

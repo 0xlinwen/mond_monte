@@ -5,7 +5,7 @@ use algo_mm_runtime::{
 use algo_mm_valuation::SignalRegistry;
 use algo_mm_venues::kuru::{
     KuruCancelOrderRequest, KuruClientError, KuruExecutionClient, KuruIocOrderRequest,
-    KuruLimitOrderRequest, KuruOrderEvent,
+    KuruLimitOrderRequest, KuruModifyOrderRequest, KuruOrderEvent,
 };
 use std::env;
 use std::fmt;
@@ -181,6 +181,10 @@ impl KuruExecutionClient for NoopKuruClient {
     }
 
     fn submit_ioc(&mut self, _request: KuruIocOrderRequest) -> Result<(), KuruClientError> {
+        Ok(())
+    }
+
+    fn modify_order(&mut self, _request: KuruModifyOrderRequest) -> Result<(), KuruClientError> {
         Ok(())
     }
 

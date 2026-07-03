@@ -429,8 +429,8 @@ class SignalViewerTests(unittest.TestCase):
                 )
                 actions = trace["simulation_actions"]
                 fills = trace["simulation_fills"]
-                self.assertEqual(len(actions), 26)
-                self.assertEqual(len(fills), 10)
+                self.assertEqual(len(actions), 30)
+                self.assertEqual(len(fills), 12)
 
                 first = actions[0]
                 self.assertEqual(first["timestamp_ns"], 1782694800678981011)

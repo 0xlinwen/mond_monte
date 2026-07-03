@@ -350,6 +350,12 @@ impl StrategyEngine {
                 fair_values,
                 books,
             ),
+            OrderRequest::Modify(request) => self.decision_context_for_actor(
+                &request.actor_id,
+                &request.instrument,
+                fair_values,
+                books,
+            ),
             OrderRequest::Cancel(request) => self.decision_context_for_actor(
                 &request.actor_id,
                 &request.instrument,
@@ -436,6 +442,15 @@ fn actor_order_event_kind(event: &OrderEvent) -> ActorOrderEventKind {
         OrderEvent::CancelRejected { reason, .. } => ActorOrderEventKind::CancelRejected {
             reason: reason.clone(),
         },
+        OrderEvent::ModifyAccepted {
+            price, quantity, ..
+        } => ActorOrderEventKind::ModifyAccepted {
+            price: *price,
+            quantity: *quantity,
+        },
+        OrderEvent::ModifyRejected { reason, .. } => ActorOrderEventKind::ModifyRejected {
+            reason: reason.clone(),
+        },
         OrderEvent::Filled {
             fill_id,
             price,
@@ -459,6 +474,7 @@ fn actor_order_status(status: OrderStatus) -> ActorOrderStatus {
         OrderStatus::PartiallyFilled => ActorOrderStatus::PartiallyFilled,
         OrderStatus::Filled => ActorOrderStatus::Filled,
         OrderStatus::PendingCancel => ActorOrderStatus::PendingCancel,
+        OrderStatus::PendingModify => ActorOrderStatus::PendingModify,
         OrderStatus::Canceled => ActorOrderStatus::Canceled,
         OrderStatus::Rejected => ActorOrderStatus::Rejected,
         OrderStatus::Expired => ActorOrderStatus::Expired,

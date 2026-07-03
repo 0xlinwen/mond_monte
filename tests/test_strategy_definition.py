@@ -56,6 +56,7 @@ class StrategyDefinitionTests(unittest.TestCase):
                         "prop_skew_entry": 0.5,
                         "prop_skew_exit": 0.25,
                         "prop_maintain": 0.3,
+                        "price_change_mode": "cancel_and_submit",
                     },
                     {
                         "id": aggressor.id,
@@ -135,9 +136,21 @@ class StrategyDefinitionTests(unittest.TestCase):
             prop_skew_exit=0.25,
             prop_maintain=0.3,
         )
+        different_mode = Quoter(
+            valuation=valuation,
+            instrument="KURU.MONUSDC",
+            quantity=1000,
+            max_position=100_000,
+            baseline_edge_bps=2,
+            prop_skew_entry=0.5,
+            prop_skew_exit=0.25,
+            prop_maintain=0.3,
+            price_change_mode="modify",
+        )
 
         self.assertEqual(first.id, second.id)
         self.assertNotEqual(first.id, different.id)
+        self.assertNotEqual(first.id, different_mode.id)
         self.assertTrue(first.id.startswith("Quoter:"))
 
     def test_strategy_signals_are_derived_from_actor_dependencies(self) -> None:

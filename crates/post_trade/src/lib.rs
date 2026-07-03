@@ -32,6 +32,7 @@ pub enum ActionType {
     Submit,
     Cancel,
     IocSubmit,
+    Modify,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -211,6 +212,29 @@ impl ActionRecord {
                     top_level_signals: context.top_level_signals,
                 }
             }
+            OrderRequest::Modify(request) => Self {
+                timestamp: request.timestamp,
+                strategy_id: context.strategy_id,
+                prod_strategy_id: context.prod_strategy_id,
+                actor_id: request.actor_id.clone(),
+                actor_type: context.actor_type,
+                strategy_mode: context.strategy_mode,
+                action_type: ActionType::Modify,
+                client_order_id: Some(request.client_order_id.clone()),
+                instrument: request.instrument.clone(),
+                side: request.side,
+                price: Some(request.price),
+                quantity: Some(request.quantity),
+                order_type: Some(OrderType::Limit),
+                time_in_force: Some(TimeInForce::Gtc),
+                strategy_position: context.strategy_position,
+                position_instr: context.position_instr,
+                fair_value_signal_id: context.fair_value_signal_id,
+                fair_value: context.fair_value,
+                fair_value_is_valid: context.fair_value_is_valid,
+                bbo: context.bbo,
+                top_level_signals: context.top_level_signals,
+            },
         }
     }
 }
@@ -458,6 +482,33 @@ mod tests {
         assert_eq!(record.action_type, ActionType::Cancel);
         assert_eq!(record.price, Some(99.0));
         assert_eq!(record.quantity, Some(900.0));
+        assert_eq!(record.order_type, Some(OrderType::Limit));
+        assert_eq!(record.time_in_force, Some(TimeInForce::Gtc));
+    }
+
+    #[test]
+    fn modify_action_record_captures_replacement_details() {
+        let live_order = live_order(Side::Buy, 900.0);
+        let request = OrderRequest::Modify(algo_mm_execution::ModifyOrderRequest {
+            timestamp: 320,
+            client_order_id: live_order.client_order_id.clone(),
+            venue_order_id: live_order.venue_order_id.clone(),
+            actor_id: live_order.actor_id.clone(),
+            instrument: live_order.instrument.clone(),
+            side: live_order.side,
+            price: 98.75,
+            quantity: 500.0,
+        });
+
+        let record = ActionRecord::from_order_request_with_live_order(
+            &request,
+            context(),
+            Some(&live_order),
+        );
+
+        assert_eq!(record.action_type, ActionType::Modify);
+        assert_eq!(record.price, Some(98.75));
+        assert_eq!(record.quantity, Some(500.0));
         assert_eq!(record.order_type, Some(OrderType::Limit));
         assert_eq!(record.time_in_force, Some(TimeInForce::Gtc));
     }

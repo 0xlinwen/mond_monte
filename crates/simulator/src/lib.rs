@@ -7,8 +7,8 @@ use algo_mm_engine::{
     BookSnapshot, MarketDataPacket, MarketDataUpdate, MarketDataUpdatePayload, TradeOrderUpdate,
 };
 use algo_mm_execution::{
-    CancelOrderRequest, ExecutionError, ExecutionVenue, Gateway, GenericCancel, GenericOrder,
-    OrderEvent, SubmitOrderRequest,
+    CancelOrderRequest, ExecutionError, ExecutionVenue, Gateway, GenericCancel, GenericModify,
+    GenericOrder, ModifyOrderRequest, OrderEvent, SubmitOrderRequest,
 };
 use algo_mm_feed::{BookOrder, FeedBookLevel, OrderBookUpdate, TradeUpdate};
 use std::{
@@ -25,6 +25,7 @@ const QTY_EPSILON: f64 = 1e-9;
 pub struct OrderBookExchangeSimulatorConfig {
     pub submit_latency_to_md_ms: u64,
     pub cancel_latency_to_md_ms: u64,
+    pub modify_latency_to_md_ms: u64,
     pub fill_delta_vs_md_ms: i64,
 }
 
@@ -33,6 +34,7 @@ impl OrderBookExchangeSimulatorConfig {
         Self {
             submit_latency_to_md_ms,
             cancel_latency_to_md_ms,
+            modify_latency_to_md_ms: cancel_latency_to_md_ms,
             fill_delta_vs_md_ms: 0,
         }
     }
@@ -42,12 +44,21 @@ impl OrderBookExchangeSimulatorConfig {
         self
     }
 
+    pub fn with_modify_latency_to_md_ms(mut self, modify_latency_to_md_ms: u64) -> Self {
+        self.modify_latency_to_md_ms = modify_latency_to_md_ms;
+        self
+    }
+
     fn submit_latency_ns(self) -> Timestamp {
         self.submit_latency_to_md_ms.saturating_mul(NS_PER_MS)
     }
 
     fn cancel_latency_ns(self) -> Timestamp {
         self.cancel_latency_to_md_ms.saturating_mul(NS_PER_MS)
+    }
+
+    fn modify_latency_ns(self) -> Timestamp {
+        self.modify_latency_to_md_ms.saturating_mul(NS_PER_MS)
     }
 
     fn fill_visible_timestamp(self, timestamp: Timestamp) -> Timestamp {
@@ -79,6 +90,17 @@ pub struct SimulatedCancelRequest {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct SimulatedModifyRequest {
+    pub timestamp: Timestamp,
+    pub visible_timestamp: Timestamp,
+    pub local_order_id: ClientOrderId,
+    pub exchange_order_id: Option<VenueOrderId>,
+    pub side: Side,
+    pub price: f64,
+    pub size: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct SimulatedOrder {
     pub local_order_id: ClientOrderId,
     pub exchange_order_id: VenueOrderId,
@@ -107,6 +129,13 @@ struct PendingCancel {
 }
 
 #[derive(Clone, Debug)]
+struct PendingModify {
+    visible_timestamp: Timestamp,
+    sequence: u64,
+    modify: GenericModify,
+}
+
+#[derive(Clone, Debug)]
 struct PendingOrderEvent {
     visible_timestamp: Timestamp,
     sequence: u64,
@@ -117,6 +146,7 @@ struct PendingOrderEvent {
 enum DueAction {
     Submission(usize),
     Cancel(usize),
+    Modify(usize),
     OrderEvent(usize),
 }
 
@@ -215,6 +245,26 @@ impl SimulatedOrderLogRecord {
         }
     }
 
+    fn modify_requested(
+        timestamp: Timestamp,
+        visible_timestamp: Timestamp,
+        modify: &GenericModify,
+    ) -> Self {
+        Self {
+            timestamp,
+            event: "modify_requested".to_owned(),
+            local_order_id: modify.local_order_id.clone(),
+            exchange_order_id: modify.exchange_order_id.clone(),
+            side: Some(modify.side),
+            price: Some(modify.price),
+            size: Some(modify.size),
+            remaining_size: None,
+            visible_timestamp: Some(visible_timestamp),
+            attached_behind_order_id: None,
+            reason: None,
+        }
+    }
+
     fn accepted(timestamp: Timestamp, order: &SimulatedOrder) -> Self {
         Self {
             timestamp,
@@ -268,6 +318,22 @@ impl SimulatedOrderLogRecord {
         }
     }
 
+    fn modify_accepted(timestamp: Timestamp, order: &SimulatedOrder) -> Self {
+        Self {
+            timestamp,
+            event: "modify_accepted".to_owned(),
+            local_order_id: order.local_order_id.clone(),
+            exchange_order_id: Some(order.exchange_order_id.clone()),
+            side: Some(order.side),
+            price: Some(order.price),
+            size: Some(order.size),
+            remaining_size: Some(order.remaining_size),
+            visible_timestamp: Some(timestamp),
+            attached_behind_order_id: order.attached_behind_order_id.clone(),
+            reason: None,
+        }
+    }
+
     fn pending_cancel_accepted(timestamp: Timestamp, order: &GenericOrder) -> Self {
         Self {
             timestamp,
@@ -309,6 +375,27 @@ impl SimulatedOrderLogRecord {
         Self {
             timestamp,
             event: "cancel_rejected".to_owned(),
+            local_order_id,
+            exchange_order_id,
+            side: None,
+            price: None,
+            size: None,
+            remaining_size: None,
+            visible_timestamp: None,
+            attached_behind_order_id: None,
+            reason: Some(reason.into()),
+        }
+    }
+
+    fn modify_rejected(
+        timestamp: Timestamp,
+        local_order_id: ClientOrderId,
+        exchange_order_id: Option<VenueOrderId>,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            timestamp,
+            event: "modify_rejected".to_owned(),
             local_order_id,
             exchange_order_id,
             side: None,
@@ -398,6 +485,7 @@ pub struct OrderBookExchangeSimulator {
     next_fill_sequence: u64,
     pending_submissions: Vec<PendingSubmission>,
     pending_cancels: Vec<PendingCancel>,
+    pending_modifies: Vec<PendingModify>,
     pending_order_events: Vec<PendingOrderEvent>,
     live_orders: BTreeMap<ClientOrderId, SimulatedOrder>,
     real_queues: BTreeMap<LevelKey, VecDeque<OrderId>>,
@@ -422,6 +510,7 @@ impl OrderBookExchangeSimulator {
             next_fill_sequence: 1,
             pending_submissions: Vec::new(),
             pending_cancels: Vec::new(),
+            pending_modifies: Vec::new(),
             pending_order_events: Vec::new(),
             live_orders: BTreeMap::new(),
             real_queues: BTreeMap::new(),
@@ -603,6 +692,54 @@ impl OrderBookExchangeSimulator {
         Ok(request)
     }
 
+    pub fn modify_generic(
+        &mut self,
+        timestamp: Timestamp,
+        modify: GenericModify,
+    ) -> Result<SimulatedModifyRequest, ExecutionError> {
+        validate_positive_finite("price", modify.price)?;
+        validate_positive_finite("size", modify.size)?;
+        let visible_timestamp = timestamp.saturating_add(self.config.modify_latency_ns());
+        let request = SimulatedModifyRequest {
+            timestamp,
+            visible_timestamp,
+            local_order_id: modify.local_order_id.clone(),
+            exchange_order_id: modify.exchange_order_id.clone(),
+            side: modify.side,
+            price: modify.price,
+            size: modify.size,
+        };
+        self.order_log
+            .push(SimulatedOrderLogRecord::modify_requested(
+                timestamp,
+                visible_timestamp,
+                &modify,
+            ));
+        if self.live_orders.contains_key(&modify.local_order_id) {
+            let sequence = self.next_sequence();
+            self.pending_modifies.push(PendingModify {
+                visible_timestamp,
+                sequence,
+                modify,
+            });
+        } else {
+            let reason = "unknown simulated order".to_owned();
+            self.order_log
+                .push(SimulatedOrderLogRecord::modify_rejected(
+                    timestamp,
+                    modify.local_order_id.clone(),
+                    modify.exchange_order_id.clone(),
+                    reason.clone(),
+                ));
+            self.events.push_back(OrderEvent::ModifyRejected {
+                timestamp,
+                client_order_id: modify.local_order_id,
+                reason,
+            });
+        }
+        Ok(request)
+    }
+
     pub fn poll_events(&mut self) -> Vec<OrderEvent> {
         self.events.drain(..).collect()
     }
@@ -611,10 +748,12 @@ impl OrderBookExchangeSimulator {
         loop {
             let submit = self.next_due_submission(timestamp);
             let cancel = self.next_due_cancel(timestamp);
+            let modify = self.next_due_modify(timestamp);
             let event = self.next_due_order_event(timestamp);
             let due = [
                 submit.map(|(index, key)| (DueAction::Submission(index), key)),
                 cancel.map(|(index, key)| (DueAction::Cancel(index), key)),
+                modify.map(|(index, key)| (DueAction::Modify(index), key)),
                 event.map(|(index, key)| (DueAction::OrderEvent(index), key)),
             ]
             .into_iter()
@@ -629,6 +768,10 @@ impl OrderBookExchangeSimulator {
                 Some((DueAction::Cancel(cancel_index), _)) => {
                     let pending = self.pending_cancels.remove(cancel_index);
                     self.activate_cancel(pending);
+                }
+                Some((DueAction::Modify(modify_index), _)) => {
+                    let pending = self.pending_modifies.remove(modify_index);
+                    self.activate_modify(pending);
                 }
                 Some((DueAction::OrderEvent(event_index), _)) => {
                     let pending = self.pending_order_events.remove(event_index);
@@ -1079,6 +1222,7 @@ impl OrderBookExchangeSimulator {
         if fully_filled {
             self.live_orders.remove(local_order_id);
             self.remove_pending_cancels_for(local_order_id);
+            self.remove_pending_modifies_for(local_order_id);
         }
         fill_quantity
     }
@@ -1257,6 +1401,7 @@ impl OrderBookExchangeSimulator {
             return;
         };
         self.remove_pending_cancels_for(local_order_id);
+        self.remove_pending_modifies_for(local_order_id);
         if order.remaining_size <= QTY_EPSILON {
             return;
         }
@@ -1348,6 +1493,7 @@ impl OrderBookExchangeSimulator {
         }
 
         if let Some(order) = self.live_orders.remove(&pending.cancel.local_order_id) {
+            self.remove_pending_modifies_for(&pending.cancel.local_order_id);
             self.order_log
                 .push(SimulatedOrderLogRecord::cancel_accepted(
                     pending.visible_timestamp,
@@ -1375,8 +1521,62 @@ impl OrderBookExchangeSimulator {
         }
     }
 
+    fn activate_modify(&mut self, pending: PendingModify) {
+        let Some(order) = self.live_orders.get_mut(&pending.modify.local_order_id) else {
+            let reason = "unknown simulated order".to_owned();
+            self.order_log
+                .push(SimulatedOrderLogRecord::modify_rejected(
+                    pending.visible_timestamp,
+                    pending.modify.local_order_id.clone(),
+                    pending.modify.exchange_order_id.clone(),
+                    reason.clone(),
+                ));
+            self.events.push_back(OrderEvent::ModifyRejected {
+                timestamp: pending.visible_timestamp,
+                client_order_id: pending.modify.local_order_id,
+                reason,
+            });
+            return;
+        };
+
+        order.side = pending.modify.side;
+        order.price = pending.modify.price;
+        order.size = pending.modify.size;
+        order.remaining_size = pending.modify.size;
+        order.sequence = pending.sequence;
+        let key = LevelKey::new(order.side, order.price);
+        order.attached_behind_order_id = self
+            .real_queues
+            .get(&key)
+            .and_then(|queue| queue.back().cloned());
+        let local_order_id = order.local_order_id.clone();
+        let price = order.price;
+        let size = order.remaining_size;
+        self.order_log
+            .push(SimulatedOrderLogRecord::modify_accepted(
+                pending.visible_timestamp,
+                order,
+            ));
+        self.events.push_back(OrderEvent::ModifyAccepted {
+            timestamp: pending.visible_timestamp,
+            client_order_id: local_order_id.clone(),
+            price,
+            quantity: size,
+        });
+        self.match_crossing_order(pending.visible_timestamp, &local_order_id);
+    }
+
     fn next_due_submission(&self, timestamp: Timestamp) -> Option<(usize, (Timestamp, u64))> {
         self.pending_submissions
+            .iter()
+            .enumerate()
+            .filter(|(_, pending)| pending.visible_timestamp <= timestamp)
+            .map(|(index, pending)| (index, (pending.visible_timestamp, pending.sequence)))
+            .min_by_key(|(_, key)| *key)
+    }
+
+    fn next_due_modify(&self, timestamp: Timestamp) -> Option<(usize, (Timestamp, u64))> {
+        self.pending_modifies
             .iter()
             .enumerate()
             .filter(|(_, pending)| pending.visible_timestamp <= timestamp)
@@ -1426,6 +1626,11 @@ impl OrderBookExchangeSimulator {
             .retain(|pending| &pending.cancel.local_order_id != local_order_id);
     }
 
+    fn remove_pending_modifies_for(&mut self, local_order_id: &ClientOrderId) {
+        self.pending_modifies
+            .retain(|pending| &pending.modify.local_order_id != local_order_id);
+    }
+
     fn next_sequence(&mut self) -> u64 {
         let sequence = self.next_request_sequence;
         self.next_request_sequence += 1;
@@ -1447,6 +1652,7 @@ impl OrderBookExchangeSimulator {
 
 impl Gateway for OrderBookExchangeSimulator {
     type ExchangeOrder = SimulatedExchangeOrder;
+    type ExchangeModify = SimulatedModifyRequest;
     type ExchangeCancel = SimulatedCancelRequest;
 
     fn submit_order(
@@ -1455,6 +1661,14 @@ impl Gateway for OrderBookExchangeSimulator {
         order: GenericOrder,
     ) -> Result<Self::ExchangeOrder, ExecutionError> {
         self.submit_generic(timestamp, order)
+    }
+
+    fn modify_order(
+        &mut self,
+        timestamp: Timestamp,
+        modify: GenericModify,
+    ) -> Result<Self::ExchangeModify, ExecutionError> {
+        self.modify_generic(timestamp, modify)
     }
 
     fn cancel_order(
@@ -1492,6 +1706,12 @@ impl ExecutionVenue for OrderBookExchangeSimulator {
     fn cancel(&mut self, request: CancelOrderRequest) -> Result<(), ExecutionError> {
         ensure_instrument(&self.instrument, &request.instrument)?;
         self.cancel_generic(request.timestamp, GenericCancel::from(&request))?;
+        Ok(())
+    }
+
+    fn modify(&mut self, request: ModifyOrderRequest) -> Result<(), ExecutionError> {
+        ensure_instrument(&self.instrument, &request.instrument)?;
+        self.modify_generic(request.timestamp, GenericModify::from(&request))?;
         Ok(())
     }
 
@@ -2165,6 +2385,50 @@ mod tests {
             }]
         );
         assert!(simulator.live_order(&local_order_id).is_none());
+    }
+
+    #[test]
+    fn modify_accepts_when_market_data_reaches_modify_latency() {
+        let mut simulator = simulator(0, 5);
+        let local_order_id = ClientOrderId::from("local-1");
+        simulator
+            .submit_order(
+                1,
+                GenericOrder::new(local_order_id.clone(), Side::Buy, 100.0, 10.0),
+            )
+            .unwrap();
+        simulator.advance_to(1);
+        simulator.poll_order_events();
+
+        simulator
+            .modify_order(
+                10,
+                GenericModify::new(
+                    local_order_id.clone(),
+                    Some(VenueOrderId::from("sim-1")),
+                    Side::Buy,
+                    99.5,
+                    4.0,
+                ),
+            )
+            .unwrap();
+        simulator.advance_to(5_000_009);
+        assert!(simulator.poll_order_events().is_empty());
+
+        simulator.advance_to(5_000_010);
+        assert_eq!(
+            simulator.poll_order_events(),
+            vec![OrderEvent::ModifyAccepted {
+                timestamp: 5_000_010,
+                client_order_id: local_order_id.clone(),
+                price: 99.5,
+                quantity: 4.0,
+            }]
+        );
+        let order = simulator.live_order(&local_order_id).unwrap();
+        assert_eq!(order.price, 99.5);
+        assert_eq!(order.size, 4.0);
+        assert_eq!(order.remaining_size, 4.0);
     }
 
     #[test]

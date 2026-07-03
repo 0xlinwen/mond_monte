@@ -442,6 +442,7 @@ pub(crate) fn validate_actors(
 
         if actor_type == "Quoter" {
             validate_non_negative_param(&actor.params, &owner, "prop_maintain", errors);
+            validate_quoter_price_change_mode(&actor.params, &owner, errors);
         }
     }
 }
@@ -895,6 +896,25 @@ fn validate_string_param(
         Some(Value::String(_)) => {}
         Some(_) => errors.push(ValidationError::new(path, "must be a string")),
         None => errors.push(ValidationError::new(path, "missing string field")),
+    }
+}
+
+fn validate_quoter_price_change_mode(
+    params: &Map<String, Value>,
+    owner: &str,
+    errors: &mut Vec<ValidationError>,
+) {
+    let Some(value) = params.get("price_change_mode") else {
+        return;
+    };
+    let path = format!("{owner}.price_change_mode");
+    match value.as_str() {
+        Some("cancel_then_submit" | "cancel_and_submit" | "modify") => {}
+        Some(_) => errors.push(ValidationError::new(
+            path,
+            "must be one of cancel_then_submit, cancel_and_submit, modify",
+        )),
+        None => errors.push(ValidationError::new(path, "must be a string")),
     }
 }
 
