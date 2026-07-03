@@ -369,6 +369,10 @@ enum SimulationResponseRecord {
         timestamp: Timestamp,
         client_order_id: String,
     },
+    Expired {
+        timestamp: Timestamp,
+        client_order_id: String,
+    },
     Fill(FillRecord),
 }
 
@@ -391,6 +395,13 @@ fn record_response(
             timestamp,
             client_order_id,
         }) => responses.push(SimulationResponseRecord::CancelAccepted {
+            timestamp: *timestamp,
+            client_order_id: client_order_id.to_string(),
+        }),
+        Some(OrderEvent::Expired {
+            timestamp,
+            client_order_id,
+        }) => responses.push(SimulationResponseRecord::Expired {
             timestamp: *timestamp,
             client_order_id: client_order_id.to_string(),
         }),
@@ -553,6 +564,10 @@ fn response_csv_row(record: &SimulationResponseRecord) -> Vec<String> {
             timestamp,
             client_order_id,
         } => response_event_csv_row(*timestamp, "cancel_accepted", client_order_id, None),
+        SimulationResponseRecord::Expired {
+            timestamp,
+            client_order_id,
+        } => response_event_csv_row(*timestamp, "expired", client_order_id, None),
         SimulationResponseRecord::Fill(record) => vec![
             record.timestamp.to_string(),
             "fill".to_owned(),

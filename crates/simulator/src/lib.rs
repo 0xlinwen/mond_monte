@@ -96,6 +96,7 @@ struct PendingSubmission {
     visible_timestamp: Timestamp,
     sequence: u64,
     order: GenericOrder,
+    immediate_or_cancel: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -280,6 +281,22 @@ impl SimulatedOrderLogRecord {
             visible_timestamp: None,
             attached_behind_order_id: None,
             reason: None,
+        }
+    }
+
+    fn expired(timestamp: Timestamp, order: &SimulatedOrder, reason: impl Into<String>) -> Self {
+        Self {
+            timestamp,
+            event: "expired".to_owned(),
+            local_order_id: order.local_order_id.clone(),
+            exchange_order_id: Some(order.exchange_order_id.clone()),
+            side: Some(order.side),
+            price: Some(order.price),
+            size: Some(order.size),
+            remaining_size: Some(order.remaining_size),
+            visible_timestamp: Some(timestamp),
+            attached_behind_order_id: order.attached_behind_order_id.clone(),
+            reason: Some(reason.into()),
         }
     }
 
@@ -499,6 +516,23 @@ impl OrderBookExchangeSimulator {
         timestamp: Timestamp,
         order: GenericOrder,
     ) -> Result<SimulatedExchangeOrder, ExecutionError> {
+        self.submit_with_mode(timestamp, order, false)
+    }
+
+    fn submit_ioc_generic(
+        &mut self,
+        timestamp: Timestamp,
+        order: GenericOrder,
+    ) -> Result<SimulatedExchangeOrder, ExecutionError> {
+        self.submit_with_mode(timestamp, order, true)
+    }
+
+    fn submit_with_mode(
+        &mut self,
+        timestamp: Timestamp,
+        order: GenericOrder,
+        immediate_or_cancel: bool,
+    ) -> Result<SimulatedExchangeOrder, ExecutionError> {
         validate_positive_finite("price", order.price)?;
         validate_positive_finite("size", order.size)?;
         let visible_timestamp = timestamp.saturating_add(self.config.submit_latency_ns());
@@ -521,6 +555,7 @@ impl OrderBookExchangeSimulator {
             visible_timestamp,
             sequence,
             order,
+            immediate_or_cancel,
         });
         Ok(exchange_order)
     }
@@ -1187,6 +1222,9 @@ impl OrderBookExchangeSimulator {
             venue_order_id: exchange_order_id,
         });
         self.match_crossing_order(pending.visible_timestamp, &local_order_id);
+        if pending.immediate_or_cancel {
+            self.expire_ioc_remainder(pending.visible_timestamp, &local_order_id);
+        }
     }
 
     fn match_crossing_order(&mut self, timestamp: Timestamp, local_order_id: &ClientOrderId) {
@@ -1211,6 +1249,42 @@ impl OrderBookExchangeSimulator {
                 break;
             }
             self.fill_simulated_order(timestamp, local_order_id, resting_price, fill_quantity);
+        }
+    }
+
+    fn expire_ioc_remainder(&mut self, timestamp: Timestamp, local_order_id: &ClientOrderId) {
+        let Some(order) = self.live_orders.remove(local_order_id) else {
+            return;
+        };
+        self.remove_pending_cancels_for(local_order_id);
+        if order.remaining_size <= QTY_EPSILON {
+            return;
+        }
+
+        self.order_log.push(SimulatedOrderLogRecord::expired(
+            timestamp,
+            &order,
+            "ioc_unfilled",
+        ));
+        let has_fill = order.remaining_size < order.size - QTY_EPSILON;
+        let visible_timestamp = if has_fill {
+            self.config.fill_visible_timestamp(timestamp).max(timestamp)
+        } else {
+            timestamp
+        };
+        let event = OrderEvent::Expired {
+            timestamp: visible_timestamp,
+            client_order_id: local_order_id.clone(),
+        };
+        if visible_timestamp <= timestamp {
+            self.events.push_back(event);
+        } else {
+            let sequence = self.next_sequence();
+            self.pending_order_events.push(PendingOrderEvent {
+                visible_timestamp,
+                sequence,
+                event,
+            });
         }
     }
 
@@ -1399,12 +1473,19 @@ impl Gateway for OrderBookExchangeSimulator {
 impl ExecutionVenue for OrderBookExchangeSimulator {
     fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError> {
         ensure_instrument(&self.instrument, &request.instrument)?;
-        if request.order_type != OrderType::Limit || request.time_in_force != TimeInForce::Gtc {
-            return Err(ExecutionError::new(
-                "simulator only supports GTC limit orders",
-            ));
+        match (request.order_type, request.time_in_force) {
+            (OrderType::Limit, TimeInForce::Gtc) => {
+                self.submit_generic(request.timestamp, GenericOrder::from(&request))?;
+            }
+            (OrderType::Ioc, TimeInForce::Ioc) => {
+                self.submit_ioc_generic(request.timestamp, GenericOrder::from(&request))?;
+            }
+            _ => {
+                return Err(ExecutionError::new(
+                    "simulator only supports GTC limit orders and IOC orders",
+                ));
+            }
         }
-        self.submit_generic(request.timestamp, GenericOrder::from(&request))?;
         Ok(())
     }
 
@@ -1520,6 +1601,7 @@ fn csv_escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use algo_mm_core::ActorId;
     use algo_mm_engine::{KuruTradeOrderUpdate, MarketDataUpdate};
     use algo_mm_feed::{BookUpdate, FeedBookLevel, OrderBookUpdate};
 
@@ -1945,6 +2027,71 @@ mod tests {
             }]
         );
         assert_eq!(simulator.live_order(&third).unwrap().remaining_size, 1.0);
+    }
+
+    #[test]
+    fn ioc_submit_crosses_real_liquidity_and_expires_unfilled_remainder() {
+        let mut simulator = simulator(0, 0);
+        simulator.on_book_snapshot(&BookSnapshot::new(
+            0,
+            "KURU.MONUSDC",
+            Vec::<FeedBookLevel>::new(),
+            vec![FeedBookLevel::new(
+                100.0,
+                vec![BookOrder::new("real-a", 3.0)],
+            )],
+        ));
+
+        let local_order_id = ClientOrderId::from("ioc-1");
+        simulator
+            .submit(SubmitOrderRequest {
+                timestamp: 1,
+                client_order_id: local_order_id.clone(),
+                actor_id: ActorId::from("Aggressor:a1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+                order_type: OrderType::Ioc,
+                time_in_force: TimeInForce::Ioc,
+                price: 101.0,
+                quantity: 5.0,
+            })
+            .unwrap();
+        simulator.advance_to(1);
+
+        assert_eq!(
+            simulator.poll_order_events(),
+            vec![
+                OrderEvent::Accepted {
+                    timestamp: 1,
+                    client_order_id: local_order_id.clone(),
+                    venue_order_id: VenueOrderId::from("sim-1"),
+                },
+                OrderEvent::Filled {
+                    timestamp: 1,
+                    client_order_id: local_order_id.clone(),
+                    fill_id: "sim-fill-1".to_owned(),
+                    side: Side::Buy,
+                    price: 100.0,
+                    quantity: 3.0,
+                    fee_quote: 0.0,
+                },
+                OrderEvent::Expired {
+                    timestamp: 1,
+                    client_order_id: local_order_id.clone(),
+                },
+            ]
+        );
+        assert!(simulator.live_order(&local_order_id).is_none());
+        assert!(simulator.real_queue(Side::Sell, 100.0).is_empty());
+        assert_eq!(simulator.fill_log()[0].remaining_size, 2.0);
+        assert!(
+            simulator
+                .order_log()
+                .iter()
+                .any(|record| record.event == "expired"
+                    && record.local_order_id == local_order_id
+                    && record.remaining_size == Some(2.0))
+        );
     }
 
     #[test]
