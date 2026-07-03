@@ -32,12 +32,13 @@ fn first_valid_fair_value_initializes_launch_mark() {
 
     assert!(!state.launch_fair_value_initialized);
     assert_eq!(state.mark_to_fair_value(&fair_value(5.0, false)), None);
-    assert_eq!(state.mode, StrategyMode::Normal);
+    assert_eq!(state.mode, StrategyMode::NormalPaused);
 
     let initial = state.mark_to_fair_value(&fair_value(5.0, true)).unwrap();
     assert!(state.launch_fair_value_initialized);
     assert_eq!(state.starting_position_fair_value, 5.0);
     assert_eq!(initial.pnl, 0.0);
+    assert_eq!(initial.mode, StrategyMode::Normal);
 
     let repriced = state.mark_to_fair_value(&fair_value(5.50, true)).unwrap();
     assert_eq!(repriced.pnl, -25_000.0);
@@ -59,9 +60,28 @@ fn pnl_monitor_enters_reduce_and_shutdown_modes() {
 }
 
 #[test]
-fn invalid_fair_value_stops_strategy() {
+fn invalid_fair_value_pauses_and_valid_fair_value_resumes_strategy() {
     let mut state = flat_state(DrawdownParams::new(500.0, 1500.0));
 
+    assert_eq!(state.mark_to_fair_value(&fair_value(100.0, false)), None);
+    assert_eq!(state.mode, StrategyMode::NormalPaused);
+
+    let resumed = state.mark_to_fair_value(&fair_value(100.0, true)).unwrap();
+    assert_eq!(resumed.mode, StrategyMode::Normal);
+    assert_eq!(state.mode, StrategyMode::Normal);
+
+    state.quote_pnl = -600.0;
+    let reduce = state.mark_to_fair_value(&fair_value(100.0, true)).unwrap();
+    assert_eq!(reduce.mode, StrategyMode::ReducePosition);
+
+    assert_eq!(state.mark_to_fair_value(&fair_value(100.0, false)), None);
+    assert_eq!(state.mode, StrategyMode::ReducePositionPaused);
+
+    let reduce_resumed = state.mark_to_fair_value(&fair_value(100.0, true)).unwrap();
+    assert_eq!(reduce_resumed.mode, StrategyMode::ReducePosition);
+    assert_eq!(state.mode, StrategyMode::ReducePosition);
+
+    state.mode = StrategyMode::Stopped;
     assert_eq!(state.mark_to_fair_value(&fair_value(100.0, false)), None);
     assert_eq!(state.mode, StrategyMode::Stopped);
 }
@@ -152,16 +172,22 @@ fn runtime_global_gating_blocks_risk_increasing_intents_in_reduce_only() {
 }
 
 #[test]
-fn runtime_allows_only_cancels_when_stopped() {
+fn runtime_allows_only_cancels_when_stopped_or_paused() {
     let mut state = flat_state(DrawdownParams::new(500.0, 1500.0));
-    state.mode = StrategyMode::Stopped;
-    let runtime = StrategyRuntime::new(state);
+    for mode in [
+        StrategyMode::Stopped,
+        StrategyMode::NormalPaused,
+        StrategyMode::ReducePositionPaused,
+    ] {
+        state.mode = mode;
+        let runtime = StrategyRuntime::new(state.clone());
 
-    assert_eq!(runtime.gate_intent(submit_ioc(Side::Sell)), None);
-    assert_eq!(
-        runtime.gate_intent(cancel(Side::Sell)),
-        Some(cancel(Side::Sell))
-    );
+        assert_eq!(runtime.gate_intent(submit_ioc(Side::Sell)), None);
+        assert_eq!(
+            runtime.gate_intent(cancel(Side::Sell)),
+            Some(cancel(Side::Sell))
+        );
+    }
 }
 
 #[test]

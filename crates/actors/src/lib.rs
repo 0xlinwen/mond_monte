@@ -25,7 +25,19 @@ pub enum ActorOrderStatus {
 pub enum StrategyMode {
     Normal,
     ReducePosition,
+    NormalPaused,
+    ReducePositionPaused,
     Stopped,
+}
+
+impl StrategyMode {
+    pub fn is_paused(self) -> bool {
+        matches!(self, Self::NormalPaused | Self::ReducePositionPaused)
+    }
+
+    pub fn allows_only_cancels(self) -> bool {
+        self.is_paused() || self == Self::Stopped
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -255,6 +267,20 @@ mod tests {
 
         assert_eq!(
             quoter.on_signal_update(&ctx(0.0, StrategyMode::Stopped, true, vec![])),
+            vec![OrderIntent::CancelAllForActor {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+            }]
+        );
+        assert_eq!(
+            quoter.on_signal_update(&ctx(0.0, StrategyMode::NormalPaused, true, vec![])),
+            vec![OrderIntent::CancelAllForActor {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+            }]
+        );
+        assert_eq!(
+            quoter.on_signal_update(&ctx(0.0, StrategyMode::ReducePositionPaused, true, vec![])),
             vec![OrderIntent::CancelAllForActor {
                 actor_id: ActorId::from("Quoter:q1"),
                 instrument: InstrumentId::from("KURU.MONUSDC"),

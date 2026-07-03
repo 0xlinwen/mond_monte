@@ -13,6 +13,8 @@ use std::io::{self, Write};
 pub enum RecordStrategyMode {
     Normal,
     ReducePosition,
+    NormalPaused,
+    ReducePositionPaused,
     Stopped,
 }
 
@@ -21,6 +23,8 @@ impl From<StrategyMode> for RecordStrategyMode {
         match mode {
             StrategyMode::Normal => Self::Normal,
             StrategyMode::ReducePosition => Self::ReducePosition,
+            StrategyMode::NormalPaused => Self::NormalPaused,
+            StrategyMode::ReducePositionPaused => Self::ReducePositionPaused,
             StrategyMode::Stopped => Self::Stopped,
         }
     }

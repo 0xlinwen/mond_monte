@@ -3,7 +3,7 @@ use algo_mm_core::{ActorId, Side};
 use crate::helpers::{
     clipped_quantity, executable_buy, executable_sell, side_allowed, skewed_edges,
 };
-use crate::{Actor, ActorContext, ActorParams, OrderIntent, StrategyMode};
+use crate::{Actor, ActorContext, ActorParams, OrderIntent};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Aggressor {
@@ -22,7 +22,7 @@ impl Actor for Aggressor {
     }
 
     fn on_signal_update(&self, ctx: &ActorContext) -> Vec<OrderIntent> {
-        if ctx.mode == StrategyMode::Stopped {
+        if ctx.mode.allows_only_cancels() {
             return Vec::new();
         }
 

@@ -300,7 +300,11 @@ impl SimulationReplayHandler {
         );
     }
 
-    fn poll_venue_and_record(&mut self, context: &str, fallback_timestamp: Timestamp) -> Result<()> {
+    fn poll_venue_and_record(
+        &mut self,
+        context: &str,
+        fallback_timestamp: Timestamp,
+    ) -> Result<()> {
         for cycle in self
             .runner
             .poll_venue()
@@ -996,6 +1000,8 @@ fn strategy_mode_text(mode: algo_mm_post_trade::RecordStrategyMode) -> &'static 
     match mode {
         algo_mm_post_trade::RecordStrategyMode::Normal => "normal",
         algo_mm_post_trade::RecordStrategyMode::ReducePosition => "reduce_position",
+        algo_mm_post_trade::RecordStrategyMode::NormalPaused => "normal_paused",
+        algo_mm_post_trade::RecordStrategyMode::ReducePositionPaused => "reduce_position_paused",
         algo_mm_post_trade::RecordStrategyMode::Stopped => "stopped",
     }
 }

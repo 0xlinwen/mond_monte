@@ -37,7 +37,9 @@ pub(crate) fn skewed_edges(params: &ActorParams, position: f64) -> EdgePair {
 pub(crate) fn side_allowed(side: Side, mode: StrategyMode, position: f64) -> bool {
     match mode {
         StrategyMode::Normal => true,
-        StrategyMode::Stopped => false,
+        StrategyMode::NormalPaused | StrategyMode::ReducePositionPaused | StrategyMode::Stopped => {
+            false
+        }
         StrategyMode::ReducePosition => match side {
             Side::Buy => position < 0.0,
             Side::Sell => position > 0.0,

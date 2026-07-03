@@ -76,6 +76,11 @@ it to work back toward flat:
 - If flat, it should generally place no new orders until the operator resets the
   mode or PnL recovers according to the configured policy.
 
+If the PnL valuation is invalid, the Strategy enters `NormalPaused` from
+`Normal` or `ReducePositionPaused` from `ReducePosition`. Paused states cancel
+existing live orders and place no new orders. When the PnL valuation becomes
+valid again, the Strategy returns to the corresponding active state.
+
 `Stopped` means:
 
 - The Strategy places no new passive orders.

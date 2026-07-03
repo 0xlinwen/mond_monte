@@ -136,8 +136,10 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertTrue(accepted["remaining_quantity"])
             with output.states_csv_path.open() as handle:
                 state_rows = list(csv.DictReader(handle))
-            self.assertTrue(state_rows)
-            self.assertEqual(state_rows[0]["state"], "normal")
+            self.assertEqual(
+                [row["state"] for row in state_rows],
+                ["normal_paused", "normal"],
+            )
 
     def test_kuru_coinbase_aggressor_simulation_matches_fixtures(self) -> None:
         cargo = shutil.which("cargo")
@@ -204,8 +206,10 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(response_deltas_ns, {400_000_000})
             with output.states_csv_path.open() as handle:
                 state_rows = list(csv.DictReader(handle))
-            self.assertTrue(state_rows)
-            self.assertEqual(state_rows[0]["state"], "normal")
+            self.assertEqual(
+                [row["state"] for row in state_rows],
+                ["normal_paused", "normal"],
+            )
 
     def test_perpl_midpoint_quoter_simulation_matches_fixtures(self) -> None:
         cargo = shutil.which("cargo")
@@ -226,11 +230,11 @@ class StrategySimulationTests(unittest.TestCase):
             expected_result = json.loads((expected_dir / "result.json").read_text())
 
             self.assertEqual(result.summary, expected_result)
-            self.assertEqual(result.summary["num_orders_sent"], 2)
-            self.assertEqual(result.summary["num_orders_cancelled"], 2)
-            self.assertEqual(result.summary["num_fills"], 0)
-            self.assertEqual(result.summary["ending_position"], 0.0)
-            self.assertAlmostEqual(result.summary["pnl"], 0.0)
+            self.assertEqual(result.summary["num_orders_sent"], 536)
+            self.assertEqual(result.summary["num_orders_cancelled"], 203)
+            self.assertEqual(result.summary["num_fills"], 334)
+            self.assertEqual(result.summary["ending_position"], 32682.0)
+            self.assertAlmostEqual(result.summary["pnl"], 4.068026999995595)
             self.assertEqual(
                 output.actions_csv.read_text(),
                 (expected_dir / "actions.csv").read_text(),
@@ -245,7 +249,7 @@ class StrategySimulationTests(unittest.TestCase):
             )
             with output.actions_csv.open() as handle:
                 action_rows = list(csv.DictReader(handle))
-            self.assertEqual(len(action_rows), 4)
+            self.assertEqual(len(action_rows), 739)
             self.assertEqual({row["actor_type"] for row in action_rows}, {"Quoter"})
             self.assertEqual({row["prod_strategy_id"] for row in action_rows}, {"0"})
             self.assertEqual({row["instrument"] for row in action_rows}, {"PERPL.MONAUSDP"})
@@ -255,15 +259,19 @@ class StrategySimulationTests(unittest.TestCase):
                     for row in action_rows
                     if row["action_type"] == "submit"
                 ],
-                ["1", "2"],
+                [str(index) for index in range(1, result.summary["num_orders_sent"] + 1)],
+            )
+            self.assertEqual(
+                {row["strategy_mode"] for row in action_rows},
+                {"normal", "normal_paused"},
             )
 
             with output.responses_csv.open() as handle:
                 response_rows = list(csv.DictReader(handle))
             response_types = [row["response_type"] for row in response_rows]
-            self.assertEqual(response_types.count("accepted"), 2)
-            self.assertEqual(response_types.count("cancel_accepted"), 2)
-            self.assertEqual(response_types.count("fill"), 0)
+            self.assertEqual(response_types.count("accepted"), 536)
+            self.assertEqual(response_types.count("cancel_accepted"), 203)
+            self.assertEqual(response_types.count("fill"), 334)
             self.assertEqual({row["prod_strategy_id"] for row in response_rows}, {"0"})
             accepted = next(
                 row for row in response_rows if row["response_type"] == "accepted"
@@ -277,8 +285,12 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertTrue(accepted["remaining_quantity"])
             with output.states_csv_path.open() as handle:
                 state_rows = list(csv.DictReader(handle))
-            self.assertEqual([row["state"] for row in state_rows], ["normal", "stopped"])
-            self.assertEqual(state_rows[-1]["fair_value_is_valid"], "false")
+            self.assertEqual(state_rows[0]["state"], "normal")
+            self.assertEqual(state_rows[1]["state"], "normal_paused")
+            self.assertEqual(state_rows[2]["state"], "normal")
+            self.assertEqual(state_rows[-1]["state"], "normal")
+            self.assertEqual({row["state"] for row in state_rows}, {"normal", "normal_paused"})
+            self.assertIn("false", {row["fair_value_is_valid"] for row in state_rows})
 
     def _simulation(
         self,

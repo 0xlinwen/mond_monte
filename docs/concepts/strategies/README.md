@@ -34,6 +34,8 @@ A Strategy can be in one of these states:
 
 - `Normal`
 - `ReducePosition`
+- `NormalPaused`
+- `ReducePositionPaused`
 - `Stopped`
 
 In `Normal`, the Strategy may place orders that increase or decrease positional
@@ -46,17 +48,25 @@ should be sized down when needed to avoid overshooting through flat.
 In `Stopped`, the Strategy places no orders until a human operator manually
 re-enables it.
 
-Two paused states may be added later:
+In `NormalPaused` and `ReducePositionPaused`, the Strategy cancels working
+orders and does not place new orders. These states are for transient PnL mark
+invalidity. When the PnL valuation goes invalid, `Normal` moves to
+`NormalPaused`, and `ReducePosition` moves to `ReducePositionPaused`. When the
+PnL valuation becomes valid again, the Strategy returns to its prior active
+state.
 
-- `NormalPaused`
-- `ReducePositionPaused`
-
-These paused states are intended for transient errors. A Strategy would move
-from `Normal` to `NormalPaused`, or from `ReducePosition` to
-`ReducePositionPaused`, while the transient error is present, then return to its
-prior active state when the error clears. For the initial system, these paused
-states are disabled: error cases move the Strategy to `Stopped`, requiring human
-re-enable.
+```mermaid
+stateDiagram-v2
+    [*] --> Normal
+    Normal --> ReducePosition: drawdown >= drawdown_reduce
+    Normal --> Stopped: drawdown >= drawdown_shutdown
+    ReducePosition --> Stopped: drawdown >= drawdown_shutdown
+    Normal --> NormalPaused: PnL valuation invalid
+    NormalPaused --> Normal: PnL valuation valid
+    ReducePosition --> ReducePositionPaused: PnL valuation invalid
+    ReducePositionPaused --> ReducePosition: PnL valuation valid
+    Stopped --> Normal: manual reset
+```
 
 ## Strategy Config
 

@@ -103,10 +103,7 @@ impl StrategyState {
 
     pub fn mark_to_fair_value(&mut self, fair_value: &SignalSnapshot) -> Option<StrategyMetrics> {
         if !fair_value.is_valid {
-            if !self.launch_fair_value_initialized {
-                return None;
-            }
-            self.mode = StrategyMode::Stopped;
+            self.pause_for_invalid_fair_value();
             return None;
         }
 
@@ -114,6 +111,7 @@ impl StrategyState {
             self.mode = StrategyMode::Stopped;
             return None;
         };
+        self.resume_after_valid_fair_value();
         if !self.launch_fair_value_initialized {
             self.starting_position_fair_value = fair_value;
             self.launch_fair_value_initialized = true;
@@ -161,6 +159,22 @@ impl StrategyState {
 
     pub fn reset_to_normal(&mut self) {
         self.mode = StrategyMode::Normal;
+    }
+
+    fn pause_for_invalid_fair_value(&mut self) {
+        self.mode = match self.mode {
+            StrategyMode::Normal => StrategyMode::NormalPaused,
+            StrategyMode::ReducePosition => StrategyMode::ReducePositionPaused,
+            mode => mode,
+        };
+    }
+
+    fn resume_after_valid_fair_value(&mut self) {
+        self.mode = match self.mode {
+            StrategyMode::NormalPaused => StrategyMode::Normal,
+            StrategyMode::ReducePositionPaused => StrategyMode::ReducePosition,
+            mode => mode,
+        };
     }
 }
 

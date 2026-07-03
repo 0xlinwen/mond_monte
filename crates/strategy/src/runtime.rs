@@ -366,7 +366,9 @@ impl StrategyRuntime {
     pub fn gate_intent(&self, intent: OrderIntent) -> Option<OrderIntent> {
         match self.state.mode {
             StrategyMode::Normal => Some(intent),
-            StrategyMode::Stopped => match intent {
+            StrategyMode::NormalPaused
+            | StrategyMode::ReducePositionPaused
+            | StrategyMode::Stopped => match intent {
                 OrderIntent::Cancel { .. } | OrderIntent::CancelAllForActor { .. } => Some(intent),
                 OrderIntent::SubmitLimit { .. }
                 | OrderIntent::SubmitIoc { .. }

@@ -6,7 +6,7 @@ use crate::helpers::{
 };
 use crate::{
     Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, ActorParams,
-    OrderIntent, RestingOrder, StrategyMode,
+    OrderIntent, RestingOrder,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,7 +52,7 @@ impl Actor for Quoter {
     }
 
     fn on_signal_update(&self, ctx: &ActorContext) -> Vec<OrderIntent> {
-        if ctx.mode == StrategyMode::Stopped {
+        if ctx.mode.allows_only_cancels() {
             return self.cancel_all();
         }
 
