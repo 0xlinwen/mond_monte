@@ -214,6 +214,173 @@ class SignalViewerTests(unittest.TestCase):
         self.assertNotIn("Quoter:abc", result["action"])
         self.assertEqual(result["fill"], "42 | order @ 1.23 | edge 3.4 bps")
 
+    def test_simulation_response_events_and_pending_order_states(self) -> None:
+        result = _run_viewer_js(
+            """
+            trace = {
+              simulation_actions: [
+                {
+                  timestamp_ns: 100,
+                  packet_index: 0,
+                  action_type: "submit",
+                  client_order_id: "1",
+                  instrument: "KURU.MONUSDC",
+                  side: "buy",
+                  price: 1.23,
+                  quantity: 10,
+                  time_in_force: "gtc",
+                },
+                {
+                  timestamp_ns: 120,
+                  packet_index: 2,
+                  action_type: "cancel",
+                  client_order_id: "1",
+                  instrument: "KURU.MONUSDC",
+                  side: "buy",
+                  price: 1.23,
+                  quantity: 10,
+                },
+                {
+                  timestamp_ns: 101,
+                  packet_index: 0,
+                  action_type: "submit",
+                  client_order_id: "3",
+                  instrument: "KURU.MONUSDC",
+                  side: "sell",
+                  price: 1.24,
+                  quantity: 5,
+                  time_in_force: "gtc",
+                },
+                {
+                  timestamp_ns: 130,
+                  packet_index: 2,
+                  action_type: "submit",
+                  client_order_id: "2",
+                  instrument: "KURU.MONUSDC",
+                  side: "sell",
+                  price: 1.25,
+                  quantity: 7,
+                  time_in_force: "gtc",
+                },
+                {
+                  timestamp_ns: 135,
+                  packet_index: 2,
+                  action_type: "cancel",
+                  client_order_id: "2",
+                  instrument: "KURU.MONUSDC",
+                  side: "sell",
+                  price: 1.25,
+                  quantity: 7,
+                },
+              ],
+              simulation_responses: [
+                {
+                  timestamp_ns: 115,
+                  packet_index: 1,
+                  response_type: "accepted",
+                  client_order_id: "1",
+                  instrument: "KURU.MONUSDC",
+                  side: "buy",
+                  price: 1.23,
+                  quantity: 10,
+                  remaining_quantity: 10,
+                },
+                {
+                  timestamp_ns: 116,
+                  packet_index: 1,
+                  response_type: "accepted",
+                  client_order_id: "3",
+                  instrument: "KURU.MONUSDC",
+                  side: "sell",
+                  price: 1.24,
+                  quantity: 5,
+                  remaining_quantity: 5,
+                },
+                {
+                  timestamp_ns: 140,
+                  packet_index: 3,
+                  response_type: "cancel_accepted",
+                  client_order_id: "1",
+                  instrument: "KURU.MONUSDC",
+                  side: "buy",
+                  price: 1.23,
+                  quantity: 10,
+                  remaining_quantity: 0,
+                },
+              ],
+              simulation_fills: [
+                {
+                  timestamp_ns: 117,
+                  packet_index: 1,
+                  client_order_id: "3",
+                  instrument: "KURU.MONUSDC",
+                  side: "sell",
+                  price: 1.24,
+                  quantity: 5,
+                  remaining_quantity: 0,
+                },
+              ],
+            };
+            const pendingSubmit = orderCellEntryFromOrder(
+              simulationOrderState({ timestamp_ns: 110, packet_index: 0 }).activeOrders[0]
+            );
+            const ackedThisPacket = orderCellEntryFromOrder(
+              simulationOrderState({ timestamp_ns: 110, packet_index: 1 }).activeOrders[0]
+            );
+            const pendingCancelOrders = simulationOrderState({ timestamp_ns: 136, packet_index: 2 }).activeOrders;
+            const pendingCancelAcked = orderCellEntryFromOrder(
+              pendingCancelOrders.find(order => order.client_order_id === "1")
+            );
+            const pendingCancelUnacked = orderCellEntryFromOrder(
+              pendingCancelOrders.find(order => order.client_order_id === "2")
+            );
+            const fillEntries = Array.from(
+              bookOrderCellsByPrice({ timestamp_ns: 110, packet_index: 1 }, "KURU.MONUSDC").values()
+            ).flat();
+            const fillHtml = fillEntries.map(renderBookOrderEntry).join("");
+            const afterCancelAckIds = simulationOrderState({ timestamp_ns: 136, packet_index: 3 })
+              .activeOrders.map(order => order.client_order_id);
+            this.__result = {
+              ackRow: renderResponseRow(trace.simulation_responses[0]),
+              cancelAckRow: renderResponseRow(
+                trace.simulation_responses.find(response => response.response_type === "cancel_accepted")
+              ),
+              pendingSubmit,
+              pendingSubmitHtml: renderBookOrderEntry(pendingSubmit),
+              ackedThisPacket,
+              ackedThisPacketHtml: renderBookOrderEntry(ackedThisPacket),
+              pendingCancelAcked,
+              pendingCancelAckedHtml: renderBookOrderEntry(pendingCancelAcked),
+              pendingCancelUnacked,
+              pendingCancelUnackedHtml: renderBookOrderEntry(pendingCancelUnacked),
+              fillHtml,
+              afterCancelAckIds,
+            };
+            """
+        )
+
+        self.assertIn(">Ack<", result["ackRow"])
+        self.assertIn(">Cancel Ack<", result["cancelAckRow"])
+        self.assertFalse(result["pendingSubmit"]["acknowledged"])
+        self.assertFalse(result["pendingSubmit"]["pendingCancel"])
+        self.assertIn("pending-submit", result["pendingSubmitHtml"])
+        self.assertNotIn("order-cancel-box", result["pendingSubmitHtml"])
+        self.assertTrue(result["ackedThisPacket"]["acknowledged"])
+        self.assertFalse(result["ackedThisPacket"]["pendingCancel"])
+        self.assertNotIn("pending-submit", result["ackedThisPacketHtml"])
+        self.assertTrue(result["pendingCancelAcked"]["acknowledged"])
+        self.assertTrue(result["pendingCancelAcked"]["pendingCancel"])
+        self.assertIn("pending-cancel", result["pendingCancelAckedHtml"])
+        self.assertIn('class="order-cancel-box">C</span>', result["pendingCancelAckedHtml"])
+        self.assertFalse(result["pendingCancelUnacked"]["acknowledged"])
+        self.assertTrue(result["pendingCancelUnacked"]["pendingCancel"])
+        self.assertIn("pending-submit", result["pendingCancelUnackedHtml"])
+        self.assertIn("pending-cancel", result["pendingCancelUnackedHtml"])
+        self.assertIn('class="order-cancel-box">C</span>', result["pendingCancelUnackedHtml"])
+        self.assertIn("order-fill-box", result["fillHtml"])
+        self.assertIn("F 5", result["fillHtml"])
+        self.assertNotIn("1", result["afterCancelAckIds"])
+
     def test_build_signal_viewer_loads_simulation_actions_from_fixture(self) -> None:
         with TemporaryDirectory() as root:
             fake_signal_dump = Path(root) / "fake_signal_dump.py"
@@ -240,12 +407,18 @@ class SignalViewerTests(unittest.TestCase):
                 trace = json.loads(server.trace_path.read_text())
                 self.assertEqual(trace["simulation_actions_source"], str(actions_csv))
                 self.assertEqual(
+                    trace["simulation_responses_source"],
+                    str(actions_csv.with_name("responses.csv")),
+                )
+                self.assertEqual(
                     trace["simulation_fills_source"],
                     str(actions_csv.with_name("responses.csv")),
                 )
                 actions = trace["simulation_actions"]
+                responses = trace["simulation_responses"]
                 fills = trace["simulation_fills"]
                 self.assertEqual(len(actions), 30)
+                self.assertEqual(len(responses), 29)
                 self.assertEqual(len(fills), 12)
 
                 first = actions[0]
@@ -270,6 +443,26 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertEqual(cancel["quantity"], 1000.0)
                 self.assertEqual(cancel["frame_index"], 1)
                 self.assertEqual(cancel["packet_index"], 0)
+
+                first_response = responses[0]
+                self.assertEqual(first_response["timestamp_ns"], 1782694801078981011)
+                self.assertEqual(first_response["response_type"], "accepted")
+                self.assertEqual(first_response["client_order_id"], "1")
+                self.assertEqual(first_response["side"], "buy")
+                self.assertAlmostEqual(first_response["price"], 0.018754)
+                self.assertEqual(first_response["quantity"], 1000.0)
+                self.assertEqual(first_response["remaining_quantity"], 1000.0)
+                self.assertEqual(first_response["frame_index"], 1)
+                self.assertEqual(first_response["packet_index"], 0)
+
+                cancel_ack = next(
+                    response
+                    for response in responses
+                    if response["response_type"] == "cancel_accepted"
+                )
+                self.assertEqual(cancel_ack["client_order_id"], "1")
+                self.assertAlmostEqual(cancel_ack["price"], 0.018754)
+                self.assertEqual(cancel_ack["quantity"], 1000.0)
 
                 first_fill = fills[0]
                 self.assertEqual(first_fill["timestamp_ns"], 1782694801078981011)
@@ -297,6 +490,8 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertIn('data-strategy-position hidden title="Current strategy position"', html)
                 self.assertIn("order-size-box", html)
                 self.assertIn("order-fill-box", html)
+                self.assertIn("order-cancel-box", html)
+                self.assertIn("Cancel Ack", html)
                 self.assertIn("No simulation events for this packet", html)
                 self.assertIn("strategy_position_after_fill", html)
                 self.assertNotIn("Orders/cancels</span>", html)
@@ -307,6 +502,10 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertEqual(
                     served_trace["simulation_actions"][0]["client_order_id"],
                     "1",
+                )
+                self.assertEqual(
+                    served_trace["simulation_responses"][0]["response_type"],
+                    "accepted",
                 )
                 self.assertEqual(
                     served_trace["simulation_fills"][0]["transaction_hash"],

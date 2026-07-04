@@ -442,12 +442,18 @@ td {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
   text-align: center;
   vertical-align: middle;
 }}
+.order-entry {{
+  align-items: center;
+  display: inline-flex;
+  gap: 3px;
+}}
 .order-stack {{
   align-items: center;
   display: inline-flex;
   flex-direction: column;
   gap: 2px;
 }}
+.order-cancel-box,
 .order-size-box,
 .order-fill-box {{
   border: 1px solid var(--order-color);
@@ -461,8 +467,24 @@ td {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
   padding: 1px 4px;
   text-align: center;
 }}
+.order-cancel-box {{
+  background: color-mix(in srgb, var(--order-color) 8%, transparent);
+  min-width: 16px;
+  padding-inline: 3px;
+}}
 .order-fill-box {{
   background: color-mix(in srgb, var(--order-color) 12%, transparent);
+}}
+.order-entry.pending-submit .order-size-box,
+.order-entry.pending-submit .order-fill-box {{
+  opacity: 0.5;
+}}
+.order-entry.pending-cancel .order-size-box,
+.order-entry.pending-cancel .order-fill-box {{
+  opacity: 0.35;
+}}
+.order-entry.pending-cancel .order-cancel-box {{
+  opacity: 0.75;
 }}
 .quantity-value {{
   display: inline-grid;
@@ -659,25 +681,31 @@ th {{
 .action-badge.submit {{ color: var(--action-submit); }}
 .action-badge.cancel {{ color: var(--action-cancel); }}
 .action-badge.ioc_submit {{ color: var(--action-ioc-submit); }}
+.action-badge.ack {{ color: var(--action-submit); }}
+.action-badge.cancel-ack {{ color: var(--action-cancel); }}
 .action-badge.fill {{ color: var(--fill); }}
 .action-badge.bid.submit,
-.action-badge.bid.ioc_submit {{
+.action-badge.bid.ioc_submit,
+.action-badge.bid.ack {{
   background: var(--event-bid-soft);
   border-color: var(--event-bid);
   color: var(--event-bid);
 }}
-.action-badge.bid.cancel {{
+.action-badge.bid.cancel,
+.action-badge.bid.cancel-ack {{
   background: var(--event-bid-muted-soft);
   border-color: var(--event-bid-muted);
   color: var(--event-bid-muted);
 }}
 .action-badge.ask.submit,
-.action-badge.ask.ioc_submit {{
+.action-badge.ask.ioc_submit,
+.action-badge.ask.ack {{
   background: var(--event-ask-soft);
   border-color: var(--event-ask);
   color: var(--event-ask);
 }}
-.action-badge.ask.cancel {{
+.action-badge.ask.cancel,
+.action-badge.ask.cancel-ack {{
   background: var(--event-ask-muted-soft);
   border-color: var(--event-ask-muted);
   color: var(--event-ask-muted);
@@ -1173,17 +1201,22 @@ function simulationActions() {{
   return Array.isArray(trace?.simulation_actions) ? trace.simulation_actions : [];
 }}
 
+function simulationResponses() {{
+  return Array.isArray(trace?.simulation_responses) ? trace.simulation_responses : [];
+}}
+
 function simulationFills() {{
   return Array.isArray(trace?.simulation_fills) ? trace.simulation_fills : [];
 }}
 
 function simulationHasEvents() {{
-  return simulationActions().length > 0 || simulationFills().length > 0;
+  return simulationActions().length > 0 || simulationResponses().length > 0 || simulationFills().length > 0;
 }}
 
 function simulationHasOrdersForInstrument(instrument) {{
   if (!instrument) return false;
   return simulationActions().some(action => action.instrument === instrument)
+    || simulationResponses().some(response => response.instrument === instrument)
     || simulationFills().some(fill => fill.instrument === instrument);
 }}
 
@@ -1205,8 +1238,23 @@ function fillSideClass(fill) {{
   return "";
 }}
 
+function responseSideClass(response) {{
+  return actionSideClass(response);
+}}
+
+function responseTypeClass(response) {{
+  const responseType = String(response?.response_type || "");
+  if (responseType === "accepted") return "ack";
+  if (responseType === "cancel_accepted") return "cancel-ack";
+  return responseType.replace(/[^a-z0-9_-]/gi, "-");
+}}
+
 function actionBadgeClass(action) {{
   return ["action-badge", actionTypeClass(action), actionSideClass(action)].filter(Boolean).join(" ");
+}}
+
+function responseBadgeClass(response) {{
+  return ["action-badge", responseTypeClass(response), responseSideClass(response)].filter(Boolean).join(" ");
 }}
 
 function fillBadgeClass(fill) {{
@@ -1215,6 +1263,13 @@ function fillBadgeClass(fill) {{
 
 function displayActionType(action) {{
   return String(action?.action_type || "action").replaceAll("_", " ");
+}}
+
+function displayResponseType(response) {{
+  const responseType = String(response?.response_type || "");
+  if (responseType === "accepted") return "Ack";
+  if (responseType === "cancel_accepted") return "Cancel Ack";
+  return responseType ? responseType.replaceAll("_", " ") : "Response";
 }}
 
 function actionColor(action) {{
@@ -1236,6 +1291,16 @@ function actionsForFrame(frame) {{
   const packetActions = actionsForPacketIndex(frame.packet_index);
   if (packetActions.length) return packetActions;
   return simulationActions().filter(action => action.frame_index === frame.index);
+}}
+
+function responsesForPacketIndex(packetIndex) {{
+  return simulationResponses().filter(response => response.packet_index === packetIndex);
+}}
+
+function responsesForFrame(frame) {{
+  const packetResponses = responsesForPacketIndex(frame.packet_index);
+  if (packetResponses.length) return packetResponses;
+  return simulationResponses().filter(response => response.frame_index === frame.index);
 }}
 
 function fillsForPacketIndex(packetIndex) {{
@@ -1284,6 +1349,32 @@ function actionMetaText(action) {{
 
 function actionSummary(action) {{
   return `${{displayActionType(action)}} ${{actionMainText(action)}}`.trim();
+}}
+
+function responseMainText(response) {{
+  const pieces = [];
+  if (response.instrument) pieces.push(String(response.instrument));
+  if (response.side) pieces.push(String(response.side));
+  const quantity = formatActionNumber(response.quantity);
+  const price = formatActionNumber(response.price);
+  if (quantity) pieces.push(`qty ${{quantity}}`);
+  if (price) pieces.push(`@ ${{price}}`);
+  return pieces.join(" ");
+}}
+
+function responseMetaText(response) {{
+  const pieces = [];
+  const clientOrderId = clientOrderText(response);
+  const remaining = formatActionNumber(response.remaining_quantity);
+  const fairValue = formatActionNumber(response.fair_value);
+  if (clientOrderId) pieces.push(clientOrderId);
+  if (remaining) pieces.push(`rem ${{remaining}}`);
+  if (fairValue) pieces.push(`fv ${{fairValue}}`);
+  return pieces.join(" | ");
+}}
+
+function responseSummary(response) {{
+  return `${{displayResponseType(response)}} ${{responseMainText(response)}}`.trim();
 }}
 
 function fillMainText(fill) {{
@@ -1351,6 +1442,7 @@ function originalOrderPrice(fill) {{
 }}
 
 function renderSimulationEventRow(event) {{
+  if (event.kind === "response") return renderResponseRow(event.record);
   if (event.kind === "fill") return renderFillRow(event.record);
   return renderActionRow(event.record);
 }}
@@ -1361,6 +1453,12 @@ function renderActionRow(action) {{
   return `<div class="action-row"><span class="${{escapeHtml(actionBadgeClass(action))}}">${{escapeHtml(displayActionType(action))}}</span><div class="action-main" title="${{escapeHtml(mainText)}}">${{escapeHtml(mainText)}}</div><div class="action-meta" title="${{escapeHtml(metaText)}}">${{escapeHtml(metaText)}}</div></div>`;
 }}
 
+function renderResponseRow(response) {{
+  const mainText = responseMainText(response);
+  const metaText = responseMetaText(response);
+  return `<div class="action-row"><span class="${{escapeHtml(responseBadgeClass(response))}}">${{escapeHtml(displayResponseType(response))}}</span><div class="action-main" title="${{escapeHtml(mainText)}}">${{escapeHtml(mainText)}}</div><div class="action-meta" title="${{escapeHtml(metaText)}}">${{escapeHtml(metaText)}}</div></div>`;
+}}
+
 function renderFillRow(fill) {{
   const mainText = fillMainText(fill);
   const metaText = fillMetaText(fill);
@@ -1368,9 +1466,15 @@ function renderFillRow(fill) {{
 }}
 
 function simulationEventRank(event) {{
-  if (event.kind === "fill") return 1;
+  if (event.kind === "response") {{
+    const responseType = String(event.record?.response_type || "");
+    if (responseType === "accepted") return 1;
+    if (responseType === "cancel_accepted") return 4;
+    return 1;
+  }}
+  if (event.kind === "fill") return 2;
   const actionType = String(event.record?.action_type || "");
-  if (actionType === "cancel") return 2;
+  if (actionType === "cancel") return 3;
   return 0;
 }}
 
@@ -1393,6 +1497,7 @@ function compareSimulationEvents(left, right) {{
 function currentSimulationEvents(frame) {{
   return [
     ...actionsForFrame(frame).map(record => ({{ kind: "action", record }})),
+    ...responsesForFrame(frame).map(record => ({{ kind: "response", record }})),
     ...fillsForFrame(frame).map(record => ({{ kind: "fill", record }})),
   ].sort(compareSimulationEvents);
 }}
@@ -1408,13 +1513,18 @@ function renderActions(frame) {{
     : `<div class="timeline-empty">No simulation events for this packet</div>`;
 }}
 
+function allSimulationEvents() {{
+  return [
+    ...simulationActions().map(record => ({{ kind: "action", record }})),
+    ...simulationResponses().map(record => ({{ kind: "response", record }})),
+    ...simulationFills().map(record => ({{ kind: "fill", record }})),
+  ];
+}}
+
 function simulationEventsThroughPacket(packetIndex) {{
   const currentPacket = finiteNumber(packetIndex);
   if (currentPacket === null) return [];
-  return [
-    ...simulationActions().map(record => ({{ kind: "action", record }})),
-    ...simulationFills().map(record => ({{ kind: "fill", record }})),
-  ].filter(event => {{
+  return allSimulationEvents().filter(event => {{
     const eventPacket = finiteNumber(event.record?.packet_index);
     return eventPacket !== null && eventPacket <= currentPacket;
   }}).sort(compareSimulationEvents);
@@ -1450,10 +1560,79 @@ function orderFromAction(action) {{
     price,
     quantity,
     remaining_quantity: quantity,
+    acknowledged: false,
+    pending_cancel: false,
     side: action.side || null,
+    status: "pending_submit",
     submitted_packet_index: action.packet_index,
     time_in_force: action.time_in_force || null,
   }};
+}}
+
+function orderFromResponse(response, acknowledged = true) {{
+  const clientOrderId = response.client_order_id || null;
+  const price = finiteNumber(response.price);
+  const quantity = finiteNumber(response.quantity ?? response.remaining_quantity);
+  if (!clientOrderId || price === null || quantity === null || quantity <= 0) return null;
+  return {{
+    actor_id: response.actor_id || null,
+    actor_type: response.actor_type || null,
+    client_order_id: clientOrderId,
+    instrument: response.instrument || null,
+    order_type: response.order_type || null,
+    price,
+    quantity,
+    remaining_quantity: finiteNumber(response.remaining_quantity) ?? quantity,
+    acknowledged,
+    pending_cancel: false,
+    side: response.side || null,
+    status: acknowledged ? "live" : "pending_submit",
+    submitted_packet_index: response.packet_index,
+    time_in_force: response.time_in_force || null,
+  }};
+}}
+
+function applyOrderRecord(order, record) {{
+  const price = finiteNumber(record.price);
+  const quantity = finiteNumber(record.quantity);
+  const remaining = finiteNumber(record.remaining_quantity);
+  if (price !== null) order.price = price;
+  if (quantity !== null && quantity > 0) order.quantity = quantity;
+  if (remaining !== null) order.remaining_quantity = remaining;
+  if (!order.instrument && record.instrument) order.instrument = record.instrument;
+  if (!order.side && record.side) order.side = record.side;
+  if (!order.actor_id && record.actor_id) order.actor_id = record.actor_id;
+  if (!order.actor_type && record.actor_type) order.actor_type = record.actor_type;
+}}
+
+function applyAcceptedToOrder(activeOrders, response) {{
+  const clientOrderId = clientOrderText(response);
+  if (!clientOrderId) return;
+  let order = activeOrders.get(clientOrderId);
+  if (!order) {{
+    order = orderFromResponse(response, true);
+    if (!order) return;
+    activeOrders.set(clientOrderId, order);
+  }} else {{
+    applyOrderRecord(order, response);
+  }}
+  order.acknowledged = true;
+  order.status = order.pending_cancel ? "pending_cancel" : "live";
+}}
+
+function markOrderPendingCancel(activeOrders, action) {{
+  const clientOrderId = clientOrderText(action);
+  if (!clientOrderId) return;
+  let order = activeOrders.get(clientOrderId);
+  if (!order) {{
+    order = orderFromAction(action);
+    if (!order) return;
+    activeOrders.set(clientOrderId, order);
+  }} else {{
+    applyOrderRecord(order, action);
+  }}
+  order.pending_cancel = true;
+  order.status = "pending_cancel";
 }}
 
 function applyFillToOrder(order, fill) {{
@@ -1475,13 +1654,25 @@ function simulationOrderState(frame) {{
   for (const event of simulationEventsThroughPacket(packetIndex)) {{
     const record = event.record;
     const isCurrentPacket = record.packet_index === packetIndex;
+    if (event.kind === "response") {{
+      const responseType = String(record.response_type || "");
+      if (responseType === "accepted") {{
+        applyAcceptedToOrder(activeOrders, record);
+      }} else if (responseType === "cancel_accepted") {{
+        const clientOrderId = clientOrderText(record);
+        if (clientOrderId) activeOrders.delete(clientOrderId);
+      }}
+      continue;
+    }}
+
     if (event.kind === "fill") {{
       if (isCurrentPacket) packetFills.push(record);
-      const order = activeOrders.get(record.client_order_id);
+      const clientOrderId = clientOrderText(record);
+      const order = clientOrderId ? activeOrders.get(clientOrderId) : null;
       if (order) {{
         applyFillToOrder(order, record);
         if ((finiteNumber(order.remaining_quantity) ?? 0) <= 0) {{
-          activeOrders.delete(record.client_order_id);
+          activeOrders.delete(clientOrderId);
         }}
       }}
       continue;
@@ -1496,7 +1687,7 @@ function simulationOrderState(frame) {{
       continue;
     }}
     if (actionType === "cancel") {{
-      if (record.client_order_id) activeOrders.delete(record.client_order_id);
+      markOrderPendingCancel(activeOrders, record);
     }}
   }}
 
@@ -1511,11 +1702,14 @@ function orderCellEntryFromOrder(order) {{
   const remainingQuantity = finiteNumber(order.remaining_quantity ?? order.quantity);
   if (price === null || remainingQuantity === null) return null;
   return {{
+    acknowledged: Boolean(order.acknowledged),
     client_order_id: clientOrderText(order),
     fillQuantity: 0,
+    pendingCancel: Boolean(order.pending_cancel),
     price,
     remainingQuantity: Math.max(0, remainingQuantity),
     side: order.side || null,
+    status: order.status || "",
   }};
 }}
 
@@ -1547,11 +1741,14 @@ function bookOrderCellsByPrice(frame, instrument) {{
     if (!entry) {{
       if (fillPrice === null) continue;
       entry = {{
+        acknowledged: true,
         client_order_id: clientOrderId,
         fillQuantity: 0,
+        pendingCancel: false,
         price: fillPrice,
         remainingQuantity: fillRemaining ?? 0,
         side: fill.side || null,
+        status: "filled",
       }};
       entriesByOrder.set(clientOrderId, entry);
     }} else {{
@@ -1575,9 +1772,20 @@ function renderBookOrderEntry(entry) {{
   const sizeText = formatActionNumber(entry.remainingQuantity);
   const fillQuantity = finiteNumber(entry.fillQuantity) ?? 0;
   const fillText = fillQuantity > 0 ? formatActionNumber(fillQuantity) : "";
-  const title = entry.client_order_id ? `client order ${{entry.client_order_id}}` : "";
+  const stateText = entry.pendingCancel
+    ? "pending cancel"
+    : entry.acknowledged
+      ? "live"
+      : "pending submit";
+  const title = [entry.client_order_id ? `client order ${{entry.client_order_id}}` : "", stateText].filter(Boolean).join(" | ");
+  const classes = [
+    "order-entry",
+    entry.acknowledged ? "" : "pending-submit",
+    entry.pendingCancel ? "pending-cancel" : "",
+  ].filter(Boolean).join(" ");
+  const cancelHtml = entry.pendingCancel ? `<span class="order-cancel-box">C</span>` : "";
   const fillHtml = fillText ? `<span class="order-fill-box">F ${{escapeHtml(fillText)}}</span>` : "";
-  return `<span class="order-stack" style="--order-color:${{color}}" title="${{escapeHtml(title)}}"><span class="order-size-box">${{escapeHtml(sizeText)}}</span>${{fillHtml}}</span>`;
+  return `<span class="${{classes}}" style="--order-color:${{color}}" title="${{escapeHtml(title)}}">${{cancelHtml}}<span class="order-stack"><span class="order-size-box">${{escapeHtml(sizeText)}}</span>${{fillHtml}}</span></span>`;
 }}
 
 function orderBookCell(priceKey, orderCellsByPrice) {{

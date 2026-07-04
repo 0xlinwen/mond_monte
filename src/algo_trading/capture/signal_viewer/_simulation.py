@@ -47,6 +47,7 @@ _SIMULATION_FILL_NUMERIC_COLUMNS = {
     "strategy_position_after_fill",
 }
 _SIMULATION_FILL_BOOL_COLUMNS = {"fair_value_is_valid"}
+_SIMULATION_RESPONSE_TYPES = {"accepted", "cancel_accepted"}
 
 
 def _annotate_viewer_trace(
@@ -62,6 +63,7 @@ def _annotate_viewer_trace(
     ]
     trace["signal_tree"] = [_signal_tree(signal) for signal in signals]
     trace["simulation_actions"] = []
+    trace["simulation_responses"] = []
     trace["simulation_fills"] = []
     if actions_csv is not None:
         action_path = Path(actions_csv)
@@ -71,12 +73,20 @@ def _annotate_viewer_trace(
         trace["simulation_actions"] = actions
         fills_path = _simulation_fills_path(fills_csv, action_path)
         if fills_path is not None:
+            responses = _simulation_responses_from_csv(fills_path)
+            _attach_simulation_records_to_trace(trace, responses)
+            trace["simulation_responses_source"] = str(fills_path)
+            trace["simulation_responses"] = responses
             fills = _simulation_fills_from_csv(fills_path)
             _attach_simulation_records_to_trace(trace, fills)
             trace["simulation_fills_source"] = str(fills_path)
             trace["simulation_fills"] = fills
     elif fills_csv is not None:
         fills_path = Path(fills_csv)
+        responses = _simulation_responses_from_csv(fills_path)
+        _attach_simulation_records_to_trace(trace, responses)
+        trace["simulation_responses_source"] = str(fills_path)
+        trace["simulation_responses"] = responses
         fills = _simulation_fills_from_csv(fills_path)
         _attach_simulation_records_to_trace(trace, fills)
         trace["simulation_fills_source"] = str(fills_path)
@@ -178,6 +188,51 @@ def _simulation_fills_from_csv(path: Path) -> list[JsonObject]:
                 )
             fills.append(fill)
     return fills
+
+
+def _simulation_responses_from_csv(path: Path) -> list[JsonObject]:
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        fieldnames = set(reader.fieldnames or [])
+        if "response_type" not in fieldnames:
+            return []
+        missing = sorted(_SIMULATION_FILL_REQUIRED_COLUMNS - fieldnames)
+        if missing:
+            missing_text = ", ".join(missing)
+            raise ValueError(f"simulation responses CSV missing columns: {missing_text}")
+
+        responses: list[JsonObject] = []
+        for row_number, row in enumerate(reader, start=2):
+            if not any(
+                (value or "").strip()
+                for value in row.values()
+                if value is not None
+            ):
+                continue
+            response_type = (row.get("response_type") or "").strip()
+            if response_type not in _SIMULATION_RESPONSE_TYPES:
+                continue
+            timestamp_ns = _parse_simulation_action_timestamp(
+                row.get("timestamp"),
+                path=path,
+                row_number=row_number,
+            )
+            response: JsonObject = {
+                "record_index": len(responses),
+                "timestamp_ns": timestamp_ns,
+                "timestamp": _format_timestamp_ns(timestamp_ns),
+            }
+            for column, raw_value in row.items():
+                if column is None or column == "timestamp":
+                    continue
+                response[column] = _parse_simulation_fill_value(
+                    column,
+                    raw_value,
+                    path=path,
+                    row_number=row_number,
+                )
+            responses.append(response)
+    return responses
 
 
 def _parse_simulation_action_timestamp(
