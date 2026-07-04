@@ -1125,19 +1125,6 @@ section[hidden] {{ display: none; }}
   right: 0;
   border-top: 2px dashed var(--action-color);
 }}
-.order-marker {{
-  position: absolute;
-  left: 0;
-  right: 0;
-  border-top: 2px solid var(--order-color);
-}}
-.order-marker.submit {{
-  border-top-width: 4px;
-}}
-.order-marker.cancel {{
-  border-top-style: dashed;
-  opacity: 0.45;
-}}
 .action-marker-label {{
   background: var(--panel);
   border: 1px solid var(--line);
@@ -1156,13 +1143,6 @@ section[hidden] {{ display: none; }}
   transform: translateY(-50%);
   white-space: nowrap;
 }}
-.order-marker.submit .action-marker-label {{
-  border-color: var(--order-color);
-  font-weight: 750;
-}}
-.order-marker.cancel .action-marker-label {{
-  color: var(--muted);
-}}
 table {{
   width: max-content;
   min-width: 100%;
@@ -1172,6 +1152,7 @@ table {{
 }}
 .book-col-qty {{ width: var(--book-qty-width, 12ch); }}
 .book-col-price {{ width: var(--book-price-width, 10ch); }}
+.book-col-orders {{ width: var(--book-order-width, 10ch); }}
 th, td {{
   border-bottom: 1px solid var(--soft-line);
   height: var(--book-level-height);
@@ -1182,6 +1163,33 @@ th, td {{
   white-space: nowrap;
 }}
 td {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
+.orders-cell {{
+  min-width: var(--book-order-width, 10ch);
+  text-align: center;
+  vertical-align: middle;
+}}
+.order-stack {{
+  align-items: center;
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+}}
+.order-size-box,
+.order-fill-box {{
+  border: 1px solid var(--order-color);
+  border-radius: 4px;
+  color: var(--order-color);
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.15;
+  min-width: 32px;
+  padding: 1px 4px;
+  text-align: center;
+}}
+.order-fill-box {{
+  background: color-mix(in srgb, var(--order-color) 12%, transparent);
+}}
 .quantity-value {{
   display: inline-grid;
   grid-template-columns:
@@ -1776,8 +1784,32 @@ function updatePosition(frame) {{
   return frame.packet_update_count || 0;
 }}
 
+function frameIndexForTimestamp(timestampNs) {{
+  if (!Number.isFinite(timestampNs)) return defaultFrameIndex();
+  let bestIndex = -1;
+  let bestDistance = Infinity;
+  for (let frameIndex = 0; frameIndex < trace.frames.length; frameIndex++) {{
+    const frame = trace.frames[frameIndex];
+    if (frame.timestamp_ns === null || frame.timestamp_ns === undefined) continue;
+    const distance = Math.abs(Number(frame.timestamp_ns) - timestampNs);
+    if (distance < bestDistance || (
+      distance === bestDistance &&
+      frame.kind === "end_of_packet" &&
+      trace.frames[bestIndex]?.timestamp_ns === frame.timestamp_ns
+    )) {{
+      bestDistance = distance;
+      bestIndex = frameIndex;
+    }}
+  }}
+  return bestIndex >= 0 ? bestIndex : defaultFrameIndex();
+}}
+
 function frameIndexFromUrl() {{
   const params = new URLSearchParams(window.location.search);
+  if (params.has("ts")) {{
+    const timestampNs = Number(params.get("ts"));
+    if (Number.isFinite(timestampNs)) return frameIndexForTimestamp(timestampNs);
+  }}
   if (!params.has("packet") || !params.has("update")) return defaultFrameIndex();
   const packet = Number(params.get("packet"));
   const update = Number(params.get("update"));
@@ -1792,6 +1824,7 @@ function updateUrl(frame) {{
   const url = new URL(window.location.href);
   url.searchParams.set("packet", String(packetPosition(frame)));
   url.searchParams.set("update", String(updatePosition(frame)));
+  url.searchParams.delete("ts");
   window.history.replaceState(null, "", url);
 }}
 
@@ -1867,7 +1900,7 @@ function emptyBookStats(instrument) {{
     quantityIntegerWidthCh: 0,
     quantityFractionWidthCh: 0,
     priceWidthCh: "Price".length,
-    quantityWidthCh: "Bid Qty".length,
+    quantityWidthCh: "Qty".length,
     panelWidthCh: 40,
   }};
 }}
@@ -1908,9 +1941,9 @@ function finalizeBookStats(stats) {{
   const quantityDotWidthCh = stats.quantityFractionWidthCh > 0 ? 1 : 0;
   const quantityNumberWidthCh = stats.quantityIntegerWidthCh + quantityDotWidthCh + stats.quantityFractionWidthCh;
   stats.quantityWidthCh = Math.max(stats.quantityWidthCh, quantityNumberWidthCh);
-  stats.quantityWidthCh = Math.max(stats.quantityWidthCh, "Ask Qty".length);
+  stats.quantityWidthCh = Math.max(stats.quantityWidthCh, "Qty".length);
   stats.priceWidthCh = Math.max(stats.priceWidthCh, "Price".length);
-  stats.panelWidthCh = stats.quantityWidthCh * 2 + stats.priceWidthCh + 6;
+  stats.panelWidthCh = stats.quantityWidthCh + stats.priceWidthCh + 4;
   delete stats.priceValues;
   delete stats.quantityValues;
   return stats;
@@ -1933,14 +1966,17 @@ function bookMeta(book) {{
   return bookDisplayMeta.get(book.instrument || "") || finalizeBookStats(emptyBookStats(book.instrument || ""));
 }}
 
-function bookPanelStyle(meta) {{
+function bookPanelStyle(meta, hasOrderColumn = false) {{
+  const orderWidthCh = hasOrderColumn ? Math.max(10, "Orders".length) : 0;
+  const panelWidthCh = meta.panelWidthCh + (hasOrderColumn ? orderWidthCh + 2 : 0);
   return [
     `--book-qty-width:${{meta.quantityWidthCh}}ch`,
     `--book-qty-int-width:${{meta.quantityIntegerWidthCh}}ch`,
     `--book-qty-dot-width:${{meta.quantityFractionWidthCh > 0 ? 1 : 0}}ch`,
     `--book-qty-frac-width:${{meta.quantityFractionWidthCh}}ch`,
     `--book-price-width:${{meta.priceWidthCh}}ch`,
-    `--book-panel-width:${{meta.panelWidthCh}}ch`,
+    `--book-order-width:${{orderWidthCh}}ch`,
+    `--book-panel-width:${{panelWidthCh}}ch`,
   ].join(";");
 }}
 
@@ -1951,6 +1987,16 @@ function quantityCell(value, cls, meta) {{
   const parts = bookQuantityParts(value, meta.quantityDecimals);
   const dotClass = parts.hasDecimal ? "quantity-dot" : "quantity-dot empty";
   return `<td class="${{cls}} quantity"><span class="quantity-value"><span class="quantity-int">${{parts.integer}}</span><span class="${{dotClass}}">.</span><span class="quantity-frac">${{parts.fraction}}</span></span></td>`;
+}}
+
+function bookQuantityCell(bidQuantity, askQuantity, meta, impliedSide = "") {{
+  if (askQuantity !== undefined && askQuantity !== null && Number.isFinite(askQuantity)) {{
+    return quantityCell(askQuantity, "ask", meta);
+  }}
+  if (bidQuantity !== undefined && bidQuantity !== null && Number.isFinite(bidQuantity)) {{
+    return quantityCell(bidQuantity, "bid", meta);
+  }}
+  return `<td class="${{impliedSide}} quantity"></td>`;
 }}
 
 function cell(value, cls = "", decimals = 0) {{
@@ -1965,10 +2011,10 @@ function priceCellClass(bidQuantity, askQuantity, impliedSide = "") {{
   return impliedSide;
 }}
 
-function bookRow(bidQuantity, price, askQuantity, meta, rowClass = "", priceKey = null, impliedSide = "") {{
+function bookRow(bidQuantity, price, askQuantity, meta, rowClass = "", priceKey = null, impliedSide = "", orderCellsByPrice = null) {{
   const attrs = priceKey === null ? "" : ` data-price-int="${{priceKey}}"`;
   const priceClass = priceCellClass(bidQuantity, askQuantity, impliedSide);
-  return `<tr class="${{rowClass}}"${{attrs}}>${{quantityCell(bidQuantity, "bid", meta)}}${{cell(price, priceClass, meta.priceDecimals)}}${{quantityCell(askQuantity, "ask", meta)}}</tr>`;
+  return `<tr class="${{rowClass}}"${{attrs}}>${{bookQuantityCell(bidQuantity, askQuantity, meta, impliedSide)}}${{cell(price, priceClass, meta.priceDecimals)}}${{orderBookCell(priceKey, orderCellsByPrice)}}</tr>`;
 }}
 
 function sideMap(levels) {{
@@ -1999,10 +2045,18 @@ function gcd(left, right) {{
   return a;
 }}
 
-function inferredBookStep(book) {{
-  const prices = [...book.bids, ...book.asks]
+function orderPriceKeys(orderCellsByPrice) {{
+  return orderCellsByPrice ? Array.from(orderCellsByPrice.keys()) : [];
+}}
+
+function bookMarketPriceKeys(book) {{
+  return [...book.bids, ...book.asks]
     .map(level => priceInt(level.price))
-    .filter(value => value !== null)
+    .filter(value => value !== null);
+}}
+
+function inferredBookStep(book, extraPrices = []) {{
+  const prices = [...bookMarketPriceKeys(book), ...extraPrices]
     .sort((a, b) => a - b);
   let step = null;
   for (let i = 1; i < prices.length; i++) {{
@@ -2037,10 +2091,10 @@ function ceilToStep(value, step) {{
   return Math.ceil(value / step) * step;
 }}
 
-function sharedAlignedBookStep(books) {{
+function sharedAlignedBookStep(books, orderCellsByInstrument = new Map()) {{
   const steps = [];
   for (const book of books) {{
-    const bookStep = inferredBookStep(book);
+    const bookStep = inferredBookStep(book, orderPriceKeys(orderCellsByInstrument.get(book.instrument || "")));
     if (bookStep <= 0) return null;
     steps.push(bookStep);
   }}
@@ -2048,19 +2102,36 @@ function sharedAlignedBookStep(books) {{
   return steps.every(step => step === steps[0]) ? steps[0] : null;
 }}
 
-function alignedBookLayout(books) {{
+function expandWindowForPrices(window, forcePrices, step) {{
+  if (!forcePrices.length || step <= 0) return window;
+  let top = window.top;
+  let bottom = top - (window.rowCount - 1) * step;
+  for (const price of forcePrices) {{
+    if (!Number.isFinite(price)) continue;
+    if (price > top) top = price;
+    if (price < bottom) bottom = price;
+  }}
+  return {{
+    ...window,
+    top,
+    rowCount: Math.floor((top - bottom) / step) + 1,
+  }};
+}}
+
+function alignedBookLayout(books, orderCellsByInstrument = new Map()) {{
   if (hideEmptyLevels || books.length < 2) return null;
   const midpoints = books.map(bookMidpointInt);
   if (midpoints.some(value => value === null) || !closeBookMidpoints(midpoints)) return null;
-  const step = sharedAlignedBookStep(books);
+  const step = sharedAlignedBookStep(books, orderCellsByInstrument);
   if (step === null) return null;
 
   const allPrices = [];
+  const forcePrices = [];
   for (const book of books) {{
-    for (const level of [...(book.bids || []), ...(book.asks || [])]) {{
-      const key = priceInt(level.price);
-      if (key !== null) allPrices.push(key);
-    }}
+    allPrices.push(...bookMarketPriceKeys(book));
+    const bookOrderPrices = orderPriceKeys(orderCellsByInstrument.get(book.instrument || ""));
+    allPrices.push(...bookOrderPrices);
+    forcePrices.push(...bookOrderPrices);
   }}
   if (!allPrices.length) return null;
 
@@ -2073,15 +2144,15 @@ function alignedBookLayout(books) {{
   const desiredTop = center + Math.floor((rowCount - 1) / 2) * step;
   const minTop = lowestGrid + (rowCount - 1) * step;
   const maxTop = highestGrid;
-  return {{
+  return expandWindowForPrices({{
     step,
     top: Math.min(Math.max(desiredTop, minTop), maxTop),
     rowCount,
     midpoint: center,
-  }};
+  }}, forcePrices, step);
 }}
 
-function denseBookWindow(prices, step, bestBid, bestAsk) {{
+function denseBookWindow(prices, step, bestBid, bestAsk, forcePrices = []) {{
   const highest = Math.max(...prices);
   const lowest = Math.min(...prices);
   const maxRows = Math.floor((highest - lowest) / step) + 1;
@@ -2095,37 +2166,64 @@ function denseBookWindow(prices, step, bestBid, bestAsk) {{
     Math.max(0, centerOffset - Math.floor((rowCount - 1) / 2)),
     maxStartOffset,
   );
-  return {{
+  return expandWindowForPrices({{
     top: highest - startOffset * step,
     rowCount,
-  }};
+  }}, forcePrices, step);
 }}
 
-function renderCompactBook(book, meta) {{
-  const rows = [];
+function renderCompactBook(book, meta, orderCellsByPrice = null) {{
   const depth = Math.max(book.bids.length, book.asks.length, trace.book_depth || 0);
-  const asks = book.asks.slice(0, depth).reverse();
-  const bids = book.bids.slice(0, depth);
-  for (const ask of asks) {{
-    rows.push(bookRow(null, ask.price, ask.quantity, meta, "", priceInt(ask.price)));
-  }}
-  for (let i = 0; i < bids.length; i++) {{
-    const rowClass = i === 0 && asks.length ? "book-bid-start" : "";
-    rows.push(bookRow(bids[i].quantity, bids[i].price, null, meta, rowClass, priceInt(bids[i].price)));
-  }}
-  return rows;
+  const asks = compactSideRows(book, "ask", depth, meta, orderCellsByPrice);
+  const bids = compactSideRows(book, "bid", depth, meta, orderCellsByPrice, asks.length ? "book-bid-start" : "");
+  return [...asks, ...bids];
 }}
 
-function renderDenseBook(book, meta, layout = null) {{
+function orderSideForCompactRow(entries, priceKey, bestBid, bestAsk) {{
+  if (entries.some(entry => String(entry.side || "").toLowerCase() === "sell")) return "ask";
+  if (entries.some(entry => String(entry.side || "").toLowerCase() === "ask")) return "ask";
+  if (entries.some(entry => String(entry.side || "").toLowerCase() === "buy")) return "bid";
+  if (entries.some(entry => String(entry.side || "").toLowerCase() === "bid")) return "bid";
+  if (bestAsk !== null && priceKey >= bestAsk) return "ask";
+  if (bestBid !== null && priceKey <= bestBid) return "bid";
+  return "bid";
+}}
+
+function compactSideRows(book, side, depth, meta, orderCellsByPrice = null, firstRowClass = "") {{
+  const levels = sideMap((side === "ask" ? book.asks : book.bids).slice(0, depth));
+  const bestBid = book.best_bid ? priceInt(book.best_bid.price) : maxMapKey(sideMap(book.bids));
+  const bestAsk = book.best_ask ? priceInt(book.best_ask.price) : minMapKey(sideMap(book.asks));
+  if (orderCellsByPrice) {{
+    for (const [priceKey, entries] of orderCellsByPrice.entries()) {{
+      if (levels.has(priceKey)) continue;
+      if (orderSideForCompactRow(entries, priceKey, bestBid, bestAsk) === side) {{
+        levels.set(priceKey, null);
+      }}
+    }}
+  }}
+  return Array.from(levels.keys())
+    .sort((a, b) => b - a)
+    .map((priceKey, rowIndex) => {{
+      const level = levels.get(priceKey);
+      const quantity = level?.quantity ?? null;
+      const rowClass = rowIndex === 0 ? firstRowClass : "";
+      return side === "ask"
+        ? bookRow(null, priceFromInt(priceKey), quantity, meta, rowClass, priceKey, "ask", orderCellsByPrice)
+        : bookRow(quantity, priceFromInt(priceKey), null, meta, rowClass, priceKey, "bid", orderCellsByPrice);
+    }});
+}}
+
+function renderDenseBook(book, meta, layout = null, orderCellsByPrice = null) {{
   const bidLevels = sideMap(book.bids);
   const askLevels = sideMap(book.asks);
-  const prices = [...bidLevels.keys(), ...askLevels.keys()];
+  const orderPrices = orderPriceKeys(orderCellsByPrice);
+  const prices = [...new Set([...bidLevels.keys(), ...askLevels.keys(), ...orderPrices])];
   if (!prices.length) return [];
 
-  const step = layout?.step ?? inferredBookStep(book);
+  const step = layout?.step ?? inferredBookStep(book, orderPrices);
   const bestBid = book.best_bid ? priceInt(book.best_bid.price) : maxMapKey(bidLevels);
   const bestAsk = book.best_ask ? priceInt(book.best_ask.price) : minMapKey(askLevels);
-  const {{ top, rowCount }} = layout ?? denseBookWindow(prices, step, bestBid, bestAsk);
+  const {{ top, rowCount }} = layout ?? denseBookWindow(prices, step, bestBid, bestAsk, orderPrices);
   const rows = [];
   let addedBidStart = false;
   for (let i = 0; i < rowCount; i++) {{
@@ -2143,7 +2241,7 @@ function renderDenseBook(book, meta, layout = null) {{
             : "";
     const rowClass = !addedBidStart && bestBid !== null && bestAsk !== null && price <= bestBid ? "book-bid-start" : "";
     if (rowClass) addedBidStart = true;
-    rows.push(bookRow(bid?.quantity ?? null, priceFromInt(price), ask?.quantity ?? null, meta, rowClass, price, side));
+    rows.push(bookRow(bid?.quantity ?? null, priceFromInt(price), ask?.quantity ?? null, meta, rowClass, price, side, orderCellsByPrice));
   }}
   return rows;
 }}
@@ -2173,18 +2271,21 @@ function frameUpdatedInstruments(frame) {{
 }}
 
 function orderBookPanelHtml(book, bookIndex, isUpdating) {{
-  const cls = isUpdating ? "order-book-panel updating" : "order-book-panel";
   const instrument = book.instrument || "";
+  const hasOrderColumn = simulationHasOrdersForInstrument(instrument);
+  const cls = ["order-book-panel", isUpdating ? "updating" : "", hasOrderColumn ? "has-orders" : ""].filter(Boolean).join(" ");
   const meta = bookMeta(book);
-  return `<section class="${{cls}}" data-book-index="${{bookIndex}}" data-instrument="${{escapeHtml(instrument)}}" style="${{bookPanelStyle(meta)}}">
+  const orderCol = hasOrderColumn ? `<col class="book-col-orders">` : "";
+  const orderHeader = hasOrderColumn ? `<th>Orders</th>` : "";
+  return `<section class="${{cls}}" data-book-index="${{bookIndex}}" data-instrument="${{escapeHtml(instrument)}}" style="${{bookPanelStyle(meta, hasOrderColumn)}}">
     <div class="section-title">
       <span class="pill book-instrument">${{escapeHtml(instrument)}}</span>
       <span class="strategy-position" data-strategy-position hidden title="Current strategy position"></span>
     </div>
     <div class="content book-scroll">
       <table>
-        <colgroup><col class="book-col-qty"><col class="book-col-price"><col class="book-col-qty"></colgroup>
-        <thead><tr><th class="bid">Bid Qty</th><th>Price</th><th class="ask">Ask Qty</th></tr></thead>
+        <colgroup><col class="book-col-qty"><col class="book-col-price">${{orderCol}}</colgroup>
+        <thead><tr><th>Qty</th><th>Price</th>${{orderHeader}}</tr></thead>
         <tbody class="book"></tbody>
       </table>
       <div class="book-marker-layer"></div>
@@ -2321,6 +2422,12 @@ function simulationHasEvents() {{
   return simulationActions().length > 0 || simulationFills().length > 0;
 }}
 
+function simulationHasOrdersForInstrument(instrument) {{
+  if (!instrument) return false;
+  return simulationActions().some(action => action.instrument === instrument)
+    || simulationFills().some(fill => fill.instrument === instrument);
+}}
+
 function actionTypeClass(action) {{
   return String(action?.action_type || "action").replace(/[^a-z0-9_-]/gi, "-");
 }}
@@ -2415,23 +2522,6 @@ function actionMetaText(action) {{
   if (clientOrderId) pieces.push(clientOrderId);
   if (fairValue) pieces.push(`fv ${{fairValue}}`);
   return pieces.join(" | ");
-}}
-
-function actionMarkerText(action) {{
-  const side = String(action.side || "").slice(0, 1).toUpperCase();
-  const quantity = formatActionNumber(action.quantity);
-  return [displayActionType(action), side, quantity].filter(Boolean).join(" ");
-}}
-
-function orderMarkerText(order) {{
-  const side = String(order.side || "").slice(0, 1).toUpperCase();
-  const quantity = formatActionNumber(order.remaining_quantity ?? order.quantity);
-  const prefix = order.markerKind === "submit"
-    ? "submit"
-    : order.markerKind === "cancel"
-      ? "cancel"
-      : "open";
-  return [prefix, side, quantity].filter(Boolean).join(" ");
 }}
 
 function actionSummary(action) {{
@@ -2596,7 +2686,6 @@ function applyFillToOrder(order, fill) {{
 function simulationOrderState(frame) {{
   const packetIndex = frame.packet_index;
   const activeOrders = new Map();
-  const packetOrderEvents = [];
   const packetFills = [];
   for (const event of simulationEventsThroughPacket(packetIndex)) {{
     const record = event.record;
@@ -2616,32 +2705,100 @@ function simulationOrderState(frame) {{
     const actionType = String(record.action_type || "");
     if (actionType === "submit" || actionType === "ioc_submit") {{
       const order = orderFromAction(record);
-      if (order && isCurrentPacket) {{
-        packetOrderEvents.push({{ ...order, markerKind: "submit" }});
-      }}
       if (order && actionType !== "ioc_submit" && record.time_in_force !== "ioc") {{
         activeOrders.set(order.client_order_id, order);
       }}
       continue;
     }}
     if (actionType === "cancel") {{
-      const existing = activeOrders.get(record.client_order_id);
-      if (existing && isCurrentPacket) {{
-        packetOrderEvents.push({{ ...existing, markerKind: "cancel" }});
-      }}
       if (record.client_order_id) activeOrders.delete(record.client_order_id);
     }}
   }}
 
-  const eventOrderIds = new Set(packetOrderEvents.map(order => order.client_order_id));
-  const activeMarkers = Array.from(activeOrders.values())
-    .filter(order => !eventOrderIds.has(order.client_order_id))
-    .map(order => ({{ ...order, markerKind: "active" }}));
   return {{
     activeOrders: Array.from(activeOrders.values()),
-    orderMarkers: [...packetOrderEvents, ...activeMarkers],
     fills: packetFills,
   }};
+}}
+
+function orderCellEntryFromOrder(order) {{
+  const price = finiteNumber(order.price);
+  const remainingQuantity = finiteNumber(order.remaining_quantity ?? order.quantity);
+  if (price === null || remainingQuantity === null) return null;
+  return {{
+    client_order_id: clientOrderText(order),
+    fillQuantity: 0,
+    price,
+    remainingQuantity: Math.max(0, remainingQuantity),
+    side: order.side || null,
+  }};
+}}
+
+function addOrderEntry(entriesByPrice, entry) {{
+  const priceKey = priceInt(entry.price);
+  if (priceKey === null) return;
+  if (!entriesByPrice.has(priceKey)) entriesByPrice.set(priceKey, []);
+  entriesByPrice.get(priceKey).push(entry);
+}}
+
+function bookOrderCellsByPrice(frame, instrument) {{
+  if (!instrument) return null;
+  const state = simulationOrderState(frame);
+  const entriesByOrder = new Map();
+  for (const order of state.activeOrders) {{
+    if (order.instrument !== instrument) continue;
+    const entry = orderCellEntryFromOrder(order);
+    if (!entry) continue;
+    entriesByOrder.set(entry.client_order_id, entry);
+  }}
+  for (const fill of state.fills) {{
+    if (fill.instrument !== instrument) continue;
+    const clientOrderId = clientOrderText(fill);
+    if (!clientOrderId) continue;
+    const fillQuantity = finiteNumber(fill.quantity) ?? 0;
+    const fillPrice = finiteNumber(fill.price);
+    const fillRemaining = finiteNumber(fill.remaining_quantity);
+    let entry = entriesByOrder.get(clientOrderId);
+    if (!entry) {{
+      if (fillPrice === null) continue;
+      entry = {{
+        client_order_id: clientOrderId,
+        fillQuantity: 0,
+        price: fillPrice,
+        remainingQuantity: fillRemaining ?? 0,
+        side: fill.side || null,
+      }};
+      entriesByOrder.set(clientOrderId, entry);
+    }} else {{
+      if (fillPrice !== null) entry.price = fillPrice;
+      if (fillRemaining !== null) entry.remainingQuantity = Math.max(0, fillRemaining);
+      if (!entry.side && fill.side) entry.side = fill.side;
+    }}
+    entry.fillQuantity += Math.max(0, fillQuantity);
+  }}
+
+  const entriesByPrice = new Map();
+  for (const entry of entriesByOrder.values()) {{
+    if (entry.remainingQuantity <= 0 && entry.fillQuantity <= 0) continue;
+    addOrderEntry(entriesByPrice, entry);
+  }}
+  return entriesByPrice;
+}}
+
+function renderBookOrderEntry(entry) {{
+  const color = sideColor(entry.side);
+  const sizeText = formatActionNumber(entry.remainingQuantity);
+  const fillQuantity = finiteNumber(entry.fillQuantity) ?? 0;
+  const fillText = fillQuantity > 0 ? formatActionNumber(fillQuantity) : "";
+  const title = entry.client_order_id ? `client order ${{entry.client_order_id}}` : "";
+  const fillHtml = fillText ? `<span class="order-fill-box">F ${{escapeHtml(fillText)}}</span>` : "";
+  return `<span class="order-stack" style="--order-color:${{color}}" title="${{escapeHtml(title)}}"><span class="order-size-box">${{escapeHtml(sizeText)}}</span>${{fillHtml}}</span>`;
+}}
+
+function orderBookCell(priceKey, orderCellsByPrice) {{
+  if (!orderCellsByPrice) return "";
+  const entries = priceKey === null ? [] : (orderCellsByPrice.get(priceKey) || []);
+  return `<td class="orders-cell">${{entries.map(renderBookOrderEntry).join("")}}</td>`;
 }}
 
 function togglePanel(panelName) {{
@@ -3396,24 +3553,6 @@ function signalMarkerTop(price, panel) {{
   return firstCenter + ((topPrice - signalPrice) / step) * (secondCenter - firstCenter);
 }}
 
-function orderPriceMarkers(frame, panel) {{
-  const bookInstrument = panel.dataset.instrument || "";
-  const markers = [];
-  for (const order of simulationOrderState(frame).orderMarkers) {{
-    if (order.instrument !== bookInstrument) continue;
-    const price = finiteNumber(order.price);
-    const top = price === null ? null : signalMarkerTop(price, panel);
-    if (top === null) continue;
-    const color = sideColor(order.side);
-    const label = escapeHtml(orderMarkerText(order));
-    const stateClass = escapeHtml(order.markerKind || "active");
-    markers.push(
-      `<div class="order-marker ${{stateClass}}" style="--order-color:${{color}}; top:${{top}}px"><span class="action-marker-label">${{label}}</span></div>`
-    );
-  }}
-  return markers;
-}}
-
 function renderStrategyPosition(frame, book, panel) {{
   const badge = panel.querySelector("[data-strategy-position]");
   if (!badge) return;
@@ -3449,19 +3588,34 @@ function renderSignalMarkers(frame, panel) {{
       `<div class="signal-marker" style="--signal-color:${{color}}; top:${{top}}px"></div>`
     );
   }});
-  markers.push(...orderPriceMarkers(frame, panel));
   layer.innerHTML = markers.join("");
 }}
 
-function renderBook(book, frame, panel, layout = null) {{
+function renderBook(book, frame, panel, layout = null, orderCellsByPrice = null) {{
   const meta = bookMeta(book);
-  const rows = hideEmptyLevels ? renderCompactBook(book, meta) : renderDenseBook(book, meta, layout);
+  const visibleOrderCellsByPrice = panel.classList.contains("has-orders")
+    ? orderCellsByPrice ?? bookOrderCellsByPrice(frame, book.instrument || "")
+    : null;
+  const rows = hideEmptyLevels
+    ? renderCompactBook(book, meta, visibleOrderCellsByPrice)
+    : renderDenseBook(book, meta, layout, visibleOrderCellsByPrice);
   const tbody = panel.querySelector(".book");
   if (!tbody) return;
   tbody.innerHTML = rows.join("");
   renderStrategyPosition(frame, book, panel);
   if (!layout) centerBookAtMidpoint(book, panel);
   renderSignalMarkers(frame, panel);
+}}
+
+function orderCellsByInstrumentForBooks(frame, books) {{
+  const cells = new Map();
+  for (const book of books) {{
+    const instrument = book.instrument || "";
+    if (simulationHasOrdersForInstrument(instrument)) {{
+      cells.set(instrument, bookOrderCellsByPrice(frame, instrument));
+    }}
+  }}
+  return cells;
 }}
 
 function renderOrderBooks(frame) {{
@@ -3473,14 +3627,15 @@ function renderOrderBooks(frame) {{
     orderBooks.innerHTML = `<section class="order-book-panel"><div class="content">No order books</div></section>`;
     return;
   }}
-  const layout = alignedBookLayout(books);
+  const orderCellsByInstrument = orderCellsByInstrumentForBooks(frame, books);
+  const layout = alignedBookLayout(books, orderCellsByInstrument);
   orderBooks.classList.toggle("aligned-books", Boolean(layout));
   orderBooks.innerHTML = books.map((book, bookIndex) => (
     orderBookPanelHtml(book, bookIndex, updated.has(book.instrument))
   )).join("");
   for (const panel of orderBooks.querySelectorAll(".order-book-panel")) {{
     const book = books[Number(panel.dataset.bookIndex)];
-    if (book) renderBook(book, frame, panel, layout);
+    if (book) renderBook(book, frame, panel, layout, orderCellsByInstrument.get(book.instrument || ""));
   }}
   setupSharedBookScroll(layout);
   if (layout) centerAlignedBooks(layout);
