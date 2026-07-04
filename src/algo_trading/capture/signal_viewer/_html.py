@@ -57,6 +57,9 @@ def _viewer_html(title: str) -> str:
   --updating-bg: #fffdf0;
   --updating-line: #d6b84f;
   --updating-shadow: rgba(214, 184, 79, 0.24);
+  --both-level-bg: #fff7ed;
+  --both-level-line: #f59e0b;
+  --both-level-text: #92400e;
   --book-header-height: 28px;
   --book-level-height: 24px;
   --book-visible-levels: 30;
@@ -106,6 +109,9 @@ def _viewer_html(title: str) -> str:
   --updating-bg: #3b3112;
   --updating-line: #a88722;
   --updating-shadow: rgba(168, 135, 34, 0.24);
+  --both-level-bg: rgba(251, 191, 36, 0.14);
+  --both-level-line: #fbbf24;
+  --both-level-text: #fcd34d;
 }}
 * {{ box-sizing: border-box; }}
 body {{
@@ -483,6 +489,36 @@ th {{
 .bid {{ color: var(--bid); }}
 .ask {{ color: var(--ask); }}
 .book-bid-start td {{ border-top: 1px solid var(--line); }}
+.book-both-sided td {{
+  box-shadow: inset 0 1px 0 var(--both-level-line), inset 0 -1px 0 var(--both-level-line);
+}}
+.book-both-price {{
+  background: var(--both-level-bg);
+  color: var(--text);
+  font-weight: 800;
+  position: relative;
+}}
+.book-both-price::before,
+.book-both-price::after {{
+  border-radius: 999px;
+  bottom: 4px;
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  top: 4px;
+  width: 2px;
+}}
+.book-both-price::before {{
+  background: var(--bid);
+  left: 0;
+}}
+.book-both-price::after {{
+  background: var(--ask);
+  right: 0;
+}}
+.book-both-quantity {{
+  background: color-mix(in srgb, var(--both-level-bg) 55%, transparent);
+}}
 .update-grid {{
   display: grid;
   grid-template-columns: minmax(130px, 0.34fr) minmax(0, 1fr);
@@ -1246,19 +1282,41 @@ function bookPanelStyle(meta, hasOrderColumn = false) {{
 }}
 
 function quantityCell(value, cls, meta) {{
+  return quantityCellWithTitle(value, cls, meta);
+}}
+
+function quantityCellWithTitle(value, cls, meta, title = "") {{
+  const titleAttr = title ? ` title="${{title}}"` : "";
   if (value === undefined || value === null || !Number.isFinite(value)) {{
-    return `<td class="${{cls}} quantity"></td>`;
+    return `<td class="${{cls}} quantity"${{titleAttr}}></td>`;
   }}
   const parts = bookQuantityParts(value, meta.quantityDecimals);
   const dotClass = parts.hasDecimal ? "quantity-dot" : "quantity-dot empty";
-  return `<td class="${{cls}} quantity"><span class="quantity-value"><span class="quantity-int">${{parts.integer}}</span><span class="${{dotClass}}">.</span><span class="quantity-frac">${{parts.fraction}}</span></span></td>`;
+  return `<td class="${{cls}} quantity"${{titleAttr}}><span class="quantity-value"><span class="quantity-int">${{parts.integer}}</span><span class="${{dotClass}}">.</span><span class="quantity-frac">${{parts.fraction}}</span></span></td>`;
 }}
 
-function bookQuantityCell(bidQuantity, askQuantity, meta, impliedSide = "") {{
-  if (askQuantity !== undefined && askQuantity !== null && Number.isFinite(askQuantity)) {{
+function hasQuantity(value) {{
+  return value !== undefined && value !== null && Number.isFinite(value);
+}}
+
+function bothSidesTitle(price, bidQuantity, askQuantity, meta) {{
+  return `Bid and ask both have quantity at ${{formatBookNumber(price, meta.priceDecimals)}}; bid ${{formatBookQuantity(bidQuantity, meta.quantityDecimals)}}; ask ${{formatBookQuantity(askQuantity, meta.quantityDecimals)}}`;
+}}
+
+function bookQuantityCell(bidQuantity, askQuantity, meta, impliedSide) {{
+  return bookQuantityCellWithTitle(bidQuantity, askQuantity, meta, impliedSide);
+}}
+
+function bookQuantityCellWithTitle(bidQuantity, askQuantity, meta, impliedSide = "", bothTitle = "") {{
+  if (hasQuantity(bidQuantity) && hasQuantity(askQuantity)) {{
+    const side = impliedSide === "ask" ? "ask" : "bid";
+    const shownQuantity = side === "ask" ? askQuantity : bidQuantity;
+    return quantityCellWithTitle(shownQuantity, `${{side}} book-both-quantity`, meta, bothTitle);
+  }}
+  if (hasQuantity(askQuantity)) {{
     return quantityCell(askQuantity, "ask", meta);
   }}
-  if (bidQuantity !== undefined && bidQuantity !== null && Number.isFinite(bidQuantity)) {{
+  if (hasQuantity(bidQuantity)) {{
     return quantityCell(bidQuantity, "bid", meta);
   }}
   return `<td class="${{impliedSide}} quantity"></td>`;
@@ -1277,9 +1335,14 @@ function priceCellClass(bidQuantity, askQuantity, impliedSide = "") {{
 }}
 
 function bookRow(bidQuantity, price, askQuantity, meta, rowClass = "", priceKey = null, impliedSide = "", orderCellsByPrice = null) {{
-  const attrs = priceKey === null ? "" : ` data-price-int="${{priceKey}}"`;
-  const priceClass = priceCellClass(bidQuantity, askQuantity, impliedSide);
-  return `<tr class="${{rowClass}}"${{attrs}}>${{bookQuantityCell(bidQuantity, askQuantity, meta, impliedSide)}}${{cell(price, priceClass, meta.priceDecimals)}}${{orderBookCell(priceKey, orderCellsByPrice)}}</tr>`;
+  const hasBothSides = hasQuantity(bidQuantity) && hasQuantity(askQuantity);
+  const classes = [rowClass, hasBothSides ? "book-both-sided" : ""].filter(Boolean).join(" ");
+  const priceAttr = priceKey === null ? "" : ` data-price-int="${{priceKey}}"`;
+  const bothTitle = hasBothSides ? bothSidesTitle(price, bidQuantity, askQuantity, meta) : "";
+  const titleAttr = hasBothSides ? ` title="${{bothTitle}}"` : "";
+  const attrs = `${{priceAttr}}${{titleAttr}}`;
+  const priceClass = [priceCellClass(bidQuantity, askQuantity, impliedSide), hasBothSides ? "book-both-price" : ""].filter(Boolean).join(" ");
+  return `<tr class="${{classes}}"${{attrs}}>${{bookQuantityCellWithTitle(bidQuantity, askQuantity, meta, impliedSide, bothTitle)}}${{cell(price, priceClass, meta.priceDecimals)}}${{orderBookCell(priceKey, orderCellsByPrice)}}</tr>`;
 }}
 
 function sideMap(levels) {{
