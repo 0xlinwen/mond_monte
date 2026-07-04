@@ -13,7 +13,7 @@ use algo_mm_valuation::TimedCounter;
 use algo_mm_valuation::{SignalNotification, SignalRegistry, SignalSnapshot, SignalValue};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
-use lookaheads::{LookaheadInstance, LookaheadNode, MarketUpdateMatch};
+use lookaheads::{LookaheadInstance, LookaheadKind, LookaheadNode, MarketUpdateMatch};
 use samplers::SamplerNode;
 use serde::Serialize;
 use serde_json::{Value as JsonValue, json};
@@ -1077,7 +1077,12 @@ struct DataCaptureProcess {
     end_ns: Timestamp,
     samplers: Vec<SamplerNode>,
     lookaheads: Vec<LookaheadNode>,
-    lookahead_instances: Vec<LookaheadInstance>,
+    time_lookahead_instances: Vec<LookaheadInstance>,
+    market_update_lookahead_instances: Vec<LookaheadInstance>,
+    signal_lookahead_instances: Vec<LookaheadInstance>,
+    has_time_lookaheads: bool,
+    has_market_update_lookaheads: bool,
+    has_signal_lookaheads: bool,
     bbo_by_instrument: BTreeMap<InstrumentId, CaptureBbo>,
     packet_dirty_signals: BTreeSet<SignalId>,
     signal_ids: Vec<SignalId>,
@@ -1128,6 +1133,15 @@ impl DataCaptureProcess {
             .iter()
             .map(LookaheadNode::from_config)
             .collect::<Result<Vec<_>>>()?;
+        let has_time_lookaheads = lookaheads
+            .iter()
+            .any(|lookahead| lookahead.kind() == LookaheadKind::Time);
+        let has_market_update_lookaheads = lookaheads
+            .iter()
+            .any(|lookahead| lookahead.kind() == LookaheadKind::MarketUpdate);
+        let has_signal_lookaheads = lookaheads
+            .iter()
+            .any(|lookahead| lookahead.kind() == LookaheadKind::Signal);
         let mut columns = vec!["timestamp".to_owned()];
         columns.extend(samplers.iter().map(|sampler| sampler.id.clone()));
         for id in &signal_ids {
@@ -1143,7 +1157,12 @@ impl DataCaptureProcess {
             end_ns,
             samplers,
             lookaheads,
-            lookahead_instances: Vec::new(),
+            time_lookahead_instances: Vec::new(),
+            market_update_lookahead_instances: Vec::new(),
+            signal_lookahead_instances: Vec::new(),
+            has_time_lookaheads,
+            has_market_update_lookaheads,
+            has_signal_lookaheads,
             bbo_by_instrument: BTreeMap::new(),
             packet_dirty_signals: BTreeSet::new(),
             signal_ids,
@@ -1341,10 +1360,13 @@ impl DataCaptureProcess {
         include_cutoff: bool,
         engine: &MarketDataEngine,
     ) {
+        if !self.has_time_lookaheads || self.time_lookahead_instances.is_empty() {
+            return;
+        }
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
-        self.fulfill_matching_lookaheads(
-            |instance| {
+        let fulfilled =
+            Self::take_matching_lookaheads(&mut self.time_lookahead_instances, |instance| {
                 instance.time_target().is_some_and(|target_ns| {
                     if include_cutoff {
                         target_ns <= cutoff_ns
@@ -1352,9 +1374,8 @@ impl DataCaptureProcess {
                         target_ns < cutoff_ns
                     }
                 })
-            },
-            engine,
-        );
+            });
+        self.fulfill_lookaheads(fulfilled, engine);
         #[cfg(feature = "profiling")]
         if let Some(start) = start {
             self.profile.time_lookaheads.record(start.elapsed());
@@ -1366,39 +1387,55 @@ impl DataCaptureProcess {
         cycles: &[MarketDataEngineCycle],
         engine: &MarketDataEngine,
     ) {
+        if !self.has_market_update_lookaheads {
+            return;
+        }
         for cycle in cycles {
             let update_match = self.market_update_match(cycle);
-            self.fulfill_matching_lookaheads(
+            if self.market_update_lookahead_instances.is_empty() {
+                continue;
+            }
+            let fulfilled = Self::take_matching_lookaheads(
+                &mut self.market_update_lookahead_instances,
                 |instance| instance.on_market_update(cycle, update_match),
-                engine,
             );
+            self.fulfill_lookaheads(fulfilled, engine);
         }
     }
 
     fn fulfill_signal_lookaheads(&mut self, engine: &MarketDataEngine) {
+        if !self.has_signal_lookaheads || self.signal_lookahead_instances.is_empty() {
+            return;
+        }
         let dirty_signals = self.packet_dirty_signals.clone();
-        self.fulfill_matching_lookaheads(
-            |instance| {
+        let fulfilled =
+            Self::take_matching_lookaheads(&mut self.signal_lookahead_instances, |instance| {
                 instance.clock_signal_changed(&dirty_signals) && instance.on_end_of_packet(engine)
-            },
-            engine,
-        );
+            });
+        self.fulfill_lookaheads(fulfilled, engine);
     }
 
-    fn fulfill_matching_lookaheads(
-        &mut self,
+    fn take_matching_lookaheads(
+        instances: &mut Vec<LookaheadInstance>,
         mut should_fulfill: impl FnMut(&mut LookaheadInstance) -> bool,
-        engine: &MarketDataEngine,
-    ) {
-        let mut remaining = Vec::with_capacity(self.lookahead_instances.len());
-        for mut instance in std::mem::take(&mut self.lookahead_instances) {
+    ) -> Vec<LookaheadInstance> {
+        let mut fulfilled = Vec::new();
+        let mut remaining = Vec::with_capacity(instances.len());
+        for mut instance in std::mem::take(instances) {
             if should_fulfill(&mut instance) {
-                self.fulfill_lookahead(instance, engine);
+                fulfilled.push(instance);
             } else {
                 remaining.push(instance);
             }
         }
-        self.lookahead_instances = remaining;
+        *instances = remaining;
+        fulfilled
+    }
+
+    fn fulfill_lookaheads(&mut self, instances: Vec<LookaheadInstance>, engine: &MarketDataEngine) {
+        for instance in instances {
+            self.fulfill_lookahead(instance, engine);
+        }
     }
 
     fn fulfill_lookahead(&mut self, instance: LookaheadInstance, engine: &MarketDataEngine) {
@@ -1501,7 +1538,13 @@ impl DataCaptureProcess {
                 {
                     self.profile.lookahead_instances_created += 1;
                 }
-                self.lookahead_instances.push(instance);
+                match instance.kind() {
+                    LookaheadKind::Time => self.time_lookahead_instances.push(instance),
+                    LookaheadKind::MarketUpdate => {
+                        self.market_update_lookahead_instances.push(instance)
+                    }
+                    LookaheadKind::Signal => self.signal_lookahead_instances.push(instance),
+                }
             }
         }
         #[cfg(feature = "profiling")]

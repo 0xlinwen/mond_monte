@@ -12,6 +12,13 @@ pub(crate) struct LookaheadNode {
     condition: LookaheadCondition,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LookaheadKind {
+    Time,
+    MarketUpdate,
+    Signal,
+}
+
 #[derive(Clone)]
 enum LookaheadCondition {
     Time {
@@ -190,9 +197,28 @@ impl LookaheadNode {
             condition,
         })
     }
+
+    pub(crate) fn kind(&self) -> LookaheadKind {
+        match &self.condition {
+            LookaheadCondition::Time { .. } => LookaheadKind::Time,
+            LookaheadCondition::MarketUpdate(_) | LookaheadCondition::Volume { .. } => {
+                LookaheadKind::MarketUpdate
+            }
+            LookaheadCondition::Signal { .. } => LookaheadKind::Signal,
+        }
+    }
 }
 
 impl LookaheadInstance {
+    pub(crate) fn kind(&self) -> LookaheadKind {
+        match &self.condition {
+            LookaheadInstanceCondition::Time { .. } => LookaheadKind::Time,
+            LookaheadInstanceCondition::MarketUpdate(_)
+            | LookaheadInstanceCondition::Volume { .. } => LookaheadKind::MarketUpdate,
+            LookaheadInstanceCondition::Signal { .. } => LookaheadKind::Signal,
+        }
+    }
+
     pub(crate) fn time_target(&self) -> Option<Timestamp> {
         match &self.condition {
             LookaheadInstanceCondition::Time { target_ns } => Some(*target_ns),
