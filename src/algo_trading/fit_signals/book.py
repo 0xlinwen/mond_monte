@@ -12,6 +12,7 @@ from algo_trading.signals import (
     Midpoint,
     PriceForNotional,
     PriceForRestingQuantity,
+    PriceForSize,
 )
 
 
@@ -75,6 +76,32 @@ class PriceForNotionalFitSignal(FitSignal):
         return PriceForNotional(
             self.instrument,
             self.notional,
+            self.metric,
+            invalid_if_out_of_size=self.invalid_if_out_of_size,
+        )
+
+
+@dataclass(frozen=True)
+class PriceForSizeFitSignal(FitSignal):
+    """Fit signal for a size-aware book price at a target base quantity."""
+
+    instrument: str
+    quantity: int | float
+    metric: str = "mean"
+    invalid_if_out_of_size: bool = False
+
+    price_centered: ClassVar[bool] = True
+
+    @property
+    def name(self) -> str:
+        if self.metric == "mean":
+            return f"pfs_{self.quantity}_{self.instrument}"
+        return f"pfs_{self.metric}_{self.quantity}_{self.instrument}"
+
+    def get_signal(self) -> PriceForSize:
+        return PriceForSize(
+            self.instrument,
+            self.quantity,
             self.metric,
             invalid_if_out_of_size=self.invalid_if_out_of_size,
         )

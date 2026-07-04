@@ -10,12 +10,14 @@ from algo_trading.fit_signals import (
     MidpointFitSignal,
     PriceForNotionalFitSignal,
     PriceForRestingQuantityFitSignal,
+    PriceForSizeFitSignal,
     StaticRatioRelativePriceFitSignal,
     VolumeClockedEMATradePriceFitSignal,
 )
 from algo_trading.signal_families.book import (
     get_midpoint_signal,
     get_pfn_signals,
+    get_pfs_signals,
     get_pfrq_signals,
 )
 from algo_trading.signal_families.relative_price import (
@@ -35,6 +37,7 @@ from algo_trading.signals import (
     Midpoint,
     PriceForNotional,
     PriceForRestingQuantity,
+    PriceForSize,
     TimeClock,
     TradeAttrImpulse,
     TradePacketAccumulatorImpulse,
@@ -105,6 +108,50 @@ class SignalFamiliesTests(unittest.TestCase):
             get_pfn_signals("OKX.MONUSDT", notionals=[])
         with self.assertRaisesRegex(ValueError, "notionals"):
             get_pfn_signals("OKX.MONUSDT", notionals=[0])
+
+    def test_get_pfs_signals_accepts_custom_quantity_options(self) -> None:
+        fit_signals = get_pfs_signals(
+            "OKX.MONUSDT",
+            quantities=[25, 75],
+            metric="ask",
+        )
+
+        self.assert_fit_signal_names(
+            fit_signals,
+            [
+                "pfs_ask_25_OKX.MONUSDT",
+                "pfs_ask_75_OKX.MONUSDT",
+            ],
+        )
+        self.assertEqual(
+            fit_signals,
+            [
+                PriceForSizeFitSignal("OKX.MONUSDT", 25, metric="ask"),
+                PriceForSizeFitSignal("OKX.MONUSDT", 75, metric="ask"),
+            ],
+        )
+        self.assertEqual(
+            self.concrete_signals(fit_signals),
+            [
+                PriceForSize(
+                    "OKX.MONUSDT",
+                    25,
+                    metric="ask",
+                    invalid_if_out_of_size=False,
+                ),
+                PriceForSize(
+                    "OKX.MONUSDT",
+                    75,
+                    metric="ask",
+                    invalid_if_out_of_size=False,
+                ),
+            ],
+        )
+        self.assertTrue(all(signal.price_centered for signal in fit_signals))
+        with self.assertRaisesRegex(ValueError, "quantities"):
+            get_pfs_signals("OKX.MONUSDT", quantities=[])
+        with self.assertRaisesRegex(ValueError, "quantities"):
+            get_pfs_signals("OKX.MONUSDT", quantities=[0])
 
     def test_get_pfrq_signals_returns_ordered_metric_options(self) -> None:
         fit_signals = get_pfrq_signals("OKX.MONUSDT", max_levels=3, metric="ask")

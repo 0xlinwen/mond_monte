@@ -5,6 +5,7 @@ from .book import (
     MidpointFitSignal,
     PriceForNotionalFitSignal,
     PriceForRestingQuantityFitSignal,
+    PriceForSizeFitSignal,
     SpreadFilteredMidpointFitSignal,
 )
 from .relative_price import (
@@ -25,6 +26,7 @@ __all__ = [
     "MidpointFitSignal",
     "PriceForNotionalFitSignal",
     "PriceForRestingQuantityFitSignal",
+    "PriceForSizeFitSignal",
     "StaticRatioRelativePriceFitSignal",
     "SpreadFilteredMidpointFitSignal",
     "VolumeClockedEMATradePriceFitSignal",

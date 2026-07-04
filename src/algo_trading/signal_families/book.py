@@ -6,11 +6,13 @@ from algo_trading.fit_signals.book import (
     MidpointFitSignal,
     PriceForNotionalFitSignal,
     PriceForRestingQuantityFitSignal,
+    PriceForSizeFitSignal,
 )
 
 from ._validation import positive_number_sequence
 
 PFN_NOTIONALS = (100, 1000, 10000, 50000)
+PFS_QUANTITIES = (100, 1000, 10000, 50000)
 
 
 def get_midpoint_signal(instrument: str) -> list[MidpointFitSignal]:
@@ -31,6 +33,24 @@ def get_pfn_signals(
             invalid_if_out_of_size=False,
         )
         for notional in notionals
+    ]
+
+
+def get_pfs_signals(
+    instrument: str,
+    quantities: Sequence[int | float] = PFS_QUANTITIES,
+    metric: str = "mean",
+) -> list[PriceForSizeFitSignal]:
+    """Return PriceForSize fit signals for the requested base quantities."""
+    positive_number_sequence("quantities", quantities)
+    return [
+        PriceForSizeFitSignal(
+            instrument=instrument,
+            quantity=quantity,
+            metric=metric,
+            invalid_if_out_of_size=False,
+        )
+        for quantity in quantities
     ]
 
 
