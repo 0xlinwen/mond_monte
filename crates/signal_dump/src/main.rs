@@ -1073,7 +1073,7 @@ struct DataCaptureProcess {
     end_ns: Timestamp,
     samplers: Vec<SamplerNode>,
     lookaheads: Vec<LookaheadNode>,
-    time_lookahead_instances: Vec<LookaheadInstance>,
+    time_lookahead_schedule: BTreeMap<Timestamp, Vec<LookaheadInstance>>,
     market_update_lookahead_instances: Vec<LookaheadInstance>,
     signal_lookahead_instances: Vec<LookaheadInstance>,
     has_time_lookaheads: bool,
@@ -1153,7 +1153,7 @@ impl DataCaptureProcess {
             end_ns,
             samplers,
             lookaheads,
-            time_lookahead_instances: Vec::new(),
+            time_lookahead_schedule: BTreeMap::new(),
             market_update_lookahead_instances: Vec::new(),
             signal_lookahead_instances: Vec::new(),
             has_time_lookaheads,
@@ -1356,21 +1356,27 @@ impl DataCaptureProcess {
         include_cutoff: bool,
         engine: &MarketDataEngine,
     ) {
-        if !self.has_time_lookaheads || self.time_lookahead_instances.is_empty() {
+        if !self.has_time_lookaheads || self.time_lookahead_schedule.is_empty() {
             return;
         }
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
-        let fulfilled =
-            Self::take_matching_lookaheads(&mut self.time_lookahead_instances, |instance| {
-                instance.time_target().is_some_and(|target_ns| {
-                    if include_cutoff {
-                        target_ns <= cutoff_ns
-                    } else {
-                        target_ns < cutoff_ns
-                    }
-                })
-            });
+        let mut fulfilled = Vec::new();
+        while let Some(target_ns) = self.time_lookahead_schedule.keys().next().copied() {
+            let is_due = if include_cutoff {
+                target_ns <= cutoff_ns
+            } else {
+                target_ns < cutoff_ns
+            };
+            if !is_due {
+                break;
+            }
+            let mut instances = self
+                .time_lookahead_schedule
+                .remove(&target_ns)
+                .expect("scheduled time lookahead key exists");
+            fulfilled.append(&mut instances);
+        }
         self.fulfill_lookaheads(fulfilled, engine);
         #[cfg(feature = "profiling")]
         if let Some(start) = start {
@@ -1535,7 +1541,15 @@ impl DataCaptureProcess {
                     self.profile.lookahead_instances_created += 1;
                 }
                 match instance.kind() {
-                    LookaheadKind::Time => self.time_lookahead_instances.push(instance),
+                    LookaheadKind::Time => {
+                        let target_ns = instance
+                            .time_target()
+                            .expect("time lookahead instance has target timestamp");
+                        self.time_lookahead_schedule
+                            .entry(target_ns)
+                            .or_default()
+                            .push(instance);
+                    }
                     LookaheadKind::MarketUpdate => {
                         self.market_update_lookahead_instances.push(instance)
                     }
