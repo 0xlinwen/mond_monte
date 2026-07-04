@@ -1075,9 +1075,11 @@ struct DataCaptureProcess {
     lookaheads: Vec<LookaheadNode>,
     time_lookahead_schedule: BTreeMap<Timestamp, Vec<LookaheadInstance>>,
     market_update_lookahead_instances: Vec<LookaheadInstance>,
+    volume_lookahead_instances_by_instrument: BTreeMap<InstrumentId, Vec<LookaheadInstance>>,
     signal_lookahead_instances: Vec<LookaheadInstance>,
     has_time_lookaheads: bool,
     has_market_update_lookaheads: bool,
+    has_volume_lookaheads: bool,
     has_signal_lookaheads: bool,
     bbo_by_instrument: BTreeMap<InstrumentId, CaptureBbo>,
     packet_dirty_signals: BTreeSet<SignalId>,
@@ -1135,6 +1137,9 @@ impl DataCaptureProcess {
         let has_market_update_lookaheads = lookaheads
             .iter()
             .any(|lookahead| lookahead.kind() == LookaheadKind::MarketUpdate);
+        let has_volume_lookaheads = lookaheads
+            .iter()
+            .any(|lookahead| lookahead.kind() == LookaheadKind::Volume);
         let has_signal_lookaheads = lookaheads
             .iter()
             .any(|lookahead| lookahead.kind() == LookaheadKind::Signal);
@@ -1155,9 +1160,11 @@ impl DataCaptureProcess {
             lookaheads,
             time_lookahead_schedule: BTreeMap::new(),
             market_update_lookahead_instances: Vec::new(),
+            volume_lookahead_instances_by_instrument: BTreeMap::new(),
             signal_lookahead_instances: Vec::new(),
             has_time_lookaheads,
             has_market_update_lookaheads,
+            has_volume_lookaheads,
             has_signal_lookaheads,
             bbo_by_instrument: BTreeMap::new(),
             packet_dirty_signals: BTreeSet::new(),
@@ -1389,20 +1396,54 @@ impl DataCaptureProcess {
         cycles: &[MarketDataEngineCycle],
         engine: &MarketDataEngine,
     ) {
-        if !self.has_market_update_lookaheads {
+        if !self.has_market_update_lookaheads && !self.has_volume_lookaheads {
             return;
         }
         for cycle in cycles {
-            let update_match = self.market_update_match(cycle);
-            if self.market_update_lookahead_instances.is_empty() {
-                continue;
+            let update_match = self
+                .has_market_update_lookaheads
+                .then(|| self.market_update_match(cycle));
+            if self.has_market_update_lookaheads
+                && !self.market_update_lookahead_instances.is_empty()
+            {
+                let update_match =
+                    update_match.expect("market-update lookahead match was computed");
+                let fulfilled = Self::take_matching_lookaheads(
+                    &mut self.market_update_lookahead_instances,
+                    |instance| instance.on_market_update(update_match),
+                );
+                self.fulfill_lookaheads(fulfilled, engine);
             }
-            let fulfilled = Self::take_matching_lookaheads(
-                &mut self.market_update_lookahead_instances,
-                |instance| instance.on_market_update(cycle, update_match),
-            );
-            self.fulfill_lookaheads(fulfilled, engine);
+            self.fulfill_volume_lookaheads(cycle, engine);
         }
+    }
+
+    fn fulfill_volume_lookaheads(
+        &mut self,
+        cycle: &MarketDataEngineCycle,
+        engine: &MarketDataEngine,
+    ) {
+        if !self.has_volume_lookaheads {
+            return;
+        }
+        let MarketDataEngineCycle::Trade { update, .. } = cycle else {
+            return;
+        };
+        let instrument = update.feed.instrument().clone();
+        let Some(mut instances) = self
+            .volume_lookahead_instances_by_instrument
+            .remove(&instrument)
+        else {
+            return;
+        };
+        let fulfilled = Self::take_matching_lookaheads(&mut instances, |instance| {
+            instance.on_volume_trade(update.update.size)
+        });
+        if !instances.is_empty() {
+            self.volume_lookahead_instances_by_instrument
+                .insert(instrument, instances);
+        }
+        self.fulfill_lookaheads(fulfilled, engine);
     }
 
     fn fulfill_signal_lookaheads(&mut self, engine: &MarketDataEngine) {
@@ -1552,6 +1593,16 @@ impl DataCaptureProcess {
                     }
                     LookaheadKind::MarketUpdate => {
                         self.market_update_lookahead_instances.push(instance)
+                    }
+                    LookaheadKind::Volume => {
+                        let instrument = instance
+                            .volume_instrument()
+                            .expect("volume lookahead instance has instrument")
+                            .clone();
+                        self.volume_lookahead_instances_by_instrument
+                            .entry(instrument)
+                            .or_default()
+                            .push(instance);
                     }
                     LookaheadKind::Signal => self.signal_lookahead_instances.push(instance),
                 }

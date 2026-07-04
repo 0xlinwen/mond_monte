@@ -1,6 +1,6 @@
 use algo_mm_config::LookaheadConfig;
 use algo_mm_core::{InstrumentId, SignalId, Timestamp};
-use algo_mm_engine::{MarketDataEngine, MarketDataEngineCycle};
+use algo_mm_engine::MarketDataEngine;
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value as JsonValue;
 use std::collections::BTreeSet;
@@ -16,6 +16,7 @@ pub(crate) struct LookaheadNode {
 pub(crate) enum LookaheadKind {
     Time,
     MarketUpdate,
+    Volume,
     Signal,
 }
 
@@ -201,9 +202,8 @@ impl LookaheadNode {
     pub(crate) fn kind(&self) -> LookaheadKind {
         match &self.condition {
             LookaheadCondition::Time { .. } => LookaheadKind::Time,
-            LookaheadCondition::MarketUpdate(_) | LookaheadCondition::Volume { .. } => {
-                LookaheadKind::MarketUpdate
-            }
+            LookaheadCondition::MarketUpdate(_) => LookaheadKind::MarketUpdate,
+            LookaheadCondition::Volume { .. } => LookaheadKind::Volume,
             LookaheadCondition::Signal { .. } => LookaheadKind::Signal,
         }
     }
@@ -213,8 +213,8 @@ impl LookaheadInstance {
     pub(crate) fn kind(&self) -> LookaheadKind {
         match &self.condition {
             LookaheadInstanceCondition::Time { .. } => LookaheadKind::Time,
-            LookaheadInstanceCondition::MarketUpdate(_)
-            | LookaheadInstanceCondition::Volume { .. } => LookaheadKind::MarketUpdate,
+            LookaheadInstanceCondition::MarketUpdate(_) => LookaheadKind::MarketUpdate,
+            LookaheadInstanceCondition::Volume { .. } => LookaheadKind::Volume,
             LookaheadInstanceCondition::Signal { .. } => LookaheadKind::Signal,
         }
     }
@@ -226,11 +226,7 @@ impl LookaheadInstance {
         }
     }
 
-    pub(crate) fn on_market_update(
-        &mut self,
-        cycle: &MarketDataEngineCycle,
-        update_match: MarketUpdateMatch,
-    ) -> bool {
+    pub(crate) fn on_market_update(&mut self, update_match: MarketUpdateMatch) -> bool {
         match &mut self.condition {
             LookaheadInstanceCondition::MarketUpdate(instance) => {
                 if !instance.matches(update_match) {
@@ -239,17 +235,24 @@ impl LookaheadInstance {
                 instance.remaining = instance.remaining.saturating_sub(1);
                 instance.remaining == 0
             }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn volume_instrument(&self) -> Option<&InstrumentId> {
+        match &self.condition {
             LookaheadInstanceCondition::Volume {
                 instrument,
-                remaining,
-            } => {
-                let MarketDataEngineCycle::Trade { update, .. } = cycle else {
-                    return false;
-                };
-                if update.feed.instrument() != instrument {
-                    return false;
-                }
-                *remaining -= update.update.size;
+                remaining: _,
+            } => Some(instrument),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn on_volume_trade(&mut self, quantity: f64) -> bool {
+        match &mut self.condition {
+            LookaheadInstanceCondition::Volume { remaining, .. } => {
+                *remaining -= quantity;
                 *remaining <= 0.0
             }
             _ => false,
