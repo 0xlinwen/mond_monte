@@ -385,7 +385,8 @@ fn parses_valid_data_capture_json() {
               "id": "TradeSampler:coinbase_large_trade",
               "type": "TradeSampler",
               "instrument": "COINBASE.MONUSD",
-              "min_quantity": 1000
+              "min_quantity": 1000,
+              "intra_packet": false
             },
             {
               "id": "ClockSampler:500ms",
@@ -757,7 +758,7 @@ fn rejects_invalid_clock_sampler_interval() {
 }
 
 #[test]
-fn rejects_invalid_trade_sampler_end_of_packet() {
+fn rejects_legacy_trade_sampler_end_of_packet() {
     let json = r#"
         {
           "samplers": [
@@ -775,7 +776,30 @@ fn rejects_invalid_trade_sampler_end_of_packet() {
 
     assert_validation_message_contains(
         DataCaptureConfig::from_json(json),
-        "samplers[0].end_of_packet: must be a boolean",
+        "samplers[0].end_of_packet: use intra_packet",
+    );
+}
+
+#[test]
+fn rejects_invalid_trade_sampler_intra_packet() {
+    let json = r#"
+        {
+          "samplers": [
+            {
+              "type": "TradeSampler",
+              "instrument": "COINBASE.MONUSD",
+              "intra_packet": "true"
+            }
+          ],
+          "signals": [],
+          "capture_signals": [],
+          "feeds": []
+        }
+        "#;
+
+    assert_validation_message_contains(
+        DataCaptureConfig::from_json(json),
+        "samplers[0].intra_packet: must be a boolean",
     );
 }
 

@@ -567,13 +567,15 @@ class DataCaptureSpecTests(unittest.TestCase):
         default_trade_sampler = TradeSampler("COINBASE.MONUSD")
         self.assertEqual(default_trade_sampler.instrument, "COINBASE.MONUSD")
         self.assertEqual(default_trade_sampler.min_quantity, 0)
-        self.assertFalse(default_trade_sampler.end_of_packet)
+        self.assertFalse(default_trade_sampler.intra_packet)
         self.assertNotIn("end_of_packet", default_trade_sampler.to_json())
-        eop_trade_sampler = TradeSampler("COINBASE.MONUSD", end_of_packet=True)
-        self.assertTrue(eop_trade_sampler.end_of_packet)
-        self.assertTrue(eop_trade_sampler.to_json()["end_of_packet"])
-        with self.assertRaisesRegex(ValueError, "end_of_packet"):
-            TradeSampler("COINBASE.MONUSD", end_of_packet="true")  # type: ignore[arg-type]
+        self.assertFalse(default_trade_sampler.to_json()["intra_packet"])
+        intra_packet_trade_sampler = TradeSampler("COINBASE.MONUSD", intra_packet=True)
+        self.assertTrue(intra_packet_trade_sampler.intra_packet)
+        self.assertTrue(intra_packet_trade_sampler.to_json()["intra_packet"])
+        self.assertNotEqual(default_trade_sampler.id, intra_packet_trade_sampler.id)
+        with self.assertRaisesRegex(ValueError, "intra_packet"):
+            TradeSampler("COINBASE.MONUSD", intra_packet="true")  # type: ignore[arg-type]
         self.assertEqual(ClockSampler(interval_ms=500).required_instruments, set())
         self.assertEqual(
             EOPSignalSampler(
@@ -844,6 +846,7 @@ class DataCaptureSpecTests(unittest.TestCase):
                         "type": "TradeSampler",
                         "instrument": "COINBASE.MONUSD",
                         "min_quantity": 1000,
+                        "intra_packet": False,
                     },
                     {
                         "id": samplers[2].id,
@@ -1111,7 +1114,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
                     BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
-                    TradeSampler(instrument=instrument),
+                    TradeSampler(instrument=instrument, intra_packet=True),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
                 end_ts="2026-05-26T00:03:00 GMT",
@@ -1348,7 +1351,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
                     BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
-                    TradeSampler(instrument=instrument),
+                    TradeSampler(instrument=instrument, intra_packet=True),
                 ],
                 start_ts="2026-06-02T16:57:26 GMT",
                 end_ts="2026-06-02T16:57:32 GMT",
@@ -1392,7 +1395,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
                     BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
-                    TradeSampler(instrument=instrument),
+                    TradeSampler(instrument=instrument, intra_packet=True),
                 ],
                 start_ts="2026-06-23T14:28:39 GMT",
                 end_ts="2026-06-23T14:28:47 GMT",
@@ -1437,7 +1440,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
                     BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
-                    TradeSampler(instrument=instrument),
+                    TradeSampler(instrument=instrument, intra_packet=True),
                 ],
                 start_ts="2026-06-23T14:36:16 GMT",
                 end_ts="2026-06-23T14:36:18 GMT",
@@ -1484,7 +1487,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
                     BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
-                    TradeSampler(instrument=instrument),
+                    TradeSampler(instrument=instrument, intra_packet=True),
                 ],
                 start_ts="2026-06-03T09:49:48 GMT",
                 end_ts="2026-06-03T09:49:54 GMT",
@@ -1541,7 +1544,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                                 bbo_quantity_only=True,
                                 intra_packet=True,
                             ),
-                            TradeSampler(instrument=instrument),
+                            TradeSampler(instrument=instrument, intra_packet=True),
                         ],
                         start_ts="2026-06-04T14:51:00 GMT",
                         end_ts="2026-06-04T14:51:02 GMT",
@@ -1605,7 +1608,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                                 bbo_quantity_only=True,
                                 intra_packet=True,
                             ),
-                            TradeSampler(instrument=instrument),
+                            TradeSampler(instrument=instrument, intra_packet=True),
                         ],
                         start_ts=start_ts,
                         end_ts=end_ts,
@@ -1648,7 +1651,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 capture_signals=signals,
                 samplers=[
                     ClockSampler(interval_ms=10_000),
-                    TradeSampler(instrument),
+                    TradeSampler(instrument, intra_packet=True),
                     EOPSignalSampler(sqty, 0.000001, "absolute"),
                     EOPSignalSampler(sqty_ge_100, 1.0, "absolute"),
                 ],
@@ -1706,8 +1709,8 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=signals,
                 capture_signals=signals,
                 samplers=[
-                    TradeSampler(instrument),
-                    TradeSampler(instrument, end_of_packet=True),
+                    TradeSampler(instrument, intra_packet=True),
+                    TradeSampler(instrument, intra_packet=False),
                     EOPSignalSampler(packet_count, 1, "absolute"),
                 ],
                 start_ts="2026-06-23T09:00:00 GMT",
@@ -1752,8 +1755,8 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 capture_signals=signals,
                 samplers=[
                     clock,
-                    TradeSampler(instrument),
-                    TradeSampler(instrument, end_of_packet=True),
+                    TradeSampler(instrument, intra_packet=True),
+                    TradeSampler(instrument, intra_packet=False),
                 ],
                 start_ts="2026-06-23T09:00:00 GMT",
                 end_ts="2026-06-23T09:00:20 GMT",
@@ -1818,7 +1821,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=signals,
                 capture_signals=signals,
                 samplers=[
-                    TradeSampler(instrument),
+                    TradeSampler(instrument, intra_packet=True),
                     EOPSignalSampler(accumulator, 1, "relative"),
                 ],
                 start_ts="2026-06-23T09:00:00 GMT",
@@ -1886,7 +1889,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 ],
                 samplers=[
                     ClockSampler(interval_ms=10_000),
-                    TradeSampler(instrument),
+                    TradeSampler(instrument, intra_packet=True),
                 ],
                 start_ts="2026-06-23T09:00:00 GMT",
                 end_ts="2026-06-23T09:05:00 GMT",
@@ -1926,7 +1929,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             samplers.extend(
                 [
                     BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
-                    TradeSampler(instrument=instrument, end_of_packet=True),
+                    TradeSampler(instrument=instrument, intra_packet=False),
                 ]
             )
         fixture_stem = (
@@ -2046,7 +2049,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 lookaheads=[volume_lookahead, accumulator_lookahead],
                 samplers=[
                     ClockSampler(interval_ms=1_000),
-                    TradeSampler(instrument, end_of_packet=True),
+                    TradeSampler(instrument, intra_packet=False),
                 ],
                 start_ts="2026-06-23T09:00:00 GMT",
                 end_ts="2026-06-23T09:05:00 GMT",
@@ -2100,7 +2103,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 capture_signals=signals,
                 samplers=[
                     ClockSampler(interval_ms=10_000),
-                    TradeSampler(instrument),
+                    TradeSampler(instrument, intra_packet=True),
                     EOPSignalSampler(sqty, 0.000001, "absolute"),
                     EOPSignalSampler(sqty_ge_100, 1.0, "absolute"),
                 ],
@@ -2165,7 +2168,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                                 bbo_quantity_only=True,
                                 intra_packet=True,
                             ),
-                            TradeSampler(instrument=instrument),
+                            TradeSampler(instrument=instrument, intra_packet=True),
                         ],
                         start_ts="2026-06-04T18:29:21 GMT",
                         end_ts="2026-06-04T18:32:21 GMT",
@@ -2209,7 +2212,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
                     BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
-                    TradeSampler(instrument=instrument),
+                    TradeSampler(instrument=instrument, intra_packet=True),
                 ],
                 start_ts="2026-06-06T14:08:46 GMT",
                 end_ts="2026-06-06T14:08:55 GMT",
@@ -2251,7 +2254,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=fields,
                 capture_signals=fields,
                 samplers=[
-                    TradeSampler(instrument=instrument),
+                    TradeSampler(instrument=instrument, intra_packet=True),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
                 end_ts="2026-05-26T00:05:00 GMT",
@@ -2291,7 +2294,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 capture_signals=fields,
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
-                    TradeSampler(instrument=instrument),
+                    TradeSampler(instrument=instrument, intra_packet=True),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
                 end_ts="2026-05-26T00:00:05 GMT",
@@ -2334,7 +2337,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 capture_signals=fields,
                 samplers=[
                     BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
-                    TradeSampler(instrument=instrument),
+                    TradeSampler(instrument=instrument, intra_packet=True),
                 ],
                 start_ts="2026-06-21T19:00:00 GMT",
                 end_ts="2026-06-21T19:00:30 GMT",
@@ -2411,7 +2414,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 capture_signals=[ts1, price],
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
-                    TradeSampler(instrument=instrument),
+                    TradeSampler(instrument=instrument, intra_packet=True),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
                 end_ts="2026-05-26T00:00:05 GMT",
@@ -2455,7 +2458,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 capture_signals=[is_trade, trade_price],
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
-                    TradeSampler(instrument=instrument),
+                    TradeSampler(instrument=instrument, intra_packet=True),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
                 end_ts="2026-05-26T00:00:05 GMT",
@@ -2506,7 +2509,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 capture_signals=fields,
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
-                    TradeSampler(instrument=instrument),
+                    TradeSampler(instrument=instrument, intra_packet=True),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
                 end_ts="2026-05-26T00:00:05 GMT",
@@ -2551,7 +2554,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 capture_signals=fields,
                 samplers=[
                     BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
-                    TradeSampler(instrument=instrument),
+                    TradeSampler(instrument=instrument, intra_packet=True),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
                 end_ts="2026-05-26T00:00:05 GMT",
@@ -2595,7 +2598,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=fields,
                 capture_signals=fields,
                 samplers=[
-                    TradeSampler(instrument=instrument),
+                    TradeSampler(instrument=instrument, intra_packet=True),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
                 end_ts="2026-05-26T00:00:05 GMT",
@@ -2637,7 +2640,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=fields,
                 capture_signals=fields,
                 samplers=[
-                    TradeSampler(instrument=instrument),
+                    TradeSampler(instrument=instrument, intra_packet=True),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
                 end_ts="2026-05-26T00:00:05 GMT",
@@ -2677,7 +2680,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 capture_signals=fields,
                 samplers=[
                     ClockSampler(500),
-                    TradeSampler(instrument=instrument),
+                    TradeSampler(instrument=instrument, intra_packet=True),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
                 end_ts="2026-05-26T00:00:10 GMT",

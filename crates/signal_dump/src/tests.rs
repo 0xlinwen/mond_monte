@@ -69,13 +69,69 @@ fn explicit_init_ts_is_honored() {
 }
 
 #[test]
-fn trade_sampler_snapshots_signals_at_callback_time() {
+fn trade_sampler_snapshots_signals_at_packet_end_by_default() {
     let json = r#"{
           "samplers": [
             {
               "id": "TradeSampler:any",
               "type": "TradeSampler",
               "instrument": "KURU.MONUSDC"
+            }
+          ],
+          "signals": [
+            {
+              "id": "TradeAttrImpulse:signed",
+              "type": "TradeAttrImpulse",
+              "instrument": "KURU.MONUSDC",
+              "attr": "signed_quantity"
+            }
+          ],
+          "capture_signals": ["TradeAttrImpulse:signed"],
+          "feeds": [{ "instrument": "KURU.MONUSDC" }],
+          "start_ts": 0,
+          "end_ts": 1000,
+          "output_format": "csv"
+        }"#;
+    let config = DataCaptureConfig::from_json(json).unwrap();
+    let mut market_data = MarketDataEngine::from_signal_configs(
+        &config.signals,
+        BTreeSet::from([InstrumentId::from("KURU.MONUSDC")]),
+        &SignalRegistry::with_builtins(),
+    )
+    .unwrap();
+    let mut data_capture = DataCaptureProcess::new(&config, 0, 1000).unwrap();
+
+    apply_packet_to_capture(
+        MarketDataPacket::new(vec![
+            MarketDataUpdate::trade_update(
+                "KURU.MONUSDC",
+                TradeUpdate::new(100, Side::Buy, 1.0, 7.0),
+            ),
+            MarketDataUpdate::trade_update(
+                "KURU.MONUSDC",
+                TradeUpdate::new(100, Side::Sell, 1.0, 3.0),
+            ),
+        ]),
+        &mut market_data,
+        &mut data_capture,
+    );
+    finish_packet_capture(100, &mut market_data, &mut data_capture);
+
+    assert_eq!(
+        data_capture.to_csv(),
+        "timestamp,TradeSampler:any,trade_signed_quantity\n100,1,-3.000000\n"
+    );
+}
+
+#[test]
+fn trade_sampler_intra_packet_snapshots_signals_at_callback_time() {
+    let json = r#"{
+          "samplers": [
+            {
+              "id": "TradeSampler:any",
+              "type": "TradeSampler",
+              "instrument": "KURU.MONUSDC",
+              "intra_packet": true
             }
           ],
           "signals": [
@@ -129,7 +185,8 @@ fn impulse_sampler_coalesces_with_trade_sampler_rows() {
             {
               "id": "TradeSampler:any",
               "type": "TradeSampler",
-              "instrument": "KURU.MONUSDC"
+              "instrument": "KURU.MONUSDC",
+              "intra_packet": true
             },
             {
               "id": "ImpulseSampler:signed",
@@ -178,15 +235,14 @@ fn impulse_sampler_coalesces_with_trade_sampler_rows() {
 }
 
 #[test]
-fn trade_sampler_can_sample_once_at_end_of_packet() {
+fn trade_sampler_can_sample_once_at_end_of_packet_by_default() {
     let json = r#"{
           "samplers": [
             {
               "id": "TradeSampler:eop",
               "type": "TradeSampler",
               "instrument": "KURU.MONUSDC",
-              "min_quantity": 10,
-              "end_of_packet": true
+              "min_quantity": 10
             }
           ],
           "signals": [
@@ -555,7 +611,8 @@ fn trade_order_update_samples_once_after_all_emitted_cycles() {
             {
               "id": "TradeSampler:any",
               "type": "TradeSampler",
-              "instrument": "KURU.MONUSDC"
+              "instrument": "KURU.MONUSDC",
+              "intra_packet": true
             }
           ],
           "signals": [

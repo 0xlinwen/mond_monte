@@ -210,13 +210,16 @@ impl BookBbo {
 struct TradeSamplerState {
     instrument: InstrumentId,
     min_quantity: f64,
-    end_of_packet: bool,
+    intra_packet: bool,
     packet_quantity: f64,
 }
 
 impl TradeSamplerState {
     fn from_config(config: &SamplerConfig) -> Result<Self> {
         let instrument = string_param(config, "instrument")?.into();
+        if config.params.contains_key("end_of_packet") {
+            bail!("TradeSampler.end_of_packet is no longer supported; use intra_packet");
+        }
         let min_quantity = config
             .params
             .get("min_quantity")
@@ -230,13 +233,13 @@ impl TradeSamplerState {
         if min_quantity < 0.0 || !min_quantity.is_finite() {
             bail!("TradeSampler.min_quantity must be non-negative and finite");
         }
-        let end_of_packet = config
+        let intra_packet = config
             .params
-            .get("end_of_packet")
+            .get("intra_packet")
             .map(|value| {
                 value
                     .as_bool()
-                    .ok_or_else(|| anyhow!("TradeSampler.end_of_packet must be a boolean"))
+                    .ok_or_else(|| anyhow!("TradeSampler.intra_packet must be a boolean"))
             })
             .transpose()?
             .unwrap_or(false);
@@ -244,7 +247,7 @@ impl TradeSamplerState {
         Ok(Self {
             instrument,
             min_quantity,
-            end_of_packet,
+            intra_packet,
             packet_quantity: 0.0,
         })
     }
@@ -255,18 +258,18 @@ impl TradeSamplerState {
         };
         let matched =
             update.feed.instrument() == &self.instrument && update.update.size >= self.min_quantity;
-        if self.end_of_packet {
+        if self.intra_packet {
+            matched
+        } else {
             if update.feed.instrument() == &self.instrument {
                 self.packet_quantity += update.update.size;
             }
             false
-        } else {
-            matched
         }
     }
 
     fn on_end_of_packet(&mut self) -> bool {
-        if !self.end_of_packet {
+        if self.intra_packet {
             return false;
         }
         let should_sample = self.packet_quantity >= self.min_quantity && self.packet_quantity > 0.0;

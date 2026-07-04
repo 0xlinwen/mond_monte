@@ -87,6 +87,7 @@ samplers = [
         'type': 'TradeSampler',
         'instrument': 'COINBASE.MONUSD',
         'min_quantity': 1000,
+        'intra_packet': False,
     }
 ]
 

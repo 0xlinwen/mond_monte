@@ -84,19 +84,26 @@ class BookSampler(Sampler):
 
 @dataclass(frozen=True)
 class TradeSampler(Sampler):
-    """Capture trades for an instrument, optionally filtered by quantity and packet end."""
+    """Capture trades for an instrument, optionally filtered by quantity.
+
+    By default, matching trades are coalesced into one sample at the end of the
+    packet. Set ``intra_packet=True`` to sample every matching trade as it is
+    processed.
+    """
 
     def __init__(
         self,
         instrument: str,
         min_quantity: int | float = 0,
-        end_of_packet: bool = False,
+        intra_packet: bool = False,
     ) -> None:
-        if not isinstance(end_of_packet, bool):
-            raise ValueError("end_of_packet must be a bool")
-        params: dict[str, Any] = {"instrument": instrument, "min_quantity": min_quantity}
-        if end_of_packet:
-            params["end_of_packet"] = True
+        if not isinstance(intra_packet, bool):
+            raise ValueError("intra_packet must be a bool")
+        params: dict[str, Any] = {
+            "instrument": instrument,
+            "min_quantity": min_quantity,
+            "intra_packet": intra_packet,
+        }
         super().__init__(
             type="TradeSampler",
             params=params,
@@ -115,8 +122,8 @@ class TradeSampler(Sampler):
         return self.params["min_quantity"]
 
     @property
-    def end_of_packet(self) -> bool:
-        return bool(self.params.get("end_of_packet", False))
+    def intra_packet(self) -> bool:
+        return bool(self.params["intra_packet"])
 
 
 @dataclass(frozen=True)

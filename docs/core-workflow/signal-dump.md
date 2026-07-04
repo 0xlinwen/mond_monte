@@ -32,8 +32,10 @@ from algo_trading.capture import (
   default, matching book updates are coalesced into one row at the end of the
   packet; set `intra_packet=True` to write one row for each matching
   market-data update.
-- `TradeSampler`: fires on trades for one instrument, optionally filtered by
-  minimum quantity.
+- `TradeSampler`: samples trades for one instrument, optionally filtered by
+  minimum quantity. By default, matching trades are coalesced into one row at
+  the end of the packet; set `intra_packet=True` to write one row for each
+  matching trade update.
 - `ClockSampler`: fires at absolute `interval_ms` clock boundaries strictly
   after the capture start and before the capture end. SignalDump emits a clock
   row even when no market-data packet arrives at that timestamp. Internally,
@@ -100,12 +102,13 @@ runtime. The loop delivers historical `MarketDataPacket`s and scheduled clock
 ticks to SignalDump's handler; the handler owns sampling, lookahead, and CSV
 output behavior.
 
-By default, SignalDump writes at most one `BookSampler` row for a market-data
-packet. That row is written after all updates in the packet have run through
-the Signal graph, after pre-reset end-of-packet Signal callbacks, and before
-after-packet impulse cleanup. If
-`BookSampler(intra_packet=True)` is used, rows are written as each matching
-book update is processed, preserving the older intra-packet sampling behavior.
+By default, SignalDump writes at most one `BookSampler` or `TradeSampler` row
+for a market-data packet. That row is written after all updates in the packet
+have run through the Signal graph, after pre-reset end-of-packet Signal
+callbacks, and before after-packet impulse cleanup. If
+`BookSampler(intra_packet=True)` or `TradeSampler(intra_packet=True)` is used,
+rows are written as each matching update is processed, preserving the older
+intra-packet sampling behavior.
 
 `ImpulseSampler` runs in the same market-data update phase. It observes signal
 notifications produced by book or trade update callbacks and samples before
@@ -113,10 +116,10 @@ pre-reset end-of-packet Signal callbacks. It does not fire from pre-reset
 end-of-packet callbacks or after-packet impulse cleanup.
 
 `EOPSignalSampler` runs in the same packet-tail sampler pass as default
-`BookSampler`: after pre-reset end-of-packet Signals such as `Accumulator` have
-updated, but before impulse Signals reset. Use `EOPSignalSampler` when the
-captured row must include packet-final impulse values or Signals derived from
-those impulse values.
+`BookSampler` and `TradeSampler`: after pre-reset end-of-packet Signals such as
+`Accumulator` have updated, but before impulse Signals reset. Use
+`EOPSignalSampler` when the captured row must include packet-final impulse
+values or Signals derived from those impulse values.
 
 SignalDump does not write rows during after-packet impulse cleanup. Cleanup
 resets impulse Signals for the next packet after capture has already had its

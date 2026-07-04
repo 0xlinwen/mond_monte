@@ -534,11 +534,17 @@ pub(crate) fn validate_samplers(
             }
             "TradeSampler" => {
                 validate_string_param(&sampler.params, &path, "instrument", errors);
+                if sampler.params.contains_key("end_of_packet") {
+                    errors.push(ValidationError::new(
+                        format!("{path}.end_of_packet"),
+                        "use intra_packet",
+                    ));
+                }
                 if sampler.params.contains_key("min_quantity") {
                     validate_non_negative_param(&sampler.params, &path, "min_quantity", errors);
                 }
-                if let Some(value) = sampler.params.get("end_of_packet") {
-                    validate_bool_value(value, &path, "end_of_packet", errors);
+                if let Some(value) = sampler.params.get("intra_packet") {
+                    validate_bool_value(value, &path, "intra_packet", errors);
                 }
             }
             "ClockSampler" => {
