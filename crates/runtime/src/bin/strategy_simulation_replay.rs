@@ -195,7 +195,7 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
         EventLoopClockConfig::from_signal_configs(&spec.strategy.signals)?,
     )?;
     let mut handler = SimulationReplayHandler::new(runner, spec.start_ns);
-    let run_summary = event_loop.run_replay(replay.load_packets()?, &mut handler)?;
+    let run_summary = event_loop.run_replay(replay.load_packet_stream()?, &mut handler)?;
 
     handler.runner.venue.advance_to(spec.end_ns);
     handler.poll_venue_and_record("at end", spec.end_ns)?;

@@ -85,7 +85,7 @@ impl HistoricalSignalDumpRun {
     pub(crate) fn run_csv(&mut self) -> Result<String> {
         #[cfg(feature = "profiling")]
         let replay_start = self.data_capture.profile.enabled().then(Instant::now);
-        let packets = self.replay.load_packets()?;
+        let packets = self.replay.load_packet_stream()?;
         #[cfg(feature = "profiling")]
         {
             if let Some(replay_start) = replay_start {
@@ -94,9 +94,8 @@ impl HistoricalSignalDumpRun {
                     .replay_load_total
                     .record(replay_start.elapsed());
             }
-            self.data_capture.profile.packets_loaded = packets.len() as u64;
-            self.data_capture.profile.updates_loaded =
-                packets.iter().map(|packet| packet.len() as u64).sum();
+            self.data_capture.profile.packets_loaded = packets.packet_count() as u64;
+            self.data_capture.profile.updates_loaded = packets.update_count() as u64;
         }
         {
             let mut handler = SignalDumpCsvHandler {

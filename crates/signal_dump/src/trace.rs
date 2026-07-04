@@ -188,7 +188,8 @@ impl HistoricalSignalTraceRun {
     }
 
     pub(crate) fn run_json(&mut self, book_depth: usize) -> Result<String> {
-        let packets = self.replay.load_packets()?;
+        let packets = self.replay.load_packet_stream()?;
+        let packet_count = packets.packet_count();
         let mut frames = Vec::new();
         let mut frame_index = 0usize;
         let mut event_loop = self.event_loop.clone();
@@ -198,7 +199,7 @@ impl HistoricalSignalTraceRun {
                 frames: &mut frames,
                 frame_index: &mut frame_index,
                 next_packet_index: 0,
-                next_synthetic_packet_index: packets.len(),
+                next_synthetic_packet_index: packet_count,
                 book_depth,
             };
             event_loop.run_replay(packets, &mut handler)?;

@@ -36,7 +36,7 @@ use std::cell::RefCell;
 use std::fmt::Write as _;
 #[cfg(feature = "profiling")]
 use std::time::{Duration, Instant};
-use std::{env, path::PathBuf};
+use std::{env, path::PathBuf, thread};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ChainPosition {
@@ -108,6 +108,21 @@ impl HistoricalReplayProfile {
 
     fn record_packet_merge(&mut self, elapsed: Duration) {
         self.packet_merge.record(elapsed);
+    }
+
+    fn merge_from(&mut self, other: Self) {
+        self.instrument_load.count += other.instrument_load.count;
+        self.instrument_load.total += other.instrument_load.total;
+        self.avro_read.count += other.avro_read.count;
+        self.avro_read.total += other.avro_read.total;
+        self.packet_normalize.count += other.packet_normalize.count;
+        self.packet_normalize.total += other.packet_normalize.total;
+        self.packet_merge.count += other.packet_merge.count;
+        self.packet_merge.total += other.packet_merge.total;
+        self.instruments_loaded += other.instruments_loaded;
+        self.raw_events_loaded += other.raw_events_loaded;
+        self.packets_emitted += other.packets_emitted;
+        self.updates_emitted += other.updates_emitted;
     }
 
     fn summary(&self) -> String {
@@ -184,9 +199,138 @@ fn format_replay_profile_ns(ns: u128) -> String {
     }
 }
 
+#[derive(Clone)]
 pub struct HistoricalMarketDataReader {
     market_data_root: PathBuf,
     market_data_config: Option<PathBuf>,
+}
+
+struct InstrumentReplayLoad {
+    packets: Vec<MarketDataPacket>,
+    #[cfg(feature = "profiling")]
+    profile: HistoricalReplayProfile,
+}
+
+struct PacketStreamCursor {
+    stream_index: usize,
+    head: Option<MarketDataPacket>,
+    tail: std::vec::IntoIter<MarketDataPacket>,
+}
+
+impl PacketStreamCursor {
+    fn new(stream_index: usize, packets: Vec<MarketDataPacket>) -> Self {
+        let mut tail = packets.into_iter();
+        let head = tail.next();
+        Self {
+            stream_index,
+            head,
+            tail,
+        }
+    }
+
+    fn timestamp(&self) -> Option<Timestamp> {
+        self.head.as_ref().map(MarketDataPacket::timestamp)
+    }
+
+    fn pop(&mut self) -> Option<MarketDataPacket> {
+        let packet = self.head.take()?;
+        self.head = self.tail.next();
+        Some(packet)
+    }
+}
+
+/// Lazily merge already-loaded per-feed packet streams by packet timestamp.
+///
+/// The exchange readers preserve feed order within each stream. This iterator picks the lowest
+/// timestamp currently available across streams, using the original feed order as a deterministic
+/// tie-breaker, without materializing one combined packet vector.
+pub struct HistoricalReplayPacketStream {
+    cursors: Vec<PacketStreamCursor>,
+    packet_count: usize,
+    update_count: usize,
+}
+
+impl HistoricalReplayPacketStream {
+    fn new(streams: Vec<Vec<MarketDataPacket>>) -> Self {
+        let packet_count = streams.iter().map(Vec::len).sum();
+        let update_count = streams
+            .iter()
+            .flat_map(|stream| stream.iter())
+            .map(MarketDataPacket::len)
+            .sum();
+        let cursors = streams
+            .into_iter()
+            .enumerate()
+            .map(|(stream_index, packets)| PacketStreamCursor::new(stream_index, packets))
+            .collect();
+        Self {
+            cursors,
+            packet_count,
+            update_count,
+        }
+    }
+
+    pub fn packet_count(&self) -> usize {
+        self.packet_count
+    }
+
+    pub fn update_count(&self) -> usize {
+        self.update_count
+    }
+}
+
+impl Iterator for HistoricalReplayPacketStream {
+    type Item = MarketDataPacket;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let stream_index = self
+            .cursors
+            .iter()
+            .filter_map(|cursor| {
+                cursor
+                    .timestamp()
+                    .map(|timestamp| (cursor.stream_index, timestamp))
+            })
+            .min_by_key(|(stream_index, timestamp)| (*timestamp, *stream_index))
+            .map(|(stream_index, _)| stream_index)?;
+
+        self.cursors[stream_index].pop()
+    }
+}
+
+fn load_instrument_replay_stream(
+    reader: HistoricalMarketDataReader,
+    instrument: InstrumentId,
+    init_ns: Timestamp,
+    end_ns: Timestamp,
+    #[cfg(feature = "profiling")] profiling_enabled: bool,
+) -> Result<InstrumentReplayLoad> {
+    #[cfg(feature = "profiling")]
+    let instrument_start = profiling_enabled.then(Instant::now);
+    #[cfg(feature = "profiling")]
+    let mut profile = HistoricalReplayProfile::default();
+    #[cfg(feature = "profiling")]
+    profile.set_enabled(profiling_enabled);
+
+    let packets = reader.load_packets_with_profile(
+        &instrument,
+        init_ns,
+        end_ns,
+        #[cfg(feature = "profiling")]
+        Some(&mut profile),
+    )?;
+
+    #[cfg(feature = "profiling")]
+    {
+        if let Some(instrument_start) = instrument_start {
+            profile.record_instrument_load(instrument_start.elapsed(), &packets);
+        }
+        Ok(InstrumentReplayLoad { packets, profile })
+    }
+    #[cfg(not(feature = "profiling"))]
+    {
+        Ok(InstrumentReplayLoad { packets })
+    }
 }
 
 impl HistoricalMarketDataReader {
@@ -206,7 +350,7 @@ impl HistoricalMarketDataReader {
     /// Load packets for one instrument in the order persisted in the underlying Avro files.
     ///
     /// This deliberately does not sort records. Multi-feed historical runs should use
-    /// `HistoricalReplayRun`, which merges already-loaded per-feed streams at the run boundary.
+    /// `HistoricalReplayRun`, which lazily merges per-feed packet streams at the run boundary.
     pub fn load_packets(
         &self,
         instrument: &InstrumentId,
@@ -355,11 +499,6 @@ impl HistoricalReplayRun {
         )
     }
 
-    /// Load all feed packets for a historical run.
-    ///
-    /// Exchange readers preserve Avro order within a feed. This method is the single place that
-    /// merges multiple feed streams for a run. It picks the lowest-timestamp stream head each time,
-    /// using the configured feed order for ties, while never reordering packets within one feed.
     #[cfg(feature = "profiling")]
     pub fn set_profiling_enabled(&mut self, enabled: bool) {
         self.profile.get_mut().set_enabled(enabled);
@@ -370,37 +509,62 @@ impl HistoricalReplayRun {
         self.profile.borrow().summary()
     }
 
-    pub fn load_packets(&self) -> Result<Vec<MarketDataPacket>> {
-        let mut streams = Vec::new();
-        for instrument in &self.instruments {
-            #[cfg(feature = "profiling")]
-            let instrument_start = self.profile.borrow().enabled().then(Instant::now);
-            #[cfg(feature = "profiling")]
-            let packets = {
-                let mut profile = self.profile.borrow_mut();
-                self.reader.load_packets_with_profile(
-                    instrument,
-                    self.init_ns,
-                    self.end_ns,
-                    Some(&mut *profile),
-                )?
-            };
-            #[cfg(not(feature = "profiling"))]
-            let packets =
-                self.reader
-                    .load_packets_with_profile(instrument, self.init_ns, self.end_ns)?;
-            #[cfg(feature = "profiling")]
-            if let Some(instrument_start) = instrument_start {
-                self.profile
-                    .borrow_mut()
-                    .record_instrument_load(instrument_start.elapsed(), &packets);
-            }
-            streams.push(packets);
-        }
+    /// Load per-feed packet streams and return a lazy k-way timestamp merge iterator.
+    ///
+    /// Exchange readers preserve Avro order within a feed. The returned iterator picks the
+    /// lowest-timestamp stream head each time, using the configured feed order for ties, while
+    /// never reordering packets within one feed.
+    pub fn load_packet_stream(&self) -> Result<HistoricalReplayPacketStream> {
+        #[cfg(feature = "profiling")]
+        let profiling_enabled = self.profile.borrow().enabled();
 
+        let streams = thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(self.instruments.len());
+            for instrument in &self.instruments {
+                let reader = self.reader.clone();
+                let instrument = instrument.clone();
+                let init_ns = self.init_ns;
+                let end_ns = self.end_ns;
+                handles.push(scope.spawn(move || {
+                    load_instrument_replay_stream(
+                        reader,
+                        instrument,
+                        init_ns,
+                        end_ns,
+                        #[cfg(feature = "profiling")]
+                        profiling_enabled,
+                    )
+                }));
+            }
+
+            let mut streams = Vec::with_capacity(handles.len());
+            #[cfg(feature = "profiling")]
+            let mut profile = HistoricalReplayProfile::default();
+            for handle in handles {
+                let load = handle
+                    .join()
+                    .map_err(|_| anyhow!("historical replay worker panicked"))??;
+                #[cfg(feature = "profiling")]
+                {
+                    profile.merge_from(load.profile);
+                }
+                streams.push(load.packets);
+            }
+            #[cfg(feature = "profiling")]
+            {
+                self.profile.borrow_mut().merge_from(profile);
+            }
+            Ok::<_, anyhow::Error>(streams)
+        })?;
+
+        Ok(HistoricalReplayPacketStream::new(streams))
+    }
+
+    pub fn load_packets(&self) -> Result<Vec<MarketDataPacket>> {
+        let packet_stream = self.load_packet_stream()?;
         #[cfg(feature = "profiling")]
         let merge_start = self.profile.borrow().enabled().then(Instant::now);
-        let packets = merge_packet_streams(streams);
+        let packets = packet_stream.collect();
         #[cfg(feature = "profiling")]
         if let Some(merge_start) = merge_start {
             self.profile
@@ -414,7 +578,7 @@ impl HistoricalReplayRun {
         &self,
         mut on_packet: impl FnMut(MarketDataPacket) -> Result<()>,
     ) -> Result<()> {
-        for packet in self.load_packets()? {
+        for packet in self.load_packet_stream()? {
             on_packet(packet)?;
         }
         Ok(())
@@ -468,36 +632,6 @@ where
         profile.record_packet_normalize(normalize_start.elapsed());
     }
     Ok(packets)
-}
-
-fn merge_packet_streams(streams: Vec<Vec<MarketDataPacket>>) -> Vec<MarketDataPacket> {
-    let mut streams = streams
-        .into_iter()
-        .map(std::collections::VecDeque::from)
-        .collect::<Vec<_>>();
-    let mut merged = Vec::new();
-
-    loop {
-        let Some((stream_index, _)) = streams
-            .iter()
-            .enumerate()
-            .filter_map(|(stream_index, stream)| {
-                stream
-                    .front()
-                    .map(|packet| (stream_index, packet.timestamp()))
-            })
-            .min_by_key(|(stream_index, timestamp)| (*timestamp, *stream_index))
-        else {
-            break;
-        };
-
-        let packet = streams[stream_index]
-            .pop_front()
-            .expect("selected stream has a front packet");
-        merged.push(packet);
-    }
-
-    merged
 }
 
 fn blockchain_attrs(fields: &[(String, AvroValue)]) -> Result<BlockchainAttrs> {
@@ -836,8 +970,8 @@ mod tests {
     }
 
     #[test]
-    fn merge_packet_streams_orders_heads_without_reordering_a_stream() {
-        let packets = merge_packet_streams(vec![
+    fn packet_stream_orders_heads_without_reordering_a_stream() {
+        let packet_stream = HistoricalReplayPacketStream::new(vec![
             vec![
                 MarketDataPacket::trade_update(
                     InstrumentId::from("EX.A"),
@@ -857,6 +991,9 @@ mod tests {
                 TradeUpdate::new(10, Side::Buy, 102.0, 1.0),
             )],
         ]);
+        assert_eq!(packet_stream.packet_count(), 4);
+        assert_eq!(packet_stream.update_count(), 4);
+        let packets = packet_stream.collect::<Vec<_>>();
 
         assert_eq!(
             packets

@@ -69,7 +69,7 @@ impl FeedReplay {
 
         let mut printed_packet_index = 0usize;
         let mut in_range_update_count = 0usize;
-        for packet in self.replay.load_packets()? {
+        for packet in self.replay.load_packet_stream()? {
             let packet_timestamp = packet.timestamp();
             let packet_update_count = packet.len();
             let mut printed_packet_boundary = false;
