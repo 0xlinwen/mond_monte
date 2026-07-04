@@ -2152,14 +2152,19 @@ function alignedBookLayout(books, orderCellsByInstrument = new Map()) {{
   }}, forcePrices, step);
 }}
 
+function denseBookAnchorPrice(bestBid, bestAsk, highest, lowest) {{
+  if (bestBid !== null && bestAsk !== null) return Math.round((bestBid + bestAsk) / 2);
+  if (bestBid !== null) return bestBid;
+  if (bestAsk !== null) return bestAsk;
+  return Math.round((highest + lowest) / 2);
+}}
+
 function denseBookWindow(prices, step, bestBid, bestAsk, forcePrices = []) {{
   const highest = Math.max(...prices);
   const lowest = Math.min(...prices);
   const maxRows = Math.floor((highest - lowest) / step) + 1;
   const rowCount = Math.min(DENSE_LEVEL_LIMIT, maxRows);
-  const midpoint = bestBid !== null && bestAsk !== null
-    ? Math.round((bestBid + bestAsk) / 2)
-    : Math.round((highest + lowest) / 2);
+  const midpoint = denseBookAnchorPrice(bestBid, bestAsk, highest, lowest);
   const centerOffset = Math.round((highest - midpoint) / step);
   const maxStartOffset = Math.max(0, maxRows - rowCount);
   const startOffset = Math.min(
@@ -2318,6 +2323,27 @@ function setSharedBookScrollTop(scrollTop) {{
   syncingBookScroll = false;
 }}
 
+function currentBookScrollTops() {{
+  const scrollTops = new Map();
+  if (hideEmptyLevels) return scrollTops;
+  for (const panel of document.querySelectorAll(".order-book-panel")) {{
+    const scroll = panel.querySelector(".book-scroll");
+    if (scroll) scrollTops.set(panel.dataset.instrument || "", scroll.scrollTop);
+  }}
+  return scrollTops;
+}}
+
+function currentSharedBookScrollTop() {{
+  if (hideEmptyLevels) return null;
+  const scroll = document.querySelector(".order-book-panel .book-scroll");
+  return scroll ? scroll.scrollTop : null;
+}}
+
+function clampScrollTop(scroll, scrollTop) {{
+  const maxScrollTop = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
+  return Math.max(0, Math.min(scrollTop, maxScrollTop));
+}}
+
 function centerBookAtMidpoint(book, panel) {{
   if (hideEmptyLevels || !book.best_bid || !book.best_ask) return;
   const midpoint = Math.round((priceInt(book.best_bid.price) + priceInt(book.best_ask.price)) / 2);
@@ -2329,12 +2355,34 @@ function centerBookAtMidpoint(book, panel) {{
   }});
 }}
 
+function restoreBookScrollOrCenter(book, panel, scrollTop = null) {{
+  if (hideEmptyLevels) return;
+  const scroll = panel.querySelector(".book-scroll");
+  if (scroll && Number.isFinite(scrollTop)) {{
+    requestAnimationFrame(() => {{
+      scroll.scrollTop = clampScrollTop(scroll, scrollTop);
+    }});
+    return;
+  }}
+  centerBookAtMidpoint(book, panel);
+}}
+
 function centerAlignedBooks(layout) {{
   const firstPanel = document.querySelector(".order-book-panel");
   if (!firstPanel) return;
   const scrollTop = scrollTopForPrice(firstPanel, layout.midpoint);
   if (scrollTop === null) return;
   requestAnimationFrame(() => setSharedBookScrollTop(scrollTop));
+}}
+
+function restoreAlignedBookScrollOrCenter(layout, scrollTop = null) {{
+  if (hideEmptyLevels) return;
+  const scroll = document.querySelector(".order-book-panel .book-scroll");
+  if (scroll && Number.isFinite(scrollTop)) {{
+    requestAnimationFrame(() => setSharedBookScrollTop(clampScrollTop(scroll, scrollTop)));
+    return;
+  }}
+  centerAlignedBooks(layout);
 }}
 
 function syncBookScroll(source) {{
@@ -3591,7 +3639,7 @@ function renderSignalMarkers(frame, panel) {{
   layer.innerHTML = markers.join("");
 }}
 
-function renderBook(book, frame, panel, layout = null, orderCellsByPrice = null) {{
+function renderBook(book, frame, panel, layout = null, orderCellsByPrice = null, scrollTop = null) {{
   const meta = bookMeta(book);
   const visibleOrderCellsByPrice = panel.classList.contains("has-orders")
     ? orderCellsByPrice ?? bookOrderCellsByPrice(frame, book.instrument || "")
@@ -3603,7 +3651,7 @@ function renderBook(book, frame, panel, layout = null, orderCellsByPrice = null)
   if (!tbody) return;
   tbody.innerHTML = rows.join("");
   renderStrategyPosition(frame, book, panel);
-  if (!layout) centerBookAtMidpoint(book, panel);
+  if (!layout) restoreBookScrollOrCenter(book, panel, scrollTop);
   renderSignalMarkers(frame, panel);
 }}
 
@@ -3622,6 +3670,8 @@ function renderOrderBooks(frame) {{
   const books = frameBooks(frame);
   const updated = frameUpdatedInstruments(frame);
   const orderBooks = $("order-books");
+  const scrollTops = currentBookScrollTops();
+  const sharedScrollTop = currentSharedBookScrollTop();
   if (!books.length) {{
     orderBooks.classList.remove("aligned-books");
     orderBooks.innerHTML = `<section class="order-book-panel"><div class="content">No order books</div></section>`;
@@ -3635,10 +3685,18 @@ function renderOrderBooks(frame) {{
   )).join("");
   for (const panel of orderBooks.querySelectorAll(".order-book-panel")) {{
     const book = books[Number(panel.dataset.bookIndex)];
-    if (book) renderBook(book, frame, panel, layout, orderCellsByInstrument.get(book.instrument || ""));
+    const instrument = book?.instrument || "";
+    if (book) renderBook(
+      book,
+      frame,
+      panel,
+      layout,
+      orderCellsByInstrument.get(instrument),
+      scrollTops.get(instrument),
+    );
   }}
   setupSharedBookScroll(layout);
-  if (layout) centerAlignedBooks(layout);
+  if (layout) restoreAlignedBookScrollOrCenter(layout, sharedScrollTop);
 }}
 
 function updatePayload(frame) {{
