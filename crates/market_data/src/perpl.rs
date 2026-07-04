@@ -3,6 +3,7 @@ use crate::avro_files::{
 };
 use crate::clickhouse::ClickHouseClient;
 use crate::config_refresh::{recv_refresh, spawn_config_watcher};
+use crate::diagnostics::{DiagnosticSummary, SummarizedDiagnostics};
 use crate::evm_rpc::{
     EvmRpcClient, RpcBlockInfo as BlockInfo, RpcLog, hex_seconds_to_ns, parse_hex_u64,
     parse_new_head_message,
@@ -32,6 +33,7 @@ const PERPL_DATA_DIR_NAME: &str = "perpl";
 const DEFAULT_INSTANCE_ADDRESS: &str = "0x34b6552d57a35a1d042ccae1951bd1c370112a6f";
 const MINUTE_NS: i64 = 60 * 1_000_000_000;
 const THREE_HOURS_NS: i64 = 3 * 60 * 60 * 1_000_000_000;
+const DIAGNOSTIC_FLUSH_INTERVAL_SECS: u64 = 60;
 
 // Perpl Exchange ABI:
 // https://raw.githubusercontent.com/PerplFoundation/dex-sdk/refs/heads/main/abi/dex/Exchange.json
@@ -122,6 +124,7 @@ struct App {
     block_cache: HashMap<u64, BlockInfo>,
     current_transaction: Option<Hash32>,
     order_context: Option<PendingOrderContext>,
+    unconfigured_market_diagnostics: SummarizedDiagnostics<u64>,
     publisher: BestEffortNatsPublisher,
     publisher_session_id: String,
 }
@@ -238,6 +241,9 @@ impl App {
             block_cache: HashMap::new(),
             current_transaction: None,
             order_context: None,
+            unconfigured_market_diagnostics: SummarizedDiagnostics::new(Duration::from_secs(
+                DIAGNOSTIC_FLUSH_INTERVAL_SECS,
+            )),
             publisher,
             publisher_session_id,
         };
@@ -604,7 +610,7 @@ impl App {
         }
     }
 
-    fn normalize_event(&self, event: &DecodedEvent) -> Result<Option<NormalizedEvent>> {
+    fn normalize_event(&mut self, event: &DecodedEvent) -> Result<Option<NormalizedEvent>> {
         let context = self.order_context.clone();
         let context_request = context.as_ref().map(|context| context.request.clone());
         let payload = match &event.payload {
@@ -782,13 +788,58 @@ impl App {
                 .unwrap_or(0),
         };
         if !self.markets.contains_key(&market_id) {
-            eprintln!(
-                "Perpl event at {}:{} resolved to unconfigured market {}",
-                event.block_number, event.log_index, market_id
-            );
+            self.record_unconfigured_market(market_id, event);
             return Ok(None);
         }
         Ok(Some(NormalizedEvent { market_id, payload }))
+    }
+
+    fn record_unconfigured_market(&mut self, market_id: u64, event: &DecodedEvent) {
+        let result = self.unconfigured_market_diagnostics.record(
+            market_id,
+            event.block_number,
+            event.log_index,
+        );
+        if let Some(summary) = result.summary {
+            Self::log_unconfigured_market_summary(&summary);
+        }
+        if result.first_seen_key {
+            eprintln!(
+                "Perpl skipping unconfigured market {market_id} first seen at {}:{}; subsequent events summarized",
+                event.block_number, event.log_index
+            );
+        }
+    }
+
+    fn flush_diagnostics_due(&mut self) {
+        if let Some(summary) = self.unconfigured_market_diagnostics.flush_due() {
+            Self::log_unconfigured_market_summary(&summary);
+        }
+    }
+
+    fn flush_diagnostics(&mut self) {
+        if let Some(summary) = self.unconfigured_market_diagnostics.flush() {
+            Self::log_unconfigured_market_summary(&summary);
+        }
+    }
+
+    fn log_unconfigured_market_summary(summary: &DiagnosticSummary<u64>) {
+        let markets = summary
+            .keys
+            .iter()
+            .map(|key| format!("market {}={}", key.key, key.count))
+            .collect::<Vec<_>>()
+            .join(", ");
+        eprintln!(
+            "Perpl skipped {} events for unconfigured markets over {}s: {}; blocks {}:{}..{}:{}",
+            summary.total_count,
+            summary.elapsed.as_secs(),
+            markets,
+            summary.first_block,
+            summary.first_log_index,
+            summary.last_block,
+            summary.last_log_index
+        );
     }
 
     fn order_change_book_attrs(
@@ -851,7 +902,9 @@ impl App {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        self.checkpoint.save(&self.config.checkpoint_path)
+        self.checkpoint.save(&self.config.checkpoint_path)?;
+        self.flush_diagnostics_due();
+        Ok(())
     }
 
     async fn finalize_and_checkpoint(&mut self) -> Result<()> {
@@ -859,7 +912,9 @@ impl App {
             market.event_writer.close()?;
             market.snapshot_writer.close()?;
         }
-        self.flush_and_checkpoint().await
+        self.flush_and_checkpoint().await?;
+        self.flush_diagnostics();
+        Ok(())
     }
 
     fn close_expired_writers(&mut self, now_ns: i64) -> Result<()> {

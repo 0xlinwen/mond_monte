@@ -109,6 +109,9 @@ fn test_app(runtime: MarketRuntime) -> App {
         block_cache: HashMap::new(),
         current_transaction: None,
         order_context: None,
+        unconfigured_market_diagnostics: SummarizedDiagnostics::new(Duration::from_secs(
+            DIAGNOSTIC_FLUSH_INTERVAL_SECS,
+        )),
         publisher: BestEffortNatsPublisher::disabled(),
         publisher_session_id: "test-session".to_string(),
     }
@@ -387,6 +390,16 @@ fn unconfigured_market_request_claims_following_payload_events() {
     let order = &app.markets[&market.id].orders[&OrderKey::new(25, 10)];
     assert_eq!(order.price_raw, BigUint::from(19_905u64));
     assert_eq!(order.lot_raw, BigUint::from(1_502_707u64));
+
+    assert_eq!(app.unconfigured_market_diagnostics.pending_total_count(), 1);
+    let summary = app
+        .unconfigured_market_diagnostics
+        .flush()
+        .expect("unconfigured market diagnostics should summarize skipped events");
+    assert_eq!(summary.total_count, 1);
+    assert_eq!(summary.keys.len(), 1);
+    assert_eq!(summary.keys[0].key, 40);
+    assert_eq!(summary.keys[0].count, 1);
 }
 
 #[test]
