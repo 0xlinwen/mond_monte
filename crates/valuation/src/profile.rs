@@ -53,6 +53,7 @@ pub struct ValuationEventPhaseProfile {
     pub subscriber_scan: TimedCounter,
     pub context_build: TimedCounter,
     pub feed_callback: TimedCounter,
+    pub feed_context_refresh: TimedCounter,
     pub feed_record_update: TimedCounter,
     pub dependency_total: TimedCounter,
     pub dependency_order_clone: TimedCounter,
@@ -60,9 +61,11 @@ pub struct ValuationEventPhaseProfile {
     pub dependency_dirty_check: TimedCounter,
     pub dependency_value_context_build: TimedCounter,
     pub dependency_value_callback: TimedCounter,
+    pub dependency_value_context_refresh: TimedCounter,
     pub dependency_value_record_update: TimedCounter,
     pub dependency_valid_context_build: TimedCounter,
     pub dependency_valid_callback: TimedCounter,
+    pub dependency_valid_context_refresh: TimedCounter,
     pub dependency_valid_record_update: TimedCounter,
 }
 
@@ -78,6 +81,8 @@ pub struct ValuationProfile {
     pub signal_valid_updates: TimedCounter,
     pub after_packet_callbacks: TimedCounter,
     pub after_packet_signal_changes: TimedCounter,
+    pub context_refresh: TimedCounter,
+    pub context_refresh_skipped: u64,
     pub book_event: ValuationEventPhaseProfile,
     pub trade_event: ValuationEventPhaseProfile,
     pub signals: BTreeMap<SignalId, SignalProfile>,

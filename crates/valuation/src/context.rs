@@ -43,6 +43,10 @@ impl SignalUpdate {
         Self::default()
     }
 
+    pub fn has_changes(&self) -> bool {
+        self.value_dirty || self.validity_changed
+    }
+
     pub fn combine(&mut self, other: Self) {
         self.value_dirty |= other.value_dirty;
         self.validity_changed |= other.validity_changed;
