@@ -1,0 +1,510 @@
+use super::*;
+use algo_mm_actors::{ActorOrderStatus, OrderIntent, RestingOrder};
+use algo_mm_core::{
+    ActorId, ClientOrderId, InstrumentId, OrderType, Side, TimeInForce, VenueOrderId,
+};
+
+#[test]
+fn submit_limit_creates_pending_order_and_venue_request() {
+    let mut manager = OrderManager::new("Strategy:test");
+
+    let requests = manager
+        .apply_intents(
+            [OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+                price: 99.5,
+                quantity: 10.0,
+            }],
+            100,
+        )
+        .unwrap();
+
+    let client_order_id = ClientOrderId::from("Strategy:test|Quoter:q1|buy|1");
+    assert_eq!(
+        requests,
+        vec![OrderRequest::Submit(SubmitOrderRequest {
+            timestamp: 100,
+            client_order_id: client_order_id.clone(),
+            actor_id: ActorId::from("Quoter:q1"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            side: Side::Buy,
+            order_type: OrderType::Limit,
+            time_in_force: TimeInForce::Gtc,
+            price: 99.5,
+            quantity: 10.0,
+        })]
+    );
+
+    let order = manager.live_order(&client_order_id).unwrap();
+    assert_eq!(order.status, OrderStatus::PendingSubmit);
+    assert_eq!(order.remaining_quantity, 10.0);
+}
+
+#[test]
+fn accepted_and_cancel_lifecycle_updates_status() {
+    let mut manager = manager_with_live_bid();
+    let client_order_id = ClientOrderId::from("Strategy:test|Quoter:q1|buy|1");
+
+    let requests = manager
+        .apply_intents(
+            [OrderIntent::Cancel {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+            }],
+            120,
+        )
+        .unwrap();
+
+    assert_eq!(
+        requests,
+        vec![OrderRequest::Cancel(CancelOrderRequest {
+            timestamp: 120,
+            client_order_id: client_order_id.clone(),
+            venue_order_id: Some(VenueOrderId::from("venue-1")),
+            actor_id: ActorId::from("Quoter:q1"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            side: Side::Buy,
+        })]
+    );
+    assert_eq!(
+        manager.live_order(&client_order_id).unwrap().status,
+        OrderStatus::PendingCancel
+    );
+
+    let applied = manager
+        .apply_order_event(OrderEvent::CancelAccepted {
+            timestamp: 130,
+            client_order_id: client_order_id.clone(),
+        })
+        .unwrap();
+
+    assert!(applied.is_some());
+    let order = manager.live_order(&client_order_id).unwrap();
+    assert_eq!(order.status, OrderStatus::Canceled);
+    assert_eq!(order.remaining_quantity, 0.0);
+}
+
+#[test]
+fn modify_limit_marks_pending_and_updates_on_acceptance() {
+    let mut manager = manager_with_live_bid();
+    let client_order_id = ClientOrderId::from("Strategy:test|Quoter:q1|buy|1");
+
+    let requests = manager
+        .apply_intents(
+            [OrderIntent::ModifyLimit {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+                price: 99.25,
+                quantity: 6.0,
+            }],
+            120,
+        )
+        .unwrap();
+
+    assert_eq!(
+        requests,
+        vec![OrderRequest::Modify(ModifyOrderRequest {
+            timestamp: 120,
+            client_order_id: client_order_id.clone(),
+            venue_order_id: Some(VenueOrderId::from("venue-1")),
+            actor_id: ActorId::from("Quoter:q1"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            side: Side::Buy,
+            price: 99.25,
+            quantity: 6.0,
+        })]
+    );
+    assert_eq!(
+        manager.live_order(&client_order_id).unwrap().status,
+        OrderStatus::PendingModify
+    );
+    assert_eq!(
+        manager.resting_orders_for(
+            &ActorId::from("Quoter:q1"),
+            &InstrumentId::from("KURU.MONUSDC")
+        ),
+        vec![RestingOrder {
+            side: Side::Buy,
+            price: 99.25,
+            quantity: 6.0,
+            status: ActorOrderStatus::PendingModify,
+        }]
+    );
+
+    let applied = manager
+        .apply_order_event(OrderEvent::ModifyAccepted {
+            timestamp: 130,
+            client_order_id: client_order_id.clone(),
+            price: 99.25,
+            quantity: 6.0,
+        })
+        .unwrap();
+
+    assert!(applied.is_some());
+    let order = manager.live_order(&client_order_id).unwrap();
+    assert_eq!(order.status, OrderStatus::Live);
+    assert_eq!(order.price, 99.25);
+    assert_eq!(order.quantity, 6.0);
+    assert_eq!(order.remaining_quantity, 6.0);
+    assert_eq!(order.pending_price, None);
+    assert_eq!(order.pending_quantity, None);
+}
+
+#[test]
+fn pending_cancel_can_receive_late_accept() {
+    let mut manager = OrderManager::new("Strategy:test");
+    let submit_requests = manager
+        .apply_intents(
+            [OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+                price: 101.0,
+                quantity: 7.0,
+            }],
+            100,
+        )
+        .unwrap();
+    let client_order_id = submit_requests[0].client_order_id().clone();
+
+    manager
+        .apply_intents(
+            [OrderIntent::Cancel {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+            }],
+            101,
+        )
+        .unwrap();
+    assert_eq!(
+        manager.live_order(&client_order_id).unwrap().status,
+        OrderStatus::PendingCancel
+    );
+
+    let applied = manager
+        .apply_order_event(OrderEvent::Accepted {
+            timestamp: 102,
+            client_order_id: client_order_id.clone(),
+            venue_order_id: VenueOrderId::from("venue-1"),
+        })
+        .unwrap();
+
+    assert!(applied.is_some());
+    let order = manager.live_order(&client_order_id).unwrap();
+    assert_eq!(order.status, OrderStatus::PendingCancel);
+    assert_eq!(order.venue_order_id, Some(VenueOrderId::from("venue-1")));
+    assert_eq!(order.updated_timestamp, 102);
+
+    manager
+        .apply_order_event(OrderEvent::CancelAccepted {
+            timestamp: 103,
+            client_order_id: client_order_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(
+        manager.live_order(&client_order_id).unwrap().status,
+        OrderStatus::Canceled
+    );
+}
+
+#[test]
+fn pending_cancel_remains_cancelable_after_partial_fill() {
+    let mut manager = OrderManager::new("Strategy:test");
+    let submit_requests = manager
+        .apply_intents(
+            [OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+                price: 101.0,
+                quantity: 7.0,
+            }],
+            100,
+        )
+        .unwrap();
+    let client_order_id = submit_requests[0].client_order_id().clone();
+
+    manager
+        .apply_order_event(OrderEvent::Accepted {
+            timestamp: 101,
+            client_order_id: client_order_id.clone(),
+            venue_order_id: VenueOrderId::from("venue-1"),
+        })
+        .unwrap();
+    manager
+        .apply_intents(
+            [OrderIntent::Cancel {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+            }],
+            102,
+        )
+        .unwrap();
+
+    manager
+        .apply_order_event(OrderEvent::Filled {
+            timestamp: 103,
+            client_order_id: client_order_id.clone(),
+            fill_id: "fill-1".to_owned(),
+            side: Side::Sell,
+            price: 101.0,
+            quantity: 3.0,
+            fee_quote: 0.0,
+        })
+        .unwrap();
+    let order = manager.live_order(&client_order_id).unwrap();
+    assert_eq!(order.status, OrderStatus::PendingCancel);
+    assert_eq!(order.remaining_quantity, 4.0);
+
+    manager
+        .apply_order_event(OrderEvent::CancelAccepted {
+            timestamp: 104,
+            client_order_id: client_order_id.clone(),
+        })
+        .unwrap();
+    let order = manager.live_order(&client_order_id).unwrap();
+    assert_eq!(order.status, OrderStatus::Canceled);
+    assert_eq!(order.remaining_quantity, 0.0);
+    assert_eq!(order.filled_quantity, 3.0);
+}
+
+#[test]
+fn cancel_all_for_actor_only_cancels_matching_open_resting_orders() {
+    let mut manager = OrderManager::new("Strategy:test");
+    let requests = manager
+        .apply_intents(
+            [
+                OrderIntent::SubmitLimit {
+                    actor_id: ActorId::from("Quoter:q1"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Buy,
+                    price: 99.0,
+                    quantity: 5.0,
+                },
+                OrderIntent::SubmitLimit {
+                    actor_id: ActorId::from("Quoter:q1"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Sell,
+                    price: 101.0,
+                    quantity: 7.0,
+                },
+                OrderIntent::SubmitLimit {
+                    actor_id: ActorId::from("Quoter:q2"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Sell,
+                    price: 102.0,
+                    quantity: 11.0,
+                },
+            ],
+            100,
+        )
+        .unwrap();
+    for request in requests {
+        let client_order_id = request.client_order_id().clone();
+        manager
+            .apply_order_event(OrderEvent::Accepted {
+                timestamp: 101,
+                client_order_id,
+                venue_order_id: VenueOrderId::from("venue"),
+            })
+            .unwrap();
+    }
+
+    let cancel_requests = manager
+        .apply_intents(
+            [OrderIntent::CancelAllForActor {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+            }],
+            200,
+        )
+        .unwrap();
+
+    assert_eq!(cancel_requests.len(), 2);
+    assert!(matches!(cancel_requests[0], OrderRequest::Cancel(_)));
+    assert!(matches!(cancel_requests[1], OrderRequest::Cancel(_)));
+    assert_eq!(
+        manager
+            .resting_orders_for(
+                &ActorId::from("Quoter:q2"),
+                &InstrumentId::from("KURU.MONUSDC")
+            )
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn ioc_submit_can_fill_partially_and_expire_remaining_quantity() {
+    let mut manager = OrderManager::new("Strategy:test");
+    let requests = manager
+        .apply_intents(
+            [OrderIntent::SubmitIoc {
+                actor_id: ActorId::from("Aggressor:a1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+                limit_price: 100.5,
+                quantity: 12.0,
+            }],
+            100,
+        )
+        .unwrap();
+    let client_order_id = requests[0].client_order_id().clone();
+
+    assert_eq!(
+        manager.live_order(&client_order_id).unwrap().time_in_force,
+        TimeInForce::Ioc
+    );
+    manager
+        .apply_order_event(OrderEvent::Accepted {
+            timestamp: 101,
+            client_order_id: client_order_id.clone(),
+            venue_order_id: VenueOrderId::from("venue-ioc"),
+        })
+        .unwrap();
+    manager
+        .apply_order_event(OrderEvent::Filled {
+            timestamp: 102,
+            client_order_id: client_order_id.clone(),
+            fill_id: "fill-1".to_owned(),
+            side: Side::Sell,
+            price: 100.6,
+            quantity: 5.0,
+            fee_quote: 0.02,
+        })
+        .unwrap();
+
+    let order = manager.live_order(&client_order_id).unwrap();
+    assert_eq!(order.status, OrderStatus::PartiallyFilled);
+    assert_eq!(order.filled_quantity, 5.0);
+    assert_eq!(order.remaining_quantity, 7.0);
+
+    manager
+        .apply_order_event(OrderEvent::Expired {
+            timestamp: 103,
+            client_order_id: client_order_id.clone(),
+        })
+        .unwrap();
+
+    let order = manager.live_order(&client_order_id).unwrap();
+    assert_eq!(order.status, OrderStatus::Expired);
+    assert_eq!(order.remaining_quantity, 0.0);
+}
+
+#[test]
+fn duplicate_events_are_idempotent() {
+    let mut manager = manager_with_live_bid();
+    let client_order_id = ClientOrderId::from("Strategy:test|Quoter:q1|buy|1");
+    let fill = OrderEvent::Filled {
+        timestamp: 120,
+        client_order_id: client_order_id.clone(),
+        fill_id: "fill-1".to_owned(),
+        side: Side::Buy,
+        price: 99.0,
+        quantity: 4.0,
+        fee_quote: 0.01,
+    };
+
+    assert!(manager.apply_order_event(fill.clone()).unwrap().is_some());
+    assert!(manager.apply_order_event(fill).unwrap().is_none());
+
+    let order = manager.live_order(&client_order_id).unwrap();
+    assert_eq!(order.filled_quantity, 4.0);
+    assert_eq!(order.remaining_quantity, 6.0);
+    assert_eq!(order.fee_quote, 0.01);
+}
+
+#[test]
+fn resting_orders_exclude_iocs_and_completed_orders() {
+    let mut manager = manager_with_live_bid();
+    manager
+        .apply_intents(
+            [OrderIntent::SubmitIoc {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+                limit_price: 101.0,
+                quantity: 2.0,
+            }],
+            150,
+        )
+        .unwrap();
+
+    assert_eq!(
+        manager.resting_orders_for(
+            &ActorId::from("Quoter:q1"),
+            &InstrumentId::from("KURU.MONUSDC")
+        ),
+        vec![RestingOrder {
+            side: Side::Buy,
+            price: 99.5,
+            quantity: 10.0,
+            status: ActorOrderStatus::Live,
+        }]
+    );
+}
+
+fn manager_with_live_bid() -> OrderManager {
+    let mut manager = OrderManager::new("Strategy:test");
+    let requests = manager
+        .apply_intents(
+            [OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+                price: 99.5,
+                quantity: 10.0,
+            }],
+            100,
+        )
+        .unwrap();
+    let client_order_id = requests[0].client_order_id().clone();
+    manager
+        .apply_order_event(OrderEvent::Accepted {
+            timestamp: 110,
+            client_order_id,
+            venue_order_id: VenueOrderId::from("venue-1"),
+        })
+        .unwrap();
+    manager
+}
+
+#[test]
+fn recording_venue_records_requests_and_drains_events() {
+    let submit = SubmitOrderRequest {
+        timestamp: 100,
+        client_order_id: ClientOrderId::from("Strategy:test|Quoter:q1|buy|1"),
+        actor_id: ActorId::from("Quoter:q1"),
+        instrument: InstrumentId::from("KURU.MONUSDC"),
+        side: Side::Buy,
+        order_type: OrderType::Limit,
+        time_in_force: TimeInForce::Gtc,
+        price: 99.5,
+        quantity: 10.0,
+    };
+    let mut venue = RecordingExecutionVenue::new();
+
+    venue.send(OrderRequest::Submit(submit.clone())).unwrap();
+    venue.push_event(OrderEvent::Accepted {
+        timestamp: 101,
+        client_order_id: submit.client_order_id.clone(),
+        venue_order_id: VenueOrderId::from("venue-1"),
+    });
+
+    assert_eq!(venue.requests(), &[OrderRequest::Submit(submit.clone())]);
+    assert_eq!(
+        venue.poll(),
+        vec![OrderEvent::Accepted {
+            timestamp: 101,
+            client_order_id: submit.client_order_id,
+            venue_order_id: VenueOrderId::from("venue-1"),
+        }]
+    );
+    assert!(venue.poll().is_empty());
+}

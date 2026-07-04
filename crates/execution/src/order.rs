@@ -1,0 +1,76 @@
+use algo_mm_core::{
+    ActorId, ClientOrderId, InstrumentId, OrderType, Side, StrategyId, TimeInForce, Timestamp,
+    VenueOrderId,
+};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrderStatus {
+    PendingSubmit,
+    Live,
+    PartiallyFilled,
+    Filled,
+    PendingCancel,
+    PendingModify,
+    Canceled,
+    Rejected,
+    Expired,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveOrder {
+    pub client_order_id: ClientOrderId,
+    pub venue_order_id: Option<VenueOrderId>,
+    pub strategy_id: StrategyId,
+    pub actor_id: ActorId,
+    pub instrument: InstrumentId,
+    pub side: Side,
+    pub order_type: OrderType,
+    pub time_in_force: TimeInForce,
+    pub price: f64,
+    pub quantity: f64,
+    pub remaining_quantity: f64,
+    pub filled_quantity: f64,
+    pub fee_quote: f64,
+    pub status: OrderStatus,
+    pub created_timestamp: Timestamp,
+    pub updated_timestamp: Timestamp,
+    pub pending_price: Option<f64>,
+    pub pending_quantity: Option<f64>,
+    pub(crate) fill_ids: BTreeSet<String>,
+}
+
+impl LiveOrder {
+    pub fn is_open(&self) -> bool {
+        matches!(
+            self.status,
+            OrderStatus::PendingSubmit
+                | OrderStatus::Live
+                | OrderStatus::PartiallyFilled
+                | OrderStatus::PendingCancel
+                | OrderStatus::PendingModify
+        )
+    }
+
+    pub fn is_cancelable(&self) -> bool {
+        matches!(
+            self.status,
+            OrderStatus::PendingSubmit
+                | OrderStatus::Live
+                | OrderStatus::PartiallyFilled
+                | OrderStatus::PendingModify
+        ) && self.time_in_force == TimeInForce::Gtc
+    }
+
+    pub fn is_modifiable(&self) -> bool {
+        matches!(
+            self.status,
+            OrderStatus::Live | OrderStatus::PartiallyFilled
+        ) && self.order_type == OrderType::Limit
+            && self.time_in_force == TimeInForce::Gtc
+    }
+
+    pub fn is_resting(&self) -> bool {
+        self.is_open() && self.time_in_force == TimeInForce::Gtc
+    }
+}
