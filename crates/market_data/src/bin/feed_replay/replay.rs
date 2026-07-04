@@ -1,0 +1,121 @@
+use crate::{
+    cli::Args,
+    filter::{EventTypeMatch, FeedBbo},
+    output::{print_packet_boundary, print_replay_update},
+    time::{format_timestamp, format_timestamp_pair, timestamp_u64},
+    update::update_to_string,
+};
+use algo_mm_core::{InstrumentId, Timestamp};
+use algo_mm_engine::MarketDataEngine;
+use algo_mm_market_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
+use algo_mm_valuation::SignalRegistry;
+use anyhow::{Result, anyhow, bail};
+
+pub(crate) struct FeedReplay {
+    args: Args,
+    start_ns: Timestamp,
+    stop_ns: Timestamp,
+    replay: HistoricalReplayRun,
+    market_data: MarketDataEngine,
+}
+
+impl FeedReplay {
+    pub(crate) fn new(args: Args) -> Result<Self> {
+        let (start_ns_i64, stop_ns_i64) = args.start_stop_ns()?;
+        let start_ns = timestamp_u64(start_ns_i64)?;
+        let stop_ns = timestamp_u64(stop_ns_i64)?;
+        let instrument = InstrumentId::from(args.instrument.clone());
+        let registry = SignalRegistry::new();
+        let market_data =
+            MarketDataEngine::from_signal_configs(&[], vec![instrument.clone()], &registry)?;
+        let replay = HistoricalReplayRun::new(
+            HistoricalMarketDataReader::new(
+                Some(args.market_data_root.clone()),
+                args.market_data_config.clone(),
+            )?,
+            vec![instrument],
+            start_ns,
+            stop_ns,
+        )?;
+
+        Ok(Self {
+            args,
+            start_ns,
+            stop_ns,
+            replay,
+            market_data,
+        })
+    }
+
+    pub(crate) fn run(&mut self) -> Result<()> {
+        println!(
+            "replay instrument={} start={} stop={}",
+            self.args.instrument,
+            format_timestamp(self.start_ns),
+            format_timestamp(self.stop_ns)
+        );
+
+        let mut printed_packet_index = 0usize;
+        let mut in_range_update_count = 0usize;
+        for packet in self.replay.load_packet_stream()? {
+            let packet_timestamp = packet.timestamp();
+            let packet_update_count = packet.len();
+            let mut printed_packet_boundary = false;
+            let mut printed_update_index = 0usize;
+            for update in packet.into_updates() {
+                let timestamp = update.timestamp();
+                let in_requested_range = timestamp >= self.start_ns && timestamp < self.stop_ns;
+                if in_requested_range {
+                    in_range_update_count += 1;
+                }
+                let instrument = update.instrument().clone();
+                let update_text = update_to_string(&update);
+                let is_trade = update.as_trade_update().is_some();
+                let before_bbo = self
+                    .market_data
+                    .feeds
+                    .get(&instrument)
+                    .map(FeedBbo::from_feed)
+                    .unwrap_or_default();
+
+                self.market_data.on_update(update);
+                let feed = self
+                    .market_data
+                    .feeds
+                    .get(&instrument)
+                    .ok_or_else(|| anyhow!("missing feed {instrument} after replay update"))?;
+                let after_bbo = FeedBbo::from_feed(feed);
+                let event_type_match =
+                    EventTypeMatch::from_update(is_trade, &before_bbo, &after_bbo);
+
+                if in_requested_range && self.args.event_filter.matches(event_type_match) {
+                    if !printed_packet_boundary {
+                        print_packet_boundary(
+                            printed_packet_index,
+                            packet_timestamp,
+                            packet_update_count,
+                        );
+                        printed_packet_index += 1;
+                        printed_packet_boundary = true;
+                    }
+                    print_replay_update(printed_update_index, &update_text, feed);
+                    printed_update_index += 1;
+                }
+            }
+            self.market_data.on_before_end_of_packet();
+            self.market_data.on_after_packet();
+        }
+
+        if in_range_update_count == 0 {
+            bail!(
+                "no market data found for instrument {} between {} and {} under {}",
+                self.args.instrument,
+                format_timestamp_pair(self.start_ns),
+                format_timestamp_pair(self.stop_ns),
+                self.args.market_data_root.display()
+            );
+        }
+
+        Ok(())
+    }
+}
