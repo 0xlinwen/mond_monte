@@ -1,0 +1,131 @@
+#[cfg(feature = "profiling")]
+use crate::profile::profiling_enabled_from_env;
+use crate::{
+    capture::{DataCaptureProcess, SignalDumpCsvHandler, capture_event_loop_clock_config},
+    util::{feed_instruments_from_config, init_ns_from_config, required_timestamp_ns},
+};
+use algo_mm_config::DataCaptureConfig;
+use algo_mm_engine::{MarketDataEngine, VenueEventLoop};
+use algo_mm_market_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
+use algo_mm_valuation::SignalRegistry;
+use anyhow::{Result, bail};
+use std::path::PathBuf;
+#[cfg(feature = "profiling")]
+use std::time::Instant;
+
+pub(crate) struct HistoricalSignalDumpRun {
+    replay: HistoricalReplayRun,
+    event_loop: VenueEventLoop,
+    market_data: MarketDataEngine,
+    data_capture: DataCaptureProcess,
+}
+impl HistoricalSignalDumpRun {
+    pub(crate) fn new(
+        config: DataCaptureConfig,
+        market_data_root: Option<PathBuf>,
+        market_data_config: Option<PathBuf>,
+    ) -> Result<Self> {
+        let output_format = config.output_format.as_deref().unwrap_or("csv");
+        if output_format != "csv" {
+            bail!("SignalDump currently supports csv output, got {output_format}");
+        }
+
+        let start_ns = required_timestamp_ns(config.start_ts.as_ref(), "start_ts")?;
+        let end_ns = required_timestamp_ns(config.end_ts.as_ref(), "end_ts")?;
+        let init_ns = init_ns_from_config(&config, start_ns)?;
+        if init_ns > start_ns {
+            bail!("init_ts must be <= start_ts");
+        }
+        if start_ns >= end_ns {
+            bail!("start_ts must be < end_ts");
+        }
+
+        let registry = SignalRegistry::with_builtins();
+        let instruments = feed_instruments_from_config(&config)?;
+        #[cfg(feature = "profiling")]
+        let profiling_enabled = profiling_enabled_from_env();
+        let market_data =
+            MarketDataEngine::from_signal_configs(&config.signals, instruments.clone(), &registry)?;
+        #[cfg(feature = "profiling")]
+        let market_data = {
+            let mut market_data = market_data;
+            market_data.set_profiling_enabled(profiling_enabled);
+            market_data
+        };
+        let data_capture = DataCaptureProcess::new(&config, start_ns, end_ns)?;
+        let clock_config = capture_event_loop_clock_config(&config, start_ns)?;
+        #[cfg(feature = "profiling")]
+        let data_capture = {
+            let mut data_capture = data_capture;
+            data_capture.set_profiling_enabled(profiling_enabled);
+            data_capture
+        };
+        let replay = HistoricalReplayRun::new(
+            HistoricalMarketDataReader::new(market_data_root, market_data_config)?,
+            instruments,
+            init_ns,
+            end_ns,
+        )?;
+        #[cfg(feature = "profiling")]
+        let replay = {
+            let mut replay = replay;
+            replay.set_profiling_enabled(profiling_enabled);
+            replay
+        };
+        let event_loop = VenueEventLoop::new(init_ns, end_ns, clock_config)?;
+
+        Ok(Self {
+            replay,
+            event_loop,
+            market_data,
+            data_capture,
+        })
+    }
+
+    pub(crate) fn run_csv(&mut self) -> Result<String> {
+        #[cfg(feature = "profiling")]
+        let replay_start = self.data_capture.profile.enabled().then(Instant::now);
+        let packets = self.replay.load_packets()?;
+        #[cfg(feature = "profiling")]
+        {
+            if let Some(replay_start) = replay_start {
+                self.data_capture
+                    .profile
+                    .replay_load_total
+                    .record(replay_start.elapsed());
+            }
+            self.data_capture.profile.packets_loaded = packets.len() as u64;
+            self.data_capture.profile.updates_loaded =
+                packets.iter().map(|packet| packet.len() as u64).sum();
+        }
+        {
+            let mut handler = SignalDumpCsvHandler {
+                market_data: &mut self.market_data,
+                data_capture: &mut self.data_capture,
+            };
+            self.event_loop.run_replay(packets, &mut handler)?;
+        }
+        self.data_capture
+            .fulfill_remaining_time_lookaheads(&self.market_data);
+
+        #[cfg(feature = "profiling")]
+        {
+            Ok(self.data_capture.to_csv_profiled())
+        }
+        #[cfg(not(feature = "profiling"))]
+        {
+            Ok(self.data_capture.to_csv())
+        }
+    }
+
+    #[cfg(feature = "profiling")]
+    pub(crate) fn profiling_summary(&self) -> Option<String> {
+        if !self.market_data.profiling_enabled() {
+            return None;
+        }
+        let mut summary = self.data_capture.profile.summary();
+        summary.push_str(&self.replay.profiling_summary());
+        summary.push_str(&self.market_data.profiling_summary());
+        Some(summary)
+    }
+}
