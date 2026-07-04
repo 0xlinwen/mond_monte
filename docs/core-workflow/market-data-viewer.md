@@ -40,6 +40,36 @@ The same values can be configured with environment variables:
 - `MARKET_DATA_VIEWER_BIND`
 - `MARKET_DATA_VIEWER_SUBJECTS`, comma-separated
 - `MARKET_DATA_VIEWER_BOOK_DEPTH`
+- `MARKET_DATA_VIEWER_ALLOWED_ORIGINS`, comma-separated browser origins allowed
+  to call `/events` and `/state.json` with credentials.
+
+## Private Vercel Frontend
+
+The repo also includes a static Vercel frontend under `apps/market-data-viewer/`.
+Keep the Rust backend on Hetzner and expose it through an authenticated
+Cloudflare Access/Tunnel hostname rather than a public port:
+
+```text
+viewer.example.com -> Vercel static frontend
+md-api.example.com -> Cloudflare Access/Tunnel -> Hetzner 127.0.0.1:8787
+```
+
+Configure the Vercel project with:
+
+```sh
+MARKET_DATA_BACKEND_URL=https://md-api.example.com
+MARKET_DATA_WITH_CREDENTIALS=true
+```
+
+Configure the Hetzner viewer service with the frontend origin:
+
+```sh
+MARKET_DATA_VIEWER_ALLOWED_ORIGINS=https://viewer.example.com
+```
+
+Both `viewer.example.com` and `md-api.example.com` should be protected by
+Cloudflare Access. CORS is only a browser boundary; Access is what prevents
+direct unauthenticated requests to the backend.
 
 ## Feed Publisher Output
 

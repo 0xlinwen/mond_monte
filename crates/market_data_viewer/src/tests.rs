@@ -1,5 +1,6 @@
 use crate::apply::apply_envelope;
 use crate::config::ViewerConfig;
+use crate::http::cors_headers;
 use crate::parser::parse_market_data_envelope;
 use algo_mm_core::InstrumentId;
 use algo_mm_engine::MarketDataEngine;
@@ -81,6 +82,8 @@ fn parses_cli_subjects_and_nats_url() {
         "md.kuru.monusdc.default".to_owned(),
         "--book-depth".to_owned(),
         "25".to_owned(),
+        "--allowed-origin".to_owned(),
+        "https://viewer.example.com".to_owned(),
     ])
     .unwrap();
 
@@ -88,4 +91,29 @@ fn parses_cli_subjects_and_nats_url() {
     assert_eq!(config.nats_addr, "localhost:4222");
     assert_eq!(config.subjects, vec!["md.kuru.monusdc.default"]);
     assert_eq!(config.book_depth, 25);
+    assert_eq!(config.allowed_origins, vec!["https://viewer.example.com"]);
+}
+
+#[test]
+fn cors_headers_require_an_allowed_origin() {
+    let mut config = ViewerConfig {
+        bind_addr: "127.0.0.1:8787".to_owned(),
+        nats_addr: "127.0.0.1:4222".to_owned(),
+        nats_label: "127.0.0.1:4222".to_owned(),
+        subjects: vec!["md.*.*.*".to_owned()],
+        book_depth: 50,
+        allowed_origins: Vec::new(),
+        show_help: false,
+    };
+
+    assert_eq!(cors_headers(&config, None).unwrap(), "");
+    assert!(cors_headers(&config, Some("https://viewer.example.com")).is_err());
+
+    config
+        .allowed_origins
+        .push("https://viewer.example.com".to_owned());
+    let headers = cors_headers(&config, Some("https://viewer.example.com")).unwrap();
+    assert!(headers.contains("Access-Control-Allow-Origin: https://viewer.example.com"));
+    assert!(headers.contains("Access-Control-Allow-Credentials: true"));
+    assert!(cors_headers(&config, Some("https://evil.example.com")).is_err());
 }

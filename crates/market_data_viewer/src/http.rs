@@ -21,8 +21,9 @@ pub(crate) fn serve_http(config: ViewerConfig, shared: SharedState) -> Result<()
     for stream in listener.incoming() {
         let stream = stream.context("failed to accept HTTP connection")?;
         let shared = shared.clone();
+        let config = config.clone();
         thread::spawn(move || {
-            if let Err(error) = handle_http_client(stream, shared) {
+            if let Err(error) = handle_http_client(stream, shared, config) {
                 eprintln!("market data viewer HTTP error: {error:#}");
             }
         });
@@ -30,8 +31,43 @@ pub(crate) fn serve_http(config: ViewerConfig, shared: SharedState) -> Result<()
     Ok(())
 }
 
-fn handle_http_client(mut stream: TcpStream, shared: SharedState) -> Result<()> {
+fn handle_http_client(
+    mut stream: TcpStream,
+    shared: SharedState,
+    config: ViewerConfig,
+) -> Result<()> {
     let request = HttpRequest::read(&stream)?;
+    let cors_headers = match cors_headers(&config, request.origin.as_deref()) {
+        Ok(headers) => headers,
+        Err(_) => {
+            return send_response(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain; charset=utf-8",
+                b"forbidden\n",
+            );
+        }
+    };
+    if request.method == "OPTIONS" {
+        let preflight_headers = format!(
+            "{cors_headers}Access-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: Accept, Content-Type\r\nAccess-Control-Max-Age: 600\r\n"
+        );
+        return send_response_with_headers(
+            &mut stream,
+            "204 No Content",
+            "text/plain; charset=utf-8",
+            b"",
+            &preflight_headers,
+        );
+    }
+    if request.method != "GET" {
+        return send_response(
+            &mut stream,
+            "405 Method Not Allowed",
+            "text/plain; charset=utf-8",
+            b"method not allowed\n",
+        );
+    }
     match request.path.as_str() {
         "/" | "/index.html" => send_response(
             &mut stream,
@@ -41,14 +77,15 @@ fn handle_http_client(mut stream: TcpStream, shared: SharedState) -> Result<()> 
         ),
         "/state.json" => {
             let body = serde_json::to_vec(&shared.snapshot())?;
-            send_response(
+            send_response_with_headers(
                 &mut stream,
                 "200 OK",
                 "application/json; charset=utf-8",
                 &body,
+                &cors_headers,
             )
         }
-        "/events" => send_sse(stream, shared),
+        "/events" => send_sse(stream, shared, &cors_headers),
         "/healthz" => send_response(&mut stream, "200 OK", "text/plain; charset=utf-8", b"ok\n"),
         _ => send_response(
             &mut stream,
@@ -60,7 +97,9 @@ fn handle_http_client(mut stream: TcpStream, shared: SharedState) -> Result<()> 
 }
 
 struct HttpRequest {
+    method: String,
     path: String,
+    origin: Option<String>,
 }
 
 impl HttpRequest {
@@ -77,7 +116,9 @@ impl HttpRequest {
         if parts.len() < 2 {
             bail!("invalid HTTP request line {}", first_line.trim_end());
         }
+        let method = parts[0].to_owned();
         let path = parts[1].split('?').next().unwrap_or(parts[1]).to_owned();
+        let mut origin = None;
         loop {
             let mut line = String::new();
             reader
@@ -86,8 +127,17 @@ impl HttpRequest {
             if line == "\r\n" || line == "\n" || line.is_empty() {
                 break;
             }
+            if let Some((name, value)) = line.trim_end().split_once(':') {
+                if name.eq_ignore_ascii_case("origin") {
+                    origin = Some(value.trim().to_owned());
+                }
+            }
         }
-        Ok(Self { path })
+        Ok(Self {
+            method,
+            path,
+            origin,
+        })
     }
 }
 
@@ -97,9 +147,19 @@ fn send_response(
     content_type: &str,
     body: &[u8],
 ) -> Result<()> {
+    send_response_with_headers(stream, status, content_type, body, "")
+}
+
+fn send_response_with_headers(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+    extra_headers: &str,
+) -> Result<()> {
     write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{extra_headers}Content-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .context("failed to write HTTP response headers")?;
@@ -109,15 +169,31 @@ fn send_response(
     Ok(())
 }
 
-fn send_sse(mut stream: TcpStream, shared: SharedState) -> Result<()> {
+pub(crate) fn cors_headers(config: &ViewerConfig, origin: Option<&str>) -> Result<String> {
+    let Some(origin) = origin else {
+        return Ok(String::new());
+    };
+    if config
+        .allowed_origins
+        .iter()
+        .any(|allowed| allowed == origin)
+    {
+        return Ok(format!(
+            "Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true\r\nVary: Origin\r\n"
+        ));
+    }
+    bail!("origin {origin} is not allowed")
+}
+
+fn send_sse(mut stream: TcpStream, shared: SharedState, cors_headers: &str) -> Result<()> {
     stream
         .set_nodelay(true)
         .context("failed to disable SSE TCP delay")?;
-    stream
-        .write_all(
-            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\n",
-        )
-        .context("failed to write SSE headers")?;
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n{cors_headers}\r\n",
+    )
+    .context("failed to write SSE headers")?;
     stream
         .write_all(sse_event("snapshot", &shared.snapshot()).as_bytes())
         .context("failed to write initial SSE snapshot")?;

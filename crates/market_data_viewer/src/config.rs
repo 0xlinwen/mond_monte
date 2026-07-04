@@ -13,6 +13,7 @@ pub(crate) struct ViewerConfig {
     pub(crate) nats_label: String,
     pub(crate) subjects: Vec<String>,
     pub(crate) book_depth: usize,
+    pub(crate) allowed_origins: Vec<String>,
     pub(crate) show_help: bool,
 }
 
@@ -31,6 +32,7 @@ impl ViewerConfig {
                 .map(|value| parse_book_depth(&value))
                 .transpose()?
                 .unwrap_or(DEFAULT_BOOK_DEPTH),
+            allowed_origins: parse_allowed_origins_env().unwrap_or_default(),
             show_help: false,
         };
         config.nats_addr = nats_addr_from_url(&config.nats_label)?;
@@ -54,6 +56,11 @@ impl ViewerConfig {
                 "--book-depth" => {
                     config.book_depth = parse_book_depth(&next_arg(&mut args, "--book-depth")?)?;
                 }
+                "--allowed-origin" => {
+                    config
+                        .allowed_origins
+                        .push(next_arg(&mut args, "--allowed-origin")?);
+                }
                 "--help" | "-h" => {
                     config.show_help = true;
                 }
@@ -71,6 +78,19 @@ impl ViewerConfig {
 
 fn parse_subjects_env() -> Option<Vec<String>> {
     env::var("MARKET_DATA_VIEWER_SUBJECTS")
+        .ok()
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(ToOwned::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .filter(|items| !items.is_empty())
+}
+
+fn parse_allowed_origins_env() -> Option<Vec<String>> {
+    env::var("MARKET_DATA_VIEWER_ALLOWED_ORIGINS")
         .ok()
         .map(|raw| {
             raw.split(',')
@@ -117,5 +137,5 @@ fn nats_addr_from_url(value: &str) -> Result<String> {
 }
 
 pub(crate) fn usage() -> &'static str {
-    "usage: market_data_viewer [--bind HOST:PORT] [--nats-url nats://HOST:PORT] [--clear-subjects] [--subject SUBJECT] [--book-depth N]"
+    "usage: market_data_viewer [--bind HOST:PORT] [--nats-url nats://HOST:PORT] [--clear-subjects] [--subject SUBJECT] [--book-depth N] [--allowed-origin ORIGIN]"
 }
