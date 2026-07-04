@@ -84,11 +84,11 @@ class StrategySimulationTests(unittest.TestCase):
             expected_result = json.loads((expected_dir / "result.json").read_text())
 
             self.assertEqual(result.summary, expected_result)
-            self.assertEqual(result.summary["num_orders_sent"], 21)
-            self.assertEqual(result.summary["num_orders_cancelled"], 8)
-            self.assertEqual(result.summary["num_fills"], 12)
+            self.assertEqual(result.summary["num_orders_sent"], 215)
+            self.assertEqual(result.summary["num_orders_cancelled"], 182)
+            self.assertEqual(result.summary["num_fills"], 32)
             self.assertEqual(result.summary["ending_position"], -10_000.0)
-            self.assertAlmostEqual(result.summary["pnl"], 0.20199999999996976)
+            self.assertAlmostEqual(result.summary["pnl"], 0.14799999999999613)
             self.assertEqual(
                 output.actions_csv.read_text(),
                 (expected_dir / "actions.csv").read_text(),
@@ -122,9 +122,9 @@ class StrategySimulationTests(unittest.TestCase):
             with output.responses_csv.open() as handle:
                 response_rows = list(csv.DictReader(handle))
             response_types = [row["response_type"] for row in response_rows]
-            self.assertEqual(response_types.count("accepted"), 21)
-            self.assertEqual(response_types.count("cancel_accepted"), 8)
-            self.assertEqual(response_types.count("fill"), 12)
+            self.assertEqual(response_types.count("accepted"), 215)
+            self.assertEqual(response_types.count("cancel_accepted"), 182)
+            self.assertEqual(response_types.count("fill"), 32)
             accepted = next(
                 row for row in response_rows if row["response_type"] == "accepted"
             )

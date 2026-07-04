@@ -172,7 +172,8 @@ impl Quoter {
         };
 
         let cancel_edge_bps = submit_edge_bps * (1.0 - self.prop_maintain);
-        if !maintains_edge(side, resting.price, fair_value, cancel_edge_bps)
+        if improves_quote(side, resting.price, desired_price)
+            || !maintains_edge(side, resting.price, fair_value, cancel_edge_bps)
             || resting.quantity > desired_quantity
         {
             self.reprice_side(side, desired_price, desired_quantity, intents);
@@ -253,5 +254,12 @@ fn resting_order_priority(status: ActorOrderStatus) -> u8 {
         | ActorOrderStatus::Canceled
         | ActorOrderStatus::Rejected
         | ActorOrderStatus::Expired => 2,
+    }
+}
+
+fn improves_quote(side: Side, resting_price: f64, desired_price: f64) -> bool {
+    match side {
+        Side::Buy => desired_price > resting_price,
+        Side::Sell => desired_price < resting_price,
     }
 }

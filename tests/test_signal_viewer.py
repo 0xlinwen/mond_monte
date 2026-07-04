@@ -417,9 +417,9 @@ class SignalViewerTests(unittest.TestCase):
                 actions = trace["simulation_actions"]
                 responses = trace["simulation_responses"]
                 fills = trace["simulation_fills"]
-                self.assertEqual(len(actions), 30)
-                self.assertEqual(len(responses), 29)
-                self.assertEqual(len(fills), 12)
+                self.assertEqual(len(actions), 401)
+                self.assertEqual(len(responses), 397)
+                self.assertEqual(len(fills), 32)
 
                 first = actions[0]
                 self.assertEqual(first["timestamp_ns"], 1782694800678981011)
@@ -439,7 +439,8 @@ class SignalViewerTests(unittest.TestCase):
                 cancel = next(
                     action for action in actions if action["action_type"] == "cancel"
                 )
-                self.assertAlmostEqual(cancel["price"], 0.018756)
+                self.assertEqual(cancel["side"], "buy")
+                self.assertAlmostEqual(cancel["price"], 0.018754)
                 self.assertEqual(cancel["quantity"], 1000.0)
                 self.assertEqual(cancel["frame_index"], 1)
                 self.assertEqual(cancel["packet_index"], 0)

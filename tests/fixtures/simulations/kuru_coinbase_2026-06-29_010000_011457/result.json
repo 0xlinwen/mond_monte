@@ -1,7 +1,7 @@
 {
   "ending_position": -10000.0,
-  "num_fills": 12,
-  "num_orders_cancelled": 8,
-  "num_orders_sent": 21,
-  "pnl": 0.20199999999996976
+  "num_fills": 32,
+  "num_orders_cancelled": 182,
+  "num_orders_sent": 215,
+  "pnl": 0.14799999999999613
 }
