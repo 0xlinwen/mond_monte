@@ -106,6 +106,7 @@ class DeploymentServicesTests(unittest.TestCase):
 
             env = (root / "etc" / "algo-mm.env.example").read_text(encoding="utf-8")
             self.assertIn("MARKET_DATA_ROOT=/data/market_data", env)
+            self.assertIn("MARKET_DATA_NATS_URL=nats://127.0.0.1:4222", env)
             self.assertIn("ALGO_MM_RCLONE_REMOTE=hetzner:team-market-data", env)
             self.assertIn("RCLONE_CONFIG=/etc/algo-mm/rclone.conf", env)
             self.assertIn("MARKET_STATS_DATABASE_URL", env)

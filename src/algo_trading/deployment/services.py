@@ -443,6 +443,7 @@ def env_example(config: DeploymentConfig) -> str:
     lines = [
         f"MARKET_DATA_ROOT={config.market_data_root}",
         f"AVRO_CODEC={config.avro_codec}",
+        "MARKET_DATA_NATS_URL=nats://127.0.0.1:4222",
         f"ALGO_MM_CATALOG_ROOT={config.catalog_root}",
         f"ALGO_MM_RCLONE_REMOTE={config.rclone_remote or 'hetzner:your-bucket-name'}",
         "# Postgres/Neon URL used when market_stats_job.database_upload is true.",
