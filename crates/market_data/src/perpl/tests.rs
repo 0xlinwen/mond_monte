@@ -607,6 +607,74 @@ fn runtime_prunes_orders_expired_before_block() {
 }
 
 #[test]
+fn live_maker_fill_trade_uses_taker_side() {
+    let market = test_market();
+    let mut runtime = test_runtime(market);
+    let order_event = event(
+        RawPayload::OrderPlaced(OrderPlaced {
+            order_id: 14,
+            lot_lns: BigUint::from(100u64),
+            locked_balance_cns: BigUint::zero(),
+            amount_cns: BigInt::zero(),
+            balance_cns: BigUint::zero(),
+        }),
+        1,
+    );
+    let resting_bid = NormalizedOrder {
+        order_id: 14,
+        account_id: 25,
+        order_type: OrderType::OpenLong,
+        side: BookSide::Buy,
+        price_raw: BigUint::from(6_280u64),
+        lot_raw: BigUint::from(100u64),
+        expiry_block: None,
+        locked_balance_cns: None,
+        amount_cns: None,
+        balance_cns: None,
+    };
+    runtime.insert_order(&resting_bid, &order_event);
+    let fill = NormalizedMakerFill {
+        account_id: 25,
+        order_id: 14,
+        price_raw: BigUint::from(6_280u64),
+        filled_lot_raw: BigUint::from(25u64),
+        fee_cns: BigUint::zero(),
+        locked_balance_cns: BigUint::zero(),
+        amount_cns: BigInt::zero(),
+        balance_cns: BigUint::zero(),
+        remaining_lot_raw: Some(BigUint::from(75u64)),
+    };
+
+    let updates = runtime
+        .live_order_updates(
+            &event(
+                RawPayload::MakerOrderFilled(MakerOrderFilled {
+                    perp_id: 30,
+                    account_id: 25,
+                    order_id: 14,
+                    price_pns: BigUint::from(6_280u64),
+                    lot_lns: BigUint::from(25u64),
+                    fee_cns: BigUint::zero(),
+                    locked_balance_cns: BigUint::zero(),
+                    amount_cns: BigInt::zero(),
+                    balance_cns: BigUint::zero(),
+                }),
+                2,
+            ),
+            &NormalizedPayload::MakerOrderFilled(fill),
+        )
+        .unwrap();
+
+    assert!(matches!(
+        &updates[1],
+        LiveMarketDataUpdate::Trade {
+            side: LiveSide::Sell,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn pending_context_forces_close_order_removal_after_position_closed() {
     let context = PendingOrderContext {
         request: OrderRequest {

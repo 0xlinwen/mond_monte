@@ -1181,7 +1181,7 @@ impl MarketRuntime {
                         previous_order_price: None,
                     },
                     LiveMarketDataUpdate::Trade {
-                        side: side.live_side(),
+                        side: side.taker_live_side(),
                         price,
                         quantity: filled_lot,
                         trade_id: Some(format!(
@@ -1442,6 +1442,13 @@ impl BookSide {
         match self {
             BookSide::Buy => LiveSide::Buy,
             BookSide::Sell => LiveSide::Sell,
+        }
+    }
+
+    fn taker_live_side(self) -> LiveSide {
+        match self {
+            BookSide::Buy => LiveSide::Sell,
+            BookSide::Sell => LiveSide::Buy,
         }
     }
 }
