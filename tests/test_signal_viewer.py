@@ -13,6 +13,7 @@ import unittest
 from urllib.request import urlopen
 
 from algo_trading.capture import build_signal_viewer
+from algo_trading.capture.signal_viewer._html import _viewer_html
 from algo_trading.signals import Constant, Expression, PriceForSize
 
 
@@ -177,6 +178,41 @@ class SignalViewerTests(unittest.TestCase):
         self.assertIn('<span class="quantity-dot empty">.</span>', result["whole"])
         self.assertIn('<span class="quantity-int">1276</span>', result["decimal"])
         self.assertIn('<span class="quantity-frac">216036</span>', result["decimal"])
+
+    def test_simulation_event_metadata_shows_order_details_without_actor_id(self) -> None:
+        result = _run_viewer_js(
+            """
+            trace = {
+              simulation_actions: [
+                {
+                  timestamp_ns: 10,
+                  record_index: 0,
+                  action_type: "submit",
+                  actor_id: "Quoter:abc",
+                  client_order_id: "42",
+                  instrument: "KURU.MONUSDC",
+                  price: 1.23,
+                  fair_value: 1.25,
+                },
+              ],
+              simulation_fills: [],
+            };
+            this.__result = {
+              action: actionMetaText(trace.simulation_actions[0]),
+              fill: fillMetaText({
+                timestamp_ns: 11,
+                client_order_id: "42",
+                instrument: "KURU.MONUSDC",
+                price: 1.24,
+                fill_edge_bps: 3.4,
+              }),
+            };
+            """
+        )
+
+        self.assertEqual(result["action"], "42 | fv 1.25")
+        self.assertNotIn("Quoter:abc", result["action"])
+        self.assertEqual(result["fill"], "42 | order @ 1.23 | edge 3.4 bps")
 
     def test_build_signal_viewer_loads_simulation_actions_from_fixture(self) -> None:
         with TemporaryDirectory() as root:
@@ -529,6 +565,40 @@ console.log(JSON.stringify(context.__result));
         capture_output=True,
         check=True,
     )
+    return json.loads(result.stdout)
+
+
+def _run_viewer_js(script: str) -> dict[str, object]:
+    node = shutil.which("node")
+    if node is None:
+        raise unittest.SkipTest("node is required for signal viewer JS tests")
+
+    viewer_script = (
+        _viewer_html("Signal viewer: test")
+        .split("<script>\n", 1)[1]
+        .rsplit("\n</script>", 1)[0]
+        .split("\nboot().catch(error => {", 1)[0]
+    )
+    with TemporaryDirectory() as root:
+        script_path = Path(root) / "viewer.js"
+        script_path.write_text(viewer_script, encoding="utf-8")
+        wrapper = f"""
+const fs = require("fs");
+const vm = require("vm");
+const context = {{
+  console,
+}};
+vm.createContext(context);
+vm.runInContext(fs.readFileSync({json.dumps(str(script_path))}, "utf8"), context);
+vm.runInContext({json.dumps(script)}, context);
+console.log(JSON.stringify(context.__result));
+"""
+        result = subprocess.run(
+            [node, "-e", wrapper],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
     return json.loads(result.stdout)
 
 

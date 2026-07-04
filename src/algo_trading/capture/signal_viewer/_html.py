@@ -1277,7 +1277,6 @@ function actionMetaText(action) {{
   const pieces = [];
   const clientOrderId = clientOrderText(action);
   const fairValue = formatActionNumber(action.fair_value);
-  if (action.actor_id) pieces.push(String(action.actor_id));
   if (clientOrderId) pieces.push(clientOrderId);
   if (fairValue) pieces.push(`fv ${{fairValue}}`);
   return pieces.join(" | ");
@@ -1311,8 +1310,10 @@ function fillLiquidityText(fill) {{
 function fillMetaText(fill) {{
   const pieces = [];
   const clientOrderId = clientOrderText(fill);
+  const orderPrice = formatActionNumber(originalOrderPrice(fill));
   const edge = formatActionNumber(fill.fill_edge_bps);
   if (clientOrderId) pieces.push(clientOrderId);
+  if (orderPrice) pieces.push(`order @ ${{orderPrice}}`);
   if (edge) pieces.push(`edge ${{edge}} bps`);
   return pieces.join(" | ");
 }}
@@ -1322,6 +1323,31 @@ function clientOrderText(record) {{
   return clientOrderId === null || clientOrderId === undefined || clientOrderId === ""
     ? ""
     : String(clientOrderId);
+}}
+
+function originalOrderForFill(fill) {{
+  const clientOrderId = clientOrderText(fill);
+  if (!clientOrderId) return null;
+  const fillTimestamp = finiteNumber(fill.timestamp_ns);
+  return simulationActions()
+    .filter(action => (
+      clientOrderText(action) === clientOrderId
+      && (!fill.instrument || action.instrument === fill.instrument)
+      && ["submit", "ioc_submit"].includes(String(action.action_type || ""))
+      && (
+        fillTimestamp === null
+        || finiteNumber(action.timestamp_ns) === null
+        || finiteNumber(action.timestamp_ns) <= fillTimestamp
+      )
+    ))
+    .sort((left, right) => (
+      (finiteNumber(right.timestamp_ns) ?? 0) - (finiteNumber(left.timestamp_ns) ?? 0)
+      || (finiteNumber(right.record_index) ?? 0) - (finiteNumber(left.record_index) ?? 0)
+    ))[0] || null;
+}}
+
+function originalOrderPrice(fill) {{
+  return finiteNumber(originalOrderForFill(fill)?.price);
 }}
 
 function renderSimulationEventRow(event) {{
