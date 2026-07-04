@@ -309,6 +309,13 @@ class Expression(Signal):
             or all("\n" not in ref for ref in refs)
         ):
             return None
+        dependency_lines = dict(expanded_dependencies)
+        refs = [
+            "\n".join(dependency_lines.get(f"s{index}", [ref]))
+            if "\n" in ref
+            else ref
+            for index, ref in enumerate(refs)
+        ]
         lines = ["Expression("]
         lines.extend(_prefixed_lines(refs[0], "  "))
         lines.extend(_prefixed_lines(refs[1], "  + ", "    "))
@@ -523,7 +530,15 @@ class LinearCombination(Signal):
         label: str,
         expanded_dependencies: list[tuple[str, list[str]]],
     ) -> str | None:
-        return self._compact_readable_str()
+        lines = ["LinearCombination("]
+        for weight, signal in zip(self.weights, self.signals, strict=True):
+            term_lines = signal.readable_str(expand=True).splitlines()
+            if not term_lines:
+                continue
+            lines.append(f"  {_readable_weight(weight)} * {term_lines[0]}")
+            lines.extend(f"    {line}" for line in term_lines[1:])
+        lines.append(")")
+        return "\n".join(lines)
 
     def _compact_readable_str(self) -> str:
         lines = ["LinearCombination("]

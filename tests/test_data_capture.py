@@ -261,32 +261,91 @@ class DataCaptureSpecTests(unittest.TestCase):
                     "  + LinearCombination(",
                     (
                         "      +0.263568 * WeightedEMA("
-                        "input=TradeAttrImpulse(BINANCE.MONUSDTP, price), "
-                        "weight=TradeAttrImpulse(BINANCE.MONUSDTP, quantity), "
+                        "input=TradeAttrImpulse, "
+                        "weight=TradeAttrImpulse, "
                         "length=5, "
-                        "clock=Expression(s0 != 0, "
-                        "s0=TradeAttrImpulse(BINANCE.MONUSDTP, quantity)))"
+                        "clock=Expression)"
                     ),
+                    "          input: TradeAttrImpulse(BINANCE.MONUSDTP, price)",
+                    "          weight: TradeAttrImpulse(BINANCE.MONUSDTP, quantity)",
+                    (
+                        "          clock: Expression(s0 != 0, "
+                        "s0=TradeAttrImpulse(BINANCE.MONUSDTP, quantity))"
+                    ),
+                    "          length: Constant(5)",
                     "      +0.143167 * Midpoint(BYBIT.MONUSDT)",
                     "      +0.057591 * Midpoint(BYBIT.MONUSDTP)",
                     (
                         "      +0.065553 * "
-                        "PriceForNotional(COINBASE.MONUSD, notional=10000)"
+                        "PriceForNotional(COINBASE.MONUSD, notional=10000, "
+                        "metric=mean, invalid_if_out_of_size=False)"
                     ),
                     (
                         "      +0.007078 * "
-                        "PriceForNotional(COINBASE.MONUSD, notional=250000)"
+                        "PriceForNotional(COINBASE.MONUSD, notional=250000, "
+                        "metric=mean, invalid_if_out_of_size=False)"
                     ),
                     (
                         "      +0.042247 * WeightedEMA("
-                        "input=TradeAttrImpulse(COINBASE.MONUSD, price), "
-                        "weight=TradeAttrImpulse(COINBASE.MONUSD, quantity), "
+                        "input=TradeAttrImpulse, "
+                        "weight=TradeAttrImpulse, "
                         "length=5, "
-                        "clock=Expression(s0 != 0, "
-                        "s0=TradeAttrImpulse(COINBASE.MONUSD, quantity)))"
+                        "clock=Expression)"
                     ),
+                    "          input: TradeAttrImpulse(COINBASE.MONUSD, price)",
+                    "          weight: TradeAttrImpulse(COINBASE.MONUSD, quantity)",
+                    (
+                        "          clock: Expression(s0 != 0, "
+                        "s0=TradeAttrImpulse(COINBASE.MONUSD, quantity))"
+                    ),
+                    "          length: Constant(5)",
                     "      -0.579204 * Midpoint(COINBASE.MONUSD)",
                     "    )",
+                    ")",
+                ]
+            ),
+        )
+
+    def test_linear_combination_expands_expression_terms(self) -> None:
+        trade = PriceForNotional(
+            "COINBASE.ETHUSD",
+            10000,
+            invalid_if_out_of_size=False,
+        )
+        ref = PriceForNotional(
+            "BINANCE.ETHUSDTP",
+            10000,
+            invalid_if_out_of_size=False,
+        )
+        relative = Expression(
+            "s0 + s1 * (s2 - s3)",
+            [trade, Constant(2), ref, PreviousPacket(ref)],
+        )
+        linear = LinearCombination(weights=[0.5], signals=[relative])
+
+        self.assertEqual(
+            linear.readable_str(expand=True),
+            "\n".join(
+                [
+                    "LinearCombination(",
+                    "  +0.5 * Expression(s0 + s1 * (s2 - s3))",
+                    (
+                        "      s0: PriceForNotional(COINBASE.ETHUSD, "
+                        "notional=10000, metric=mean, "
+                        "invalid_if_out_of_size=False)"
+                    ),
+                    "      s1: Constant(2)",
+                    (
+                        "      s2: PriceForNotional(BINANCE.ETHUSDTP, "
+                        "notional=10000, metric=mean, "
+                        "invalid_if_out_of_size=False)"
+                    ),
+                    "      s3: PreviousPacket(input=PriceForNotional)",
+                    (
+                        "        input: PriceForNotional(BINANCE.ETHUSDTP, "
+                        "notional=10000, metric=mean, "
+                        "invalid_if_out_of_size=False)"
+                    ),
                     ")",
                 ]
             ),
