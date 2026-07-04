@@ -317,7 +317,11 @@ class StrategySimulationTests(unittest.TestCase):
         )
         strategy = Strategy(
             actors=[quoter],
-            pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1000},
+            pnl_monitor_params={
+                "drawdown_reduce": 500,
+                "drawdown_shutdown": 1000,
+                "pnl_valuation_resume_delay_seconds": 0,
+            },
             max_short_position=10_000,
         )
         return StrategySimulation(
@@ -355,7 +359,11 @@ class StrategySimulationTests(unittest.TestCase):
         strategy = Strategy(
             actors=[quoter],
             pnl_valuation=pnl_valuation,
-            pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1000},
+            pnl_monitor_params={
+                "drawdown_reduce": 500,
+                "drawdown_shutdown": 1000,
+                "pnl_valuation_resume_delay_seconds": 0,
+            },
             max_short_position=1000,
         )
         return StrategySimulation(
@@ -386,7 +394,11 @@ class StrategySimulationTests(unittest.TestCase):
         )
         strategy = Strategy(
             actors=[aggressor],
-            pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1000},
+            pnl_monitor_params={
+                "drawdown_reduce": 500,
+                "drawdown_shutdown": 1000,
+                "pnl_valuation_resume_delay_seconds": 0,
+            },
             max_short_position=10_000,
         )
         return StrategySimulation(

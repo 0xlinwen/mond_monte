@@ -87,6 +87,63 @@ fn invalid_fair_value_pauses_and_valid_fair_value_resumes_strategy() {
 }
 
 #[test]
+fn valid_fair_value_waits_resume_delay_before_unpausing_strategy() {
+    let mut state = flat_state(
+        DrawdownParams::new(500.0, 1500.0).with_pnl_valuation_resume_delay_seconds(10.0),
+    );
+
+    assert_eq!(
+        state.mark_to_fair_value_at(&fair_value(100.0, false), 90_000_000_000),
+        None
+    );
+    assert_eq!(state.mode, StrategyMode::NormalPaused);
+
+    let valid_at_start = state
+        .mark_to_fair_value_at(&fair_value(100.0, true), 100_000_000_000)
+        .unwrap();
+    assert_eq!(valid_at_start.mode, StrategyMode::NormalPaused);
+    assert_eq!(state.mode, StrategyMode::NormalPaused);
+    assert_eq!(state.pnl_valuation_valid_since, Some(100_000_000_000));
+
+    let valid_before_delay = state
+        .mark_to_fair_value_at(&fair_value(100.0, true), 109_999_999_999)
+        .unwrap();
+    assert_eq!(valid_before_delay.mode, StrategyMode::NormalPaused);
+    assert_eq!(state.mode, StrategyMode::NormalPaused);
+
+    let valid_after_delay = state
+        .mark_to_fair_value_at(&fair_value(100.0, true), 110_000_000_000)
+        .unwrap();
+    assert_eq!(valid_after_delay.mode, StrategyMode::Normal);
+    assert_eq!(state.mode, StrategyMode::Normal);
+}
+
+#[test]
+fn resume_delay_preserves_paused_reduce_mode_until_elapsed() {
+    let mut state = flat_state(
+        DrawdownParams::new(500.0, 1500.0).with_pnl_valuation_resume_delay_seconds(10.0),
+    );
+    state.quote_pnl = -600.0;
+
+    assert_eq!(
+        state.mark_to_fair_value_at(&fair_value(100.0, false), 90_000_000_000),
+        None
+    );
+
+    let reduce_before_delay = state
+        .mark_to_fair_value_at(&fair_value(100.0, true), 100_000_000_000)
+        .unwrap();
+    assert_eq!(reduce_before_delay.mode, StrategyMode::ReducePositionPaused);
+    assert_eq!(state.mode, StrategyMode::ReducePositionPaused);
+
+    let reduce_after_delay = state
+        .mark_to_fair_value_at(&fair_value(100.0, true), 110_000_000_000)
+        .unwrap();
+    assert_eq!(reduce_after_delay.mode, StrategyMode::ReducePosition);
+    assert_eq!(state.mode, StrategyMode::ReducePosition);
+}
+
+#[test]
 fn reset_high_water_mark_uses_current_pnl() {
     let mut state = flat_state(DrawdownParams::new(500.0, 1500.0));
     state.quote_pnl = 750.0;
@@ -761,6 +818,10 @@ fn from_config_builds_runtime_with_actor_valuations() {
     let runtime = StrategyRuntime::from_config(&config, &RuntimeBuildOptions::new(0.01)).unwrap();
     assert_eq!(runtime.state.position(), 0.0);
     assert_eq!(runtime.state.max_short_position, Some(10_000.0));
+    assert_eq!(
+        runtime.state.drawdown_params.pnl_valuation_resume_delay_ns,
+        10_000_000_000
+    );
     assert!(!runtime.state.launch_fair_value_initialized);
     assert_eq!(runtime.actors().len(), 2);
     assert_eq!(
@@ -837,7 +898,8 @@ fn engine_uses_strategy_pnl_valuation_unless_runtime_overrides_it() {
           "pnl_valuation": "Midpoint:pnl",
           "pnl_monitor_params": {
             "drawdown_reduce": 500,
-            "drawdown_shutdown": 1500
+            "drawdown_shutdown": 1500,
+            "pnl_valuation_resume_delay_seconds": 0
           }
         }
         "#,
@@ -904,7 +966,8 @@ fn engine_processes_book_events_through_valuation_and_strategy() {
           "starting_position": 0,
           "pnl_monitor_params": {
             "drawdown_reduce": 500,
-            "drawdown_shutdown": 1500
+            "drawdown_shutdown": 1500,
+            "pnl_valuation_resume_delay_seconds": 0
           }
         }
         "#,
@@ -1167,7 +1230,8 @@ fn engine_warmup_updates_market_data_without_trading() {
           "starting_position": 0,
           "pnl_monitor_params": {
             "drawdown_reduce": 500,
-            "drawdown_shutdown": 1500
+            "drawdown_shutdown": 1500,
+            "pnl_valuation_resume_delay_seconds": 0
           }
         }
         "#,
@@ -1294,7 +1358,8 @@ fn engine_time_clock_updates_clocked_valuation_and_trades_after_start() {
           "starting_position": 0,
           "pnl_monitor_params": {
             "drawdown_reduce": 500,
-            "drawdown_shutdown": 1500
+            "drawdown_shutdown": 1500,
+            "pnl_valuation_resume_delay_seconds": 0
           }
         }
         "#,
@@ -1403,7 +1468,8 @@ fn engine_applies_order_events_to_execution_and_strategy_state() {
           "starting_position": 0,
           "pnl_monitor_params": {
             "drawdown_reduce": 500,
-            "drawdown_shutdown": 1500
+            "drawdown_shutdown": 1500,
+            "pnl_valuation_resume_delay_seconds": 0
           }
         }
         "#,
@@ -1558,7 +1624,8 @@ fn runner_dispatches_requests_and_writes_post_trade_records() {
           "starting_position": 0,
           "pnl_monitor_params": {
             "drawdown_reduce": 500,
-            "drawdown_shutdown": 1500
+            "drawdown_shutdown": 1500,
+            "pnl_valuation_resume_delay_seconds": 0
           }
         }
         "#,

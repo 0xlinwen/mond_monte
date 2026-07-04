@@ -1,4 +1,6 @@
-use crate::{DrawdownParams, StrategyBuildError, StrategyState};
+use crate::{
+    DEFAULT_PNL_VALUATION_RESUME_DELAY_SECONDS, DrawdownParams, StrategyBuildError, StrategyState,
+};
 use algo_mm_actors::{
     Actor, ActorContext, ActorOrderEvent, ActorOrderStatus, OrderIntent, QuoterPriceChangeMode,
     RestingOrder, StrategyMode,
@@ -480,6 +482,11 @@ fn drawdown_params_from_config(config: &PnlMonitorParams) -> DrawdownParams {
     DrawdownParams::new(
         config.drawdown_reduce.unwrap_or(0.0),
         config.drawdown_shutdown.unwrap_or(0.0),
+    )
+    .with_pnl_valuation_resume_delay_seconds(
+        config
+            .pnl_valuation_resume_delay_seconds
+            .unwrap_or(DEFAULT_PNL_VALUATION_RESUME_DELAY_SECONDS),
     )
 }
 

@@ -54,7 +54,8 @@ fn simple_strategy_replays_coinbase_valuation_and_kuru_orders() -> Result<()> {
             ],
             "pnl_monitor_params": {
                 "drawdown_reduce": 500,
-                "drawdown_shutdown": 1500
+                "drawdown_shutdown": 1500,
+                "pnl_valuation_resume_delay_seconds": 0
             },
             "max_short_position": 10000
         }"#,

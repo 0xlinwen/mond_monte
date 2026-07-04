@@ -463,6 +463,12 @@ pub(crate) fn validate_pnl_monitor_params(
         "pnl_monitor_params.drawdown_shutdown",
         errors,
     );
+    validate_optional_number(
+        params.pnl_valuation_resume_delay_seconds,
+        "pnl_monitor_params.pnl_valuation_resume_delay_seconds",
+        AllowNegative::No,
+        errors,
+    );
 
     if let (Some(reduce), Some(shutdown)) = (reduce, shutdown)
         && reduce > shutdown

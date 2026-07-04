@@ -269,7 +269,7 @@ impl StrategyEngine {
             );
             self.strategy.sync_resting_orders(&self.order_manager);
         }
-        let metrics = self.mark_to_fair_value();
+        let metrics = self.mark_to_fair_value(timestamp);
         Ok(StrategyEngineOrderEventCycle {
             applied_order_event,
             metrics,
@@ -289,7 +289,7 @@ impl StrategyEngine {
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
         let prior_mode = self.strategy.state.mode;
         let fair_values = self.signal_snapshots();
-        let metrics = self.mark_to_fair_value_from(&fair_values);
+        let metrics = self.mark_to_fair_value_from(&fair_values, timestamp);
         let force_all = force_actor_evaluation || self.strategy.state.mode != prior_mode;
         self.strategy.sync_resting_orders(&self.order_manager);
         let order_intents = self.strategy.collect_actor_intents_from_updates(
@@ -388,18 +388,21 @@ impl StrategyEngine {
         Ok(())
     }
 
-    fn mark_to_fair_value(&mut self) -> Option<StrategyMetrics> {
+    fn mark_to_fair_value(&mut self, timestamp: Timestamp) -> Option<StrategyMetrics> {
         let fair_values = self.signal_snapshots();
-        self.mark_to_fair_value_from(&fair_values)
+        self.mark_to_fair_value_from(&fair_values, timestamp)
     }
 
     fn mark_to_fair_value_from(
         &mut self,
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        timestamp: Timestamp,
     ) -> Option<StrategyMetrics> {
-        fair_values
-            .get(&self.pnl_valuation)
-            .and_then(|snapshot| self.strategy.state.mark_to_fair_value(snapshot))
+        fair_values.get(&self.pnl_valuation).and_then(|snapshot| {
+            self.strategy
+                .state
+                .mark_to_fair_value_at(snapshot, timestamp)
+        })
     }
 
     fn signal_snapshots(&self) -> BTreeMap<SignalId, SignalSnapshot> {

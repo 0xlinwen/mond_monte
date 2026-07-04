@@ -337,6 +337,8 @@ pub struct PnlMonitorParams {
     pub drawdown_reduce: Option<f64>,
     #[serde(default)]
     pub drawdown_shutdown: Option<f64>,
+    #[serde(default)]
+    pub pnl_valuation_resume_delay_seconds: Option<f64>,
     #[serde(flatten)]
     pub params: Map<String, Value>,
 }

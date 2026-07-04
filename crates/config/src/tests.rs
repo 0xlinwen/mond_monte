@@ -97,6 +97,21 @@ fn parses_strategy_pnl_valuation() {
 }
 
 #[test]
+fn parses_pnl_valuation_resume_delay_seconds() {
+    let json = VALID_STRATEGY.replace(
+        "\"drawdown_shutdown\": 1500",
+        "\"drawdown_shutdown\": 1500,\n        \"pnl_valuation_resume_delay_seconds\": 2.5",
+    );
+
+    let config = StrategyConfig::from_json(&json).unwrap();
+
+    assert_eq!(
+        config.pnl_monitor_params.pnl_valuation_resume_delay_seconds,
+        Some(2.5)
+    );
+}
+
+#[test]
 fn rejects_unknown_strategy_pnl_valuation() {
     let json = VALID_STRATEGY.replace(
         "      \"pnl_monitor_params\": {",
@@ -293,6 +308,19 @@ fn rejects_invalid_drawdown_ordering() {
     assert_validation_message_contains(
         StrategyConfig::from_json(&json),
         "drawdown_reduce must be less than or equal to drawdown_shutdown",
+    );
+}
+
+#[test]
+fn rejects_negative_pnl_valuation_resume_delay_seconds() {
+    let json = VALID_STRATEGY.replace(
+        "\"drawdown_shutdown\": 1500",
+        "\"drawdown_shutdown\": 1500,\n        \"pnl_valuation_resume_delay_seconds\": -1",
+    );
+
+    assert_validation_message_contains(
+        StrategyConfig::from_json(&json),
+        "pnl_monitor_params.pnl_valuation_resume_delay_seconds: must be non-negative",
     );
 }
 

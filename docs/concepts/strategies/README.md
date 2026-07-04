@@ -52,8 +52,10 @@ In `NormalPaused` and `ReducePositionPaused`, the Strategy cancels working
 orders and does not place new orders. These states are for transient PnL mark
 invalidity. When the PnL valuation goes invalid, `Normal` moves to
 `NormalPaused`, and `ReducePosition` moves to `ReducePositionPaused`. When the
-PnL valuation becomes valid again, the Strategy returns to its prior active
-state.
+PnL valuation becomes valid again, the Strategy waits until it has remained
+valid for `pnl_monitor_params.pnl_valuation_resume_delay_seconds` before
+returning to its prior active state. The delay defaults to 10 seconds and resets
+if the PnL valuation becomes invalid again.
 
 ```mermaid
 stateDiagram-v2
@@ -62,9 +64,9 @@ stateDiagram-v2
     Normal --> Stopped: drawdown >= drawdown_shutdown
     ReducePosition --> Stopped: drawdown >= drawdown_shutdown
     Normal --> NormalPaused: PnL valuation invalid
-    NormalPaused --> Normal: PnL valuation valid
+    NormalPaused --> Normal: PnL valuation valid for resume delay
     ReducePosition --> ReducePositionPaused: PnL valuation invalid
-    ReducePositionPaused --> ReducePosition: PnL valuation valid
+    ReducePositionPaused --> ReducePosition: PnL valuation valid for resume delay
     Stopped --> Normal: manual reset
 ```
 
@@ -116,6 +118,9 @@ A Signal config has these fields:
 
 - `drawdown_reduce`: reduce-position drawdown threshold, in dollars.
 - `drawdown_shutdown`: shutdown drawdown threshold, in dollars.
+- `pnl_valuation_resume_delay_seconds`: seconds the PnL valuation must remain
+  valid before a paused Strategy resumes placing non-cancel orders. Defaults to
+  `10`; set to `0` for immediate resume.
 
 See [Actors](../actors.md) for actor behavior and
 [Build A Strategy](../../core-workflow/build-a-strategy.md) for the
