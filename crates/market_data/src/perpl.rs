@@ -441,9 +441,11 @@ impl App {
         let range_end_timestamp_ns = self.block_info(to_block).await?.timestamp_ns;
         for event in events {
             let snapshot_target_ns = floor_to_minute(event.timestamp_ns.saturating_sub(1));
+            self.prune_expired_orders_before(event.block_number, Some(event.timestamp_ns))?;
             self.emit_snapshots_through(snapshot_target_ns)?;
             self.apply_event(event)?;
         }
+        self.prune_expired_orders_before(to_block.saturating_add(1), Some(range_end_timestamp_ns))?;
         self.emit_snapshots_through(floor_to_minute(range_end_timestamp_ns))?;
         Ok(())
     }
@@ -485,6 +487,7 @@ impl App {
             self.order_context = None;
         }
 
+        self.prune_expired_orders_before(event.block_number, Some(event.timestamp_ns))?;
         let normalized = self.normalize_event(&event)?;
 
         let Some(normalized) = normalized else {
@@ -823,6 +826,7 @@ impl App {
     }
 
     async fn flush_and_checkpoint(&mut self) -> Result<()> {
+        self.prune_expired_orders_before(self.next_block, None)?;
         self.checkpoint.next_block = Some(self.next_block);
         self.checkpoint.markets = self
             .markets
@@ -862,6 +866,30 @@ impl App {
         for market in self.markets.values_mut() {
             market.event_writer.close_expired(now_ns)?;
             market.snapshot_writer.close_expired(now_ns)?;
+        }
+        Ok(())
+    }
+
+    fn prune_expired_orders_before(
+        &mut self,
+        block_number: u64,
+        live_timestamp_ns: Option<i64>,
+    ) -> Result<()> {
+        let should_publish = live_timestamp_ns.is_some_and(|timestamp_ns| {
+            should_write_timestamp(
+                timestamp_ns,
+                self.config.write_start_ns,
+                self.config.write_end_ns,
+            )
+        });
+        for market in self.markets.values_mut() {
+            let live_updates = market.prune_expired_orders_before(block_number)?;
+            if should_publish && !live_updates.is_empty() {
+                market.publish_live_updates(
+                    live_timestamp_ns.expect("should_publish requires a timestamp"),
+                    live_updates,
+                );
+            }
         }
         Ok(())
     }
@@ -1319,6 +1347,34 @@ impl MarketRuntime {
         self.orders.remove(&OrderKey::new(account_id, order_id));
     }
 
+    fn prune_expired_orders_before(
+        &mut self,
+        block_number: u64,
+    ) -> Result<Vec<LiveMarketDataUpdate>> {
+        let expired_updates = self
+            .orders
+            .values()
+            .filter(|order| order.expires_before(block_number))
+            .map(|order| self.live_order_removal(order))
+            .collect::<Result<Vec<_>>>()?;
+        self.orders
+            .retain(|_, order| !order.expires_before(block_number));
+        Ok(expired_updates)
+    }
+
+    fn live_order_removal(&self, order: &ActiveOrder) -> Result<LiveMarketDataUpdate> {
+        Ok(LiveMarketDataUpdate::OrderBookDelta {
+            side: order.side.live_side(),
+            price: scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals)?,
+            qty_before: None,
+            qty_after: 0.0,
+            order_id: perpl_order_id(order.account_id, order.order_id),
+            order_qty_after: 0.0,
+            previous_order_side: None,
+            previous_order_price: None,
+        })
+    }
+
     fn allocate_queue_sequence(&mut self) -> u64 {
         let sequence = self.next_queue_sequence;
         self.next_queue_sequence = self.next_queue_sequence.saturating_add(1);
@@ -1345,6 +1401,11 @@ struct ActiveOrder {
 impl ActiveOrder {
     fn key(&self) -> OrderKey {
         OrderKey::new(self.account_id, self.order_id)
+    }
+
+    fn expires_before(&self, block_number: u64) -> bool {
+        self.expiry_block
+            .is_some_and(|expiry_block| expiry_block < block_number)
     }
 }
 

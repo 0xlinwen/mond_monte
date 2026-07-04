@@ -551,6 +551,62 @@ fn reducer_places_fills_and_cancels_order() {
 }
 
 #[test]
+fn runtime_prunes_orders_expired_before_block() {
+    let market = test_market();
+    let mut runtime = test_runtime(market);
+    let event = event(
+        RawPayload::OrderPlaced(OrderPlaced {
+            order_id: 14,
+            lot_lns: BigUint::from(100u64),
+            locked_balance_cns: BigUint::zero(),
+            amount_cns: BigInt::zero(),
+            balance_cns: BigUint::zero(),
+        }),
+        1,
+    );
+    let expiring = NormalizedOrder {
+        order_id: 14,
+        account_id: 25,
+        order_type: OrderType::OpenLong,
+        side: BookSide::Buy,
+        price_raw: BigUint::from(630_275u64),
+        lot_raw: BigUint::from(100u64),
+        expiry_block: Some(10),
+        locked_balance_cns: None,
+        amount_cns: None,
+        balance_cns: None,
+    };
+    let live = NormalizedOrder {
+        order_id: 15,
+        price_raw: BigUint::from(18_800u64),
+        expiry_block: Some(11),
+        ..expiring.clone()
+    };
+
+    runtime.insert_order(&expiring, &event);
+    runtime.insert_order(&live, &event);
+    let updates = runtime.prune_expired_orders_before(10).unwrap();
+    assert!(updates.is_empty());
+    assert!(runtime.orders.contains_key(&OrderKey::new(25, 14)));
+    assert!(runtime.orders.contains_key(&OrderKey::new(25, 15)));
+
+    let updates = runtime.prune_expired_orders_before(11).unwrap();
+    assert_eq!(updates.len(), 1);
+    assert!(!runtime.orders.contains_key(&OrderKey::new(25, 14)));
+    assert!(runtime.orders.contains_key(&OrderKey::new(25, 15)));
+    assert!(matches!(
+        &updates[0],
+        LiveMarketDataUpdate::OrderBookDelta {
+            side: LiveSide::Buy,
+            price,
+            order_id,
+            order_qty_after: 0.0,
+            ..
+        } if *price == 6_302.75 && order_id == "25:14"
+    ));
+}
+
+#[test]
 fn pending_context_forces_close_order_removal_after_position_closed() {
     let context = PendingOrderContext {
         request: OrderRequest {

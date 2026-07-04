@@ -20,8 +20,8 @@ use std::{
 use super::{
     ChainPosition, THREE_HOURS_NS, array_field, blockchain_attrs,
     canonical_market_data_config_path, collect_packets, decimal_field, decimal_to_f64,
-    is_after_seed_position, long_field, optional_chain_position, record_fields,
-    scaled_decimal_to_f64, side_field, union_record_field,
+    is_after_seed_position, long_field, optional_chain_position, optional_long_field,
+    record_fields, scaled_decimal_to_f64, side_field, union_record_field,
 };
 #[cfg(feature = "profiling")]
 use super::{HistoricalReplayProfile, record_replay_avro_read, replay_profile_start};
@@ -226,11 +226,17 @@ struct PerplOrder {
     side: Side,
     price: f64,
     lot: f64,
+    expiry_block: Option<u64>,
 }
 
 impl PerplOrder {
     fn key(&self) -> PerplOrderKey {
         PerplOrderKey::new(self.account_id, self.order_id)
+    }
+
+    fn expires_before(&self, block_number: u64) -> bool {
+        self.expiry_block
+            .is_some_and(|expiry_block| expiry_block < block_number)
     }
 }
 
@@ -266,11 +272,24 @@ impl PerplOrderBookState {
     ) -> Result<Vec<MarketDataUpdate>> {
         let timestamp =
             Timestamp::try_from(event.timestamp_ns).context("market-data timestamp is negative")?;
+        if let Some(position) = event
+            .blockchain_attrs
+            .as_ref()
+            .map(ChainPosition::from_attrs)
+            .or(event.chain_position)
+        {
+            self.prune_expired_orders_before(position.block_number);
+        }
         match event.kind {
             PerplRawEventKind::Snapshot { bids, asks } => {
                 self.orders = bids
                     .into_iter()
                     .chain(asks)
+                    .filter(|order| {
+                        event
+                            .chain_position
+                            .is_none_or(|position| !order.expires_before(position.block_number))
+                    })
                     .map(|order| (order.key(), order))
                     .collect();
                 Ok(vec![MarketDataUpdate::book_snapshot(BookSnapshot::new(
@@ -447,6 +466,11 @@ impl PerplOrderBookState {
         }
         levels
     }
+
+    fn prune_expired_orders_before(&mut self, block_number: u64) {
+        self.orders
+            .retain(|_, order| !order.expires_before(block_number));
+    }
 }
 
 fn previous_order_location(
@@ -544,6 +568,7 @@ fn snapshot_orders(values: &[AvroValue], side: Side) -> Result<Vec<PerplOrder>> 
                 side,
                 price: decimal_to_f64(fields, "price", 6)?,
                 lot: decimal_to_f64(fields, "lot", 6)?,
+                expiry_block: optional_u64_field(fields, "expiryBlock")?,
             })
         })
         .collect()
@@ -646,7 +671,14 @@ fn order(fields: &[(String, AvroValue)]) -> Result<PerplOrder> {
         side: side_field(fields, "side")?,
         price: decimal_to_f64(fields, "price", 6)?,
         lot: decimal_to_f64(fields, "lot", 6)?,
+        expiry_block: optional_u64_field(fields, "expiryBlock")?,
     })
+}
+
+fn optional_u64_field(fields: &[(String, AvroValue)], name: &str) -> Result<Option<u64>> {
+    optional_long_field(fields, name)?
+        .map(|value| u64::try_from(value).with_context(|| format!("{name} must be non-negative")))
+        .transpose()
 }
 
 fn optional_decimal_to_f64(
@@ -761,6 +793,7 @@ mod tests {
                 side: Side::Buy,
                 price: 0.021,
                 lot: 100.0,
+                expiry_block: None,
             }),
         };
         let updates = book.apply_to_updates(placed, instrument.clone()).unwrap();
@@ -796,6 +829,105 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_ignores_orders_expired_before_snapshot_block() {
+        let mut book = PerplOrderBookState::default();
+        let instrument = InstrumentId::from("PERPL.MONAUSDP");
+        let updates = book
+            .apply_to_updates(
+                PerplRawEvent {
+                    timestamp_ns: 1,
+                    blockchain_attrs: None,
+                    chain_position: Some(ChainPosition {
+                        block_number: 11,
+                        log_index: 0,
+                    }),
+                    kind: PerplRawEventKind::Snapshot {
+                        bids: vec![
+                            PerplOrder {
+                                account_id: 25,
+                                order_id: 1,
+                                side: Side::Buy,
+                                price: 0.630275,
+                                lot: 100.0,
+                                expiry_block: Some(10),
+                            },
+                            PerplOrder {
+                                account_id: 25,
+                                order_id: 2,
+                                side: Side::Buy,
+                                price: 0.0188,
+                                lot: 200.0,
+                                expiry_block: Some(11),
+                            },
+                        ],
+                        asks: vec![PerplOrder {
+                            account_id: 25,
+                            order_id: 3,
+                            side: Side::Sell,
+                            price: 0.0189,
+                            lot: 300.0,
+                            expiry_block: None,
+                        }],
+                    },
+                },
+                instrument,
+            )
+            .unwrap();
+
+        let snapshot = updates[0].as_book_snapshot().unwrap();
+        assert_eq!(snapshot.bids.len(), 1);
+        assert_eq!(snapshot.bids[0].price, 0.0188);
+        assert_eq!(snapshot.asks.len(), 1);
+        assert!(!book.orders.contains_key(&PerplOrderKey::new(25, 1)));
+        assert!(book.orders.contains_key(&PerplOrderKey::new(25, 2)));
+    }
+
+    #[test]
+    fn events_prune_orders_expired_before_event_block() {
+        let mut book = PerplOrderBookState::default();
+        let instrument = InstrumentId::from("PERPL.MONAUSDP");
+        book.apply_to_updates(
+            PerplRawEvent {
+                timestamp_ns: 1,
+                blockchain_attrs: Some(BlockchainAttrs::new(9, 0, 0)),
+                chain_position: None,
+                kind: PerplRawEventKind::OrderPlaced(PerplOrder {
+                    account_id: 25,
+                    order_id: 1,
+                    side: Side::Buy,
+                    price: 0.630275,
+                    lot: 100.0,
+                    expiry_block: Some(10),
+                }),
+            },
+            instrument.clone(),
+        )
+        .unwrap();
+        assert!(book.orders.contains_key(&PerplOrderKey::new(25, 1)));
+
+        book.apply_to_updates(
+            PerplRawEvent {
+                timestamp_ns: 2,
+                blockchain_attrs: Some(BlockchainAttrs::new(11, 0, 0)),
+                chain_position: None,
+                kind: PerplRawEventKind::OrderPlaced(PerplOrder {
+                    account_id: 25,
+                    order_id: 2,
+                    side: Side::Buy,
+                    price: 0.0188,
+                    lot: 200.0,
+                    expiry_block: None,
+                }),
+            },
+            instrument,
+        )
+        .unwrap();
+
+        assert!(!book.orders.contains_key(&PerplOrderKey::new(25, 1)));
+        assert!(book.orders.contains_key(&PerplOrderKey::new(25, 2)));
+    }
+
+    #[test]
     fn maker_fill_with_zero_remaining_removes_order() {
         let mut book = PerplOrderBookState::default();
         let instrument = InstrumentId::from("PERPL.MONAUSDP");
@@ -810,6 +942,7 @@ mod tests {
                     side: Side::Sell,
                     price: 0.021,
                     lot: 100.0,
+                    expiry_block: None,
                 }),
             },
             instrument.clone(),
@@ -863,6 +996,7 @@ mod tests {
                     side: Side::Buy,
                     price: 0.021098,
                     lot: 97_998.0,
+                    expiry_block: None,
                 }),
             },
             instrument.clone(),
@@ -922,6 +1056,7 @@ mod tests {
                         side,
                         price,
                         lot: 6.0,
+                        expiry_block: None,
                     }),
                 },
                 instrument.clone(),
