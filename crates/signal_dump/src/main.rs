@@ -1076,7 +1076,7 @@ struct DataCaptureProcess {
     time_lookahead_schedule: BTreeMap<Timestamp, Vec<LookaheadInstance>>,
     market_update_lookahead_instances: Vec<LookaheadInstance>,
     volume_lookahead_instances_by_instrument: BTreeMap<InstrumentId, Vec<LookaheadInstance>>,
-    signal_lookahead_instances: Vec<LookaheadInstance>,
+    signal_lookahead_instances_by_clock_signal: BTreeMap<SignalId, Vec<LookaheadInstance>>,
     has_time_lookaheads: bool,
     has_market_update_lookaheads: bool,
     has_volume_lookaheads: bool,
@@ -1161,7 +1161,7 @@ impl DataCaptureProcess {
             time_lookahead_schedule: BTreeMap::new(),
             market_update_lookahead_instances: Vec::new(),
             volume_lookahead_instances_by_instrument: BTreeMap::new(),
-            signal_lookahead_instances: Vec::new(),
+            signal_lookahead_instances_by_clock_signal: BTreeMap::new(),
             has_time_lookaheads,
             has_market_update_lookaheads,
             has_volume_lookaheads,
@@ -1447,15 +1447,33 @@ impl DataCaptureProcess {
     }
 
     fn fulfill_signal_lookaheads(&mut self, engine: &MarketDataEngine) {
-        if !self.has_signal_lookaheads || self.signal_lookahead_instances.is_empty() {
+        if !self.has_signal_lookaheads || self.signal_lookahead_instances_by_clock_signal.is_empty()
+        {
             return;
         }
-        let dirty_signals = self.packet_dirty_signals.clone();
-        let fulfilled =
-            Self::take_matching_lookaheads(&mut self.signal_lookahead_instances, |instance| {
-                instance.clock_signal_changed(&dirty_signals) && instance.on_end_of_packet(engine)
+        let dirty_clock_signals = self
+            .packet_dirty_signals
+            .iter()
+            .filter(|signal| {
+                self.signal_lookahead_instances_by_clock_signal
+                    .contains_key(*signal)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for clock_signal in dirty_clock_signals {
+            let mut instances = self
+                .signal_lookahead_instances_by_clock_signal
+                .remove(&clock_signal)
+                .expect("dirty clock signal has pending signal lookaheads");
+            let fulfilled = Self::take_matching_lookaheads(&mut instances, |instance| {
+                instance.on_end_of_packet(engine)
             });
-        self.fulfill_lookaheads(fulfilled, engine);
+            if !instances.is_empty() {
+                self.signal_lookahead_instances_by_clock_signal
+                    .insert(clock_signal, instances);
+            }
+            self.fulfill_lookaheads(fulfilled, engine);
+        }
     }
 
     fn take_matching_lookaheads(
@@ -1604,7 +1622,16 @@ impl DataCaptureProcess {
                             .or_default()
                             .push(instance);
                     }
-                    LookaheadKind::Signal => self.signal_lookahead_instances.push(instance),
+                    LookaheadKind::Signal => {
+                        let clock_signal = instance
+                            .signal_clock_signal()
+                            .expect("signal lookahead instance has clock signal")
+                            .clone();
+                        self.signal_lookahead_instances_by_clock_signal
+                            .entry(clock_signal)
+                            .or_default()
+                            .push(instance);
+                    }
                 }
             }
         }

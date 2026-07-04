@@ -3,7 +3,6 @@ use algo_mm_core::{InstrumentId, SignalId, Timestamp};
 use algo_mm_engine::MarketDataEngine;
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value as JsonValue;
-use std::collections::BTreeSet;
 
 #[derive(Clone)]
 pub(crate) struct LookaheadNode {
@@ -271,12 +270,10 @@ impl LookaheadInstance {
         }
     }
 
-    pub(crate) fn clock_signal_changed(&self, dirty_signals: &BTreeSet<SignalId>) -> bool {
+    pub(crate) fn signal_clock_signal(&self) -> Option<&SignalId> {
         match &self.condition {
-            LookaheadInstanceCondition::Signal { clock_signal, .. } => {
-                dirty_signals.contains(clock_signal)
-            }
-            _ => false,
+            LookaheadInstanceCondition::Signal { clock_signal, .. } => Some(clock_signal),
+            _ => None,
         }
     }
 }
