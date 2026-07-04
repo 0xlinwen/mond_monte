@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -320,6 +321,93 @@ class RemoteHistoricalResearchClient:
             stderr="",
         )
 
+    def capture_data_sharded(
+        self,
+        spec: DataCaptureSpec | JsonObject,
+        *,
+        output_path: str | Path | None = None,
+        shard_duration_seconds: int | float,
+        lookahead_padding_seconds: int | float = 0,
+        init_lookback_seconds: int | float = 0,
+        channel: str = DEFAULT_CHANNEL,
+        prefetch: bool = True,
+        refresh_manifest: bool = True,
+        runner: Runner | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        payload = data_capture_spec_dict(spec)
+        local_output_path = _local_output_path(spec, payload, output_path)
+        local_output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        start = payload.get("start_ts")
+        end = payload.get("end_ts")
+        if start is None or end is None:
+            raise ValueError("remote sharded capture spec requires start_ts and end_ts")
+        start_ns = _timestamp_ns(start)
+        end_ns = _timestamp_ns(end)
+        if start_ns >= end_ns:
+            raise ValueError("remote sharded capture start_ts must be before end_ts")
+
+        shard_duration_ns = _duration_ns(
+            shard_duration_seconds,
+            name="shard_duration_seconds",
+        )
+        lookahead_padding_ns = _duration_ns(
+            lookahead_padding_seconds,
+            name="lookahead_padding_seconds",
+            allow_zero=True,
+        )
+        init_lookback_ns = _duration_ns(
+            init_lookback_seconds,
+            name="init_lookback_seconds",
+            allow_zero=True,
+        )
+
+        with tempfile.TemporaryDirectory(prefix="algo-mm-remote-capture-shards-") as tmpdir:
+            tmp_path = Path(tmpdir)
+            shard_outputs: list[tuple[Path, int, int]] = []
+            for shard_index, (shard_start_ns, shard_end_ns) in enumerate(
+                _split_range_ns(start_ns, end_ns, shard_duration_ns)
+            ):
+                shard_payload = json.loads(json.dumps(payload))
+                shard_payload["start_ts"] = shard_start_ns
+                shard_payload["end_ts"] = min(
+                    end_ns,
+                    shard_end_ns + lookahead_padding_ns,
+                )
+                if init_lookback_ns:
+                    shard_payload["init_ts"] = max(0, shard_start_ns - init_lookback_ns)
+                if isinstance(shard_payload.get("name"), str):
+                    shard_payload["name"] = (
+                        f"{shard_payload['name']}_shard_{shard_index:04d}"
+                    )
+
+                shard_output_path = tmp_path / f"shard-{shard_index:04d}.csv"
+                self.capture_data(
+                    shard_payload,
+                    output_path=shard_output_path,
+                    channel=channel,
+                    prefetch=prefetch,
+                    refresh_manifest=refresh_manifest,
+                    runner=runner,
+                )
+                shard_outputs.append((shard_output_path, shard_start_ns, shard_end_ns))
+
+            rows_written = _concatenate_csv_shards(
+                shard_outputs,
+                output_path=local_output_path,
+            )
+
+        print(
+            f"remote sharded capture wrote {rows_written} rows to {local_output_path}",
+            flush=True,
+        )
+        return subprocess.CompletedProcess(
+            args=["remote-sharded-capture", str(local_output_path)],
+            returncode=0,
+            stdout=f"remote sharded capture copied to {local_output_path}\n",
+            stderr="",
+        )
+
     def run_simulation(
         self,
         simulation: StrategySimulation | JsonObject,
@@ -616,6 +704,110 @@ def _simulation_instruments(payload: JsonObject) -> list[str]:
     if not isinstance(instruments, list) or not instruments:
         raise ValueError("remote simulation requires instruments")
     return [str(instrument) for instrument in instruments]
+
+
+def _timestamp_ns(value: Any) -> int:
+    if isinstance(value, bool):
+        raise ValueError("timestamp must not be boolean")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not value.is_integer():
+            raise ValueError("numeric timestamps must be integer nanoseconds")
+        return int(value)
+
+    text = str(value).strip()
+    if text.isdigit():
+        return int(text)
+    if text.endswith(" GMT"):
+        text = f"{text[:-4]}+00:00"
+    elif text.endswith("Z"):
+        text = f"{text[:-1]}+00:00"
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        raise ValueError(f"timestamp must include timezone: {value}")
+    parsed = parsed.astimezone(timezone.utc)
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    delta = parsed - epoch
+    return (
+        delta.days * 86_400 * 1_000_000_000
+        + delta.seconds * 1_000_000_000
+        + delta.microseconds * 1_000
+    )
+
+
+def _duration_ns(
+    value: Any,
+    *,
+    name: str,
+    allow_zero: bool = False,
+) -> int:
+    total_seconds = (
+        value.total_seconds()
+        if hasattr(value, "total_seconds")
+        else float(value)
+    )
+    if total_seconds < 0 or (total_seconds == 0 and not allow_zero):
+        qualifier = "non-negative" if allow_zero else "positive"
+        raise ValueError(f"{name} must be {qualifier}")
+    return int(total_seconds * 1_000_000_000)
+
+
+def _split_range_ns(
+    start_ns: int,
+    end_ns: int,
+    shard_duration_ns: int,
+) -> list[tuple[int, int]]:
+    shards = []
+    shard_start_ns = start_ns
+    while shard_start_ns < end_ns:
+        shard_end_ns = min(end_ns, shard_start_ns + shard_duration_ns)
+        shards.append((shard_start_ns, shard_end_ns))
+        shard_start_ns = shard_end_ns
+    return shards
+
+
+def _concatenate_csv_shards(
+    shard_outputs: Sequence[tuple[Path, int, int]],
+    *,
+    output_path: Path,
+) -> int:
+    header: list[str] | None = None
+    timestamp_index: int | None = None
+    rows_written = 0
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with output_path.open("w", encoding="utf-8", newline="") as output_file:
+        writer = csv.writer(output_file, lineterminator="\n")
+        for shard_path, shard_start_ns, shard_end_ns in shard_outputs:
+            with shard_path.open(encoding="utf-8", newline="") as shard_file:
+                reader = csv.reader(shard_file)
+                shard_header = next(reader, None)
+                if shard_header is None:
+                    continue
+                if header is None:
+                    header = shard_header
+                    try:
+                        timestamp_index = header.index("timestamp")
+                    except ValueError as error:
+                        raise ValueError(
+                            f"capture shard {shard_path} is missing timestamp column"
+                        ) from error
+                    writer.writerow(header)
+                elif shard_header != header:
+                    raise ValueError(f"capture shard {shard_path} header changed")
+
+                assert timestamp_index is not None
+                for row in reader:
+                    if not row:
+                        continue
+                    timestamp = int(row[timestamp_index])
+                    if shard_start_ns <= timestamp < shard_end_ns:
+                        writer.writerow(row)
+                        rows_written += 1
+
+    if header is None:
+        raise ValueError("remote sharded capture produced no CSV headers")
+    return rows_written
 
 
 def _remote_capture_job_id(spec: JsonObject) -> str:

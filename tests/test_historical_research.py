@@ -313,6 +313,98 @@ class HistoricalResearchTests(unittest.TestCase):
                 remote_run,
             )
 
+    def test_remote_capture_sharded_trims_overlaps_and_concatenates_csv(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output_path = root / "capture.csv"
+            instrument = "COINBASE.MONUSD"
+            mid = Midpoint(instrument)
+            spec = DataCaptureSpec(
+                name="coinbase_demo",
+                signals=[mid],
+                capture_signals=[mid],
+                samplers=[BookSampler(instrument, bbo_price_only=True)],
+                start_ts=0,
+                end_ts=10_000_000_000,
+            )
+            client = RemoteHistoricalResearchClient(
+                RemoteHistoricalResearchConfig(
+                    host="hetzner",
+                    user="algo",
+                    repo_path="/srv/algo-mm",
+                    market_data_root="/data/market_data",
+                    catalog_root="/data/algo-mm-catalog",
+                    remote_output_root="/data/historical_outputs",
+                )
+            )
+            uploaded_specs: list[dict[str, object]] = []
+
+            def fake_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+                if argv[0] == "scp" and str(argv[-1]).startswith("algo@"):
+                    uploaded_specs.append(
+                        json.loads(Path(argv[-2]).read_text(encoding="utf-8"))
+                    )
+                if argv[0] == "scp" and not str(argv[-1]).startswith("algo@"):
+                    shard_name = Path(argv[-1]).name
+                    rows_by_shard = {
+                        "shard-0000.csv": "timestamp,mid\n0,10\n3000000000,13\n4000000000,14\n",
+                        "shard-0001.csv": "timestamp,mid\n4000000000,24\n7000000000,27\n8000000000,28\n",
+                        "shard-0002.csv": "timestamp,mid\n8000000000,38\n9000000000,39\n10000000000,40\n",
+                    }
+                    Path(argv[-1]).write_text(rows_by_shard[shard_name], encoding="utf-8")
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                result = client.capture_data_sharded(
+                    spec,
+                    output_path=output_path,
+                    shard_duration_seconds=4,
+                    lookahead_padding_seconds=1,
+                    init_lookback_seconds=2,
+                    prefetch=False,
+                    runner=fake_runner,
+                )
+
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(
+                output_path.read_text(encoding="utf-8"),
+                "timestamp,mid\n"
+                "0,10\n"
+                "3000000000,13\n"
+                "4000000000,24\n"
+                "7000000000,27\n"
+                "8000000000,38\n"
+                "9000000000,39\n",
+            )
+            self.assertIn("remote sharded capture wrote 6 rows", stdout.getvalue())
+            self.assertEqual(
+                [
+                    (
+                        spec_payload["name"],
+                        spec_payload["init_ts"],
+                        spec_payload["start_ts"],
+                        spec_payload["end_ts"],
+                    )
+                    for spec_payload in uploaded_specs
+                ],
+                [
+                    ("coinbase_demo_shard_0000", 0, 0, 5_000_000_000),
+                    (
+                        "coinbase_demo_shard_0001",
+                        2_000_000_000,
+                        4_000_000_000,
+                        9_000_000_000,
+                    ),
+                    (
+                        "coinbase_demo_shard_0002",
+                        6_000_000_000,
+                        8_000_000_000,
+                        10_000_000_000,
+                    ),
+                ],
+            )
+
     def test_remote_simulation_runs_on_host_and_copies_archive_back(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
