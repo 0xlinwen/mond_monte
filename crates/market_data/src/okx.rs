@@ -27,6 +27,7 @@ use tokio_tungstenite::{
 
 const OKX_DATA_DIR_NAME: &str = "okx";
 const DEFAULT_WS_URL: &str = "wss://ws.okx.com:8443/ws/v5/public";
+const DEFAULT_BOOK_CHANNEL: &str = "books";
 
 pub async fn run_from_env() -> Result<()> {
     dotenv().ok();
@@ -44,6 +45,7 @@ pub async fn run_from_env() -> Result<()> {
 struct CategoryApp {
     category: OkxCategory,
     ws_url: String,
+    book_channel: String,
     run_seconds: Option<Duration>,
     schema: &'static Schema,
     markets: HashMap<String, MarketRuntime>,
@@ -91,6 +93,7 @@ impl CategoryApp {
             apps.push(Self {
                 category,
                 ws_url: config.ws_url.clone(),
+                book_channel: config.book_channel.clone(),
                 run_seconds: config.run_seconds,
                 schema,
                 markets,
@@ -121,7 +124,7 @@ impl CategoryApp {
             .values()
             .flat_map(|market| {
                 [
-                    json!({"channel": "books5", "instId": market.config.inst_id}),
+                    json!({"channel": self.book_channel, "instId": market.config.inst_id}),
                     json!({"channel": "trades", "instId": market.config.inst_id}),
                 ]
             })
@@ -201,6 +204,10 @@ impl CategoryApp {
             eprintln!("OKX websocket URL changed; restart required to apply connection settings");
             return Ok(());
         }
+        if new_config.book_channel != self.book_channel {
+            eprintln!("OKX book channel changed; restart required to apply subscription settings");
+            return Ok(());
+        }
 
         let new_markets = new_config
             .markets
@@ -230,7 +237,7 @@ impl CategoryApp {
             json!({
                 "op": "subscribe",
                 "args": [
-                    {"channel": "books5", "instId": market.inst_id},
+                    {"channel": self.book_channel, "instId": market.inst_id},
                     {"channel": "trades", "instId": market.inst_id},
                 ],
             })
@@ -297,10 +304,13 @@ impl CategoryApp {
         else {
             return Ok(());
         };
-        match channel {
-            "books5" => self.handle_books(message),
-            "trades" => self.handle_trades(message),
-            _ => Ok(()),
+        if is_book_channel(channel) {
+            self.handle_books(message)
+        } else {
+            match channel {
+                "trades" => self.handle_trades(message),
+                _ => Ok(()),
+            }
         }
     }
 
@@ -324,10 +334,7 @@ impl CategoryApp {
                 inst_id,
                 symbol: market.config.symbol.clone(),
                 source_sequence: json_i64(book.sequence_id.as_ref()),
-                payload: OkxPayload::Snapshot {
-                    bids: levels_from_ws(book.bids, "book bid")?,
-                    asks: levels_from_ws(book.asks, "book ask")?,
-                },
+                payload: payload_from_ws_book(book, message.action.as_deref())?,
             })?;
         }
         Ok(())
@@ -408,6 +415,16 @@ impl MarketRuntime {
                     .map(|level| LiveBookLevel::new(level.price, level.size))
                     .collect(),
             }],
+            OkxPayload::L2Update { changes } => changes
+                .into_iter()
+                .map(|change| LiveMarketDataUpdate::BookDelta {
+                    side: change.side.into(),
+                    price: change.price,
+                    qty_before: None,
+                    qty_after: change.size,
+                    level: None,
+                })
+                .collect(),
             OkxPayload::Trade {
                 side,
                 price,
@@ -433,6 +450,7 @@ struct Config {
     segment_duration: Option<Duration>,
     initial_lookback: Duration,
     avro_codec: AvroCodecChoice,
+    book_channel: String,
     markets: Vec<MarketConfig>,
 }
 
@@ -468,6 +486,11 @@ impl Config {
             })
             .transpose()?
             .unwrap_or_else(|| Duration::from_secs(5));
+        let book_channel = env_var_any(&["OKX_BOOK_CHANNEL", "BOOK_CHANNEL"])
+            .or(config_file.book_channel.clone())
+            .map(|value| parse_book_channel(&value))
+            .transpose()?
+            .unwrap_or_else(|| DEFAULT_BOOK_CHANNEL.to_string());
         let markets = parse_markets(config_file)?;
         if markets.is_empty() {
             bail!("OKX config must contain at least one market");
@@ -479,6 +502,7 @@ impl Config {
             segment_duration,
             initial_lookback,
             avro_codec,
+            book_channel,
             markets,
         })
     }
@@ -488,6 +512,8 @@ impl Config {
 struct OkxMarketDataConfigFile {
     #[serde(default)]
     websocket_url: Option<String>,
+    #[serde(default, alias = "bookChannel")]
+    book_channel: Option<String>,
     #[serde(default)]
     markets: Vec<OkxMarketDataConfigMarket>,
 }
@@ -499,6 +525,7 @@ impl OkxMarketDataConfigFile {
         else {
             return Ok(Self {
                 websocket_url: None,
+                book_channel: None,
                 markets: default_markets(),
             });
         };
@@ -600,6 +627,22 @@ fn parse_segment_duration_env() -> Result<Option<Duration>> {
         .transpose()
 }
 
+fn parse_book_channel(value: &str) -> Result<String> {
+    let channel = value.trim();
+    if is_book_channel(channel) {
+        Ok(channel.to_string())
+    } else {
+        bail!("unsupported OKX book channel {value}");
+    }
+}
+
+fn is_book_channel(channel: &str) -> bool {
+    matches!(
+        channel,
+        "books" | "books5" | "bbo-tbt" | "books50-l2-tbt" | "books-l2-tbt"
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum OkxCategory {
     Spot,
@@ -660,6 +703,7 @@ impl OkxEvent {
     fn to_avro(self, sequence_number: i64) -> Value {
         let event_type = match &self.payload {
             OkxPayload::Snapshot { .. } => Value::Enum(1, "Snapshot".to_string()),
+            OkxPayload::L2Update { .. } => Value::Enum(2, "L2Update".to_string()),
             OkxPayload::Trade { .. } => Value::Enum(3, "Trade".to_string()),
         };
         let payload = match self.payload {
@@ -669,6 +713,13 @@ impl OkxEvent {
                     ("bids".to_string(), Value::Array(level_values(bids))),
                     ("asks".to_string(), Value::Array(level_values(asks))),
                 ])),
+            ),
+            OkxPayload::L2Update { changes } => Value::Union(
+                1,
+                Box::new(Value::Record(vec![(
+                    "changes".to_string(),
+                    Value::Array(level_change_values(changes)),
+                )])),
             ),
             OkxPayload::Trade {
                 side,
@@ -716,6 +767,9 @@ enum OkxPayload {
         bids: Vec<OkxLevel>,
         asks: Vec<OkxLevel>,
     },
+    L2Update {
+        changes: Vec<OkxLevelChange>,
+    },
     Trade {
         side: Side,
         price: f64,
@@ -731,8 +785,17 @@ struct OkxLevel {
     size: f64,
 }
 
+#[derive(Clone, Debug)]
+struct OkxLevelChange {
+    side: Side,
+    price: f64,
+    size: f64,
+}
+
 #[derive(Deserialize)]
 struct WsArg {
+    #[allow(dead_code)]
+    channel: String,
     #[serde(rename = "instId")]
     inst_id: String,
 }
@@ -740,6 +803,8 @@ struct WsArg {
 #[derive(Deserialize)]
 struct WsBooksMessage {
     arg: WsArg,
+    #[serde(default)]
+    action: Option<String>,
     #[serde(default)]
     data: Vec<WsBook>,
 }
@@ -1004,6 +1069,41 @@ fn levels_from_ws(values: Vec<Vec<String>>, field: &str) -> Result<Vec<OkxLevel>
         .collect()
 }
 
+fn payload_from_ws_book(book: WsBook, action: Option<&str>) -> Result<OkxPayload> {
+    match action.unwrap_or("snapshot") {
+        "snapshot" => Ok(OkxPayload::Snapshot {
+            bids: levels_from_ws(book.bids, "book bid")?,
+            asks: levels_from_ws(book.asks, "book ask")?,
+        }),
+        "update" => Ok(OkxPayload::L2Update {
+            changes: level_changes_from_ws(book.bids, book.asks)?,
+        }),
+        other => bail!("unsupported OKX book action {other}"),
+    }
+}
+
+fn level_changes_from_ws(
+    bids: Vec<Vec<String>>,
+    asks: Vec<Vec<String>>,
+) -> Result<Vec<OkxLevelChange>> {
+    let mut changes = Vec::with_capacity(bids.len() + asks.len());
+    for level in levels_from_ws(bids, "book bid")? {
+        changes.push(OkxLevelChange {
+            side: Side::Buy,
+            price: level.price,
+            size: level.size,
+        });
+    }
+    for level in levels_from_ws(asks, "book ask")? {
+        changes.push(OkxLevelChange {
+            side: Side::Sell,
+            price: level.price,
+            size: level.size,
+        });
+    }
+    Ok(changes)
+}
+
 fn level_values(levels: Vec<OkxLevel>) -> Vec<Value> {
     levels
         .into_iter()
@@ -1011,6 +1111,19 @@ fn level_values(levels: Vec<OkxLevel>) -> Vec<Value> {
             Value::Record(vec![
                 ("price".to_string(), Value::Double(level.price)),
                 ("size".to_string(), Value::Double(level.size)),
+            ])
+        })
+        .collect()
+}
+
+fn level_change_values(changes: Vec<OkxLevelChange>) -> Vec<Value> {
+    changes
+        .into_iter()
+        .map(|change| {
+            Value::Record(vec![
+                ("side".to_string(), side_avro_enum(change.side)),
+                ("price".to_string(), Value::Double(change.price)),
+                ("size".to_string(), Value::Double(change.size)),
             ])
         })
         .collect()
@@ -1098,4 +1211,144 @@ fn normalize_symbol(value: &str) -> String {
 
 fn env_var_any(keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| env::var(key).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ws_book(bids: Vec<Vec<&str>>, asks: Vec<Vec<&str>>) -> WsBook {
+        WsBook {
+            timestamp_ms: "1782694863000".to_string(),
+            sequence_id: Some(json!(12345)),
+            bids: bids
+                .into_iter()
+                .map(|level| level.into_iter().map(str::to_string).collect())
+                .collect(),
+            asks: asks
+                .into_iter()
+                .map(|level| level.into_iter().map(str::to_string).collect())
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn default_okx_book_channel_is_full_depth_books() {
+        assert_eq!(DEFAULT_BOOK_CHANNEL, "books");
+        assert_eq!(parse_book_channel(DEFAULT_BOOK_CHANNEL).unwrap(), "books");
+    }
+
+    #[test]
+    fn okx_book_channel_validation_accepts_supported_depth_channels() {
+        for channel in [
+            "books",
+            "books5",
+            "bbo-tbt",
+            "books50-l2-tbt",
+            "books-l2-tbt",
+        ] {
+            assert_eq!(parse_book_channel(channel).unwrap(), channel);
+            assert!(is_book_channel(channel));
+        }
+        assert!(parse_book_channel("trades").is_err());
+    }
+
+    #[test]
+    fn okx_snapshot_book_action_parses_full_book_snapshot() {
+        let payload = payload_from_ws_book(
+            ws_book(vec![vec!["100.0", "2.5"]], vec![vec!["101.0", "3.5"]]),
+            Some("snapshot"),
+        )
+        .unwrap();
+
+        match payload {
+            OkxPayload::Snapshot { bids, asks } => {
+                assert_eq!(bids.len(), 1);
+                assert_eq!(asks.len(), 1);
+                assert_eq!(bids[0].price, 100.0);
+                assert_eq!(bids[0].size, 2.5);
+                assert_eq!(asks[0].price, 101.0);
+                assert_eq!(asks[0].size, 3.5);
+            }
+            _ => panic!("expected snapshot payload"),
+        }
+    }
+
+    #[test]
+    fn okx_update_book_action_parses_absolute_level_changes() {
+        let payload = payload_from_ws_book(
+            ws_book(
+                vec![vec!["100.0", "2.5"]],
+                vec![vec!["101.0", "0"], vec!["102.0", "4.0"]],
+            ),
+            Some("update"),
+        )
+        .unwrap();
+
+        match payload {
+            OkxPayload::L2Update { changes } => {
+                assert_eq!(changes.len(), 3);
+                assert_eq!(changes[0].side, Side::Buy);
+                assert_eq!(changes[0].price, 100.0);
+                assert_eq!(changes[0].size, 2.5);
+                assert_eq!(changes[1].side, Side::Sell);
+                assert_eq!(changes[1].price, 101.0);
+                assert_eq!(changes[1].size, 0.0);
+                assert_eq!(changes[2].side, Side::Sell);
+                assert_eq!(changes[2].price, 102.0);
+                assert_eq!(changes[2].size, 4.0);
+            }
+            _ => panic!("expected l2 update payload"),
+        }
+    }
+
+    #[test]
+    fn okx_l2_update_serializes_to_l2_avro_branch() {
+        let event = OkxEvent {
+            timestamp_ns: 1782694863000000000,
+            received_timestamp_ns: 1782694863001000000,
+            category: OkxCategory::Swap,
+            inst_id: "MON-USDT-SWAP".to_string(),
+            symbol: "MONUSDT".to_string(),
+            source_sequence: Some(12345),
+            payload: OkxPayload::L2Update {
+                changes: vec![OkxLevelChange {
+                    side: Side::Sell,
+                    price: 101.0,
+                    size: 0.0,
+                }],
+            },
+        };
+
+        let value = event.to_avro(7);
+        let Value::Record(fields) = value else {
+            panic!("expected event record");
+        };
+        assert_eq!(
+            fields
+                .iter()
+                .find(|(name, _)| name == "eventType")
+                .unwrap()
+                .1,
+            Value::Enum(2, "L2Update".to_string())
+        );
+        let payload = fields.iter().find(|(name, _)| name == "payload").unwrap();
+        match &payload.1 {
+            Value::Union(index, inner) => {
+                assert_eq!(*index, 1);
+                let Value::Record(payload_fields) = inner.as_ref() else {
+                    panic!("expected l2 payload record");
+                };
+                let changes = payload_fields
+                    .iter()
+                    .find(|(name, _)| name == "changes")
+                    .unwrap();
+                let Value::Array(changes) = &changes.1 else {
+                    panic!("expected changes array");
+                };
+                assert_eq!(changes.len(), 1);
+            }
+            _ => panic!("expected l2 payload union"),
+        }
+    }
 }

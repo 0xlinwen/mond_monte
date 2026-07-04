@@ -62,7 +62,7 @@ not be assumed to behave like the throttled CEX depth streams.
 | Coinbase | `COINBASE.MONUSD` | `level2`, `market_trades`, and `heartbeats`. | `level2` provides absolute level quantities and guarantees delivery of book updates. `market_trades` is a separate trade feed batched on a short interval. Coinbase trade `side` is the maker side. |
 | Hyperliquid | `HYPERLIQUID.MONUSDCP` | `l2Book`, `bbo`, and `trades`. | `l2Book` is snapshot/block oriented. `bbo` only publishes when the BBO changes on a block. Trades arrive on a separate feed. |
 | Lighter | `LIGHTER.MONUSDCP` | `order_book/{market_index}` and `trade/{market_index}`. | Order-book changes are batched at a short interval. Trade data is published separately; observed data often has a book update immediately after a trade. |
-| OKX | `OKX.MONUSDTP` | `books5` and `trades`. | `books5` publishes a 5-depth snapshot when that snapshot changes, at up to a short fixed cadence. Trades are pushed whenever trades occur and may be aggregated. |
+| OKX | `OKX.MONUSDTP` | `books` and `trades`. | `books` publishes an initial 400-depth snapshot and then absolute level updates at a short fixed cadence. Trades are pushed whenever trades occur and may be aggregated. |
 
 Relevant public documentation:
 

@@ -326,6 +326,7 @@ Config shape:
 
 ```json
 {
+  "book_channel": "books",
   "markets": [
     { "category": "spot", "inst_id": "MON-USDT" },
     { "category": "swap", "inst_id": "MON-USDT-SWAP" }
@@ -341,10 +342,13 @@ Supported categories:
 Optional top-level config field:
 
 - `websocket_url`
+- `book_channel`: defaults to `books`; supported values are `books`,
+  `books5`, `bbo-tbt`, `books50-l2-tbt`, and `books-l2-tbt`.
 
 Env override:
 
 - `OKX_WS_URL`
+- `OKX_BOOK_CHANNEL`
 
 Default websocket:
 
