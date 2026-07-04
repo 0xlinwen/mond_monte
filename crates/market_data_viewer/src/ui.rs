@@ -177,7 +177,7 @@ main {
   align-items: start;
   display: grid;
   gap: 12px;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 340px));
+  grid-template-columns: repeat(auto-fill, minmax(300px, 300px));
   overflow-x: auto;
 }
 .empty {
@@ -250,9 +250,29 @@ main {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   height: var(--level-height);
 }
-.qty { width: 34%; }
-.price { width: 34%; }
-.depth { position: relative; width: 32%; }
+.qty { width: 27.2%; }
+.price { width: 27.2%; }
+.depth { position: relative; width: 45.6%; }
+.number {
+  display: inline-grid;
+  grid-template-columns: minmax(0, auto);
+  justify-content: end;
+  max-width: 100%;
+}
+.number-decimal {
+  grid-template-columns: minmax(0, auto) 1.25ch var(--fraction-ch);
+}
+.number-int {
+  overflow: hidden;
+  text-align: right;
+}
+.number-dot,
+.number-frac {
+  text-align: left;
+}
+.number-placeholder {
+  visibility: hidden;
+}
 .bar {
   bottom: 4px;
   opacity: 0.88;
@@ -324,10 +344,11 @@ const feeds = new Map();
 const ladders = new Set(initialMarkets());
 const MIN_LEVELS = 1;
 const MAX_LEVELS = 200;
+const DEFAULT_LEVELS = 15;
 let latestStatus = { connection: "starting", message: "starting" };
 let serverBookDepth = 50;
 let maxLevels = initialMaxLevels();
-let maxLevelsIsUserSet = maxLevels != null;
+let maxLevelsIsUserSet = urlHasParam(URL_PARAM_LEVELS);
 let selectedAsset = "";
 let renderedAvailableKey = "";
 let renderedDatalistKey = "";
@@ -363,7 +384,7 @@ els.themeToggle.addEventListener("click", () => {
 });
 applyTheme("light");
 
-els.levelsInput.value = String(maxLevels || serverBookDepth);
+els.levelsInput.value = String(maxLevels);
 
 els.levelsInput.addEventListener("input", () => {
   maxLevels = parseMaxLevels(els.levelsInput.value) || MIN_LEVELS;
@@ -419,7 +440,7 @@ function canonicalInstrument(value) {
 function applySnapshot(snapshot) {
   serverBookDepth = parseMaxLevels(snapshot.book_depth) || serverBookDepth;
   if (!maxLevelsIsUserSet) {
-    maxLevels = serverBookDepth;
+    maxLevels = Math.min(DEFAULT_LEVELS, serverBookDepth);
     els.levelsInput.value = String(maxLevels);
     if (ladders.size > 0 && !urlHasParam(URL_PARAM_LEVELS)) {
       syncUrlParams();
@@ -516,8 +537,9 @@ function removeLadderFromEvent(event) {
 function renderLadder(instrument) {
   const book = books.get(instrument);
   const feed = feeds.get(instrument) || {};
+  const channel = (feed.channel || "").trim();
   const meta = [
-    feed.channel || "default",
+    channel && channel.toLowerCase() !== "default" ? channel : null,
     book?.publisher_sequence != null ? `seq ${book.publisher_sequence}` : null,
     book?.spread_bps != null ? `${formatNumber(book.spread_bps, 2)} bps` : null,
     book?.mid != null ? `mid ${formatPrice(book.mid)}` : null,
@@ -537,22 +559,25 @@ function renderBookRows(book) {
   const depth = maxLevels || serverBookDepth;
   const asks = (book.asks || []).slice(0, depth).reverse();
   const bids = (book.bids || []).slice(0, depth);
+  const levels = [...asks, ...bids];
+  const qtyFractionDigits = maxFractionDigits(levels, level => formatQuantity(level.quantity));
+  const priceFractionDigits = maxFractionDigits(levels, level => formatPrice(level.price));
   const maxQty = Math.max(1, ...asks.map(l => l.quantity || 0), ...bids.map(l => l.quantity || 0));
   return `<table class="book-table">
     <thead><tr><th class="qty">Qty</th><th class="price">Price</th><th class="depth">Depth</th></tr></thead>
     <tbody>
-      ${asks.map(level => renderLevel(level, maxQty, "ask-row")).join("")}
+      ${asks.map(level => renderLevel(level, maxQty, "ask-row", qtyFractionDigits, priceFractionDigits)).join("")}
       <tr class="mid-row"><td colspan="3">${midLabel(book)}</td></tr>
-      ${bids.map(level => renderLevel(level, maxQty, "bid-row")).join("")}
+      ${bids.map(level => renderLevel(level, maxQty, "bid-row", qtyFractionDigits, priceFractionDigits)).join("")}
     </tbody>
   </table>`;
 }
 
-function renderLevel(level, maxQty, cls) {
+function renderLevel(level, maxQty, cls, qtyFractionDigits, priceFractionDigits) {
   const width = Math.max(2, Math.min(100, (Number(level.quantity || 0) / maxQty) * 100));
   return `<tr class="${cls}">
-    <td class="qty">${formatQuantity(level.quantity)}</td>
-    <td class="price">${formatPrice(level.price)}</td>
+    <td class="qty">${renderAlignedNumber(formatQuantity(level.quantity), qtyFractionDigits)}</td>
+    <td class="price">${renderAlignedNumber(formatPrice(level.price), priceFractionDigits)}</td>
     <td class="depth"><span class="bar" style="width:${width}%"></span></td>
   </tr>`;
 }
@@ -577,6 +602,24 @@ function formatNumber(value, decimals) {
   return Number(value).toFixed(decimals).replace(/[.]?0+$/, "");
 }
 
+function maxFractionDigits(values, formatter) {
+  return values.reduce((max, value) => {
+    const formatted = formatter(value);
+    const decimalIndex = formatted.indexOf(".");
+    return Math.max(max, decimalIndex === -1 ? 0 : formatted.length - decimalIndex - 1);
+  }, 0);
+}
+
+function renderAlignedNumber(formatted, fractionDigits) {
+  if (!formatted) return "";
+  const [integer, fraction = ""] = formatted.split(".");
+  if (fractionDigits <= 0) {
+    return `<span class="number"><span class="number-int">${escapeHtml(integer)}</span></span>`;
+  }
+  const dotClass = fraction ? "number-dot" : "number-dot number-placeholder";
+  return `<span class="number number-decimal" style="--fraction-ch:${fractionDigits}ch"><span class="number-int">${escapeHtml(integer)}</span><span class="${dotClass}">.</span><span class="number-frac">${escapeHtml(fraction)}</span></span>`;
+}
+
 function priceDecimals(value) {
   const abs = Math.abs(Number(value));
   if (abs >= 1000) return 2;
@@ -592,7 +635,7 @@ function quantityDecimals(value) {
 }
 
 function initialMaxLevels() {
-  return parseMaxLevels(new URLSearchParams(window.location.search).get(URL_PARAM_LEVELS));
+  return parseMaxLevels(new URLSearchParams(window.location.search).get(URL_PARAM_LEVELS)) || DEFAULT_LEVELS;
 }
 
 function initialMarkets() {

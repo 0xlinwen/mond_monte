@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/write-config.mjs",
+    "test": "node --check main.js && node --check scripts/write-config.mjs"
+  }
+}
