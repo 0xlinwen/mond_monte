@@ -1322,6 +1322,9 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             BookField(instrument, "ask", "price", 0),
             BookField(instrument, "ask", "quantity", 0),
             Midpoint(instrument),
+            PriceForNotional(
+                instrument, target_notional=1000, invalid_if_out_of_size=True
+            ),
             TradeAttrImpulse(instrument, "price"),
             TradeAttrImpulse(instrument, "signed_quantity"),
         ]
@@ -1363,6 +1366,9 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             BookField(instrument, "ask", "price", 0),
             BookField(instrument, "ask", "quantity", 0),
             Midpoint(instrument),
+            PriceForNotional(
+                instrument, target_notional=1000, invalid_if_out_of_size=True
+            ),
             TradeAttrImpulse(instrument, "price"),
             TradeAttrImpulse(instrument, "signed_quantity"),
         ]
@@ -1405,6 +1411,9 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             BookField(instrument, "ask", "price", 0),
             BookField(instrument, "ask", "quantity", 0),
             Midpoint(instrument),
+            PriceForNotional(
+                instrument, target_notional=1000, invalid_if_out_of_size=True
+            ),
             TradeAttrImpulse(instrument, "price"),
             TradeAttrImpulse(instrument, "signed_quantity"),
         ]
@@ -1448,6 +1457,9 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             BookField(instrument, "ask", "price", 0),
             BookField(instrument, "ask", "quantity", 0),
             Midpoint(instrument),
+            PriceForNotional(
+                instrument, target_notional=1000, invalid_if_out_of_size=True
+            ),
             TradeAttrImpulse(instrument, "side"),
             TradeAttrImpulse(instrument, "price"),
             TradeAttrImpulse(instrument, "signed_quantity"),
@@ -1496,6 +1508,9 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                     BookField(instrument, "ask", "price", 0),
                     BookField(instrument, "ask", "quantity", 0),
                     Midpoint(instrument),
+                    PriceForNotional(
+                        instrument, target_notional=1000, invalid_if_out_of_size=True
+                    ),
                     TradeAttrImpulse(instrument, "price"),
                     TradeAttrImpulse(instrument, "signed_quantity"),
                 ]
@@ -2101,6 +2116,9 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                     BookField(instrument, "ask", "price", 0),
                     BookField(instrument, "ask", "quantity", 0),
                     Midpoint(instrument),
+                    PriceForNotional(
+                        instrument, target_notional=1000, invalid_if_out_of_size=True
+                    ),
                     TradeAttrImpulse(instrument, "price"),
                     TradeAttrImpulse(instrument, "signed_quantity"),
                 ]
