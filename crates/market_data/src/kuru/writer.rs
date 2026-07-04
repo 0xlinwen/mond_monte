@@ -1,0 +1,277 @@
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) enum DatasetKind {
+    Incremental,
+    Snapshot,
+}
+
+impl DatasetKind {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            DatasetKind::Incremental => "incremental",
+            DatasetKind::Snapshot => "snapshot",
+        }
+    }
+
+    pub(super) fn timestamp_fields(self) -> &'static [&'static str] {
+        match self {
+            DatasetKind::Incremental => &["timestampNs"],
+            DatasetKind::Snapshot => &["snapshotTimestampNs"],
+        }
+    }
+}
+
+pub(super) struct RotatingAvroWriter {
+    dataset_kind: DatasetKind,
+    schema: &'static Schema,
+    codec: Codec,
+    data_dir: PathBuf,
+    market_symbol: String,
+    market_address: Address20,
+    segment_duration_ns: Option<i64>,
+    current: Option<OpenAvroFile>,
+    last_appendable_file: Option<PersistedOpenFile>,
+    known_markers: HashMap<i64, [u8; 16]>,
+}
+
+pub(super) struct OpenAvroFile {
+    window_start_ns: i64,
+    marker: [u8; 16],
+    path: PathBuf,
+    writer: Writer<'static, BufWriter<File>>,
+}
+
+impl RotatingAvroWriter {
+    pub(super) fn new(
+        dataset_kind: DatasetKind,
+        schema: &'static Schema,
+        codec: Codec,
+        data_dir: PathBuf,
+        market: &MarketConfig,
+        segment_duration: Option<Duration>,
+        resume_state: Option<PersistedOpenFile>,
+    ) -> Self {
+        let mut known_markers = HashMap::new();
+        if let Some(resume) = &resume_state {
+            if let Ok(marker) = parse_hex_bytes::<16>(&resume.marker_hex) {
+                known_markers.insert(resume.window_start_ns, marker);
+            }
+        }
+        let segment_duration_ns =
+            segment_duration.map(|duration| duration.as_nanos().min(i64::MAX as u128) as i64);
+
+        Self {
+            dataset_kind,
+            schema,
+            codec,
+            data_dir,
+            market_symbol: market.symbol.clone(),
+            market_address: market.address,
+            segment_duration_ns,
+            current: None,
+            last_appendable_file: resume_state,
+            known_markers,
+        }
+    }
+
+    pub(super) fn append(&mut self, timestamp_ns: i64, value: Value) -> Result<()> {
+        let window_start_ns = self.segment_start_for(timestamp_ns);
+        self.ensure_open(window_start_ns)?;
+        self.current
+            .as_mut()
+            .expect("writer opened")
+            .writer
+            .append(value)
+            .context("failed to append Avro value")?;
+        Ok(())
+    }
+
+    pub(super) fn flush(&mut self) -> Result<()> {
+        if let Some(current) = self.current.as_mut() {
+            current
+                .writer
+                .flush()
+                .context("failed to flush Avro writer")?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn close(&mut self) -> Result<()> {
+        self.close_current()
+    }
+
+    pub(super) fn close_expired(&mut self, now_ns: i64) -> Result<()> {
+        if self
+            .current
+            .as_ref()
+            .map(|current| now_ns >= self.segment_end_for(current.window_start_ns))
+            .unwrap_or(false)
+        {
+            self.close_current()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn current_file_state(&self) -> Option<PersistedOpenFile> {
+        self.current
+            .as_ref()
+            .map(|current| PersistedOpenFile {
+                window_start_ns: current.window_start_ns,
+                marker_hex: hex::encode(current.marker),
+            })
+            .or_else(|| self.last_appendable_file.clone())
+    }
+
+    pub(super) fn ensure_open(&mut self, window_start_ns: i64) -> Result<()> {
+        if self
+            .current
+            .as_ref()
+            .map(|current| current.window_start_ns == window_start_ns)
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+
+        self.close_current()?;
+        self.current = Some(self.open_file(window_start_ns)?);
+        Ok(())
+    }
+
+    pub(super) fn close_current(&mut self) -> Result<()> {
+        let Some(mut current) = self.current.take() else {
+            return Ok(());
+        };
+        current
+            .writer
+            .flush()
+            .context("failed to flush Avro writer")?;
+        drop(current.writer);
+        finalize_avro_file(
+            &current.path,
+            current.window_start_ns,
+            self.dataset_kind.timestamp_fields(),
+        )?;
+        self.last_appendable_file = Some(PersistedOpenFile {
+            window_start_ns: current.window_start_ns,
+            marker_hex: hex::encode(current.marker),
+        });
+        Ok(())
+    }
+
+    pub(super) fn open_file(&mut self, window_start_ns: i64) -> Result<OpenAvroFile> {
+        let path = self.file_path(window_start_ns);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+
+        if let Some(existing_path) = find_avro_file_by_start(&path, window_start_ns)? {
+            if let Some(marker) = self.known_markers.get(&window_start_ns).copied() {
+                if existing_path != path {
+                    fs::rename(&existing_path, &path).with_context(|| {
+                        format!(
+                            "failed to rename {} -> {} for Avro append",
+                            existing_path.display(),
+                            path.display()
+                        )
+                    })?;
+                }
+                let file = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                    .with_context(|| format!("failed to open {}", path.display()))?;
+                let writer = Writer::append_to_with_codec(
+                    self.schema,
+                    BufWriter::new(file),
+                    self.codec,
+                    marker,
+                );
+                return Ok(OpenAvroFile {
+                    window_start_ns,
+                    marker,
+                    path,
+                    writer,
+                });
+            }
+            if existing_path == path {
+                bail!(
+                    "refusing to append to {} without a known Avro marker",
+                    path.display()
+                );
+            }
+        }
+
+        let marker = random_marker();
+        self.known_markers.insert(window_start_ns, marker);
+        let file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("failed to create {}", path.display()))?;
+
+        let mut writer = Writer::builder()
+            .schema(self.schema)
+            .writer(BufWriter::new(file))
+            .codec(self.codec)
+            .marker(marker)
+            .build();
+        writer
+            .add_user_metadata("dataset_kind".to_string(), self.dataset_kind.as_str())
+            .context("failed to add Avro metadata dataset_kind")?;
+        writer
+            .add_user_metadata("market_symbol".to_string(), self.market_symbol.clone())
+            .context("failed to add Avro metadata market_symbol")?;
+        writer
+            .add_user_metadata(
+                "market_address_hex".to_string(),
+                address_hex(&self.market_address),
+            )
+            .context("failed to add Avro metadata market_address_hex")?;
+        writer
+            .add_user_metadata("schema_version".to_string(), "v1")
+            .context("failed to add Avro metadata schema_version")?;
+        writer
+            .add_user_metadata("window_start_ns".to_string(), window_start_ns.to_string())
+            .context("failed to add Avro metadata window_start_ns")?;
+        writer
+            .add_user_metadata(
+                "window_end_ns".to_string(),
+                self.segment_end_for(window_start_ns).to_string(),
+            )
+            .context("failed to add Avro metadata window_end_ns")?;
+
+        Ok(OpenAvroFile {
+            window_start_ns,
+            marker,
+            path,
+            writer,
+        })
+    }
+
+    pub(super) fn file_path(&self, window_start_ns: i64) -> PathBuf {
+        market_window_dir(
+            &self.data_dir.join(self.dataset_kind.as_str()),
+            &self.market_address,
+            window_start_ns,
+        )
+        .join(format!("{window_start_ns}.avro"))
+    }
+
+    pub(super) fn segment_start_for(&self, timestamp_ns: i64) -> i64 {
+        if let Some(segment_duration_ns) = self.segment_duration_ns {
+            live_segment_start_for(timestamp_ns, 0, Some(segment_duration_ns))
+        } else {
+            floor_to_window_start(timestamp_ns)
+        }
+    }
+
+    pub(super) fn segment_end_for(&self, window_start_ns: i64) -> i64 {
+        if let Some(segment_duration_ns) = self.segment_duration_ns {
+            live_segment_end_for(window_start_ns, Some(segment_duration_ns))
+        } else {
+            window_start_ns.saturating_add(THREE_HOURS_NS)
+        }
+    }
+}
