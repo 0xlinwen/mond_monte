@@ -1,7 +1,7 @@
 use crate::{
     capture::{
         DataCaptureProcess, SignalDumpCsvHandler, apply_packet_to_capture,
-        capture_event_loop_clock_config,
+        capture_event_loop_clock_config, finish_packet_capture,
     },
     trace::{packet_exchanges, packet_instruments, trace_end_of_packet_update},
     util::init_ns_from_config,
@@ -344,7 +344,7 @@ fn time_clock_trace_drives_ema_before_cleanup() {
 }
 
 #[test]
-fn book_sampler_snapshots_signals_at_callback_time() {
+fn book_sampler_snapshots_signals_at_packet_end_by_default() {
     let json = r#"{
           "samplers": [
             {
@@ -393,6 +393,66 @@ fn book_sampler_snapshots_signals_at_callback_time() {
         &mut market_data,
         &mut data_capture,
     );
+    finish_packet_capture(100, &mut market_data, &mut data_capture);
+
+    assert_eq!(
+        data_capture.to_csv(),
+        "timestamp,BookSampler:any,Midpoint:mid\n100,1,21.000000\n"
+    );
+}
+
+#[test]
+fn book_sampler_intra_packet_snapshots_signals_at_callback_time() {
+    let json = r#"{
+          "samplers": [
+            {
+              "id": "BookSampler:any",
+              "type": "BookSampler",
+              "instrument": "KURU.MONUSDC",
+              "intra_packet": true
+            }
+          ],
+          "signals": [
+            {
+              "id": "Midpoint:mid",
+              "type": "Midpoint",
+              "instrument": "KURU.MONUSDC"
+            }
+          ],
+          "capture_signals": ["Midpoint:mid"],
+          "feeds": [{ "instrument": "KURU.MONUSDC" }],
+          "start_ts": 0,
+          "end_ts": 1000,
+          "output_format": "csv"
+        }"#;
+    let config = DataCaptureConfig::from_json(json).unwrap();
+    let mut market_data = MarketDataEngine::from_signal_configs(
+        &config.signals,
+        BTreeSet::from([InstrumentId::from("KURU.MONUSDC")]),
+        &SignalRegistry::with_builtins(),
+    )
+    .unwrap();
+    let mut data_capture = DataCaptureProcess::new(&config, 0, 1000).unwrap();
+
+    apply_packet_to_capture(
+        MarketDataPacket::new(vec![
+            MarketDataUpdate::book_snapshot(BookSnapshot::new(
+                100,
+                "KURU.MONUSDC",
+                vec![FeedBookLevel::aggregate(10.0, 1.0)],
+                vec![FeedBookLevel::aggregate(12.0, 1.0)],
+            )),
+            MarketDataUpdate::book_snapshot(BookSnapshot::new(
+                100,
+                "KURU.MONUSDC",
+                vec![FeedBookLevel::aggregate(20.0, 1.0)],
+                vec![FeedBookLevel::aggregate(22.0, 1.0)],
+            )),
+        ]),
+        &mut market_data,
+        &mut data_capture,
+    );
+    finish_packet_capture(100, &mut market_data, &mut data_capture);
 
     assert_eq!(
         data_capture.to_csv(),
@@ -474,6 +534,7 @@ fn book_sampler_captures_price_for_resting_quantity_signals() {
         &mut market_data,
         &mut data_capture,
     );
+    finish_packet_capture(100, &mut market_data, &mut data_capture);
 
     assert_eq!(
         data_capture.to_csv(),
@@ -488,7 +549,8 @@ fn trade_order_update_samples_once_after_all_emitted_cycles() {
             {
               "id": "BookSampler:any",
               "type": "BookSampler",
-              "instrument": "KURU.MONUSDC"
+              "instrument": "KURU.MONUSDC",
+              "intra_packet": true
             },
             {
               "id": "TradeSampler:any",

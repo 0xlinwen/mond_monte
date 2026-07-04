@@ -169,14 +169,17 @@ During market update processing, DataCapture does this:
    (`TradeCountLookahead`, `BBOPriceChangeLookahead`, and
    `BBOQuantityChangeLookahead`) plus `VolumeLookahead` instances that match the
    cycles.
-3. Deliver each cycle to `BookSampler` and `TradeSampler`.
+3. Deliver each cycle to `BookSampler` and `TradeSampler`. Default
+   `BookSampler`s remember whether any cycle in the packet matched; an
+   `intra_packet` `BookSampler` samples immediately.
 4. Deliver each cycle's Signal notifications to `ImpulseSampler`.
-5. If any sampler fires and the timestamp is inside the capture window,
+5. If any market-update sampler fires and the timestamp is inside the capture window,
    snapshot configured capture Signals and append a row.
 
 These rows are market-update rows. They are written before pre-reset
 end-of-packet callbacks, so they do not include changes produced by
-`on_before_end_of_packet`.
+`on_before_end_of_packet`. Default `BookSampler` rows are deferred until the
+end-of-packet sampling step below, after pre-reset Signal callbacks.
 
 Clock samples are timer-clock tokens in `VenueEventLoop`. A clock row can be
 emitted even when no market-data packet arrived at that timestamp. If the
@@ -235,9 +238,10 @@ Strategy and DataCapture consume this pre-reset state differently:
   the same `OrderManager` path as normal market-update intents.
 - SignalDump mode calls `DataCaptureProcess::on_market_data_before_end_of_packet`
   to record dirty Signals and wake `SignalLookahead`s, then calls
-  `DataCaptureProcess::on_end_of_packet`. `EOPSignalSampler`s run here and can
-  write rows that see packet-final impulse values and Signals derived from
-  them.
+  `DataCaptureProcess::on_end_of_packet`. Default `BookSampler`s write one
+  packet-end row for packets with matching book updates in this pass.
+  `EOPSignalSampler`s also run here and can write rows that see packet-final
+  impulse values and Signals derived from them.
 
 ## After-Packet
 

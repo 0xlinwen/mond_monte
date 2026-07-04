@@ -81,6 +81,7 @@ samplers = [
         'instrument': 'COINBASE.MONUSD',
         'bbo_price_only': True,
         'bbo_quantity_only': False,
+        'intra_packet': False,
     },
     {
         'type': 'TradeSampler',

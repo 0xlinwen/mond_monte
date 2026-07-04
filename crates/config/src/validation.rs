@@ -528,6 +528,9 @@ pub(crate) fn validate_samplers(
                 if let Some(value) = sampler.params.get("bbo_quantity_only") {
                     validate_bool_value(value, &path, "bbo_quantity_only", errors);
                 }
+                if let Some(value) = sampler.params.get("intra_packet") {
+                    validate_bool_value(value, &path, "intra_packet", errors);
+                }
             }
             "TradeSampler" => {
                 validate_string_param(&sampler.params, &path, "instrument", errors);

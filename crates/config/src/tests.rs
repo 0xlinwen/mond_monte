@@ -378,7 +378,8 @@ fn parses_valid_data_capture_json() {
               "type": "BookSampler",
               "instrument": "COINBASE.MONUSD",
               "bbo_price_only": true,
-              "bbo_quantity_only": false
+              "bbo_quantity_only": false,
+              "intra_packet": false
             },
             {
               "id": "TradeSampler:coinbase_large_trade",
@@ -775,6 +776,29 @@ fn rejects_invalid_trade_sampler_end_of_packet() {
     assert_validation_message_contains(
         DataCaptureConfig::from_json(json),
         "samplers[0].end_of_packet: must be a boolean",
+    );
+}
+
+#[test]
+fn rejects_invalid_book_sampler_intra_packet() {
+    let json = r#"
+        {
+          "samplers": [
+            {
+              "type": "BookSampler",
+              "instrument": "COINBASE.MONUSD",
+              "intra_packet": "true"
+            }
+          ],
+          "signals": [],
+          "capture_signals": [],
+          "feeds": []
+        }
+        "#;
+
+    assert_validation_message_contains(
+        DataCaptureConfig::from_json(json),
+        "samplers[0].intra_packet: must be a boolean",
     );
 }
 

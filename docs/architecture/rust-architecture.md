@@ -700,19 +700,22 @@ Historical SignalDump mode differs from live Strategy mode only at the packet so
 
 Samplers decide when to write a row:
 
-- `BookSampler` fires on book updates for an instrument. With `bbo_price_only = true`, it fires only when the best bid or ask price changes. With `bbo_price_only = false` and `bbo_quantity_only = true`, it fires when the best bid or ask price or quantity changes. With both flags false, it fires on any book update.
+- `BookSampler` samples book updates for an instrument. With `bbo_price_only = true`, it matches only when the best bid or ask price changes. With `bbo_price_only = false` and `bbo_quantity_only = true`, it matches when the best bid or ask price or quantity changes. With both flags false, it matches any book update. Matching updates are coalesced into one packet-end row by default; `intra_packet = true` preserves the older behavior of writing one row for each matching market-data update.
 - `TradeSampler` fires on trades for an instrument, optionally filtered by `min_quantity`.
 - `ClockSampler` fires at absolute `interval_ms` clock boundaries strictly after the capture start and before the capture end. SignalDump emits a clock row even when no market-data packet arrives at that timestamp.
 - `ImpulseSampler` fires during market-data update processing when its configured `input_signal` emits a value or validity notification. It is useful for impulse-style Signals such as `TradeAttrImpulse`, but the config only requires that `input_signal` is a valid Signal id.
 
 The DataCapture process is a terminal subscriber that depends on the configured
 Signals. `BookSampler` and `TradeSampler` react to Feed cycles, while
-`ImpulseSampler` reacts to Signal notifications emitted by those cycles. Those
-rows are written after the Signal graph has completed its topological walk for
-every update in the packet, so they see packet-final update values rather than
-intermediate feed-callback values. `EOPSignalSampler` rows are written after the
-pre-reset end-of-packet phase and before after-packet impulse cleanup, so they
-can see packet-final impulse values and Signals derived from those impulses.
+`ImpulseSampler` reacts to Signal notifications emitted by those cycles.
+Default `BookSampler` rows are written once at packet end, after pre-reset
+packet-tail Signals have run, when at least one book cycle matched.
+`BookSampler(intra_packet = true)`, `TradeSampler`, and
+`ImpulseSampler` rows are written during market-update processing after the
+Signal graph has completed its topological walk for the triggering update.
+`EOPSignalSampler` rows are written after the pre-reset end-of-packet phase and
+before after-packet impulse cleanup, so they can see packet-final impulse values
+and Signals derived from those impulses.
 
 When any sampler fires, the writer records:
 

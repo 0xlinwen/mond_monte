@@ -35,20 +35,29 @@ class Sampler:
 
 @dataclass(frozen=True)
 class BookSampler(Sampler):
-    """Capture book snapshots for an instrument, optionally limited to BBO fields."""
+    """Capture book snapshots for an instrument.
+
+    By default, matching book updates are coalesced into one sample at the end
+    of the packet. Set ``intra_packet=True`` to sample every matching book
+    update as it is processed.
+    """
 
     def __init__(
         self,
         instrument: str,
         bbo_price_only: bool = False,
         bbo_quantity_only: bool = False,
+        intra_packet: bool = False,
     ) -> None:
+        if not isinstance(intra_packet, bool):
+            raise ValueError("intra_packet must be a bool")
         super().__init__(
             type="BookSampler",
             params={
                 "instrument": instrument,
                 "bbo_price_only": bbo_price_only,
                 "bbo_quantity_only": bbo_quantity_only,
+                "intra_packet": intra_packet,
             },
         )
 
@@ -63,6 +72,10 @@ class BookSampler(Sampler):
     @property
     def bbo_quantity_only(self) -> bool:
         return bool(self.params["bbo_quantity_only"])
+
+    @property
+    def intra_packet(self) -> bool:
+        return bool(self.params["intra_packet"])
 
     @property
     def required_instruments(self) -> set[str]:

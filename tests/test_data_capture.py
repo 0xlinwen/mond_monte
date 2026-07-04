@@ -551,7 +551,15 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(first.instrument, "COINBASE.MONUSD")
         self.assertTrue(first.bbo_price_only)
         self.assertFalse(first.bbo_quantity_only)
+        self.assertFalse(first.intra_packet)
         self.assertEqual(first.required_instruments, {"COINBASE.MONUSD"})
+        intra_packet_book_sampler = BookSampler(
+            "COINBASE.MONUSD", bbo_price_only=True, intra_packet=True
+        )
+        self.assertTrue(intra_packet_book_sampler.intra_packet)
+        self.assertNotEqual(first.id, intra_packet_book_sampler.id)
+        with self.assertRaisesRegex(ValueError, "intra_packet"):
+            BookSampler("COINBASE.MONUSD", intra_packet="true")  # type: ignore[arg-type]
         self.assertEqual(
             TradeSampler("COINBASE.MONUSD", min_quantity=1000).required_instruments,
             {"COINBASE.MONUSD"},
@@ -829,6 +837,7 @@ class DataCaptureSpecTests(unittest.TestCase):
                         "instrument": "COINBASE.MONUSD",
                         "bbo_price_only": True,
                         "bbo_quantity_only": False,
+                        "intra_packet": False,
                     },
                     {
                         "id": samplers[1].id,
@@ -895,6 +904,7 @@ class DataCaptureSpecTests(unittest.TestCase):
                 "instrument": "COINBASE.MONUSD",
                 "bbo_price_only": False,
                 "bbo_quantity_only": True,
+                "intra_packet": False,
             },
             {
                 "type": "TradeSampler",
@@ -1099,8 +1109,8 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=fields,
                 capture_signals=fields,
                 samplers=[
-                    BookSampler(instrument=instrument, bbo_price_only=True),
-                    BookSampler(instrument=instrument, bbo_quantity_only=True),
+                    BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
+                    BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
                     TradeSampler(instrument=instrument),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
@@ -1293,8 +1303,8 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=signals,
                 capture_signals=signals,
                 samplers=[
-                    BookSampler(instrument=instrument, bbo_price_only=True),
-                    BookSampler(instrument=instrument, bbo_quantity_only=True),
+                    BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
+                    BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
                 end_ts="2026-05-26T00:00:05 GMT",
@@ -1336,8 +1346,8 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=fields,
                 capture_signals=fields,
                 samplers=[
-                    BookSampler(instrument=instrument, bbo_price_only=True),
-                    BookSampler(instrument=instrument, bbo_quantity_only=True),
+                    BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
+                    BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
                     TradeSampler(instrument=instrument),
                 ],
                 start_ts="2026-06-02T16:57:26 GMT",
@@ -1380,8 +1390,8 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=fields,
                 capture_signals=fields,
                 samplers=[
-                    BookSampler(instrument=instrument, bbo_price_only=True),
-                    BookSampler(instrument=instrument, bbo_quantity_only=True),
+                    BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
+                    BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
                     TradeSampler(instrument=instrument),
                 ],
                 start_ts="2026-06-23T14:28:39 GMT",
@@ -1425,8 +1435,8 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=fields,
                 capture_signals=fields,
                 samplers=[
-                    BookSampler(instrument=instrument, bbo_price_only=True),
-                    BookSampler(instrument=instrument, bbo_quantity_only=True),
+                    BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
+                    BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
                     TradeSampler(instrument=instrument),
                 ],
                 start_ts="2026-06-23T14:36:16 GMT",
@@ -1472,8 +1482,8 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=fields,
                 capture_signals=fields,
                 samplers=[
-                    BookSampler(instrument=instrument, bbo_price_only=True),
-                    BookSampler(instrument=instrument, bbo_quantity_only=True),
+                    BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
+                    BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
                     TradeSampler(instrument=instrument),
                 ],
                 start_ts="2026-06-03T09:49:48 GMT",
@@ -1521,8 +1531,16 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                         signals=fields,
                         capture_signals=fields,
                         samplers=[
-                            BookSampler(instrument=instrument, bbo_price_only=True),
-                            BookSampler(instrument=instrument, bbo_quantity_only=True),
+                            BookSampler(
+                                instrument=instrument,
+                                bbo_price_only=True,
+                                intra_packet=True,
+                            ),
+                            BookSampler(
+                                instrument=instrument,
+                                bbo_quantity_only=True,
+                                intra_packet=True,
+                            ),
                             TradeSampler(instrument=instrument),
                         ],
                         start_ts="2026-06-04T14:51:00 GMT",
@@ -1577,8 +1595,16 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                         signals=fields,
                         capture_signals=fields,
                         samplers=[
-                            BookSampler(instrument=instrument, bbo_price_only=True),
-                            BookSampler(instrument=instrument, bbo_quantity_only=True),
+                            BookSampler(
+                                instrument=instrument,
+                                bbo_price_only=True,
+                                intra_packet=True,
+                            ),
+                            BookSampler(
+                                instrument=instrument,
+                                bbo_quantity_only=True,
+                                intra_packet=True,
+                            ),
                             TradeSampler(instrument=instrument),
                         ],
                         start_ts=start_ts,
@@ -1899,7 +1925,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
         for instrument in instruments:
             samplers.extend(
                 [
-                    BookSampler(instrument=instrument, bbo_price_only=True),
+                    BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
                     TradeSampler(instrument=instrument, end_of_packet=True),
                 ]
             )
@@ -2129,8 +2155,16 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                         signals=fields,
                         capture_signals=fields,
                         samplers=[
-                            BookSampler(instrument=instrument, bbo_price_only=True),
-                            BookSampler(instrument=instrument, bbo_quantity_only=True),
+                            BookSampler(
+                                instrument=instrument,
+                                bbo_price_only=True,
+                                intra_packet=True,
+                            ),
+                            BookSampler(
+                                instrument=instrument,
+                                bbo_quantity_only=True,
+                                intra_packet=True,
+                            ),
                             TradeSampler(instrument=instrument),
                         ],
                         start_ts="2026-06-04T18:29:21 GMT",
@@ -2173,8 +2207,8 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=fields,
                 capture_signals=fields,
                 samplers=[
-                    BookSampler(instrument=instrument, bbo_price_only=True),
-                    BookSampler(instrument=instrument, bbo_quantity_only=True),
+                    BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
+                    BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
                     TradeSampler(instrument=instrument),
                 ],
                 start_ts="2026-06-06T14:08:46 GMT",
@@ -2256,7 +2290,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=fields,
                 capture_signals=fields,
                 samplers=[
-                    BookSampler(instrument=instrument, bbo_price_only=True),
+                    BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
                     TradeSampler(instrument=instrument),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
@@ -2299,7 +2333,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=fields,
                 capture_signals=fields,
                 samplers=[
-                    BookSampler(instrument=instrument, bbo_quantity_only=True),
+                    BookSampler(instrument=instrument, bbo_quantity_only=True, intra_packet=True),
                     TradeSampler(instrument=instrument),
                 ],
                 start_ts="2026-06-21T19:00:00 GMT",
@@ -2376,7 +2410,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=[ts1, price],
                 capture_signals=[ts1, price],
                 samplers=[
-                    BookSampler(instrument=instrument, bbo_price_only=True),
+                    BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
                     TradeSampler(instrument=instrument),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
@@ -2420,7 +2454,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=[is_trade, trade_price],
                 capture_signals=[is_trade, trade_price],
                 samplers=[
-                    BookSampler(instrument=instrument, bbo_price_only=True),
+                    BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
                     TradeSampler(instrument=instrument),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
@@ -2471,7 +2505,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=fields,
                 capture_signals=fields,
                 samplers=[
-                    BookSampler(instrument=instrument, bbo_price_only=True),
+                    BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
                     TradeSampler(instrument=instrument),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
@@ -2516,7 +2550,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=fields,
                 capture_signals=fields,
                 samplers=[
-                    BookSampler(instrument=instrument, bbo_price_only=True),
+                    BookSampler(instrument=instrument, bbo_price_only=True, intra_packet=True),
                     TradeSampler(instrument=instrument),
                 ],
                 start_ts="2026-05-26T00:00:00 GMT",
@@ -2686,7 +2720,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 signals=fields,
                 capture_signals=fields,
                 samplers=[
-                    BookSampler(instrument=instrument),
+                    BookSampler(instrument=instrument, intra_packet=True),
                 ],
                 start_ts="2026-05-29T17:09:32 GMT",
                 end_ts="2026-05-29T17:09:33 GMT",

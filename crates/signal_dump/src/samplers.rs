@@ -56,7 +56,8 @@ impl SamplerNode {
 
     pub(crate) fn on_end_of_packet(&mut self, engine: &MarketDataEngine) -> bool {
         match &mut self.state {
-            SamplerState::Book(_) | SamplerState::Clock(_) | SamplerState::Impulse(_) => false,
+            SamplerState::Book(sampler) => sampler.on_end_of_packet(),
+            SamplerState::Clock(_) | SamplerState::Impulse(_) => false,
             SamplerState::Trade(sampler) => sampler.on_end_of_packet(),
             SamplerState::EopSignal(sampler) => sampler.on_end_of_packet(engine),
         }
@@ -74,6 +75,8 @@ impl SamplerNode {
 struct BookSamplerState {
     instrument: InstrumentId,
     mode: BookSamplerMode,
+    intra_packet: bool,
+    packet_matched: bool,
     last_bbo: Option<BookBbo>,
 }
 
@@ -107,6 +110,16 @@ impl BookSamplerState {
             })
             .transpose()?
             .unwrap_or(false);
+        let intra_packet = config
+            .params
+            .get("intra_packet")
+            .map(|value| {
+                value
+                    .as_bool()
+                    .ok_or_else(|| anyhow!("BookSampler.intra_packet must be a boolean"))
+            })
+            .transpose()?
+            .unwrap_or(false);
         let mode = if bbo_price_only {
             BookSamplerMode::BboPrice
         } else if bbo_quantity_only {
@@ -118,6 +131,8 @@ impl BookSamplerState {
         Ok(Self {
             instrument,
             mode,
+            intra_packet,
+            packet_matched: false,
             last_bbo: None,
         })
     }
@@ -134,28 +149,40 @@ impl BookSamplerState {
         if update.is_synthetic {
             return false;
         }
-        if self.mode == BookSamplerMode::AnyBookUpdate {
-            return true;
+        let should_sample = match &self.mode {
+            BookSamplerMode::AnyBookUpdate => true,
+            BookSamplerMode::BboPrice | BookSamplerMode::BboPriceOrQuantity => {
+                let bbo = BookBbo {
+                    bid: update
+                        .feed
+                        .best_bid()
+                        .map(|level| (level.price, level.quantity)),
+                    ask: update
+                        .feed
+                        .best_ask()
+                        .map(|level| (level.price, level.quantity)),
+                };
+                let should_sample = match (&self.mode, &self.last_bbo) {
+                    (_, None) => true,
+                    (BookSamplerMode::BboPrice, Some(last_bbo)) => !last_bbo.same_prices(&bbo),
+                    (BookSamplerMode::BboPriceOrQuantity, Some(last_bbo)) => last_bbo != &bbo,
+                    (BookSamplerMode::AnyBookUpdate, Some(_)) => true,
+                };
+                self.last_bbo = Some(bbo);
+                should_sample
+            }
+        };
+        if !self.intra_packet {
+            self.packet_matched |= should_sample;
+            return false;
         }
-
-        let bbo = BookBbo {
-            bid: update
-                .feed
-                .best_bid()
-                .map(|level| (level.price, level.quantity)),
-            ask: update
-                .feed
-                .best_ask()
-                .map(|level| (level.price, level.quantity)),
-        };
-        let should_sample = match (&self.mode, &self.last_bbo) {
-            (_, None) => true,
-            (BookSamplerMode::BboPrice, Some(last_bbo)) => !last_bbo.same_prices(&bbo),
-            (BookSamplerMode::BboPriceOrQuantity, Some(last_bbo)) => last_bbo != &bbo,
-            (BookSamplerMode::AnyBookUpdate, Some(_)) => true,
-        };
-        self.last_bbo = Some(bbo);
         should_sample
+    }
+
+    fn on_end_of_packet(&mut self) -> bool {
+        let matched = self.packet_matched;
+        self.packet_matched = false;
+        matched
     }
 }
 
