@@ -1,0 +1,1347 @@
+use crate::{
+    config::OrderBookExchangeSimulatorConfig,
+    csv::write_csv,
+    orders::{
+        SimulatedCancelRequest, SimulatedExchangeOrder, SimulatedModifyRequest, SimulatedOrder,
+    },
+    records::{SimulatedFillLogRecord, SimulatedOrderLogRecord},
+    util::{
+        QTY_EPSILON, ensure_instrument, limit_price_crosses_resting, opposite_side, side_rank,
+        trade_price_crosses_order, validate_positive_finite,
+    },
+};
+use algo_mm_core::{
+    ClientOrderId, InstrumentId, OrderId, OrderType, Side, TimeInForce, Timestamp, VenueOrderId,
+};
+use algo_mm_engine::{
+    BookSnapshot, MarketDataPacket, MarketDataUpdate, MarketDataUpdatePayload, TradeOrderUpdate,
+};
+use algo_mm_execution::{
+    CancelOrderRequest, ExecutionError, ExecutionVenue, Gateway, GenericCancel, GenericModify,
+    GenericOrder, ModifyOrderRequest, OrderEvent, SubmitOrderRequest,
+};
+use algo_mm_feed::{BookOrder, FeedBookLevel, OrderBookUpdate, TradeUpdate};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    io,
+    path::Path,
+};
+
+#[derive(Clone, Debug)]
+struct PendingSubmission {
+    visible_timestamp: Timestamp,
+    sequence: u64,
+    order: GenericOrder,
+    immediate_or_cancel: bool,
+}
+
+#[derive(Clone, Debug)]
+struct PendingCancel {
+    visible_timestamp: Timestamp,
+    sequence: u64,
+    cancel: GenericCancel,
+}
+
+#[derive(Clone, Debug)]
+struct PendingModify {
+    visible_timestamp: Timestamp,
+    sequence: u64,
+    modify: GenericModify,
+}
+
+#[derive(Clone, Debug)]
+struct PendingOrderEvent {
+    visible_timestamp: Timestamp,
+    sequence: u64,
+    event: OrderEvent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DueAction {
+    Submission(usize),
+    Cancel(usize),
+    Modify(usize),
+    OrderEvent(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct LevelKey {
+    side: u8,
+    price: u64,
+}
+
+impl LevelKey {
+    fn new(side: Side, price: f64) -> Self {
+        Self {
+            side: side_rank(side),
+            price: price.to_bits(),
+        }
+    }
+
+    fn side(self) -> Side {
+        match self.side {
+            0 => Side::Buy,
+            _ => Side::Sell,
+        }
+    }
+
+    fn price(self) -> f64 {
+        f64::from_bits(self.price)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct RealOrderState {
+    key: LevelKey,
+    remaining_size: f64,
+    aggressed_size: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum QueueEntry {
+    Real(OrderId),
+    Simulated(ClientOrderId),
+}
+
+pub struct OrderBookExchangeSimulator {
+    instrument: InstrumentId,
+    config: OrderBookExchangeSimulatorConfig,
+    next_request_sequence: u64,
+    next_exchange_order_sequence: u64,
+    next_fill_sequence: u64,
+    pending_submissions: Vec<PendingSubmission>,
+    pending_cancels: Vec<PendingCancel>,
+    pending_modifies: Vec<PendingModify>,
+    pending_order_events: Vec<PendingOrderEvent>,
+    live_orders: BTreeMap<ClientOrderId, SimulatedOrder>,
+    real_queues: BTreeMap<LevelKey, VecDeque<OrderId>>,
+    real_order_locations: BTreeMap<OrderId, LevelKey>,
+    real_orders: BTreeMap<OrderId, RealOrderState>,
+    real_order_aggressed_sizes: BTreeMap<OrderId, f64>,
+    events: VecDeque<OrderEvent>,
+    order_log: Vec<SimulatedOrderLogRecord>,
+    fill_log: Vec<SimulatedFillLogRecord>,
+}
+
+impl OrderBookExchangeSimulator {
+    pub fn new(
+        instrument: impl Into<InstrumentId>,
+        config: OrderBookExchangeSimulatorConfig,
+    ) -> Self {
+        Self {
+            instrument: instrument.into(),
+            config,
+            next_request_sequence: 1,
+            next_exchange_order_sequence: 1,
+            next_fill_sequence: 1,
+            pending_submissions: Vec::new(),
+            pending_cancels: Vec::new(),
+            pending_modifies: Vec::new(),
+            pending_order_events: Vec::new(),
+            live_orders: BTreeMap::new(),
+            real_queues: BTreeMap::new(),
+            real_order_locations: BTreeMap::new(),
+            real_orders: BTreeMap::new(),
+            real_order_aggressed_sizes: BTreeMap::new(),
+            events: VecDeque::new(),
+            order_log: Vec::new(),
+            fill_log: Vec::new(),
+        }
+    }
+
+    pub fn instrument(&self) -> &InstrumentId {
+        &self.instrument
+    }
+
+    pub fn config(&self) -> OrderBookExchangeSimulatorConfig {
+        self.config
+    }
+
+    pub fn live_order(&self, local_order_id: &ClientOrderId) -> Option<&SimulatedOrder> {
+        self.live_orders.get(local_order_id)
+    }
+
+    pub fn real_queue(&self, side: Side, price: f64) -> Vec<OrderId> {
+        self.real_queues
+            .get(&LevelKey::new(side, price))
+            .map(|queue| queue.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn order_log(&self) -> &[SimulatedOrderLogRecord] {
+        &self.order_log
+    }
+
+    pub fn fill_log(&self) -> &[SimulatedFillLogRecord] {
+        &self.fill_log
+    }
+
+    pub fn write_order_log_csv(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        write_csv(
+            path.as_ref(),
+            &[
+                "timestamp",
+                "event",
+                "local_order_id",
+                "exchange_order_id",
+                "side",
+                "price",
+                "size",
+                "remaining_size",
+                "visible_timestamp",
+                "attached_behind_order_id",
+                "reason",
+            ],
+            self.order_log
+                .iter()
+                .map(SimulatedOrderLogRecord::to_csv_row),
+        )
+    }
+
+    pub fn write_fill_log_csv(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        write_csv(
+            path.as_ref(),
+            &[
+                "timestamp",
+                "fill_id",
+                "local_order_id",
+                "side",
+                "price",
+                "quantity",
+                "fee_quote",
+                "remaining_size",
+                "fully_filled",
+            ],
+            self.fill_log.iter().map(SimulatedFillLogRecord::to_csv_row),
+        )
+    }
+
+    pub fn write_csv_logs(
+        &self,
+        order_log_path: impl AsRef<Path>,
+        fill_log_path: impl AsRef<Path>,
+    ) -> io::Result<()> {
+        self.write_order_log_csv(order_log_path)?;
+        self.write_fill_log_csv(fill_log_path)?;
+        Ok(())
+    }
+
+    pub fn submit_generic(
+        &mut self,
+        timestamp: Timestamp,
+        order: GenericOrder,
+    ) -> Result<SimulatedExchangeOrder, ExecutionError> {
+        self.submit_with_mode(timestamp, order, false)
+    }
+
+    fn submit_ioc_generic(
+        &mut self,
+        timestamp: Timestamp,
+        order: GenericOrder,
+    ) -> Result<SimulatedExchangeOrder, ExecutionError> {
+        self.submit_with_mode(timestamp, order, true)
+    }
+
+    fn submit_with_mode(
+        &mut self,
+        timestamp: Timestamp,
+        order: GenericOrder,
+        immediate_or_cancel: bool,
+    ) -> Result<SimulatedExchangeOrder, ExecutionError> {
+        validate_positive_finite("price", order.price)?;
+        validate_positive_finite("size", order.size)?;
+        let visible_timestamp = timestamp.saturating_add(self.config.submit_latency_ns());
+        let exchange_order = SimulatedExchangeOrder {
+            timestamp,
+            visible_timestamp,
+            local_order_id: order.local_order_id.clone(),
+            side: order.side,
+            price: order.price,
+            size: order.size,
+        };
+        self.order_log
+            .push(SimulatedOrderLogRecord::submit_requested(
+                timestamp,
+                visible_timestamp,
+                &order,
+            ));
+        let sequence = self.next_sequence();
+        self.pending_submissions.push(PendingSubmission {
+            visible_timestamp,
+            sequence,
+            order,
+            immediate_or_cancel,
+        });
+        Ok(exchange_order)
+    }
+
+    pub fn cancel_generic(
+        &mut self,
+        timestamp: Timestamp,
+        cancel: GenericCancel,
+    ) -> Result<SimulatedCancelRequest, ExecutionError> {
+        let visible_timestamp = timestamp.saturating_add(self.config.cancel_latency_ns());
+        let request = SimulatedCancelRequest {
+            timestamp,
+            visible_timestamp,
+            local_order_id: cancel.local_order_id.clone(),
+            exchange_order_id: cancel.exchange_order_id.clone(),
+        };
+        self.order_log
+            .push(SimulatedOrderLogRecord::cancel_requested(
+                timestamp,
+                visible_timestamp,
+                &cancel,
+            ));
+        if self.can_cancel(&cancel.local_order_id) {
+            let sequence = self.next_sequence();
+            self.pending_cancels.push(PendingCancel {
+                visible_timestamp,
+                sequence,
+                cancel,
+            });
+        } else {
+            let reason = "unknown simulated order".to_owned();
+            self.order_log
+                .push(SimulatedOrderLogRecord::cancel_rejected(
+                    timestamp,
+                    cancel.local_order_id.clone(),
+                    cancel.exchange_order_id.clone(),
+                    reason.clone(),
+                ));
+            self.events.push_back(OrderEvent::CancelRejected {
+                timestamp,
+                client_order_id: cancel.local_order_id,
+                reason,
+            });
+        }
+        Ok(request)
+    }
+
+    pub fn modify_generic(
+        &mut self,
+        timestamp: Timestamp,
+        modify: GenericModify,
+    ) -> Result<SimulatedModifyRequest, ExecutionError> {
+        validate_positive_finite("price", modify.price)?;
+        validate_positive_finite("size", modify.size)?;
+        let visible_timestamp = timestamp.saturating_add(self.config.modify_latency_ns());
+        let request = SimulatedModifyRequest {
+            timestamp,
+            visible_timestamp,
+            local_order_id: modify.local_order_id.clone(),
+            exchange_order_id: modify.exchange_order_id.clone(),
+            side: modify.side,
+            price: modify.price,
+            size: modify.size,
+        };
+        self.order_log
+            .push(SimulatedOrderLogRecord::modify_requested(
+                timestamp,
+                visible_timestamp,
+                &modify,
+            ));
+        if self.live_orders.contains_key(&modify.local_order_id) {
+            let sequence = self.next_sequence();
+            self.pending_modifies.push(PendingModify {
+                visible_timestamp,
+                sequence,
+                modify,
+            });
+        } else {
+            let reason = "unknown simulated order".to_owned();
+            self.order_log
+                .push(SimulatedOrderLogRecord::modify_rejected(
+                    timestamp,
+                    modify.local_order_id.clone(),
+                    modify.exchange_order_id.clone(),
+                    reason.clone(),
+                ));
+            self.events.push_back(OrderEvent::ModifyRejected {
+                timestamp,
+                client_order_id: modify.local_order_id,
+                reason,
+            });
+        }
+        Ok(request)
+    }
+
+    pub fn poll_events(&mut self) -> Vec<OrderEvent> {
+        self.events.drain(..).collect()
+    }
+
+    pub fn advance_to(&mut self, timestamp: Timestamp) {
+        loop {
+            let submit = self.next_due_submission(timestamp);
+            let cancel = self.next_due_cancel(timestamp);
+            let modify = self.next_due_modify(timestamp);
+            let event = self.next_due_order_event(timestamp);
+            let due = [
+                submit.map(|(index, key)| (DueAction::Submission(index), key)),
+                cancel.map(|(index, key)| (DueAction::Cancel(index), key)),
+                modify.map(|(index, key)| (DueAction::Modify(index), key)),
+                event.map(|(index, key)| (DueAction::OrderEvent(index), key)),
+            ]
+            .into_iter()
+            .flatten()
+            .min_by_key(|(_, key)| *key);
+
+            match due {
+                Some((DueAction::Submission(submit_index), _)) => {
+                    let pending = self.pending_submissions.remove(submit_index);
+                    self.activate_submission(pending);
+                }
+                Some((DueAction::Cancel(cancel_index), _)) => {
+                    let pending = self.pending_cancels.remove(cancel_index);
+                    self.activate_cancel(pending);
+                }
+                Some((DueAction::Modify(modify_index), _)) => {
+                    let pending = self.pending_modifies.remove(modify_index);
+                    self.activate_modify(pending);
+                }
+                Some((DueAction::OrderEvent(event_index), _)) => {
+                    let pending = self.pending_order_events.remove(event_index);
+                    self.events.push_back(pending.event);
+                }
+                None => break,
+            }
+        }
+    }
+
+    pub fn on_market_data_packet(&mut self, packet: &MarketDataPacket) {
+        for update in packet.updates() {
+            self.on_market_data_update(update);
+        }
+    }
+
+    pub fn on_market_data_update(&mut self, update: &MarketDataUpdate) {
+        self.advance_to(update.timestamp());
+        if update.instrument() != &self.instrument {
+            return;
+        }
+        if let Some(snapshot) = update.as_book_snapshot() {
+            self.on_book_snapshot(snapshot);
+            return;
+        }
+        if self.on_trade_order_update(update) {
+            return;
+        }
+        if let Some(trade) = update.as_trade_update() {
+            self.on_trade_update(update.instrument(), trade);
+        }
+        if let Some(order_update) = update.as_order_book_update() {
+            self.on_order_book_update(update.instrument(), order_update);
+        }
+    }
+
+    pub fn on_book_snapshot(&mut self, snapshot: &BookSnapshot) {
+        if snapshot.instrument != self.instrument {
+            return;
+        }
+        self.advance_to(snapshot.timestamp);
+        self.real_queues.clear();
+        self.real_order_locations.clear();
+        self.real_orders.clear();
+        self.insert_snapshot_levels(Side::Buy, &snapshot.bids);
+        self.insert_snapshot_levels(Side::Sell, &snapshot.asks);
+        self.refresh_front_attachments();
+    }
+
+    pub fn on_order_book_update(&mut self, instrument: &InstrumentId, update: &OrderBookUpdate) {
+        if instrument != &self.instrument {
+            return;
+        }
+        self.advance_to(update.book_update.timestamp);
+        self.apply_real_order_update(update);
+    }
+
+    pub fn on_trade_update(&mut self, instrument: &InstrumentId, update: &TradeUpdate) {
+        if instrument != &self.instrument {
+            return;
+        }
+        self.advance_to(update.timestamp);
+        let resting_side = opposite_side(update.side);
+        self.fill_trade_through_orders(update.timestamp, resting_side, update.price);
+        self.fill_front_orders(update.timestamp, resting_side, update.price, update.size);
+    }
+
+    fn on_trade_order_update(&mut self, update: &MarketDataUpdate) -> bool {
+        match &update.payload {
+            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Kuru(update)) => {
+                self.on_order_trade_update(
+                    &update.order_book_update,
+                    &update.trade_update,
+                    Some(&update.order_book_update.order_id),
+                );
+                true
+            }
+            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)) => {
+                self.on_order_trade_update(
+                    &update.order_book_update,
+                    &update.trade_update,
+                    Some(&update.order_book_update.order_id),
+                );
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn on_order_trade_update(
+        &mut self,
+        order_update: &OrderBookUpdate,
+        trade_update: &TradeUpdate,
+        traded_order_id: Option<&OrderId>,
+    ) {
+        self.advance_to(trade_update.timestamp);
+        let resting_side = opposite_side(trade_update.side);
+        self.fill_trade_through_orders(trade_update.timestamp, resting_side, trade_update.price);
+        self.fill_queue_at_trade_price(
+            trade_update.timestamp,
+            resting_side,
+            trade_update.price,
+            trade_update.size,
+            traded_order_id,
+        );
+        self.apply_trade_order_source_update(order_update);
+    }
+
+    fn insert_snapshot_levels(&mut self, side: Side, levels: &[FeedBookLevel]) {
+        for level in levels {
+            let key = LevelKey::new(side, level.price);
+            for order in &level.orders {
+                self.insert_snapshot_order(key, order);
+            }
+        }
+    }
+
+    fn insert_snapshot_order(&mut self, key: LevelKey, order: &BookOrder) {
+        let Some(order_id) = &order.order_id else {
+            return;
+        };
+        let aggressed_size = self
+            .real_order_aggressed_sizes
+            .get(order_id)
+            .copied()
+            .unwrap_or(0.0);
+        let remaining_size = (order.quantity - aggressed_size).max(0.0);
+        if remaining_size <= QTY_EPSILON {
+            return;
+        }
+        self.real_queues
+            .entry(key)
+            .or_default()
+            .push_back(order_id.clone());
+        self.real_order_locations.insert(order_id.clone(), key);
+        self.real_orders.insert(
+            order_id.clone(),
+            RealOrderState {
+                key,
+                remaining_size,
+                aggressed_size,
+            },
+        );
+    }
+
+    fn apply_real_order_update(&mut self, update: &OrderBookUpdate) {
+        let order_id = update.order_id.clone();
+        if let (Some(previous_side), Some(previous_price)) =
+            (update.previous_order_side, update.previous_order_price)
+        {
+            self.remove_real_order_from_key(
+                &order_id,
+                LevelKey::new(previous_side, previous_price),
+            );
+        }
+
+        let key = LevelKey::new(update.book_update.side, update.book_update.price);
+        let aggressed_size = self
+            .real_order_aggressed_sizes
+            .get(&order_id)
+            .copied()
+            .or_else(|| {
+                self.real_orders
+                    .get(&order_id)
+                    .map(|order| order.aggressed_size)
+            })
+            .unwrap_or(0.0);
+        let remaining_size = (update.order_qty_after - aggressed_size).max(0.0);
+        if remaining_size <= QTY_EPSILON {
+            self.remove_real_order(&order_id, key);
+            return;
+        }
+
+        if let Some(current_key) = self.real_order_locations.get(&order_id).copied() {
+            if current_key != key {
+                self.remove_real_order_from_key(&order_id, current_key);
+            }
+        }
+        self.insert_real_order_id_if_missing(key, order_id.clone());
+        self.real_order_locations.insert(order_id, key);
+        let order_id = update.order_id.clone();
+        self.real_orders.insert(
+            order_id,
+            RealOrderState {
+                key,
+                remaining_size,
+                aggressed_size,
+            },
+        );
+    }
+
+    fn apply_trade_order_source_update(&mut self, update: &OrderBookUpdate) {
+        let key = LevelKey::new(update.book_update.side, update.book_update.price);
+        let order_id = update.order_id.clone();
+        if self
+            .real_orders
+            .get(&order_id)
+            .map(|order| order.remaining_size <= QTY_EPSILON)
+            .unwrap_or(false)
+        {
+            self.remove_real_order(&order_id, key);
+        }
+    }
+
+    fn remove_real_order(&mut self, order_id: &OrderId, fallback_key: LevelKey) {
+        let key = self
+            .real_order_locations
+            .remove(order_id)
+            .unwrap_or(fallback_key);
+        self.remove_real_order_from_key(order_id, key);
+    }
+
+    fn remove_real_order_from_key(&mut self, order_id: &OrderId, key: LevelKey) {
+        let Some(previous_ahead_order_id) = self.remove_from_queue(order_id, key) else {
+            return;
+        };
+        self.real_order_locations.remove(order_id);
+        self.real_orders.remove(order_id);
+        self.reanchor_simulated_orders(order_id, key, previous_ahead_order_id);
+    }
+
+    fn remove_from_queue(&mut self, order_id: &OrderId, key: LevelKey) -> Option<Option<OrderId>> {
+        let queue = self.real_queues.get_mut(&key)?;
+        let index = queue.iter().position(|queued_id| queued_id == order_id)?;
+        let previous_ahead_order_id = (index > 0).then(|| queue[index - 1].clone());
+        queue.remove(index);
+        if queue.is_empty() {
+            self.real_queues.remove(&key);
+        }
+        Some(previous_ahead_order_id)
+    }
+
+    fn reanchor_simulated_orders(
+        &mut self,
+        removed_order_id: &OrderId,
+        key: LevelKey,
+        previous_ahead_order_id: Option<OrderId>,
+    ) {
+        for order in self.live_orders.values_mut() {
+            if LevelKey::new(order.side, order.price) == key
+                && order.attached_behind_order_id.as_ref() == Some(removed_order_id)
+            {
+                order.attached_behind_order_id = previous_ahead_order_id.clone();
+            }
+        }
+    }
+
+    fn refresh_front_attachments(&mut self) {
+        let attachments = self
+            .live_orders
+            .iter()
+            .map(|(local_order_id, order)| {
+                let key = LevelKey::new(order.side, order.price);
+                let attachment = self
+                    .real_queues
+                    .get(&key)
+                    .and_then(|queue| queue.back().cloned());
+                (local_order_id.clone(), attachment)
+            })
+            .collect::<Vec<_>>();
+        for (local_order_id, attachment) in attachments {
+            if let Some(order) = self.live_orders.get_mut(&local_order_id) {
+                order.attached_behind_order_id = attachment;
+            }
+        }
+    }
+
+    fn insert_real_order_id_if_missing(&mut self, key: LevelKey, order_id: OrderId) {
+        let queue = self.real_queues.entry(key).or_default();
+        if !queue.iter().any(|queued_id| queued_id == &order_id) {
+            queue.push_back(order_id);
+        }
+    }
+
+    fn fill_trade_through_orders(
+        &mut self,
+        timestamp: Timestamp,
+        resting_side: Side,
+        trade_price: f64,
+    ) {
+        let mut candidates = self
+            .live_orders
+            .iter()
+            .filter_map(|(local_order_id, order)| {
+                (order.side == resting_side
+                    && trade_price_crosses_order(order.side, trade_price, order.price))
+                .then_some((order.sequence, local_order_id.clone(), order.price))
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by_key(|(sequence, _, _)| *sequence);
+        for (_, local_order_id, order_price) in candidates {
+            let remaining_size = self
+                .live_orders
+                .get(&local_order_id)
+                .map(|order| order.remaining_size)
+                .unwrap_or(0.0);
+            self.fill_simulated_order(timestamp, &local_order_id, order_price, remaining_size);
+        }
+    }
+
+    fn fill_front_orders(
+        &mut self,
+        timestamp: Timestamp,
+        resting_side: Side,
+        price: f64,
+        quantity: f64,
+    ) {
+        if quantity <= QTY_EPSILON {
+            return;
+        }
+        let mut remaining_trade_size = quantity;
+        let mut candidates = self
+            .live_orders
+            .iter()
+            .filter_map(|(local_order_id, order)| {
+                (order.side == resting_side
+                    && order.price.to_bits() == price.to_bits()
+                    && order.attached_behind_order_id.is_none())
+                .then_some((order.sequence, local_order_id.clone()))
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by_key(|(sequence, _)| *sequence);
+
+        for (_, local_order_id) in candidates {
+            if remaining_trade_size <= QTY_EPSILON {
+                break;
+            }
+            let fill_quantity =
+                self.fill_simulated_order(timestamp, &local_order_id, price, remaining_trade_size);
+            remaining_trade_size -= fill_quantity;
+        }
+    }
+
+    fn fill_queue_at_trade_price(
+        &mut self,
+        timestamp: Timestamp,
+        resting_side: Side,
+        price: f64,
+        quantity: f64,
+        target_order_id: Option<&OrderId>,
+    ) {
+        if quantity <= QTY_EPSILON {
+            return;
+        }
+        let key = LevelKey::new(resting_side, price);
+        let entries = self.level_queue_entries(key);
+        let mut remaining_trade_size = quantity;
+        for entry in entries {
+            if remaining_trade_size <= QTY_EPSILON {
+                break;
+            }
+            match entry {
+                QueueEntry::Simulated(local_order_id) => {
+                    let fill_quantity = self.fill_simulated_order(
+                        timestamp,
+                        &local_order_id,
+                        price,
+                        remaining_trade_size,
+                    );
+                    remaining_trade_size -= fill_quantity;
+                }
+                QueueEntry::Real(order_id) => {
+                    if target_order_id.is_none()
+                        || target_order_id.is_some_and(|target| target == &order_id)
+                    {
+                        self.reduce_real_order(&order_id, remaining_trade_size);
+                        break;
+                    }
+                    let consumed = self.reduce_real_order(&order_id, remaining_trade_size);
+                    remaining_trade_size -= consumed;
+                }
+            }
+        }
+    }
+
+    fn fill_simulated_order(
+        &mut self,
+        timestamp: Timestamp,
+        local_order_id: &ClientOrderId,
+        price: f64,
+        quantity: f64,
+    ) -> f64 {
+        if quantity <= QTY_EPSILON {
+            return 0.0;
+        }
+        let Some((fill_quantity, side, remaining_size, fully_filled)) = ({
+            let Some(order) = self.live_orders.get_mut(local_order_id) else {
+                return 0.0;
+            };
+            let fill_quantity = order.remaining_size.min(quantity);
+            if fill_quantity <= QTY_EPSILON {
+                return 0.0;
+            }
+            order.remaining_size = (order.remaining_size - fill_quantity).max(0.0);
+            let fully_filled = order.remaining_size <= QTY_EPSILON;
+            if fully_filled {
+                order.remaining_size = 0.0;
+            }
+            Some((
+                fill_quantity,
+                order.side,
+                order.remaining_size,
+                fully_filled,
+            ))
+        }) else {
+            return 0.0;
+        };
+        let fill_id = self.next_fill_id();
+        self.order_log.push(SimulatedOrderLogRecord::filled(
+            timestamp,
+            local_order_id.clone(),
+            side,
+            price,
+            fill_quantity,
+            remaining_size,
+        ));
+        self.fill_log.push(SimulatedFillLogRecord {
+            timestamp,
+            fill_id: fill_id.clone(),
+            local_order_id: local_order_id.clone(),
+            side,
+            price,
+            quantity: fill_quantity,
+            fee_quote: 0.0,
+            remaining_size,
+            fully_filled,
+        });
+        let visible_timestamp = self.config.fill_visible_timestamp(timestamp);
+        let fill_event = OrderEvent::Filled {
+            timestamp: visible_timestamp,
+            client_order_id: local_order_id.clone(),
+            fill_id,
+            side,
+            price,
+            quantity: fill_quantity,
+            fee_quote: 0.0,
+        };
+        if visible_timestamp <= timestamp {
+            self.events.push_back(fill_event);
+        } else {
+            let sequence = self.next_sequence();
+            self.pending_order_events.push(PendingOrderEvent {
+                visible_timestamp,
+                sequence,
+                event: fill_event,
+            });
+        }
+        if fully_filled {
+            self.live_orders.remove(local_order_id);
+            self.remove_pending_cancels_for(local_order_id);
+            self.remove_pending_modifies_for(local_order_id);
+        }
+        fill_quantity
+    }
+
+    fn reduce_real_order(&mut self, order_id: &OrderId, quantity: f64) -> f64 {
+        if quantity <= QTY_EPSILON {
+            return 0.0;
+        }
+        let Some((key, consumed, remove)) = ({
+            let Some(order) = self.real_orders.get_mut(order_id) else {
+                return 0.0;
+            };
+            let consumed = order.remaining_size.min(quantity);
+            order.remaining_size = (order.remaining_size - consumed).max(0.0);
+            let remove = order.remaining_size <= QTY_EPSILON;
+            if remove {
+                order.remaining_size = 0.0;
+            }
+            Some((order.key, consumed, remove))
+        }) else {
+            return 0.0;
+        };
+        if remove {
+            self.remove_real_order(order_id, key);
+        }
+        consumed
+    }
+
+    fn aggress_real_order(&mut self, order_id: &OrderId, quantity: f64) -> f64 {
+        if quantity <= QTY_EPSILON {
+            return 0.0;
+        }
+        let Some((key, consumed, total_aggressed_size, remove)) = ({
+            let Some(order) = self.real_orders.get_mut(order_id) else {
+                return 0.0;
+            };
+            let consumed = order.remaining_size.min(quantity);
+            order.remaining_size = (order.remaining_size - consumed).max(0.0);
+            order.aggressed_size += consumed;
+            let total_aggressed_size = order.aggressed_size;
+            let remove = order.remaining_size <= QTY_EPSILON;
+            if remove {
+                order.remaining_size = 0.0;
+            }
+            Some((order.key, consumed, total_aggressed_size, remove))
+        }) else {
+            return 0.0;
+        };
+        self.real_order_aggressed_sizes
+            .insert(order_id.clone(), total_aggressed_size);
+        if remove {
+            self.remove_real_order(order_id, key);
+        }
+        consumed
+    }
+
+    fn level_queue_entries(&self, key: LevelKey) -> Vec<QueueEntry> {
+        let mut entries = Vec::new();
+        entries.extend(
+            self.simulated_orders_after(key, None)
+                .into_iter()
+                .map(QueueEntry::Simulated),
+        );
+        if let Some(queue) = self.real_queues.get(&key) {
+            for order_id in queue {
+                entries.push(QueueEntry::Real(order_id.clone()));
+                entries.extend(
+                    self.simulated_orders_after(key, Some(order_id))
+                        .into_iter()
+                        .map(QueueEntry::Simulated),
+                );
+            }
+        }
+        entries
+    }
+
+    fn simulated_orders_after(
+        &self,
+        key: LevelKey,
+        attached_behind_order_id: Option<&OrderId>,
+    ) -> Vec<ClientOrderId> {
+        let mut orders = self
+            .live_orders
+            .iter()
+            .filter_map(|(local_order_id, order)| {
+                let order_key = LevelKey::new(order.side, order.price);
+                (order_key == key
+                    && order.attached_behind_order_id.as_ref() == attached_behind_order_id)
+                    .then_some((order.sequence, local_order_id.clone()))
+            })
+            .collect::<Vec<_>>();
+        orders.sort_by_key(|(sequence, _)| *sequence);
+        orders
+            .into_iter()
+            .map(|(_, local_order_id)| local_order_id)
+            .collect()
+    }
+
+    fn activate_submission(&mut self, pending: PendingSubmission) {
+        if self.live_orders.contains_key(&pending.order.local_order_id) {
+            let reason = "duplicate simulated order".to_owned();
+            self.order_log.push(SimulatedOrderLogRecord::rejected(
+                pending.visible_timestamp,
+                &pending.order,
+                reason.clone(),
+            ));
+            self.events.push_back(OrderEvent::Rejected {
+                timestamp: pending.visible_timestamp,
+                client_order_id: pending.order.local_order_id,
+                reason,
+            });
+            return;
+        }
+        let exchange_order_id = self.next_exchange_order_id();
+        let key = LevelKey::new(pending.order.side, pending.order.price);
+        let attached_behind_order_id = self
+            .real_queues
+            .get(&key)
+            .and_then(|queue| queue.back().cloned());
+        let order = SimulatedOrder {
+            local_order_id: pending.order.local_order_id.clone(),
+            exchange_order_id: exchange_order_id.clone(),
+            side: pending.order.side,
+            price: pending.order.price,
+            size: pending.order.size,
+            remaining_size: pending.order.size,
+            attached_behind_order_id,
+            accepted_timestamp: pending.visible_timestamp,
+            sequence: self.next_exchange_order_sequence - 1,
+        };
+        self.order_log.push(SimulatedOrderLogRecord::accepted(
+            pending.visible_timestamp,
+            &order,
+        ));
+        let local_order_id = pending.order.local_order_id.clone();
+        self.live_orders
+            .insert(pending.order.local_order_id.clone(), order);
+        self.events.push_back(OrderEvent::Accepted {
+            timestamp: pending.visible_timestamp,
+            client_order_id: pending.order.local_order_id.clone(),
+            venue_order_id: exchange_order_id,
+        });
+        self.match_crossing_order(pending.visible_timestamp, &local_order_id);
+        if pending.immediate_or_cancel {
+            self.expire_ioc_remainder(pending.visible_timestamp, &local_order_id);
+        }
+    }
+
+    fn match_crossing_order(&mut self, timestamp: Timestamp, local_order_id: &ClientOrderId) {
+        loop {
+            let Some((side, limit_price, remaining_size)) = self
+                .live_orders
+                .get(local_order_id)
+                .map(|order| (order.side, order.price, order.remaining_size))
+            else {
+                break;
+            };
+            if remaining_size <= QTY_EPSILON {
+                break;
+            }
+            let Some((real_order_id, resting_price)) =
+                self.next_crossed_real_order(side, limit_price)
+            else {
+                break;
+            };
+            let fill_quantity = self.aggress_real_order(&real_order_id, remaining_size);
+            if fill_quantity <= QTY_EPSILON {
+                break;
+            }
+            self.fill_simulated_order(timestamp, local_order_id, resting_price, fill_quantity);
+        }
+    }
+
+    fn expire_ioc_remainder(&mut self, timestamp: Timestamp, local_order_id: &ClientOrderId) {
+        let Some(order) = self.live_orders.remove(local_order_id) else {
+            return;
+        };
+        self.remove_pending_cancels_for(local_order_id);
+        self.remove_pending_modifies_for(local_order_id);
+        if order.remaining_size <= QTY_EPSILON {
+            return;
+        }
+
+        self.order_log.push(SimulatedOrderLogRecord::expired(
+            timestamp,
+            &order,
+            "ioc_unfilled",
+        ));
+        let has_fill = order.remaining_size < order.size - QTY_EPSILON;
+        let visible_timestamp = if has_fill {
+            self.config.fill_visible_timestamp(timestamp).max(timestamp)
+        } else {
+            timestamp
+        };
+        let event = OrderEvent::Expired {
+            timestamp: visible_timestamp,
+            client_order_id: local_order_id.clone(),
+        };
+        if visible_timestamp <= timestamp {
+            self.events.push_back(event);
+        } else {
+            let sequence = self.next_sequence();
+            self.pending_order_events.push(PendingOrderEvent {
+                visible_timestamp,
+                sequence,
+                event,
+            });
+        }
+    }
+
+    fn next_crossed_real_order(
+        &self,
+        taker_side: Side,
+        limit_price: f64,
+    ) -> Option<(OrderId, f64)> {
+        let resting_side = opposite_side(taker_side);
+        let mut levels = self
+            .real_queues
+            .keys()
+            .copied()
+            .filter(|key| {
+                key.side() == resting_side
+                    && limit_price_crosses_resting(taker_side, limit_price, key.price())
+            })
+            .collect::<Vec<_>>();
+        levels.sort_by(|left, right| match taker_side {
+            Side::Buy => left
+                .price()
+                .partial_cmp(&right.price())
+                .unwrap_or(std::cmp::Ordering::Equal),
+            Side::Sell => right
+                .price()
+                .partial_cmp(&left.price())
+                .unwrap_or(std::cmp::Ordering::Equal),
+        });
+        for key in levels {
+            let Some(queue) = self.real_queues.get(&key) else {
+                continue;
+            };
+            for order_id in queue {
+                if self
+                    .real_orders
+                    .get(order_id)
+                    .map(|order| order.remaining_size > QTY_EPSILON)
+                    .unwrap_or(false)
+                {
+                    return Some((order_id.clone(), key.price()));
+                }
+            }
+        }
+        None
+    }
+
+    fn activate_cancel(&mut self, pending: PendingCancel) {
+        if let Some(pending_submission) =
+            self.remove_pending_submission(&pending.cancel.local_order_id)
+        {
+            self.order_log
+                .push(SimulatedOrderLogRecord::pending_cancel_accepted(
+                    pending.visible_timestamp,
+                    &pending_submission.order,
+                ));
+            self.events.push_back(OrderEvent::CancelAccepted {
+                timestamp: pending.visible_timestamp,
+                client_order_id: pending.cancel.local_order_id,
+            });
+            return;
+        }
+
+        if let Some(order) = self.live_orders.remove(&pending.cancel.local_order_id) {
+            self.remove_pending_modifies_for(&pending.cancel.local_order_id);
+            self.order_log
+                .push(SimulatedOrderLogRecord::cancel_accepted(
+                    pending.visible_timestamp,
+                    pending.cancel.local_order_id.clone(),
+                    Some(&order),
+                ));
+            self.events.push_back(OrderEvent::CancelAccepted {
+                timestamp: pending.visible_timestamp,
+                client_order_id: pending.cancel.local_order_id,
+            });
+        } else {
+            let reason = "unknown simulated order".to_owned();
+            self.order_log
+                .push(SimulatedOrderLogRecord::cancel_rejected(
+                    pending.visible_timestamp,
+                    pending.cancel.local_order_id.clone(),
+                    pending.cancel.exchange_order_id.clone(),
+                    reason.clone(),
+                ));
+            self.events.push_back(OrderEvent::CancelRejected {
+                timestamp: pending.visible_timestamp,
+                client_order_id: pending.cancel.local_order_id,
+                reason,
+            });
+        }
+    }
+
+    fn activate_modify(&mut self, pending: PendingModify) {
+        let Some(order) = self.live_orders.get_mut(&pending.modify.local_order_id) else {
+            let reason = "unknown simulated order".to_owned();
+            self.order_log
+                .push(SimulatedOrderLogRecord::modify_rejected(
+                    pending.visible_timestamp,
+                    pending.modify.local_order_id.clone(),
+                    pending.modify.exchange_order_id.clone(),
+                    reason.clone(),
+                ));
+            self.events.push_back(OrderEvent::ModifyRejected {
+                timestamp: pending.visible_timestamp,
+                client_order_id: pending.modify.local_order_id,
+                reason,
+            });
+            return;
+        };
+
+        order.side = pending.modify.side;
+        order.price = pending.modify.price;
+        order.size = pending.modify.size;
+        order.remaining_size = pending.modify.size;
+        order.sequence = pending.sequence;
+        let key = LevelKey::new(order.side, order.price);
+        order.attached_behind_order_id = self
+            .real_queues
+            .get(&key)
+            .and_then(|queue| queue.back().cloned());
+        let local_order_id = order.local_order_id.clone();
+        let price = order.price;
+        let size = order.remaining_size;
+        self.order_log
+            .push(SimulatedOrderLogRecord::modify_accepted(
+                pending.visible_timestamp,
+                order,
+            ));
+        self.events.push_back(OrderEvent::ModifyAccepted {
+            timestamp: pending.visible_timestamp,
+            client_order_id: local_order_id.clone(),
+            price,
+            quantity: size,
+        });
+        self.match_crossing_order(pending.visible_timestamp, &local_order_id);
+    }
+
+    fn next_due_submission(&self, timestamp: Timestamp) -> Option<(usize, (Timestamp, u64))> {
+        self.pending_submissions
+            .iter()
+            .enumerate()
+            .filter(|(_, pending)| pending.visible_timestamp <= timestamp)
+            .map(|(index, pending)| (index, (pending.visible_timestamp, pending.sequence)))
+            .min_by_key(|(_, key)| *key)
+    }
+
+    fn next_due_modify(&self, timestamp: Timestamp) -> Option<(usize, (Timestamp, u64))> {
+        self.pending_modifies
+            .iter()
+            .enumerate()
+            .filter(|(_, pending)| pending.visible_timestamp <= timestamp)
+            .map(|(index, pending)| (index, (pending.visible_timestamp, pending.sequence)))
+            .min_by_key(|(_, key)| *key)
+    }
+
+    fn next_due_cancel(&self, timestamp: Timestamp) -> Option<(usize, (Timestamp, u64))> {
+        self.pending_cancels
+            .iter()
+            .enumerate()
+            .filter(|(_, pending)| pending.visible_timestamp <= timestamp)
+            .map(|(index, pending)| (index, (pending.visible_timestamp, pending.sequence)))
+            .min_by_key(|(_, key)| *key)
+    }
+
+    fn next_due_order_event(&self, timestamp: Timestamp) -> Option<(usize, (Timestamp, u64))> {
+        self.pending_order_events
+            .iter()
+            .enumerate()
+            .filter(|(_, pending)| pending.visible_timestamp <= timestamp)
+            .map(|(index, pending)| (index, (pending.visible_timestamp, pending.sequence)))
+            .min_by_key(|(_, key)| *key)
+    }
+
+    fn can_cancel(&self, local_order_id: &ClientOrderId) -> bool {
+        self.live_orders.contains_key(local_order_id)
+            || self
+                .pending_submissions
+                .iter()
+                .any(|pending| &pending.order.local_order_id == local_order_id)
+    }
+
+    fn remove_pending_submission(
+        &mut self,
+        local_order_id: &ClientOrderId,
+    ) -> Option<PendingSubmission> {
+        let index = self
+            .pending_submissions
+            .iter()
+            .position(|pending| &pending.order.local_order_id == local_order_id)?;
+        Some(self.pending_submissions.remove(index))
+    }
+
+    fn remove_pending_cancels_for(&mut self, local_order_id: &ClientOrderId) {
+        self.pending_cancels
+            .retain(|pending| &pending.cancel.local_order_id != local_order_id);
+    }
+
+    fn remove_pending_modifies_for(&mut self, local_order_id: &ClientOrderId) {
+        self.pending_modifies
+            .retain(|pending| &pending.modify.local_order_id != local_order_id);
+    }
+
+    fn next_sequence(&mut self) -> u64 {
+        let sequence = self.next_request_sequence;
+        self.next_request_sequence += 1;
+        sequence
+    }
+
+    fn next_exchange_order_id(&mut self) -> VenueOrderId {
+        let sequence = self.next_exchange_order_sequence;
+        self.next_exchange_order_sequence += 1;
+        VenueOrderId::from(format!("sim-{sequence}"))
+    }
+
+    fn next_fill_id(&mut self) -> String {
+        let sequence = self.next_fill_sequence;
+        self.next_fill_sequence += 1;
+        format!("sim-fill-{sequence}")
+    }
+}
+
+impl Gateway for OrderBookExchangeSimulator {
+    type ExchangeOrder = SimulatedExchangeOrder;
+    type ExchangeModify = SimulatedModifyRequest;
+    type ExchangeCancel = SimulatedCancelRequest;
+
+    fn submit_order(
+        &mut self,
+        timestamp: Timestamp,
+        order: GenericOrder,
+    ) -> Result<Self::ExchangeOrder, ExecutionError> {
+        self.submit_generic(timestamp, order)
+    }
+
+    fn modify_order(
+        &mut self,
+        timestamp: Timestamp,
+        modify: GenericModify,
+    ) -> Result<Self::ExchangeModify, ExecutionError> {
+        self.modify_generic(timestamp, modify)
+    }
+
+    fn cancel_order(
+        &mut self,
+        timestamp: Timestamp,
+        cancel: GenericCancel,
+    ) -> Result<Self::ExchangeCancel, ExecutionError> {
+        self.cancel_generic(timestamp, cancel)
+    }
+
+    fn poll_order_events(&mut self) -> Vec<OrderEvent> {
+        self.poll_events()
+    }
+}
+
+impl ExecutionVenue for OrderBookExchangeSimulator {
+    fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError> {
+        ensure_instrument(&self.instrument, &request.instrument)?;
+        match (request.order_type, request.time_in_force) {
+            (OrderType::Limit, TimeInForce::Gtc) => {
+                self.submit_generic(request.timestamp, GenericOrder::from(&request))?;
+            }
+            (OrderType::Ioc, TimeInForce::Ioc) => {
+                self.submit_ioc_generic(request.timestamp, GenericOrder::from(&request))?;
+            }
+            _ => {
+                return Err(ExecutionError::new(
+                    "simulator only supports GTC limit orders and IOC orders",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn cancel(&mut self, request: CancelOrderRequest) -> Result<(), ExecutionError> {
+        ensure_instrument(&self.instrument, &request.instrument)?;
+        self.cancel_generic(request.timestamp, GenericCancel::from(&request))?;
+        Ok(())
+    }
+
+    fn modify(&mut self, request: ModifyOrderRequest) -> Result<(), ExecutionError> {
+        ensure_instrument(&self.instrument, &request.instrument)?;
+        self.modify_generic(request.timestamp, GenericModify::from(&request))?;
+        Ok(())
+    }
+
+    fn poll(&mut self) -> Vec<OrderEvent> {
+        self.poll_events()
+    }
+}

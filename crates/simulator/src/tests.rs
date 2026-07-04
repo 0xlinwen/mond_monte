@@ -1,0 +1,679 @@
+use super::*;
+use crate::util::opposite_side;
+use algo_mm_core::{
+    ActorId, ClientOrderId, InstrumentId, OrderId, OrderType, Side, TimeInForce, Timestamp,
+    VenueOrderId,
+};
+use algo_mm_engine::{BookSnapshot, KuruTradeOrderUpdate, MarketDataUpdate};
+use algo_mm_execution::{
+    ExecutionVenue, Gateway, GenericCancel, GenericModify, GenericOrder, OrderEvent,
+    SubmitOrderRequest,
+};
+use algo_mm_feed::{BookOrder, BookUpdate, FeedBookLevel, OrderBookUpdate, TradeUpdate};
+use std::fs;
+
+#[test]
+fn submit_accepts_when_market_data_reaches_submit_latency() {
+    let mut simulator = simulator(5, 0);
+    let local_order_id = ClientOrderId::from("local-1");
+    simulator
+        .submit_order(
+            1_000,
+            GenericOrder::new(local_order_id.clone(), Side::Buy, 100.0, 10.0),
+        )
+        .unwrap();
+
+    simulator.advance_to(5_000_999);
+    assert!(simulator.poll_order_events().is_empty());
+
+    simulator.advance_to(5_001_000);
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![OrderEvent::Accepted {
+            timestamp: 5_001_000,
+            client_order_id: local_order_id,
+            venue_order_id: VenueOrderId::from("sim-1"),
+        }]
+    );
+}
+
+#[test]
+fn submitted_order_reanchors_when_attached_real_order_cancels() {
+    let mut simulator = simulator(0, 0);
+    simulator.on_book_snapshot(&BookSnapshot::new(
+        0,
+        "KURU.MONUSDC",
+        vec![FeedBookLevel::new(
+            100.0,
+            vec![BookOrder::new("real-a", 3.0), BookOrder::new("real-b", 4.0)],
+        )],
+        Vec::<FeedBookLevel>::new(),
+    ));
+    let local_order_id = ClientOrderId::from("local-1");
+    simulator
+        .submit_order(
+            1,
+            GenericOrder::new(local_order_id.clone(), Side::Buy, 100.0, 5.0),
+        )
+        .unwrap();
+    simulator.advance_to(1);
+    simulator.poll_order_events();
+
+    assert_eq!(
+        simulator
+            .live_order(&local_order_id)
+            .unwrap()
+            .attached_behind_order_id,
+        Some(OrderId::from("real-b"))
+    );
+
+    simulator.on_order_book_update(
+        &InstrumentId::from("KURU.MONUSDC"),
+        &OrderBookUpdate::new(
+            BookUpdate::new(2, Side::Buy, 100.0, 7.0, 3.0),
+            "real-b",
+            0.0,
+        ),
+    );
+    assert_eq!(
+        simulator
+            .live_order(&local_order_id)
+            .unwrap()
+            .attached_behind_order_id,
+        Some(OrderId::from("real-a"))
+    );
+
+    simulator.on_order_book_update(
+        &InstrumentId::from("KURU.MONUSDC"),
+        &OrderBookUpdate::new(
+            BookUpdate::new(3, Side::Buy, 100.0, 3.0, 0.0),
+            "real-a",
+            0.0,
+        ),
+    );
+    assert_eq!(
+        simulator
+            .live_order(&local_order_id)
+            .unwrap()
+            .attached_behind_order_id,
+        None
+    );
+}
+
+#[test]
+fn front_order_fills_from_trade_without_creating_market_data() {
+    let mut simulator = simulator(0, 0);
+    let local_order_id = ClientOrderId::from("local-1");
+    simulator
+        .submit_order(
+            1,
+            GenericOrder::new(local_order_id.clone(), Side::Sell, 101.0, 10.0),
+        )
+        .unwrap();
+    simulator.advance_to(1);
+    simulator.poll_order_events();
+
+    simulator.on_trade_update(
+        &InstrumentId::from("KURU.MONUSDC"),
+        &TradeUpdate::new(2, Side::Buy, 101.0, 4.0),
+    );
+
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![OrderEvent::Filled {
+            timestamp: 2,
+            client_order_id: local_order_id.clone(),
+            fill_id: "sim-fill-1".to_owned(),
+            side: Side::Sell,
+            price: 101.0,
+            quantity: 4.0,
+            fee_quote: 0.0,
+        }]
+    );
+    assert_eq!(
+        simulator
+            .live_order(&local_order_id)
+            .unwrap()
+            .remaining_size,
+        6.0
+    );
+}
+
+#[test]
+fn passive_order_fills_when_trade_prints_through_its_price() {
+    let mut simulator = simulator(0, 0);
+    let local_order_id = ClientOrderId::from("local-1");
+    simulator
+        .submit_order(
+            1,
+            GenericOrder::new(local_order_id.clone(), Side::Sell, 100.0, 10.0),
+        )
+        .unwrap();
+    simulator.advance_to(1);
+    simulator.poll_order_events();
+
+    simulator.on_trade_update(
+        &InstrumentId::from("KURU.MONUSDC"),
+        &TradeUpdate::new(2, Side::Buy, 101.0, 4.0),
+    );
+
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![OrderEvent::Filled {
+            timestamp: 2,
+            client_order_id: local_order_id.clone(),
+            fill_id: "sim-fill-1".to_owned(),
+            side: Side::Sell,
+            price: 100.0,
+            quantity: 10.0,
+            fee_quote: 0.0,
+        }]
+    );
+    assert!(simulator.live_order(&local_order_id).is_none());
+}
+
+#[test]
+fn fill_event_waits_for_positive_fill_delta() {
+    let mut simulator = OrderBookExchangeSimulator::new(
+        "KURU.MONUSDC",
+        OrderBookExchangeSimulatorConfig::new(0, 0).with_fill_delta_vs_md_ms(5),
+    );
+    let local_order_id = ClientOrderId::from("local-1");
+    simulator
+        .submit_order(
+            1,
+            GenericOrder::new(local_order_id.clone(), Side::Sell, 101.0, 10.0),
+        )
+        .unwrap();
+    simulator.advance_to(1);
+    simulator.poll_order_events();
+
+    simulator.on_trade_update(
+        &InstrumentId::from("KURU.MONUSDC"),
+        &TradeUpdate::new(2, Side::Buy, 101.0, 10.0),
+    );
+
+    assert!(simulator.poll_order_events().is_empty());
+    assert!(simulator.live_order(&local_order_id).is_none());
+    assert_eq!(simulator.fill_log()[0].timestamp, 2);
+
+    simulator.advance_to(5_000_001);
+    assert!(simulator.poll_order_events().is_empty());
+
+    simulator.advance_to(5_000_002);
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![OrderEvent::Filled {
+            timestamp: 5_000_002,
+            client_order_id: local_order_id,
+            fill_id: "sim-fill-1".to_owned(),
+            side: Side::Sell,
+            price: 101.0,
+            quantity: 10.0,
+            fee_quote: 0.0,
+        }]
+    );
+}
+
+#[test]
+fn fill_event_timestamp_allows_negative_fill_delta() {
+    let mut simulator = OrderBookExchangeSimulator::new(
+        "KURU.MONUSDC",
+        OrderBookExchangeSimulatorConfig::new(0, 0).with_fill_delta_vs_md_ms(-5),
+    );
+    let local_order_id = ClientOrderId::from("local-1");
+    simulator
+        .submit_order(
+            5_000_000,
+            GenericOrder::new(local_order_id.clone(), Side::Sell, 101.0, 10.0),
+        )
+        .unwrap();
+    simulator.advance_to(5_000_000);
+    simulator.poll_order_events();
+
+    simulator.on_trade_update(
+        &InstrumentId::from("KURU.MONUSDC"),
+        &TradeUpdate::new(5_000_002, Side::Buy, 101.0, 10.0),
+    );
+
+    assert_eq!(simulator.fill_log()[0].timestamp, 5_000_002);
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![OrderEvent::Filled {
+            timestamp: 2,
+            client_order_id: local_order_id,
+            fill_id: "sim-fill-1".to_owned(),
+            side: Side::Sell,
+            price: 101.0,
+            quantity: 10.0,
+            fee_quote: 0.0,
+        }]
+    );
+}
+
+#[test]
+fn same_price_trade_is_eaten_by_simulated_orders_before_traded_real_order() {
+    let mut simulator = simulator(0, 0);
+    let order_1 = ClientOrderId::from("sim-o1");
+    let order_2 = ClientOrderId::from("sim-o2");
+    simulator
+        .submit_order(
+            1,
+            GenericOrder::new(order_1.clone(), Side::Sell, 100.0, 2.0),
+        )
+        .unwrap();
+    simulator.advance_to(1);
+    simulator.poll_order_events();
+    add_real_order(&mut simulator, 2, Side::Sell, 100.0, "A", 3.0);
+    simulator
+        .submit_order(
+            3,
+            GenericOrder::new(order_2.clone(), Side::Sell, 100.0, 2.0),
+        )
+        .unwrap();
+    simulator.advance_to(3);
+    simulator.poll_order_events();
+    add_real_order(&mut simulator, 4, Side::Sell, 100.0, "B", 2.0);
+    add_real_order(&mut simulator, 5, Side::Sell, 100.0, "C", 4.0);
+
+    simulator.on_market_data_update(&kuru_trade_order_update(6, Side::Buy, 100.0, 2.0, "A", 1.0));
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![OrderEvent::Filled {
+            timestamp: 6,
+            client_order_id: order_1.clone(),
+            fill_id: "sim-fill-1".to_owned(),
+            side: Side::Sell,
+            price: 100.0,
+            quantity: 2.0,
+            fee_quote: 0.0,
+        }]
+    );
+    assert!(simulator.live_order(&order_1).is_none());
+
+    simulator.on_order_book_update(
+        &InstrumentId::from("KURU.MONUSDC"),
+        &OrderBookUpdate::new(BookUpdate::new(7, Side::Sell, 100.0, 7.0, 5.0), "B", 0.0),
+    );
+    simulator.on_market_data_update(&kuru_trade_order_update(8, Side::Buy, 100.0, 1.0, "A", 0.0));
+    assert!(simulator.poll_order_events().is_empty());
+    simulator.on_market_data_update(&kuru_trade_order_update(8, Side::Buy, 100.0, 3.0, "C", 1.0));
+
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![OrderEvent::Filled {
+            timestamp: 8,
+            client_order_id: order_2.clone(),
+            fill_id: "sim-fill-2".to_owned(),
+            side: Side::Sell,
+            price: 100.0,
+            quantity: 1.0,
+            fee_quote: 0.0,
+        }]
+    );
+    assert_eq!(simulator.live_order(&order_2).unwrap().remaining_size, 1.0);
+}
+
+#[test]
+fn crossing_submit_matches_resting_orders_at_resting_price_and_caps_liquidity() {
+    let mut simulator = simulator(0, 0);
+    simulator.on_book_snapshot(&BookSnapshot::new(
+        0,
+        "KURU.MONUSDC",
+        Vec::<FeedBookLevel>::new(),
+        vec![FeedBookLevel::new(
+            100.0,
+            vec![BookOrder::new("real-a", 3.0)],
+        )],
+    ));
+
+    let first = ClientOrderId::from("first");
+    simulator
+        .submit_order(1, GenericOrder::new(first.clone(), Side::Buy, 101.0, 2.0))
+        .unwrap();
+    simulator.advance_to(1);
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![
+            OrderEvent::Accepted {
+                timestamp: 1,
+                client_order_id: first.clone(),
+                venue_order_id: VenueOrderId::from("sim-1"),
+            },
+            OrderEvent::Filled {
+                timestamp: 1,
+                client_order_id: first.clone(),
+                fill_id: "sim-fill-1".to_owned(),
+                side: Side::Buy,
+                price: 100.0,
+                quantity: 2.0,
+                fee_quote: 0.0,
+            },
+        ]
+    );
+    assert!(simulator.live_order(&first).is_none());
+
+    simulator.on_order_book_update(
+        &InstrumentId::from("KURU.MONUSDC"),
+        &OrderBookUpdate::new(
+            BookUpdate::new(2, Side::Sell, 100.0, 3.0, 3.0),
+            "real-a",
+            3.0,
+        ),
+    );
+
+    let second = ClientOrderId::from("second");
+    simulator
+        .submit_order(3, GenericOrder::new(second.clone(), Side::Buy, 101.0, 2.0))
+        .unwrap();
+    simulator.advance_to(3);
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![
+            OrderEvent::Accepted {
+                timestamp: 3,
+                client_order_id: second.clone(),
+                venue_order_id: VenueOrderId::from("sim-2"),
+            },
+            OrderEvent::Filled {
+                timestamp: 3,
+                client_order_id: second.clone(),
+                fill_id: "sim-fill-2".to_owned(),
+                side: Side::Buy,
+                price: 100.0,
+                quantity: 1.0,
+                fee_quote: 0.0,
+            },
+        ]
+    );
+    assert_eq!(simulator.live_order(&second).unwrap().remaining_size, 1.0);
+    assert!(simulator.real_queue(Side::Sell, 100.0).is_empty());
+
+    simulator.on_order_book_update(
+        &InstrumentId::from("KURU.MONUSDC"),
+        &OrderBookUpdate::new(
+            BookUpdate::new(4, Side::Sell, 100.0, 3.0, 3.0),
+            "real-a",
+            3.0,
+        ),
+    );
+    assert!(simulator.real_queue(Side::Sell, 100.0).is_empty());
+
+    let third = ClientOrderId::from("third");
+    simulator
+        .submit_order(5, GenericOrder::new(third.clone(), Side::Buy, 101.0, 1.0))
+        .unwrap();
+    simulator.advance_to(5);
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![OrderEvent::Accepted {
+            timestamp: 5,
+            client_order_id: third.clone(),
+            venue_order_id: VenueOrderId::from("sim-3"),
+        }]
+    );
+    assert_eq!(simulator.live_order(&third).unwrap().remaining_size, 1.0);
+}
+
+#[test]
+fn ioc_submit_crosses_real_liquidity_and_expires_unfilled_remainder() {
+    let mut simulator = simulator(0, 0);
+    simulator.on_book_snapshot(&BookSnapshot::new(
+        0,
+        "KURU.MONUSDC",
+        Vec::<FeedBookLevel>::new(),
+        vec![FeedBookLevel::new(
+            100.0,
+            vec![BookOrder::new("real-a", 3.0)],
+        )],
+    ));
+
+    let local_order_id = ClientOrderId::from("ioc-1");
+    simulator
+        .submit(SubmitOrderRequest {
+            timestamp: 1,
+            client_order_id: local_order_id.clone(),
+            actor_id: ActorId::from("Aggressor:a1"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            side: Side::Buy,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price: 101.0,
+            quantity: 5.0,
+        })
+        .unwrap();
+    simulator.advance_to(1);
+
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![
+            OrderEvent::Accepted {
+                timestamp: 1,
+                client_order_id: local_order_id.clone(),
+                venue_order_id: VenueOrderId::from("sim-1"),
+            },
+            OrderEvent::Filled {
+                timestamp: 1,
+                client_order_id: local_order_id.clone(),
+                fill_id: "sim-fill-1".to_owned(),
+                side: Side::Buy,
+                price: 100.0,
+                quantity: 3.0,
+                fee_quote: 0.0,
+            },
+            OrderEvent::Expired {
+                timestamp: 1,
+                client_order_id: local_order_id.clone(),
+            },
+        ]
+    );
+    assert!(simulator.live_order(&local_order_id).is_none());
+    assert!(simulator.real_queue(Side::Sell, 100.0).is_empty());
+    assert_eq!(simulator.fill_log()[0].remaining_size, 2.0);
+    assert!(
+        simulator
+            .order_log()
+            .iter()
+            .any(|record| record.event == "expired"
+                && record.local_order_id == local_order_id
+                && record.remaining_size == Some(2.0))
+    );
+}
+
+#[test]
+fn writes_order_and_fill_csv_logs() {
+    let mut simulator = simulator(0, 0);
+    let local_order_id = ClientOrderId::from("local-1");
+    simulator
+        .submit_order(
+            1,
+            GenericOrder::new(local_order_id.clone(), Side::Sell, 101.0, 10.0),
+        )
+        .unwrap();
+    simulator.advance_to(1);
+    simulator.poll_order_events();
+
+    simulator.on_trade_update(
+        &InstrumentId::from("KURU.MONUSDC"),
+        &TradeUpdate::new(2, Side::Buy, 101.0, 4.0),
+    );
+
+    let root =
+        std::env::temp_dir().join(format!("algo-mm-simulator-log-test-{}", std::process::id()));
+    let order_path = root.join("orders.csv");
+    let fill_path = root.join("fills.csv");
+    simulator.write_csv_logs(&order_path, &fill_path).unwrap();
+
+    let orders = fs::read_to_string(&order_path).unwrap();
+    assert!(orders.starts_with(
+        "timestamp,event,local_order_id,exchange_order_id,side,price,size,remaining_size,visible_timestamp,attached_behind_order_id,reason\n"
+    ));
+    assert!(orders.contains("1,submit_requested,local-1,,sell,101,10,,1,,"));
+    assert!(orders.contains("1,accepted,local-1,sim-1,sell,101,10,10,1,,"));
+    assert!(orders.contains("2,filled,local-1,,sell,101,4,6,,,"));
+
+    let fills = fs::read_to_string(&fill_path).unwrap();
+    assert!(fills.starts_with(
+        "timestamp,fill_id,local_order_id,side,price,quantity,fee_quote,remaining_size,fully_filled\n"
+    ));
+    assert!(fills.contains("2,sim-fill-1,local-1,sell,101,4,0,6,false"));
+
+    let _ = fs::remove_file(order_path);
+    let _ = fs::remove_file(fill_path);
+    let _ = fs::remove_dir(root);
+}
+
+#[test]
+fn cancel_accepts_when_market_data_reaches_cancel_latency() {
+    let mut simulator = simulator(0, 5);
+    let local_order_id = ClientOrderId::from("local-1");
+    simulator
+        .submit_order(
+            1,
+            GenericOrder::new(local_order_id.clone(), Side::Buy, 100.0, 10.0),
+        )
+        .unwrap();
+    simulator.advance_to(1);
+    simulator.poll_order_events();
+
+    simulator
+        .cancel_order(10, GenericCancel::new(local_order_id.clone(), None))
+        .unwrap();
+    simulator.advance_to(5_000_009);
+    assert!(simulator.poll_order_events().is_empty());
+
+    simulator.advance_to(5_000_010);
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![OrderEvent::CancelAccepted {
+            timestamp: 5_000_010,
+            client_order_id: local_order_id.clone(),
+        }]
+    );
+    assert!(simulator.live_order(&local_order_id).is_none());
+}
+
+#[test]
+fn modify_accepts_when_market_data_reaches_modify_latency() {
+    let mut simulator = simulator(0, 5);
+    let local_order_id = ClientOrderId::from("local-1");
+    simulator
+        .submit_order(
+            1,
+            GenericOrder::new(local_order_id.clone(), Side::Buy, 100.0, 10.0),
+        )
+        .unwrap();
+    simulator.advance_to(1);
+    simulator.poll_order_events();
+
+    simulator
+        .modify_order(
+            10,
+            GenericModify::new(
+                local_order_id.clone(),
+                Some(VenueOrderId::from("sim-1")),
+                Side::Buy,
+                99.5,
+                4.0,
+            ),
+        )
+        .unwrap();
+    simulator.advance_to(5_000_009);
+    assert!(simulator.poll_order_events().is_empty());
+
+    simulator.advance_to(5_000_010);
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![OrderEvent::ModifyAccepted {
+            timestamp: 5_000_010,
+            client_order_id: local_order_id.clone(),
+            price: 99.5,
+            quantity: 4.0,
+        }]
+    );
+    let order = simulator.live_order(&local_order_id).unwrap();
+    assert_eq!(order.price, 99.5);
+    assert_eq!(order.size, 4.0);
+    assert_eq!(order.remaining_size, 4.0);
+}
+
+#[test]
+fn market_data_update_entrypoint_processes_order_stream() {
+    let mut simulator = simulator(0, 0);
+    simulator.on_market_data_update(&MarketDataUpdate::book_snapshot(BookSnapshot::new(
+        1,
+        "KURU.MONUSDC",
+        vec![FeedBookLevel::new(
+            100.0,
+            vec![BookOrder::new("real-a", 3.0)],
+        )],
+        Vec::<FeedBookLevel>::new(),
+    )));
+
+    assert_eq!(
+        simulator.real_queue(Side::Buy, 100.0),
+        vec![OrderId::from("real-a")]
+    );
+}
+
+fn simulator(
+    submit_latency_to_md_ms: u64,
+    cancel_latency_to_md_ms: u64,
+) -> OrderBookExchangeSimulator {
+    OrderBookExchangeSimulator::new(
+        "KURU.MONUSDC",
+        OrderBookExchangeSimulatorConfig::new(submit_latency_to_md_ms, cancel_latency_to_md_ms),
+    )
+}
+
+fn add_real_order(
+    simulator: &mut OrderBookExchangeSimulator,
+    timestamp: Timestamp,
+    side: Side,
+    price: f64,
+    order_id: &str,
+    quantity: f64,
+) {
+    simulator.on_order_book_update(
+        &InstrumentId::from("KURU.MONUSDC"),
+        &OrderBookUpdate::new(
+            BookUpdate::new(timestamp, side, price, 0.0, quantity),
+            order_id,
+            quantity,
+        ),
+    );
+}
+
+fn kuru_trade_order_update(
+    timestamp: Timestamp,
+    taker_side: Side,
+    price: f64,
+    quantity: f64,
+    order_id: &str,
+    order_qty_after: f64,
+) -> MarketDataUpdate {
+    let maker_side = opposite_side(taker_side);
+    MarketDataUpdate::kuru_trade_order(
+        "KURU.MONUSDC",
+        KuruTradeOrderUpdate {
+            order_book_update: OrderBookUpdate::new(
+                BookUpdate::new(timestamp, maker_side, price, 0.0, order_qty_after),
+                order_id,
+                order_qty_after,
+            ),
+            trade_update: TradeUpdate::new(timestamp, taker_side, price, quantity),
+            order_id: order_id.parse().unwrap_or(0),
+            maker: "maker".to_owned(),
+            taker: "taker".to_owned(),
+            maker_side,
+            taker_side,
+            price_raw: price.to_string(),
+            price,
+            filled_size_raw: quantity.to_string(),
+            filled_size: quantity,
+            remaining_size_raw: order_qty_after.to_string(),
+            remaining_size: order_qty_after,
+            notional: price * quantity,
+        },
+    )
+}

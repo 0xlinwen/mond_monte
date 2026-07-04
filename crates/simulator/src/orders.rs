@@ -1,0 +1,43 @@
+use algo_mm_core::{ClientOrderId, OrderId, Side, Timestamp, VenueOrderId};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SimulatedExchangeOrder {
+    pub timestamp: Timestamp,
+    pub visible_timestamp: Timestamp,
+    pub local_order_id: ClientOrderId,
+    pub side: Side,
+    pub price: f64,
+    pub size: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SimulatedCancelRequest {
+    pub timestamp: Timestamp,
+    pub visible_timestamp: Timestamp,
+    pub local_order_id: ClientOrderId,
+    pub exchange_order_id: Option<VenueOrderId>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SimulatedModifyRequest {
+    pub timestamp: Timestamp,
+    pub visible_timestamp: Timestamp,
+    pub local_order_id: ClientOrderId,
+    pub exchange_order_id: Option<VenueOrderId>,
+    pub side: Side,
+    pub price: f64,
+    pub size: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SimulatedOrder {
+    pub local_order_id: ClientOrderId,
+    pub exchange_order_id: VenueOrderId,
+    pub side: Side,
+    pub price: f64,
+    pub size: f64,
+    pub remaining_size: f64,
+    pub attached_behind_order_id: Option<OrderId>,
+    pub accepted_timestamp: Timestamp,
+    pub(crate) sequence: u64,
+}
