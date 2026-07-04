@@ -43,6 +43,9 @@ pub(crate) fn update_to_string(update: &MarketDataUpdate) -> String {
             ));
         }
     }
+    if let Some(update) = update.as_multi_level_book_update() {
+        fields.push(("level_update_count", update.updates.len().to_string()));
+    }
     if let Some(update) = update.as_order_book_update() {
         fields.push(("order_id", update.order_id.to_string()));
         fields.push(("order_qty_after", format_quantity(update.order_qty_after)));
@@ -75,7 +78,10 @@ pub(crate) fn update_to_string(update: &MarketDataUpdate) -> String {
 fn update_type(update: &MarketDataUpdate) -> &'static str {
     match &update.payload {
         MarketDataUpdatePayload::Snapshot(_) => "BookSnapshot",
-        MarketDataUpdatePayload::Level(_) => "LevelUpdate",
+        MarketDataUpdatePayload::Level(level) => match level {
+            algo_mm_engine::LevelUpdate::BookUpdate(_) => "LevelUpdate",
+            algo_mm_engine::LevelUpdate::MultiLevelBookUpdate(_) => "MultiLevelUpdate",
+        },
         MarketDataUpdatePayload::Order(_) => "OrderUpdate",
         MarketDataUpdatePayload::TradeOrder(_) => "TradeOrderUpdate",
         MarketDataUpdatePayload::PublicTrade(_) => "PublicTradeUpdate",

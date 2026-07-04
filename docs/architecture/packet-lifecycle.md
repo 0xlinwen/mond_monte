@@ -24,8 +24,8 @@ SignalDump/DataCapture.
 
 - `MarketDataPacket`: one or more normalized market-data updates that share a
   timestamp.
-- `MarketDataUpdate`: a snapshot, book/order-book update, trade update, or
-  combined order/trade update.
+- `MarketDataUpdate`: a snapshot, single-level book update, multi-level book
+  update, order-book update, trade update, or combined order/trade update.
 - `VenueEventLoop`: venue-neutral replay/live event loop. It orders market-data
   packets against scheduled clock ticks and calls a mode-specific handler.
 - `ClockTick`: a synthetic event-loop tick. It may represent one or more
@@ -91,24 +91,29 @@ For each normalized market-data update, `MarketDataEngine` runs this sequence:
 1. Look up the startup-constructed `Feed` for the update's instrument. A packet
    for an undeclared feed is an error.
 2. Apply the update to the `Feed` when the update carries book state:
-   snapshots replace the book, book-level updates adjust aggregate levels, and
-   order-book updates add/change/cancel order-granularity entries.
+   snapshots replace the book, single-level book updates adjust one aggregate
+   level, multi-level book updates adjust all touched aggregate levels before
+   any Signal callback is delivered, and order-book updates add/change/cancel
+   order-granularity entries.
 3. For trade updates on exchanges where public trades are known to lead book
    updates, apply trade impact to the local book before delivering the trade
    callback. If this changes the local book, `MarketDataEngine` emits a
    synthetic book cycle after the trade cycle so book-derived Signals can
    refresh. Synthetic book cycles are marked on `FeedBookUpdate`.
-4. Build a `FeedBookUpdate` or `FeedTradeUpdate` containing the updated `Feed`
-   view and the source update payload.
+4. Build a `FeedBookUpdate`, `FeedMultiLevelBookUpdate`, or `FeedTradeUpdate`
+   containing the updated `Feed` view and the source update payload.
 5. Dispatch the feed callback to `ValuationRuntime`:
-   `on_book_update` for book cycles and `on_trade_update` for trade cycles.
+   `on_book_update` for single-level or order-level book cycles,
+   `on_multi_level_book_update` for snapshots and multi-level book cycles, and
+   `on_trade_update` for trade cycles.
 
 Inside `ValuationRuntime`, every feed callback has two phases:
 
 1. Feed callback phase:
-   subscribed Signals receive `on_book_update` or `on_trade_update` in
-   topological order. Before each callback, the runtime builds a fresh
-   read-only `SignalContext` from current Signal values and validities.
+   subscribed Signals receive `on_book_update`, `on_multi_level_book_update`,
+   or `on_trade_update` in topological order. Before each callback, the runtime
+   builds a fresh read-only `SignalContext` from current Signal values and
+   validities.
 2. Signal dependency phase:
    the runtime walks every Signal in topological order exactly once. If a
    dependency value is dirty, the Signal receives `on_signal_update`. If a
@@ -121,8 +126,10 @@ validity-dirty. Dirty bits are updated immediately, so downstream Signals later
 in the same topological walk can react to changes produced earlier in that walk.
 
 The output of market update processing is one or more `MarketDataEngineCycle`
-values, each carrying the relevant `FeedBookUpdate` or `FeedTradeUpdate` and
-the ordered `SignalNotification`s emitted while processing it.
+values, each carrying the relevant `FeedBookUpdate`,
+`FeedMultiLevelBookUpdate`, or `FeedTradeUpdate` and the ordered
+`SignalNotification`s emitted while processing it. A multi-level source book
+message is one cycle even when it touches many price levels.
 
 ## Strategy Consumer
 
@@ -168,10 +175,13 @@ During market update processing, DataCapture does this:
 2. Advance instrument-scoped event-clock lookaheads
    (`TradeCountLookahead`, `BBOPriceChangeLookahead`, and
    `BBOQuantityChangeLookahead`) plus `VolumeLookahead` instances that match the
-   cycles.
+   cycles. Multi-level book cycles are checked once using the final Feed state
+   and the batch's touched levels.
 3. Deliver each cycle to `BookSampler` and `TradeSampler`. Default samplers
    remember whether any cycle in the packet matched; `intra_packet` samplers
-   sample immediately.
+   sample immediately. For aggregate venues that publish multi-level book
+   batches, `BookSampler(intra_packet = true)` emits at most once per source
+   batch, not once per touched level.
 4. Deliver each cycle's Signal notifications to `ImpulseSampler`.
 5. If any market-update sampler fires and the timestamp is inside the capture window,
    snapshot configured capture Signals and append a row.

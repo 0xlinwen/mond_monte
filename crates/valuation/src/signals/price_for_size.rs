@@ -21,7 +21,7 @@
 
 use algo_mm_config::SignalConfig;
 use algo_mm_core::{InstrumentId, Side, SignalId};
-use algo_mm_feed::FeedBookUpdate;
+use algo_mm_feed::{Feed, FeedBookUpdate, FeedMultiLevelBookUpdate};
 
 use crate::{
     BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue,
@@ -61,9 +61,31 @@ impl Signal for PriceForSizeSignal {
     }
 
     fn on_book_update(&mut self, ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
+        self.update_from_book(ctx, &event.feed)
+    }
+
+    fn on_multi_level_book_update(
+        &mut self,
+        ctx: &SignalContext,
+        event: &FeedMultiLevelBookUpdate,
+    ) -> SignalUpdate {
+        self.update_from_book(ctx, &event.feed)
+    }
+
+    fn value(&self) -> SignalValue {
+        self.value.clone()
+    }
+
+    fn is_valid(&self) -> bool {
+        self.is_valid
+    }
+}
+
+impl PriceForSizeSignal {
+    fn update_from_book(&mut self, ctx: &SignalContext, feed: &Feed) -> SignalUpdate {
         let bid_price = || {
             ctx.price_for_size(
-                &event.feed,
+                feed,
                 Side::Buy,
                 self.target_qty,
                 self.invalid_if_out_of_size,
@@ -71,7 +93,7 @@ impl Signal for PriceForSizeSignal {
         };
         let ask_price = || {
             ctx.price_for_size(
-                &event.feed,
+                feed,
                 Side::Sell,
                 self.target_qty,
                 self.invalid_if_out_of_size,
@@ -85,14 +107,6 @@ impl Signal for PriceForSizeSignal {
                 _ => None,
             },
         })
-    }
-
-    fn value(&self) -> SignalValue {
-        self.value.clone()
-    }
-
-    fn is_valid(&self) -> bool {
-        self.is_valid
     }
 }
 

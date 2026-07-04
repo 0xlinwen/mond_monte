@@ -382,6 +382,12 @@ impl Feed {
         }
     }
 
+    pub fn apply_multi_level_book_update(&mut self, update: &MultiLevelBookUpdate) {
+        for level_update in &update.updates {
+            self.apply_book_update(level_update);
+        }
+    }
+
     pub fn apply_order_book_update(&mut self, update: &OrderBookUpdate) {
         let book_update = &update.book_update;
         if let (Some(previous_side), Some(previous_price)) =
@@ -546,6 +552,22 @@ impl BookUpdate {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct MultiLevelBookUpdate {
+    pub timestamp: Timestamp,
+    pub updates: Vec<BookUpdate>,
+}
+
+impl MultiLevelBookUpdate {
+    pub fn new(timestamp: Timestamp, updates: Vec<BookUpdate>) -> Self {
+        assert!(
+            updates.iter().all(|update| update.timestamp == timestamp),
+            "multi-level book updates must share a timestamp"
+        );
+        Self { timestamp, updates }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct OrderBookUpdate {
     pub book_update: BookUpdate,
     pub order_id: OrderId,
@@ -641,6 +663,43 @@ impl FeedBookUpdate {
             update: None,
             is_synthetic: true,
             timestamp,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FeedMultiLevelBookUpdate {
+    pub feed: Feed,
+    pub updates: Vec<BookUpdate>,
+    pub is_snapshot: bool,
+    pub timestamp: Timestamp,
+}
+
+impl FeedMultiLevelBookUpdate {
+    pub fn new(feed: Feed, update: MultiLevelBookUpdate) -> Self {
+        Self {
+            feed,
+            updates: update.updates,
+            is_snapshot: false,
+            timestamp: update.timestamp,
+        }
+    }
+
+    pub fn snapshot(feed: Feed, timestamp: Timestamp) -> Self {
+        Self {
+            feed,
+            updates: Vec::new(),
+            is_snapshot: true,
+            timestamp,
+        }
+    }
+
+    pub fn as_book_update(&self) -> FeedBookUpdate {
+        FeedBookUpdate {
+            feed: self.feed.clone(),
+            update: self.updates.last().cloned(),
+            is_synthetic: false,
+            timestamp: self.timestamp,
         }
     }
 }

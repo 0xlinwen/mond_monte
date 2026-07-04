@@ -1,5 +1,5 @@
 use algo_mm_core::{InstrumentId, Side, Timestamp};
-use algo_mm_feed::{BookUpdate, FeedBookLevel, OrderBookUpdate, TradeUpdate};
+use algo_mm_feed::{BookUpdate, FeedBookLevel, MultiLevelBookUpdate, OrderBookUpdate, TradeUpdate};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BookSnapshot {
@@ -156,6 +156,7 @@ pub enum SnapshotUpdate {
 #[derive(Clone, Debug, PartialEq)]
 pub enum LevelUpdate {
     BookUpdate(BookUpdate),
+    MultiLevelBookUpdate(MultiLevelBookUpdate),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -298,6 +299,22 @@ impl MarketDataUpdate {
         Self::new(
             header,
             MarketDataUpdatePayload::Level(LevelUpdate::BookUpdate(update)),
+        )
+    }
+
+    pub fn multi_level_book_update(
+        instrument: impl Into<InstrumentId>,
+        update: MultiLevelBookUpdate,
+    ) -> Self {
+        let instrument = instrument.into();
+        let header = MarketUpdateHeader::new(
+            update.timestamp,
+            instrument,
+            SourceEventType::Generic(GenericSourceEventType::LevelUpdate),
+        );
+        Self::new(
+            header,
+            MarketDataUpdatePayload::Level(LevelUpdate::MultiLevelBookUpdate(update)),
         )
     }
 
@@ -463,6 +480,15 @@ impl MarketDataUpdate {
         }
     }
 
+    pub fn as_multi_level_book_update(&self) -> Option<&MultiLevelBookUpdate> {
+        match &self.payload {
+            MarketDataUpdatePayload::Level(LevelUpdate::MultiLevelBookUpdate(update)) => {
+                Some(update)
+            }
+            _ => None,
+        }
+    }
+
     pub fn as_order_book_update(&self) -> Option<&OrderBookUpdate> {
         match &self.payload {
             MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::Kuru(update))) => {
@@ -546,6 +572,15 @@ impl MarketDataPacket {
 
     pub fn book_update(instrument: impl Into<InstrumentId>, update: BookUpdate) -> Self {
         Self::single(MarketDataUpdate::book_update(instrument, update))
+    }
+
+    pub fn multi_level_book_update(
+        instrument: impl Into<InstrumentId>,
+        update: MultiLevelBookUpdate,
+    ) -> Self {
+        Self::single(MarketDataUpdate::multi_level_book_update(
+            instrument, update,
+        ))
     }
 
     pub fn trade_update(instrument: impl Into<InstrumentId>, update: TradeUpdate) -> Self {

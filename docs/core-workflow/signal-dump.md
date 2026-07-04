@@ -31,7 +31,9 @@ from algo_trading.capture import (
   book update, best price changes only, or best price/quantity changes. By
   default, matching book updates are coalesced into one row at the end of the
   packet; set `intra_packet=True` to write one row for each matching
-  market-data update.
+  market-data update. On aggregate venues that publish multi-level book
+  batches, the batch is one market-data update even when it touches many price
+  levels.
 - `TradeSampler`: samples trades for one instrument, optionally filtered by
   minimum quantity. By default, matching trades are coalesced into one row at
   the end of the packet; set `intra_packet=True` to write one row for each
@@ -108,7 +110,8 @@ have run through the Signal graph, after pre-reset end-of-packet Signal
 callbacks, and before after-packet impulse cleanup. If
 `BookSampler(intra_packet=True)` or `TradeSampler(intra_packet=True)` is used,
 rows are written as each matching update is processed, preserving the older
-intra-packet sampling behavior.
+intra-packet sampling behavior. A multi-level book batch is still processed as
+one update, so book samplers do not emit once per changed level.
 
 `ImpulseSampler` runs in the same market-data update phase. It observes signal
 notifications produced by book or trade update callbacks and samples before

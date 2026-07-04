@@ -18,7 +18,7 @@
 
 use algo_mm_config::SignalConfig;
 use algo_mm_core::{InstrumentId, SignalId};
-use algo_mm_feed::{FeedBookUpdate, FeedTradeUpdate};
+use algo_mm_feed::{FeedBookUpdate, FeedMultiLevelBookUpdate, FeedTradeUpdate};
 
 use crate::{
     BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue, required_id,
@@ -69,6 +69,14 @@ impl Signal for MarketDataCounterSignal {
         if event.is_synthetic {
             return SignalUpdate::none();
         }
+        self.increment_for_callback()
+    }
+
+    fn on_multi_level_book_update(
+        &mut self,
+        _ctx: &SignalContext,
+        _event: &FeedMultiLevelBookUpdate,
+    ) -> SignalUpdate {
         self.increment_for_callback()
     }
 

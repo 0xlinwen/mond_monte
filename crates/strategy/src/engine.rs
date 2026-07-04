@@ -598,6 +598,10 @@ fn flatten_signal_notifications(cycles: Vec<MarketDataEngineCycle>) -> Vec<Signa
                 signal_notifications,
                 ..
             }
+            | MarketDataEngineCycle::MultiLevelBook {
+                signal_notifications,
+                ..
+            }
             | MarketDataEngineCycle::Trade {
                 signal_notifications,
                 ..

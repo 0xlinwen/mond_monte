@@ -77,6 +77,8 @@ pub(crate) struct TraceUpdate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) packet_instruments: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) update_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) side: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) price: Option<f64>,
@@ -410,10 +412,13 @@ impl EventLoopHandler for SignalTraceReplayHandler<'_> {
 }
 fn trace_update(update: &MarketDataUpdate) -> TraceUpdate {
     let book_update = update.as_book_update();
+    let multi_level_book_update = update.as_multi_level_book_update();
     let order_update = update.as_order_book_update();
     let trade_update = update.as_trade_update();
     let update_type = if update.as_book_snapshot().is_some() {
         "book_snapshot"
+    } else if multi_level_book_update.is_some() {
+        "multi_level_book"
     } else if trade_update.is_some() && book_update.is_some() {
         "trade_order"
     } else if trade_update.is_some() {
@@ -432,6 +437,7 @@ fn trace_update(update: &MarketDataUpdate) -> TraceUpdate {
         source_event_type: Some(format!("{:?}", update.header.source_event_type)),
         packet_exchanges: None,
         packet_instruments: None,
+        update_count: multi_level_book_update.map(|update| update.updates.len()),
         side: book_update.map(|update| side_text(update.side)),
         price: book_update.map(|update| update.price),
         qty_before: book_update.map(|update| update.qty_before),
@@ -455,6 +461,7 @@ pub(crate) fn trace_end_of_packet_update(
         source_event_type: None,
         packet_exchanges: Some(packet_exchanges),
         packet_instruments: Some(packet_instruments),
+        update_count: None,
         side: None,
         price: None,
         qty_before: None,
@@ -475,6 +482,7 @@ fn trace_time_clock_update() -> TraceUpdate {
         source_event_type: None,
         packet_exchanges: None,
         packet_instruments: None,
+        update_count: None,
         side: None,
         price: None,
         qty_before: None,

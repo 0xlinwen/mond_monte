@@ -1,6 +1,7 @@
 use algo_mm_config::SamplerConfig;
 use algo_mm_core::{InstrumentId, SignalId};
 use algo_mm_engine::{MarketDataEngine, MarketDataEngineCycle};
+use algo_mm_feed::Feed;
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value as JsonValue;
 
@@ -138,29 +139,23 @@ impl BookSamplerState {
     }
 
     fn on_market_data_cycle(&mut self, cycle: &MarketDataEngineCycle) -> bool {
-        let MarketDataEngineCycle::Book { update, .. } = cycle else {
+        let Some((feed, is_synthetic)) = book_cycle_feed(cycle) else {
             return false;
         };
-        if update.feed.instrument() != &self.instrument {
+        if feed.instrument() != &self.instrument {
             return false;
         }
         // Synthetic book callbacks refresh book-dependent signals after local
         // trade cleaning, but they are not source book events to sample on.
-        if update.is_synthetic {
+        if is_synthetic {
             return false;
         }
         let should_sample = match &self.mode {
             BookSamplerMode::AnyBookUpdate => true,
             BookSamplerMode::BboPrice | BookSamplerMode::BboPriceOrQuantity => {
                 let bbo = BookBbo {
-                    bid: update
-                        .feed
-                        .best_bid()
-                        .map(|level| (level.price, level.quantity)),
-                    ask: update
-                        .feed
-                        .best_ask()
-                        .map(|level| (level.price, level.quantity)),
+                    bid: feed.best_bid().map(|level| (level.price, level.quantity)),
+                    ask: feed.best_ask().map(|level| (level.price, level.quantity)),
                 };
                 let should_sample = match (&self.mode, &self.last_bbo) {
                     (_, None) => true,
@@ -183,6 +178,14 @@ impl BookSamplerState {
         let matched = self.packet_matched;
         self.packet_matched = false;
         matched
+    }
+}
+
+fn book_cycle_feed(cycle: &MarketDataEngineCycle) -> Option<(&Feed, bool)> {
+    match cycle {
+        MarketDataEngineCycle::Book { update, .. } => Some((&update.feed, update.is_synthetic)),
+        MarketDataEngineCycle::MultiLevelBook { update, .. } => Some((&update.feed, false)),
+        MarketDataEngineCycle::Trade { .. } => None,
     }
 }
 

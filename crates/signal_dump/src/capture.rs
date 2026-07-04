@@ -11,6 +11,7 @@ use algo_mm_engine::{
     ClockTick, EventLoopClockConfig, EventLoopHandler, MarketDataEngine, MarketDataEngineCycle,
     MarketDataPacket,
 };
+use algo_mm_feed::{BookUpdate, Feed};
 use algo_mm_valuation::SignalNotification;
 use anyhow::{Result, anyhow, bail};
 use std::collections::{BTreeMap, BTreeSet};
@@ -676,24 +677,32 @@ impl DataCaptureProcess {
         if !self.has_bbo_price_change_lookaheads && !self.has_bbo_quantity_change_lookaheads {
             return;
         }
-        let MarketDataEngineCycle::Book { update, .. } = cycle else {
+        let (feed, is_synthetic, book_updates): (&Feed, bool, &[BookUpdate]) = match cycle {
+            MarketDataEngineCycle::Book { update, .. } => (
+                &update.feed,
+                update.is_synthetic,
+                update
+                    .update
+                    .as_ref()
+                    .map(std::slice::from_ref)
+                    .unwrap_or(&[]),
+            ),
+            MarketDataEngineCycle::MultiLevelBook { update, .. } => {
+                (&update.feed, false, update.updates.as_slice())
+            }
+            MarketDataEngineCycle::Trade { .. } => {
+                return;
+            }
+        };
+        if is_synthetic {
             return;
         };
-        if update.is_synthetic {
-            return;
-        }
 
         let bbo = CaptureBbo {
-            bid: update
-                .feed
-                .best_bid()
-                .map(|level| (level.price, level.quantity)),
-            ask: update
-                .feed
-                .best_ask()
-                .map(|level| (level.price, level.quantity)),
+            bid: feed.best_bid().map(|level| (level.price, level.quantity)),
+            ask: feed.best_ask().map(|level| (level.price, level.quantity)),
         };
-        let instrument = update.feed.instrument().clone();
+        let instrument = feed.instrument().clone();
         let previous = self
             .bbo_by_instrument
             .insert(instrument.clone(), bbo.clone());
@@ -701,10 +710,10 @@ impl DataCaptureProcess {
             .as_ref()
             .map(|last| !last.same_prices(&bbo))
             .unwrap_or(true);
-        let quantity_changed = update
-            .update
-            .as_ref()
-            .map(|book_update| {
+        let quantity_changed = if book_updates.is_empty() {
+            previous.is_none() && bbo.has_level()
+        } else {
+            book_updates.iter().any(|book_update| {
                 book_update.qty_before != book_update.qty_after
                     && (book_update.level == Some(0)
                         || previous
@@ -713,7 +722,7 @@ impl DataCaptureProcess {
                             == Some(book_update.price)
                         || bbo.best_price(book_update.side) == Some(book_update.price))
             })
-            .unwrap_or_else(|| previous.is_none() && bbo.has_level());
+        };
 
         if self.has_bbo_price_change_lookaheads
             && price_changed

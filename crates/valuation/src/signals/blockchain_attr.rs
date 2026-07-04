@@ -15,7 +15,7 @@
 
 use algo_mm_config::SignalConfig;
 use algo_mm_core::{InstrumentId, SignalId};
-use algo_mm_feed::FeedBookUpdate;
+use algo_mm_feed::{Feed, FeedBookUpdate, FeedMultiLevelBookUpdate};
 
 use crate::{
     BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue, required_id,
@@ -54,25 +54,15 @@ impl Signal for BlockchainAttrSignal {
     }
 
     fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
-        let next = match self.attr {
-            BlockchainAttrKind::BlockNumber => event
-                .feed
-                .block_number()
-                .map(|value| SignalValue::Integer(i128::from(value))),
-            BlockchainAttrKind::TransactionIndex => event
-                .feed
-                .transaction_index()
-                .map(|value| SignalValue::Integer(i128::from(value))),
-            BlockchainAttrKind::LogIndex => event
-                .feed
-                .log_index()
-                .map(|value| SignalValue::Integer(i128::from(value))),
-            BlockchainAttrKind::TransactionHash => event
-                .feed
-                .transaction_hash()
-                .map(|value| SignalValue::Text(value.to_owned())),
-        };
-        self.set_value_and_validity(next)
+        self.update_from_book(&event.feed)
+    }
+
+    fn on_multi_level_book_update(
+        &mut self,
+        _ctx: &SignalContext,
+        event: &FeedMultiLevelBookUpdate,
+    ) -> SignalUpdate {
+        self.update_from_book(&event.feed)
     }
 
     fn value(&self) -> SignalValue {
@@ -81,6 +71,26 @@ impl Signal for BlockchainAttrSignal {
 
     fn is_valid(&self) -> bool {
         self.is_valid
+    }
+}
+
+impl BlockchainAttrSignal {
+    fn update_from_book(&mut self, feed: &Feed) -> SignalUpdate {
+        let next = match self.attr {
+            BlockchainAttrKind::BlockNumber => feed
+                .block_number()
+                .map(|value| SignalValue::Integer(i128::from(value))),
+            BlockchainAttrKind::TransactionIndex => feed
+                .transaction_index()
+                .map(|value| SignalValue::Integer(i128::from(value))),
+            BlockchainAttrKind::LogIndex => feed
+                .log_index()
+                .map(|value| SignalValue::Integer(i128::from(value))),
+            BlockchainAttrKind::TransactionHash => feed
+                .transaction_hash()
+                .map(|value| SignalValue::Text(value.to_owned())),
+        };
+        self.set_value_and_validity(next)
     }
 }
 

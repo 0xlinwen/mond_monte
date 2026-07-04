@@ -15,7 +15,7 @@
 
 use algo_mm_config::SignalConfig;
 use algo_mm_core::{InstrumentId, SignalId};
-use algo_mm_feed::FeedBookUpdate;
+use algo_mm_feed::{Feed, FeedBookUpdate, FeedMultiLevelBookUpdate};
 
 use crate::{
     BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue, required_id,
@@ -60,15 +60,15 @@ impl Signal for BookFieldSignal {
     }
 
     fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
-        let levels = match self.side {
-            BookFieldSide::Bid => event.feed.buy_book().aggregate_levels(),
-            BookFieldSide::Ask => event.feed.sell_book().aggregate_levels(),
-        };
-        let next = levels.get(self.level).map(|level| match self.field {
-            BookFieldKind::Price => level.price,
-            BookFieldKind::Quantity => level.quantity,
-        });
-        self.set_number_and_validity(next)
+        self.update_from_book(&event.feed)
+    }
+
+    fn on_multi_level_book_update(
+        &mut self,
+        _ctx: &SignalContext,
+        event: &FeedMultiLevelBookUpdate,
+    ) -> SignalUpdate {
+        self.update_from_book(&event.feed)
     }
 
     fn value(&self) -> SignalValue {
@@ -77,6 +77,20 @@ impl Signal for BookFieldSignal {
 
     fn is_valid(&self) -> bool {
         self.is_valid
+    }
+}
+
+impl BookFieldSignal {
+    fn update_from_book(&mut self, feed: &Feed) -> SignalUpdate {
+        let levels = match self.side {
+            BookFieldSide::Bid => feed.buy_book().aggregate_levels(),
+            BookFieldSide::Ask => feed.sell_book().aggregate_levels(),
+        };
+        let next = levels.get(self.level).map(|level| match self.field {
+            BookFieldKind::Price => level.price,
+            BookFieldKind::Quantity => level.quantity,
+        });
+        self.set_number_and_validity(next)
     }
 }
 

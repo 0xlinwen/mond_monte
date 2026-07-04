@@ -17,7 +17,7 @@
 
 use algo_mm_config::SignalConfig;
 use algo_mm_core::{InstrumentId, Side, SignalId};
-use algo_mm_feed::FeedBookUpdate;
+use algo_mm_feed::{Feed, FeedBookUpdate, FeedMultiLevelBookUpdate};
 
 use crate::{
     BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue,
@@ -56,15 +56,35 @@ impl Signal for PriceForRestingQuantitySignal {
     }
 
     fn on_book_update(&mut self, ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
+        self.update_from_book(ctx, &event.feed)
+    }
+
+    fn on_multi_level_book_update(
+        &mut self,
+        ctx: &SignalContext,
+        event: &FeedMultiLevelBookUpdate,
+    ) -> SignalUpdate {
+        self.update_from_book(ctx, &event.feed)
+    }
+
+    fn value(&self) -> SignalValue {
+        self.value.clone()
+    }
+
+    fn is_valid(&self) -> bool {
+        self.is_valid
+    }
+}
+
+impl PriceForRestingQuantitySignal {
+    fn update_from_book(&mut self, ctx: &SignalContext, feed: &Feed) -> SignalUpdate {
         let bid_price = || {
-            ctx.resting_quantity(&event.feed, Side::Sell, self.levels)
-                .and_then(|target_qty| ctx.price_for_size(&event.feed, Side::Buy, target_qty, true))
+            ctx.resting_quantity(feed, Side::Sell, self.levels)
+                .and_then(|target_qty| ctx.price_for_size(feed, Side::Buy, target_qty, true))
         };
         let ask_price = || {
-            ctx.resting_quantity(&event.feed, Side::Buy, self.levels)
-                .and_then(|target_qty| {
-                    ctx.price_for_size(&event.feed, Side::Sell, target_qty, true)
-                })
+            ctx.resting_quantity(feed, Side::Buy, self.levels)
+                .and_then(|target_qty| ctx.price_for_size(feed, Side::Sell, target_qty, true))
         };
         self.set_number_and_validity(match self.metric {
             PriceForRestingQuantityMetric::Bid => bid_price(),
@@ -74,14 +94,6 @@ impl Signal for PriceForRestingQuantitySignal {
                 _ => None,
             },
         })
-    }
-
-    fn value(&self) -> SignalValue {
-        self.value.clone()
-    }
-
-    fn is_valid(&self) -> bool {
-        self.is_valid
     }
 }
 

@@ -1,7 +1,7 @@
 use crate::avro_files::discover_avro_files;
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_engine::{BookSnapshot, MarketDataPacket, MarketDataUpdate};
-use algo_mm_feed::{BookOrder, BookUpdate, FeedBookLevel, TradeUpdate};
+use algo_mm_feed::{BookOrder, BookUpdate, FeedBookLevel, MultiLevelBookUpdate, TradeUpdate};
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Reader, types::Value as AvroValue};
 use serde::Deserialize;
@@ -272,12 +272,15 @@ impl BybitBookState {
                     if let Some(level) = level {
                         book_update = book_update.with_level(level);
                     }
-                    updates.push(MarketDataUpdate::book_update(
-                        instrument.clone(),
-                        book_update,
-                    ));
+                    updates.push(book_update);
                 }
-                Ok(updates)
+                if updates.is_empty() {
+                    return Ok(Vec::new());
+                }
+                Ok(vec![MarketDataUpdate::multi_level_book_update(
+                    instrument,
+                    MultiLevelBookUpdate::new(timestamp, updates),
+                )])
             }
             BybitRawEventKind::Trade { side, price, size } => {
                 Ok(vec![MarketDataUpdate::trade_update(
@@ -475,20 +478,17 @@ mod tests {
         BybitLevelChange { side, price, size }
     }
 
-    fn book_update_updates(updates: Vec<MarketDataUpdate>) -> Vec<BookUpdate> {
-        updates
-            .into_iter()
-            .map(|update| {
-                update
-                    .as_book_update()
-                    .unwrap_or_else(|| panic!("expected BookUpdate, got {update:?}"))
-                    .clone()
-            })
-            .collect()
+    fn multi_level_book_updates(updates: Vec<MarketDataUpdate>) -> Vec<BookUpdate> {
+        assert_eq!(updates.len(), 1);
+        updates[0]
+            .as_multi_level_book_update()
+            .unwrap_or_else(|| panic!("expected MultiLevelBookUpdate, got {:?}", updates[0]))
+            .updates
+            .clone()
     }
 
     #[test]
-    fn l2_update_emits_one_book_update_per_changed_level() {
+    fn l2_update_emits_one_multi_level_book_update_per_source_event() {
         let mut book = BybitBookState::default();
         let instrument = InstrumentId::from("BYBIT.MONUSDTP");
 
@@ -529,7 +529,7 @@ mod tests {
                 ],
             },
         };
-        let updates = book_update_updates(book.apply_to_updates(l2, instrument).unwrap());
+        let updates = multi_level_book_updates(book.apply_to_updates(l2, instrument).unwrap());
 
         assert_eq!(updates.len(), 3);
         assert_eq!(updates[0].side, Side::Buy);

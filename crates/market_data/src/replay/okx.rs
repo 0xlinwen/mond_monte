@@ -1,7 +1,7 @@
 use crate::avro_files::discover_avro_files;
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_engine::{BookSnapshot, MarketDataPacket, MarketDataUpdate};
-use algo_mm_feed::{BookOrder, BookUpdate, FeedBookLevel, TradeUpdate};
+use algo_mm_feed::{BookOrder, BookUpdate, FeedBookLevel, MultiLevelBookUpdate, TradeUpdate};
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Reader, types::Value as AvroValue};
 use serde::Deserialize;
@@ -267,12 +267,15 @@ impl OkxBookState {
                     if let Some(level) = level {
                         book_update = book_update.with_level(level);
                     }
-                    updates.push(MarketDataUpdate::book_update(
-                        instrument.clone(),
-                        book_update,
-                    ));
+                    updates.push(book_update);
                 }
-                Ok(updates)
+                if updates.is_empty() {
+                    return Ok(Vec::new());
+                }
+                Ok(vec![MarketDataUpdate::multi_level_book_update(
+                    instrument,
+                    MultiLevelBookUpdate::new(timestamp, updates),
+                )])
             }
             OkxRawEventKind::Trade { side, price, size } => {
                 Ok(vec![MarketDataUpdate::trade_update(
@@ -554,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn l2_update_emits_book_updates_against_current_book() {
+    fn l2_update_emits_multi_level_book_update_against_current_book() {
         let mut book = OkxBookState::default();
         book.apply_to_updates(
             OkxRawEvent {
@@ -591,9 +594,12 @@ mod tests {
             .unwrap();
 
         assert_eq!(updates.len(), 1);
-        let update = updates[0]
-            .as_book_update()
-            .unwrap_or_else(|| panic!("expected book update, got {:?}", updates[0]));
+        let level_updates = &updates[0]
+            .as_multi_level_book_update()
+            .unwrap_or_else(|| panic!("expected multi-level book update, got {:?}", updates[0]))
+            .updates;
+        assert_eq!(level_updates.len(), 1);
+        let update = &level_updates[0];
         assert_eq!(update.side, Side::Buy);
         assert_eq!(update.price, 100.0);
         assert_eq!(update.qty_before, 2.0);

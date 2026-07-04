@@ -407,6 +407,11 @@ trait Signal {
     fn id(&self) -> &SignalId;
     fn dependencies(&self) -> SignalDependencies;
     fn on_book_update(&mut self, ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate;
+    fn on_multi_level_book_update(
+        &mut self,
+        ctx: &SignalContext,
+        event: &FeedMultiLevelBookUpdate,
+    ) -> SignalUpdate;
     fn on_trade_update(&mut self, ctx: &SignalContext, event: &FeedTradeUpdate) -> SignalUpdate;
     fn on_signal_update(&mut self, ctx: &SignalContext) -> SignalUpdate;
     fn on_signal_valid_update(&mut self, ctx: &SignalContext) -> SignalUpdate;
@@ -436,6 +441,7 @@ trait ExecutionVenue {
 ```rust
 trait Sampler {
     fn on_book_update(&mut self, event: &FeedBookUpdate) -> bool;
+    fn on_multi_level_book_update(&mut self, event: &FeedMultiLevelBookUpdate) -> bool;
     fn on_trade_update(&mut self, event: &FeedTradeUpdate) -> bool;
     fn on_clock(&mut self, now: Timestamp) -> bool;
 }
@@ -485,8 +491,13 @@ market-data processing through `MarketDataEngine`.
 - It receives normalized `MarketDataPacket` values. A `MarketDataPacket` is a collection of `MarketDataUpdate`s that share a single timestamp; `on_packet` walks every update in order and returns one `MarketDataEngineCycle` per update.
 - It owns persistent `Feed` objects keyed by `InstrumentId`; those feeds are constructed at startup from the explicit feed list.
 - It owns `ValuationRuntime`.
-- It applies book snapshots, book level updates, and trade updates to the relevant Feed.
-- It emits a `MarketDataEngineCycle` per update containing the changed Feed view and ordered Signal notifications. Packet-tail callback ordering is described in [Packet Lifecycle](packet-lifecycle.md).
+- It applies book snapshots, single-level book updates, multi-level book
+  updates, order-book updates, and trade updates to the relevant Feed.
+- It emits a `MarketDataEngineCycle` per normalized update containing the
+  changed Feed view and ordered Signal notifications. Multi-level source book
+  messages remain one cycle after all touched levels have been applied.
+  Packet-tail callback ordering is described in
+  [Packet Lifecycle](packet-lifecycle.md).
 
 Historical packet production sits outside `MarketDataEngine`:
 
@@ -700,7 +711,14 @@ Historical SignalDump mode differs from live Strategy mode only at the packet so
 
 Samplers decide when to write a row:
 
-- `BookSampler` samples book updates for an instrument. With `bbo_price_only = true`, it matches only when the best bid or ask price changes. With `bbo_price_only = false` and `bbo_quantity_only = true`, it matches when the best bid or ask price or quantity changes. With both flags false, it matches any book update. Matching updates are coalesced into one packet-end row by default; `intra_packet = true` preserves the older behavior of writing one row for each matching market-data update.
+- `BookSampler` samples book updates for an instrument. With
+  `bbo_price_only = true`, it matches only when the best bid or ask price
+  changes. With `bbo_price_only = false` and `bbo_quantity_only = true`, it
+  matches when the best bid or ask price or quantity changes. With both flags
+  false, it matches any book update. Matching updates are coalesced into one
+  packet-end row by default; `intra_packet = true` writes during market-update
+  processing. For aggregate venues that publish multi-level book batches, the
+  batch is one matching market-data update even when it touches many levels.
 - `TradeSampler` samples trades for an instrument, optionally filtered by `min_quantity`. Matching trades are coalesced into one packet-end row by default; `intra_packet = true` preserves the older behavior of writing one row for each matching trade update.
 - `ClockSampler` fires at absolute `interval_ms` clock boundaries strictly after the capture start and before the capture end. SignalDump emits a clock row even when no market-data packet arrives at that timestamp.
 - `ImpulseSampler` fires during market-data update processing when its configured `input_signal` emits a value or validity notification. It is useful for impulse-style Signals such as `TradeAttrImpulse`, but the config only requires that `input_signal` is a valid Signal id.
@@ -731,7 +749,7 @@ Example Signals include:
 - `BlockchainAttr` Signals expose Kuru blockchain metadata such as `BlockNumber`, `TransactionIndex`, and `LogIndex` for an instrument.
 - `TradeAttrImpulse` Signals expose the most recent trade event's `side`, `price`, `quantity`, or `signed_quantity` for an instrument. The signal updates on trade packets and acts as an impulse-style value for samplers that fire on trades.
 - `TradePacketAccumulatorImpulse` Signals aggregate trade attributes within one market-data packet and reset during after-packet cleanup.
-- `MarketDataCounter` Signals expose cumulative integer packet or update counts for an instrument. `mode = "packets"` increments once per packet containing a subscribed source book/trade callback, while `mode = "updates"` increments on every subscribed source callback. Synthetic book callbacks are ignored.
+- `MarketDataCounter` Signals expose cumulative integer packet or update counts for an instrument. `mode = "packets"` increments once per packet containing a subscribed source book/trade callback, while `mode = "updates"` increments on every subscribed source callback. Multi-level book batches and snapshots count as one source callback. Synthetic book callbacks are ignored.
 
 Current SignalDump output:
 

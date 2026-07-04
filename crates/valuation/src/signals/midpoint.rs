@@ -12,7 +12,7 @@
 
 use algo_mm_config::SignalConfig;
 use algo_mm_core::{InstrumentId, SignalId};
-use algo_mm_feed::FeedBookUpdate;
+use algo_mm_feed::{FeedBookUpdate, FeedMultiLevelBookUpdate};
 
 use crate::{
     BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue, required_id,
@@ -42,15 +42,15 @@ impl Signal for MidpointSignal {
     }
 
     fn on_book_update(&mut self, _ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
-        let next = match (event.feed.best_bid(), event.feed.best_ask()) {
-            (Some(bid), Some(ask))
-                if bid.price > 0.0 && ask.price > 0.0 && bid.price <= ask.price =>
-            {
-                Some((bid.price + ask.price) / 2.0)
-            }
-            _ => None,
-        };
-        self.set_number_and_validity(next)
+        self.update_from_book(&event.feed)
+    }
+
+    fn on_multi_level_book_update(
+        &mut self,
+        _ctx: &SignalContext,
+        event: &FeedMultiLevelBookUpdate,
+    ) -> SignalUpdate {
+        self.update_from_book(&event.feed)
     }
 
     fn value(&self) -> SignalValue {
@@ -59,6 +59,20 @@ impl Signal for MidpointSignal {
 
     fn is_valid(&self) -> bool {
         self.is_valid
+    }
+}
+
+impl MidpointSignal {
+    fn update_from_book(&mut self, feed: &algo_mm_feed::Feed) -> SignalUpdate {
+        let next = match (feed.best_bid(), feed.best_ask()) {
+            (Some(bid), Some(ask))
+                if bid.price > 0.0 && ask.price > 0.0 && bid.price <= ask.price =>
+            {
+                Some((bid.price + ask.price) / 2.0)
+            }
+            _ => None,
+        };
+        self.set_number_and_validity(next)
     }
 }
 

@@ -49,8 +49,9 @@ size.
 When new market data arrives, `MarketDataEngine` applies the normalized packet
 to the relevant Feed. The Feed stores the current book and its subscription
 lists; `MarketDataEngine` and `ValuationRuntime` orchestrate callback dispatch
-after the Feed has been updated. If the update includes book changes,
-subscribed Signals receive `on_book_update` with a `BookUpdate` message:
+after the Feed has been updated. If the update is a single level or
+order-granularity book change, subscribed Signals receive `on_book_update` with
+a `BookUpdate` message:
 
 ```text
 BookUpdate = {
@@ -65,10 +66,14 @@ BookUpdate = {
 }
 ```
 
-When a venue publishes an incremental snapshot that touches multiple levels,
-for example a Coinbase `l2update` row, the parser emits one `BookUpdate` per
-level change, with `level` set to the affected level's rank on its side. All
-updates from the same source row share a single packet timestamp.
+When a venue publishes a snapshot or incremental update that touches multiple
+aggregate levels, for example a Coinbase `l2update` row, the engine applies the
+whole batch to the Feed and subscribed Signals receive
+`on_multi_level_book_update` once. The event carries the final Feed view plus
+the vector of touched `BookUpdate`s. Snapshot events also use this callback and
+carry an empty update vector. Built-in book Signals such as `Midpoint`,
+`PriceForSize`, and `PriceForNotional` recompute once from the final Feed state
+instead of once per changed level.
 
 If the update includes trade changes, subscribed Signals receive
 `on_trade_update` with a `TradeUpdate` message:
@@ -147,6 +152,7 @@ A Subscriber may implement:
 
 ```text
 on_book_update
+on_multi_level_book_update
 on_trade_update
 on_signal_update
 on_signal_valid_update

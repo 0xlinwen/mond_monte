@@ -80,7 +80,7 @@ Composition Signals:
 
 | Type | Parameters | Valid values | Behavior |
 | --- | --- | --- | --- |
-| `MarketDataCounter` | `instrument`<br>`mode` | `mode`: `packets`, `updates` | Subscribes to book and trade updates for `instrument` and emits a cumulative integer count.<br>`updates` increments on every subscribed source book update or trade callback.<br>`packets` increments once per market-data packet that contains at least one subscribed source book update or trade callback; this uses after-packet cleanup to reset its per-packet flag.<br>Synthetic book callbacks are ignored.<br>Starts valid at `0`. |
+| `MarketDataCounter` | `instrument`<br>`mode` | `mode`: `packets`, `updates` | Subscribes to book and trade updates for `instrument` and emits a cumulative integer count.<br>`updates` increments on every subscribed source book callback or trade callback; a multi-level book batch or snapshot counts once.<br>`packets` increments once per market-data packet that contains at least one subscribed source book update or trade callback; this uses after-packet cleanup to reset its per-packet flag.<br>Synthetic book callbacks are ignored.<br>Starts valid at `0`. |
 
 ## Building Blocks
 
@@ -139,6 +139,15 @@ Signals that read directly from market data explicitly subscribe to a feed:
   `MarketDataCounter`
 - trade-update subscribers: `TradeAttrImpulse`,
   `TradePacketAccumulatorImpulse`, `MarketDataCounter`
+
+Book-update subscriptions cover both callback shapes. Single-level and
+order-book changes are delivered through `on_book_update`. Snapshots and
+aggregate venue messages that touch multiple levels are delivered through
+`on_multi_level_book_update` after the Feed has applied the whole batch.
+Built-in book Signals recompute once from the final Feed state for that batch.
+The default `Signal` implementation falls back to `on_book_update` using the
+last touched level, so custom Signals can opt into the batch callback only when
+they need it.
 
 Signals that depend on other signals declare signal dependencies:
 

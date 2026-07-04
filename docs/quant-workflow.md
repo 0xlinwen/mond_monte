@@ -47,7 +47,8 @@ reference.
 A model matrix needs rows. Rows are produced by samplers:
 
 - `BookSampler`: sample on packets with book changes, or on each matching
-  update with `intra_packet=True`.
+  source update with `intra_packet=True`. Multi-level book batches count as one
+  source update.
 - `TradeSampler`: sample on packets with trades, or on each matching trade
   with `intra_packet=True`.
 - `ClockSampler`: sample on absolute time intervals.

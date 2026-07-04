@@ -14,7 +14,9 @@
 
 use algo_mm_config::SignalConfig;
 use algo_mm_core::{InstrumentId, SignalId};
-use algo_mm_feed::{Feed, FeedBookUpdate, FeedSubscriptions, FeedTradeUpdate};
+use algo_mm_feed::{
+    Feed, FeedBookUpdate, FeedMultiLevelBookUpdate, FeedSubscriptions, FeedTradeUpdate,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -67,6 +69,14 @@ pub trait Signal {
 
     fn on_book_update(&mut self, _ctx: &SignalContext, _event: &FeedBookUpdate) -> SignalUpdate {
         SignalUpdate::none()
+    }
+
+    fn on_multi_level_book_update(
+        &mut self,
+        ctx: &SignalContext,
+        event: &FeedMultiLevelBookUpdate,
+    ) -> SignalUpdate {
+        self.on_book_update(ctx, &event.as_book_update())
     }
 
     fn on_trade_update(&mut self, _ctx: &SignalContext, _event: &FeedTradeUpdate) -> SignalUpdate {
@@ -305,6 +315,25 @@ impl ValuationRuntime {
         let notifications =
             self.process_event_for(&subscribers, ValuationEventKind::Book, |signal, ctx| {
                 signal.on_book_update(ctx, event)
+            });
+        #[cfg(feature = "profiling")]
+        if let Some(start) = start {
+            self.profile.record_book_update(start.elapsed());
+        }
+        notifications
+    }
+
+    pub fn on_multi_level_book_update(
+        &mut self,
+        event: &FeedMultiLevelBookUpdate,
+    ) -> Vec<SignalNotification> {
+        #[cfg(feature = "profiling")]
+        let start = self.profile.enabled().then(Instant::now);
+        self.context.clear_book_pricing_cache();
+        let subscribers = event.feed.subscriptions().book_update_subscribers();
+        let notifications =
+            self.process_event_for(&subscribers, ValuationEventKind::Book, |signal, ctx| {
+                signal.on_multi_level_book_update(ctx, event)
             });
         #[cfg(feature = "profiling")]
         if let Some(start) = start {

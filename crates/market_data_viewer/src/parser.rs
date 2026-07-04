@@ -4,7 +4,7 @@ use algo_mm_engine::{
     BookSnapshot, ChangeOrderUpdate, GenericSourceEventType, MarketDataPacket, MarketDataUpdate,
     MarketDataUpdatePayload, MarketUpdateHeader, OrderUpdate, SourceEventType,
 };
-use algo_mm_feed::{BookUpdate, FeedBookLevel, OrderBookUpdate, TradeUpdate};
+use algo_mm_feed::{BookUpdate, FeedBookLevel, MultiLevelBookUpdate, OrderBookUpdate, TradeUpdate};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value as JsonValue;
 
@@ -78,13 +78,30 @@ pub(crate) fn parse_market_data_envelope(payload: &[u8]) -> Result<Option<Parsed
     }
 
     let mut parsed_updates = Vec::with_capacity(updates.len());
+    let mut pending_book_updates = Vec::new();
     for update in updates {
+        if update_type(update)? == "bookdelta" {
+            pending_book_updates.push(book_update_from_value(update, timestamp_ns)?);
+            continue;
+        }
+        flush_pending_book_updates(
+            &mut parsed_updates,
+            &mut pending_book_updates,
+            meta.instrument.clone(),
+            timestamp_ns,
+        );
         parsed_updates.extend(parse_normalized_update(
             update,
             meta.instrument.clone(),
             timestamp_ns,
         )?);
     }
+    flush_pending_book_updates(
+        &mut parsed_updates,
+        &mut pending_book_updates,
+        meta.instrument.clone(),
+        timestamp_ns,
+    );
 
     let packet = if parsed_updates.is_empty() {
         None
@@ -92,6 +109,21 @@ pub(crate) fn parse_market_data_envelope(payload: &[u8]) -> Result<Option<Parsed
         Some(MarketDataPacket::new(parsed_updates))
     };
     Ok(Some(ParsedEnvelope { meta, packet }))
+}
+
+fn flush_pending_book_updates(
+    parsed_updates: &mut Vec<MarketDataUpdate>,
+    pending_book_updates: &mut Vec<BookUpdate>,
+    instrument: InstrumentId,
+    timestamp_ns: Timestamp,
+) {
+    if pending_book_updates.is_empty() {
+        return;
+    }
+    parsed_updates.push(MarketDataUpdate::multi_level_book_update(
+        instrument,
+        MultiLevelBookUpdate::new(timestamp_ns, std::mem::take(pending_book_updates)),
+    ));
 }
 
 fn parse_normalized_update(
