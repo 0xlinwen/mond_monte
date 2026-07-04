@@ -13,7 +13,7 @@ use algo_mm_valuation::TimedCounter;
 use algo_mm_valuation::{SignalNotification, SignalRegistry, SignalSnapshot, SignalValue};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
-use lookaheads::{LookaheadInstance, LookaheadKind, LookaheadNode, MarketUpdateMatch};
+use lookaheads::{LookaheadInstance, LookaheadKind, LookaheadNode};
 use samplers::SamplerNode;
 use serde::Serialize;
 use serde_json::{Value as JsonValue, json};
@@ -232,7 +232,7 @@ struct SignalDumpProfile {
     capture_after_packet: TimedCounter,
     clock_samples: TimedCounter,
     time_lookaheads: TimedCounter,
-    market_update_lookaheads: TimedCounter,
+    event_clock_lookaheads: TimedCounter,
     signal_lookaheads: TimedCounter,
     sampler_cycle: TimedCounter,
     sampler_end_of_packet: TimedCounter,
@@ -294,8 +294,8 @@ impl SignalDumpProfile {
         write_profile_counter_line(&mut output, "time_lookaheads", &self.time_lookaheads);
         write_profile_counter_line(
             &mut output,
-            "market_update_lookaheads",
-            &self.market_update_lookaheads,
+            "event_clock_lookaheads",
+            &self.event_clock_lookaheads,
         );
         write_profile_counter_line(&mut output, "signal_lookaheads", &self.signal_lookaheads);
         write_profile_counter_line(&mut output, "sampler_cycle", &self.sampler_cycle);
@@ -1074,14 +1074,20 @@ struct DataCaptureProcess {
     samplers: Vec<SamplerNode>,
     lookaheads: Vec<LookaheadNode>,
     time_lookahead_schedule: BTreeMap<Timestamp, Vec<LookaheadInstance>>,
-    market_update_lookahead_instances: Vec<LookaheadInstance>,
+    trade_count_lookaheads: EventClockLookaheadState,
+    bbo_price_change_lookaheads: EventClockLookaheadState,
+    bbo_quantity_change_lookaheads: EventClockLookaheadState,
     volume_lookahead_instances_by_instrument: BTreeMap<InstrumentId, Vec<LookaheadInstance>>,
     signal_lookahead_instances_by_clock_signal: BTreeMap<SignalId, Vec<LookaheadInstance>>,
     has_time_lookaheads: bool,
-    has_market_update_lookaheads: bool,
+    has_trade_count_lookaheads: bool,
+    has_bbo_price_change_lookaheads: bool,
+    has_bbo_quantity_change_lookaheads: bool,
     has_volume_lookaheads: bool,
     has_signal_lookaheads: bool,
     bbo_by_instrument: BTreeMap<InstrumentId, CaptureBbo>,
+    packet_bbo_price_change_instruments: BTreeSet<InstrumentId>,
+    packet_bbo_quantity_change_instruments: BTreeSet<InstrumentId>,
     packet_dirty_signals: BTreeSet<SignalId>,
     signal_ids: Vec<SignalId>,
     columns: Vec<String>,
@@ -1101,6 +1107,90 @@ struct CaptureRow {
 struct CaptureBbo {
     bid: Option<(f64, f64)>,
     ask: Option<(f64, f64)>,
+}
+
+impl CaptureBbo {
+    fn same_prices(&self, other: &Self) -> bool {
+        self.bid.map(|(price, _)| price) == other.bid.map(|(price, _)| price)
+            && self.ask.map(|(price, _)| price) == other.ask.map(|(price, _)| price)
+    }
+
+    fn best_price(&self, side: Side) -> Option<f64> {
+        match side {
+            Side::Buy => self.bid.map(|(price, _)| price),
+            Side::Sell => self.ask.map(|(price, _)| price),
+        }
+    }
+
+    fn has_level(&self) -> bool {
+        self.bid.is_some() || self.ask.is_some()
+    }
+}
+
+#[derive(Default)]
+struct EventClockLookaheadState {
+    clock_by_instrument: BTreeMap<InstrumentId, u64>,
+    instances_by_instrument: BTreeMap<InstrumentId, Vec<LookaheadInstance>>,
+}
+
+impl EventClockLookaheadState {
+    fn push(&mut self, instrument: InstrumentId, mut instance: LookaheadInstance) {
+        let current = self
+            .clock_by_instrument
+            .get(&instrument)
+            .copied()
+            .unwrap_or(0);
+        instance.activate_event_clock(current);
+        let target = instance
+            .event_clock_target()
+            .expect("event-clock lookahead instance has target");
+        let instances = self.instances_by_instrument.entry(instrument).or_default();
+        let insert_at = instances
+            .binary_search_by_key(&target, |existing| {
+                existing
+                    .event_clock_target()
+                    .expect("event-clock queue contains event-clock instances")
+            })
+            .unwrap_or_else(|index| index);
+        instances.insert(insert_at, instance);
+    }
+
+    fn advance(&mut self, instrument: InstrumentId) -> Vec<LookaheadInstance> {
+        let current = self
+            .clock_by_instrument
+            .entry(instrument.clone())
+            .and_modify(|value| *value = value.saturating_add(1))
+            .or_insert(1);
+        let current = *current;
+        let Some(instances) = self.instances_by_instrument.get_mut(&instrument) else {
+            return Vec::new();
+        };
+        let (fulfilled, remove_instrument) = {
+            let Some(first) = instances.first() else {
+                return Vec::new();
+            };
+            if first
+                .event_clock_target()
+                .expect("event-clock queue contains event-clock instances")
+                > current
+            {
+                return Vec::new();
+            }
+            let fulfilled_count = instances.partition_point(|instance| {
+                instance
+                    .event_clock_target()
+                    .expect("event-clock queue contains event-clock instances")
+                    <= current
+            });
+            let fulfilled = instances.drain(..fulfilled_count).collect::<Vec<_>>();
+            let remove_instrument = instances.is_empty();
+            (fulfilled, remove_instrument)
+        };
+        if remove_instrument {
+            self.instances_by_instrument.remove(&instrument);
+        }
+        fulfilled
+    }
 }
 
 impl DataCaptureProcess {
@@ -1134,9 +1224,15 @@ impl DataCaptureProcess {
         let has_time_lookaheads = lookaheads
             .iter()
             .any(|lookahead| lookahead.kind() == LookaheadKind::Time);
-        let has_market_update_lookaheads = lookaheads
+        let has_trade_count_lookaheads = lookaheads
             .iter()
-            .any(|lookahead| lookahead.kind() == LookaheadKind::MarketUpdate);
+            .any(|lookahead| lookahead.kind() == LookaheadKind::TradeCount);
+        let has_bbo_price_change_lookaheads = lookaheads
+            .iter()
+            .any(|lookahead| lookahead.kind() == LookaheadKind::BboPriceChange);
+        let has_bbo_quantity_change_lookaheads = lookaheads
+            .iter()
+            .any(|lookahead| lookahead.kind() == LookaheadKind::BboQuantityChange);
         let has_volume_lookaheads = lookaheads
             .iter()
             .any(|lookahead| lookahead.kind() == LookaheadKind::Volume);
@@ -1159,14 +1255,20 @@ impl DataCaptureProcess {
             samplers,
             lookaheads,
             time_lookahead_schedule: BTreeMap::new(),
-            market_update_lookahead_instances: Vec::new(),
+            trade_count_lookaheads: EventClockLookaheadState::default(),
+            bbo_price_change_lookaheads: EventClockLookaheadState::default(),
+            bbo_quantity_change_lookaheads: EventClockLookaheadState::default(),
             volume_lookahead_instances_by_instrument: BTreeMap::new(),
             signal_lookahead_instances_by_clock_signal: BTreeMap::new(),
             has_time_lookaheads,
-            has_market_update_lookaheads,
+            has_trade_count_lookaheads,
+            has_bbo_price_change_lookaheads,
+            has_bbo_quantity_change_lookaheads,
             has_volume_lookaheads,
             has_signal_lookaheads,
             bbo_by_instrument: BTreeMap::new(),
+            packet_bbo_price_change_instruments: BTreeSet::new(),
+            packet_bbo_quantity_change_instruments: BTreeSet::new(),
             packet_dirty_signals: BTreeSet::new(),
             signal_ids,
             columns,
@@ -1193,11 +1295,11 @@ impl DataCaptureProcess {
         self.record_cycle_signal_notifications(cycles);
         #[cfg(feature = "profiling")]
         let lookahead_start = self.profile.enabled().then(Instant::now);
-        self.fulfill_market_update_lookaheads(cycles, engine);
+        self.fulfill_event_clock_lookaheads(cycles, engine);
         #[cfg(feature = "profiling")]
         if let Some(lookahead_start) = lookahead_start {
             self.profile
-                .market_update_lookaheads
+                .event_clock_lookaheads
                 .record(lookahead_start.elapsed());
         }
         if timestamp_ns < self.start_ns || timestamp_ns >= self.end_ns {
@@ -1303,6 +1405,8 @@ impl DataCaptureProcess {
                 .record(lookahead_start.elapsed());
         }
         self.packet_dirty_signals.clear();
+        self.packet_bbo_price_change_instruments.clear();
+        self.packet_bbo_quantity_change_instruments.clear();
     }
 
     fn on_clock_tick(&mut self, tick: ClockTick, engine: &mut MarketDataEngine) {
@@ -1391,30 +1495,106 @@ impl DataCaptureProcess {
         }
     }
 
-    fn fulfill_market_update_lookaheads(
+    fn fulfill_event_clock_lookaheads(
         &mut self,
         cycles: &[MarketDataEngineCycle],
         engine: &MarketDataEngine,
     ) {
-        if !self.has_market_update_lookaheads && !self.has_volume_lookaheads {
+        if !self.has_trade_count_lookaheads
+            && !self.has_bbo_price_change_lookaheads
+            && !self.has_bbo_quantity_change_lookaheads
+            && !self.has_volume_lookaheads
+        {
             return;
         }
         for cycle in cycles {
-            let update_match = self
-                .has_market_update_lookaheads
-                .then(|| self.market_update_match(cycle));
-            if self.has_market_update_lookaheads
-                && !self.market_update_lookahead_instances.is_empty()
-            {
-                let update_match =
-                    update_match.expect("market-update lookahead match was computed");
-                let fulfilled = Self::take_matching_lookaheads(
-                    &mut self.market_update_lookahead_instances,
-                    |instance| instance.on_market_update(update_match),
-                );
-                self.fulfill_lookaheads(fulfilled, engine);
-            }
+            self.fulfill_trade_count_lookaheads(cycle, engine);
+            self.fulfill_bbo_change_lookaheads(cycle, engine);
             self.fulfill_volume_lookaheads(cycle, engine);
+        }
+    }
+
+    fn fulfill_trade_count_lookaheads(
+        &mut self,
+        cycle: &MarketDataEngineCycle,
+        engine: &MarketDataEngine,
+    ) {
+        if !self.has_trade_count_lookaheads {
+            return;
+        }
+        let MarketDataEngineCycle::Trade { update, .. } = cycle else {
+            return;
+        };
+        let fulfilled = self
+            .trade_count_lookaheads
+            .advance(update.feed.instrument().clone());
+        self.fulfill_lookaheads(fulfilled, engine);
+    }
+
+    fn fulfill_bbo_change_lookaheads(
+        &mut self,
+        cycle: &MarketDataEngineCycle,
+        engine: &MarketDataEngine,
+    ) {
+        if !self.has_bbo_price_change_lookaheads && !self.has_bbo_quantity_change_lookaheads {
+            return;
+        }
+        let MarketDataEngineCycle::Book { update, .. } = cycle else {
+            return;
+        };
+        if update.is_synthetic {
+            return;
+        }
+
+        let bbo = CaptureBbo {
+            bid: update
+                .feed
+                .best_bid()
+                .map(|level| (level.price, level.quantity)),
+            ask: update
+                .feed
+                .best_ask()
+                .map(|level| (level.price, level.quantity)),
+        };
+        let instrument = update.feed.instrument().clone();
+        let previous = self
+            .bbo_by_instrument
+            .insert(instrument.clone(), bbo.clone());
+        let price_changed = previous
+            .as_ref()
+            .map(|last| !last.same_prices(&bbo))
+            .unwrap_or(true);
+        let quantity_changed = update
+            .update
+            .as_ref()
+            .map(|book_update| {
+                book_update.qty_before != book_update.qty_after
+                    && (book_update.level == Some(0)
+                        || previous
+                            .as_ref()
+                            .and_then(|last| last.best_price(book_update.side))
+                            == Some(book_update.price)
+                        || bbo.best_price(book_update.side) == Some(book_update.price))
+            })
+            .unwrap_or_else(|| previous.is_none() && bbo.has_level());
+
+        if self.has_bbo_price_change_lookaheads
+            && price_changed
+            && self
+                .packet_bbo_price_change_instruments
+                .insert(instrument.clone())
+        {
+            let fulfilled = self.bbo_price_change_lookaheads.advance(instrument.clone());
+            self.fulfill_lookaheads(fulfilled, engine);
+        }
+        if self.has_bbo_quantity_change_lookaheads
+            && quantity_changed
+            && self
+                .packet_bbo_quantity_change_instruments
+                .insert(instrument.clone())
+        {
+            let fulfilled = self.bbo_quantity_change_lookaheads.advance(instrument);
+            self.fulfill_lookaheads(fulfilled, engine);
         }
     }
 
@@ -1508,37 +1688,6 @@ impl DataCaptureProcess {
         }
     }
 
-    fn market_update_match(&mut self, cycle: &MarketDataEngineCycle) -> MarketUpdateMatch {
-        match cycle {
-            MarketDataEngineCycle::Trade { .. } => MarketUpdateMatch {
-                trade: true,
-                book: false,
-                bbo: false,
-            },
-            MarketDataEngineCycle::Book { update, .. } => {
-                let bbo = CaptureBbo {
-                    bid: update
-                        .feed
-                        .best_bid()
-                        .map(|level| (level.price, level.quantity)),
-                    ask: update
-                        .feed
-                        .best_ask()
-                        .map(|level| (level.price, level.quantity)),
-                };
-                let previous = self
-                    .bbo_by_instrument
-                    .insert(update.feed.instrument().clone(), bbo.clone());
-                let bbo_changed = previous.as_ref().map(|last| last != &bbo).unwrap_or(true);
-                MarketUpdateMatch {
-                    trade: false,
-                    book: !update.is_synthetic,
-                    bbo: !update.is_synthetic && bbo_changed,
-                }
-            }
-        }
-    }
-
     fn record_cycle_signal_notifications(&mut self, cycles: &[MarketDataEngineCycle]) {
         self.record_signal_notifications(
             &cycles
@@ -1609,8 +1758,27 @@ impl DataCaptureProcess {
                             .or_default()
                             .push(instance);
                     }
-                    LookaheadKind::MarketUpdate => {
-                        self.market_update_lookahead_instances.push(instance)
+                    LookaheadKind::TradeCount => {
+                        let instrument = instance
+                            .event_clock_instrument()
+                            .expect("event-clock lookahead instance has instrument")
+                            .clone();
+                        self.trade_count_lookaheads.push(instrument, instance);
+                    }
+                    LookaheadKind::BboPriceChange => {
+                        let instrument = instance
+                            .event_clock_instrument()
+                            .expect("event-clock lookahead instance has instrument")
+                            .clone();
+                        self.bbo_price_change_lookaheads.push(instrument, instance);
+                    }
+                    LookaheadKind::BboQuantityChange => {
+                        let instrument = instance
+                            .event_clock_instrument()
+                            .expect("event-clock lookahead instance has instrument")
+                            .clone();
+                        self.bbo_quantity_change_lookaheads
+                            .push(instrument, instance);
                     }
                     LookaheadKind::Volume => {
                         let instrument = instance

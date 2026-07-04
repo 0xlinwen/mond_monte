@@ -300,7 +300,7 @@ pub(crate) fn validate_lookaheads(
                 );
                 validate_positive_param(&lookahead.params, &path, "seconds", errors);
             }
-            "MarketUpdateLookahead" => {
+            "TradeCountLookahead" | "BBOPriceChangeLookahead" | "BBOQuantityChangeLookahead" => {
                 validate_lookahead_signal_ref(
                     &lookahead.params,
                     &path,
@@ -308,32 +308,8 @@ pub(crate) fn validate_lookaheads(
                     signal_ids,
                     errors,
                 );
+                validate_string_param(&lookahead.params, &path, "instrument", errors);
                 validate_positive_integer_param(&lookahead.params, &path, "length", errors);
-                for field in ["trades", "bbo_updates", "book_updates"] {
-                    match lookahead.params.get(field) {
-                        Some(value) => validate_bool_value(value, &path, field, errors),
-                        None => errors.push(ValidationError::new(
-                            format!("{path}.{field}"),
-                            "missing boolean field",
-                        )),
-                    }
-                }
-                let has_update_type =
-                    ["trades", "bbo_updates", "book_updates"]
-                        .into_iter()
-                        .any(|field| {
-                            lookahead
-                                .params
-                                .get(field)
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false)
-                        });
-                if !has_update_type {
-                    errors.push(ValidationError::new(
-                        path,
-                        "at least one of trades, bbo_updates, or book_updates must be true",
-                    ));
-                }
             }
             "VolumeLookahead" => {
                 validate_lookahead_signal_ref(

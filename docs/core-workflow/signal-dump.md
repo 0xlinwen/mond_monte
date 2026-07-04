@@ -57,18 +57,25 @@ implementations live in
 
 ```python
 from algo_trading.capture import (
-    MarketUpdateLookahead,
+    BBOPriceChangeLookahead,
+    BBOQuantityChangeLookahead,
     SignalLookahead,
     TimeLookahead,
+    TradeCountLookahead,
     VolumeLookahead,
 )
 ```
 
 - `TimeLookahead(signal, seconds)`: snapshots `signal` after the timestamp has
   advanced by `seconds`.
-- `MarketUpdateLookahead(signal, length, trades, bbo_updates, book_updates)`:
-  snapshots `signal` after `length` matching market updates. Synthetic book
-  updates are ignored.
+- `TradeCountLookahead(signal, instrument, length)`: snapshots `signal` after
+  `length` future trades for `instrument`.
+- `BBOPriceChangeLookahead(signal, instrument, length)`: snapshots `signal`
+  after `length` future packets that contain a best bid or offer price change
+  for `instrument`. Synthetic book updates are ignored.
+- `BBOQuantityChangeLookahead(signal, instrument, length)`: snapshots `signal`
+  after `length` future packets that contain a size update on the best bid or
+  offer for `instrument`. Synthetic book updates are ignored.
 - `VolumeLookahead(signal, instrument, volume)`: snapshots `signal` after
   cumulative future trade volume for `instrument` reaches `volume`.
 - `SignalLookahead(observation_signal, clock_signal, threshold_signal)`:

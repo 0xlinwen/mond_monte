@@ -102,11 +102,12 @@ writing rows.
 DataCapture specs may also include `lookaheads`. A lookahead creates one pending
 future snapshot each time a sampler fires, then fills an extra output column for
 the original row when its condition is satisfied. Supported conditions are:
-fixed elapsed time (`TimeLookahead`), a count of matching market updates
-(`MarketUpdateLookahead`), cumulative trade volume (`VolumeLookahead`), and a
-monotonic signal threshold (`SignalLookahead`). If the condition is not met
-before the capture ends, or the snapshotted signal is invalid, the output cell is
-blank.
+fixed elapsed time (`TimeLookahead`), instrument-scoped event clocks
+(`TradeCountLookahead`, `BBOPriceChangeLookahead`, and
+`BBOQuantityChangeLookahead`), cumulative trade volume (`VolumeLookahead`), and
+a monotonic signal threshold (`SignalLookahead`). If the condition is not met
+before the capture ends, or the snapshotted signal is invalid, the output cell
+is blank.
 
 Example Strategy construction:
 

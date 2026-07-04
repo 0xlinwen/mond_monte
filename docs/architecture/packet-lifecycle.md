@@ -165,8 +165,10 @@ During market update processing, DataCapture does this:
 
 1. Record Signal notifications from the cycles so lookaheads and impulse
    samplers can see dirty Signals.
-2. Advance `MarketUpdateLookahead` and `VolumeLookahead` instances that match
-   the cycles.
+2. Advance instrument-scoped event-clock lookaheads
+   (`TradeCountLookahead`, `BBOPriceChangeLookahead`, and
+   `BBOQuantityChangeLookahead`) plus `VolumeLookahead` instances that match the
+   cycles.
 3. Deliver each cycle to `BookSampler` and `TradeSampler`.
 4. Deliver each cycle's Signal notifications to `ImpulseSampler`.
 5. If any sampler fires and the timestamp is inside the capture window,

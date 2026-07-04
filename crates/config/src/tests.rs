@@ -497,13 +497,25 @@ fn parses_valid_data_capture_lookahead_json() {
               "seconds": 1
             },
             {
-              "id": "MarketUpdateLookahead:mid_5",
-              "type": "MarketUpdateLookahead",
+              "id": "TradeCountLookahead:mid_5_trades",
+              "type": "TradeCountLookahead",
               "signal": "Midpoint:coinbase",
-              "length": 5,
-              "trades": true,
-              "bbo_updates": true,
-              "book_updates": false
+              "instrument": "COINBASE.MONUSD",
+              "length": 5
+            },
+            {
+              "id": "BBOPriceChangeLookahead:mid_5_prices",
+              "type": "BBOPriceChangeLookahead",
+              "signal": "Midpoint:coinbase",
+              "instrument": "COINBASE.MONUSD",
+              "length": 5
+            },
+            {
+              "id": "BBOQuantityChangeLookahead:mid_5_quantities",
+              "type": "BBOQuantityChangeLookahead",
+              "signal": "Midpoint:coinbase",
+              "instrument": "COINBASE.MONUSD",
+              "length": 5
             },
             {
               "id": "VolumeLookahead:mid_1000",
@@ -531,15 +543,15 @@ fn parses_valid_data_capture_lookahead_json() {
 
     let config = DataCaptureConfig::from_json(json).unwrap();
 
-    assert_eq!(config.lookaheads.len(), 4);
+    assert_eq!(config.lookaheads.len(), 6);
     assert_eq!(
-        config.lookaheads[3].lookahead_type.as_deref(),
+        config.lookaheads[5].lookahead_type.as_deref(),
         Some("SignalLookahead")
     );
 }
 
 #[test]
-fn rejects_market_update_lookahead_without_update_type() {
+fn rejects_event_clock_lookahead_without_instrument() {
     let json = r#"
         {
           "samplers": [
@@ -558,13 +570,10 @@ fn rejects_market_update_lookahead_without_update_type() {
           ],
           "lookaheads": [
             {
-              "id": "MarketUpdateLookahead:mid_5",
-              "type": "MarketUpdateLookahead",
+              "id": "TradeCountLookahead:mid_5",
+              "type": "TradeCountLookahead",
               "signal": "Midpoint:coinbase",
-              "length": 5,
-              "trades": false,
-              "bbo_updates": false,
-              "book_updates": false
+              "length": 5
             }
           ],
           "capture_signals": ["Midpoint:coinbase"],
@@ -578,7 +587,7 @@ fn rejects_market_update_lookahead_without_update_type() {
 
     assert_validation_message_contains(
         DataCaptureConfig::from_json(json),
-        "lookaheads[0]: at least one of trades, bbo_updates, or book_updates must be true",
+        "lookaheads[0].instrument: missing string field",
     );
 }
 

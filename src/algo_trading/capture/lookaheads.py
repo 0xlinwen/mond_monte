@@ -52,38 +52,27 @@ class TimeLookahead(Lookahead):
         return self.params["seconds"]
 
 
+def _validate_positive_integer(name: str, value: int) -> None:
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+
+
 @dataclass(frozen=True)
-class MarketUpdateLookahead(Lookahead):
+class _InstrumentLengthLookahead(Lookahead):
     def __init__(
         self,
+        lookahead_type: str,
         signal: Signal | Mapping[str, Any],
+        instrument: str,
         length: int,
-        *,
-        trades: bool,
-        bbo_updates: bool,
-        book_updates: bool,
     ) -> None:
-        if not isinstance(length, int) or isinstance(length, bool) or length <= 0:
-            raise ValueError("length must be a positive integer")
-        for field_name, value in {
-            "trades": trades,
-            "bbo_updates": bbo_updates,
-            "book_updates": book_updates,
-        }.items():
-            if not isinstance(value, bool):
-                raise ValueError(f"{field_name} must be a bool")
-        if not any([trades, bbo_updates, book_updates]):
-            raise ValueError(
-                "at least one of trades, bbo_updates, or book_updates must be true"
-            )
+        _validate_positive_integer("length", length)
         super().__init__(
-            type="MarketUpdateLookahead",
+            type=lookahead_type,
             params={
                 "signal": signal,
+                "instrument": instrument,
                 "length": length,
-                "trades": trades,
-                "bbo_updates": bbo_updates,
-                "book_updates": book_updates,
             },
         )
 
@@ -92,20 +81,49 @@ class MarketUpdateLookahead(Lookahead):
         return self.params["signal"]
 
     @property
+    def instrument(self) -> str:
+        return str(self.params["instrument"])
+
+    @property
     def length(self) -> int:
         return int(self.params["length"])
 
     @property
-    def trades(self) -> bool:
-        return bool(self.params["trades"])
+    def required_instruments(self) -> set[str]:
+        return find_instruments(self.params) | {self.instrument}
 
-    @property
-    def bbo_updates(self) -> bool:
-        return bool(self.params["bbo_updates"])
 
-    @property
-    def book_updates(self) -> bool:
-        return bool(self.params["book_updates"])
+@dataclass(frozen=True)
+class TradeCountLookahead(_InstrumentLengthLookahead):
+    def __init__(
+        self,
+        signal: Signal | Mapping[str, Any],
+        instrument: str,
+        length: int,
+    ) -> None:
+        super().__init__("TradeCountLookahead", signal, instrument, length)
+
+
+@dataclass(frozen=True)
+class BBOPriceChangeLookahead(_InstrumentLengthLookahead):
+    def __init__(
+        self,
+        signal: Signal | Mapping[str, Any],
+        instrument: str,
+        length: int,
+    ) -> None:
+        super().__init__("BBOPriceChangeLookahead", signal, instrument, length)
+
+
+@dataclass(frozen=True)
+class BBOQuantityChangeLookahead(_InstrumentLengthLookahead):
+    def __init__(
+        self,
+        signal: Signal | Mapping[str, Any],
+        instrument: str,
+        length: int,
+    ) -> None:
+        super().__init__("BBOQuantityChangeLookahead", signal, instrument, length)
 
 
 @dataclass(frozen=True)

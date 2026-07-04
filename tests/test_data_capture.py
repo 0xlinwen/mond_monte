@@ -12,15 +12,17 @@ import unittest
 from unittest.mock import patch
 
 from algo_trading.capture import (
+    BBOPriceChangeLookahead,
+    BBOQuantityChangeLookahead,
     BookSampler,
     ClockSampler,
     Capturer,
     DataCaptureSpec,
     EOPSignalSampler,
     ImpulseSampler,
-    MarketUpdateLookahead,
     SignalLookahead,
     TimeLookahead,
+    TradeCountLookahead,
     TradeSampler,
     VolumeLookahead,
 )
@@ -522,12 +524,20 @@ class DataCaptureSpecTests(unittest.TestCase):
         clock = ClockSampler(interval_ms=250)
         midpoint = Midpoint("COINBASE.MONUSD")
         time_lookahead = TimeLookahead(midpoint, seconds=1.5)
-        market_update_lookahead = MarketUpdateLookahead(
+        trade_count_lookahead = TradeCountLookahead(
             midpoint,
+            "COINBASE.MONUSD",
             length=3,
-            trades=True,
-            bbo_updates=False,
-            book_updates=True,
+        )
+        bbo_price_lookahead = BBOPriceChangeLookahead(
+            midpoint,
+            "COINBASE.MONUSD",
+            length=2,
+        )
+        bbo_quantity_lookahead = BBOQuantityChangeLookahead(
+            midpoint,
+            "COINBASE.MONUSD",
+            length=4,
         )
         volume_lookahead = VolumeLookahead(midpoint, "KURU.MONUSDC", 10_000)
         clock_signal = Constant(1.0)
@@ -542,10 +552,15 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(clock.interval_ms, 250)
         self.assertEqual(time_lookahead.signal, midpoint)
         self.assertEqual(time_lookahead.seconds, 1.5)
-        self.assertEqual(market_update_lookahead.length, 3)
-        self.assertTrue(market_update_lookahead.trades)
-        self.assertFalse(market_update_lookahead.bbo_updates)
-        self.assertTrue(market_update_lookahead.book_updates)
+        self.assertEqual(trade_count_lookahead.signal, midpoint)
+        self.assertEqual(trade_count_lookahead.instrument, "COINBASE.MONUSD")
+        self.assertEqual(trade_count_lookahead.length, 3)
+        self.assertEqual(bbo_price_lookahead.signal, midpoint)
+        self.assertEqual(bbo_price_lookahead.instrument, "COINBASE.MONUSD")
+        self.assertEqual(bbo_price_lookahead.length, 2)
+        self.assertEqual(bbo_quantity_lookahead.signal, midpoint)
+        self.assertEqual(bbo_quantity_lookahead.instrument, "COINBASE.MONUSD")
+        self.assertEqual(bbo_quantity_lookahead.length, 4)
         self.assertEqual(volume_lookahead.instrument, "KURU.MONUSDC")
         self.assertEqual(volume_lookahead.volume, 10_000)
         self.assertEqual(signal_lookahead.observation_signal, midpoint)
@@ -1752,12 +1767,15 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 capture_signals=[bp, bq, aq, ap, sqty, px, mid, packet_count],
                 lookaheads=[
                     TimeLookahead(mid, seconds=1.0),
-                    MarketUpdateLookahead(
+                    BBOPriceChangeLookahead(
                         mid,
+                        instrument,
                         length=5,
-                        trades=True,
-                        bbo_updates=True,
-                        book_updates=False,
+                    ),
+                    BBOQuantityChangeLookahead(
+                        mid,
+                        instrument,
+                        length=5,
                     ),
                     VolumeLookahead(mid, instrument=instrument, volume=10_000),
                     SignalLookahead(
@@ -1826,12 +1844,10 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                     TimeLookahead(baseline, seconds=4.0),
                     TimeLookahead(baseline, seconds=8.0),
                     TimeLookahead(baseline, seconds=16.0),
-                    MarketUpdateLookahead(
+                    TradeCountLookahead(
                         baseline,
+                        "COINBASE.ETHUSD",
                         length=10,
-                        trades=True,
-                        bbo_updates=False,
-                        book_updates=False,
                     ),
                     VolumeLookahead(
                         baseline,
