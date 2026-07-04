@@ -15,9 +15,11 @@ from .trade_price import (
     EventWeightedEMATradePriceFitSignal,
     VolumeClockedEMATradePriceFitSignal,
 )
+from .trade_volume import CumulativeTradeVolumeFitSignal
 
 __all__ = [
     "AutoRatioRelativePriceFitSignal",
+    "CumulativeTradeVolumeFitSignal",
     "EventWeightedEMATradePriceFitSignal",
     "FitSignal",
     "MidpointFitSignal",

@@ -24,6 +24,7 @@ from algo_trading.capture import (
     TradeSampler,
     VolumeLookahead,
 )
+from algo_trading.fit_signals import CumulativeTradeVolumeFitSignal
 from algo_trading.signals import (
     Accumulator,
     BlockchainAttr,
@@ -1771,6 +1772,86 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 ],
                 start_ts="2026-06-23T09:00:00 GMT",
                 end_ts="2026-06-23T09:05:00 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                },
+            )
+
+            self.assertEqual(
+                output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
+    def test_weth_sampler_lookahead_profile_fixture_csv_signal_dump_uses_rust_engine(
+        self,
+    ) -> None:
+        instruments = [
+            "BINANCE.ETHUSDTP",
+            "BINANCE.ETHUSDT",
+            "BYBIT.ETHUSDTP",
+            "COINBASE.ETHUSD",
+            "OKX.ETHUSDT",
+            "OKX.ETHUSDTP",
+        ]
+        baseline = Midpoint("COINBASE.ETHUSD")
+        cumulative_volume = CumulativeTradeVolumeFitSignal(
+            "BINANCE.ETHUSDTP"
+        ).get_signal()
+        samplers = []
+        for instrument in instruments:
+            samplers.extend(
+                [
+                    BookSampler(instrument=instrument, bbo_price_only=True),
+                    TradeSampler(instrument=instrument, end_of_packet=True),
+                ]
+            )
+        fixture_stem = (
+            "weth_sampler_lookahead_profile_2026-06-29_060000_060100"
+        )
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=[baseline],
+                capture_signals=[],
+                lookaheads=[
+                    TimeLookahead(baseline, seconds=1.0),
+                    TimeLookahead(baseline, seconds=2.0),
+                    TimeLookahead(baseline, seconds=4.0),
+                    TimeLookahead(baseline, seconds=8.0),
+                    TimeLookahead(baseline, seconds=16.0),
+                    MarketUpdateLookahead(
+                        baseline,
+                        length=10,
+                        trades=True,
+                        bbo_updates=False,
+                        book_updates=False,
+                    ),
+                    VolumeLookahead(
+                        baseline,
+                        instrument="BINANCE.ETHUSDT",
+                        volume=100,
+                    ),
+                    SignalLookahead(
+                        observation_signal=baseline,
+                        clock_signal=cumulative_volume,
+                        threshold_signal=Constant(10),
+                    ),
+                    SignalLookahead(
+                        observation_signal=baseline,
+                        clock_signal=cumulative_volume,
+                        threshold_signal=Constant(20),
+                    ),
+                ],
+                samplers=samplers,
+                start_ts="2026-06-29T06:00:00 GMT",
+                end_ts="2026-06-29T06:01:00 GMT",
                 output_path=str(output_path),
                 output_format="csv",
             )

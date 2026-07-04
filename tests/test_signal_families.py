@@ -4,6 +4,7 @@ import unittest
 
 from algo_trading.fit_signals import (
     AutoRatioRelativePriceFitSignal,
+    CumulativeTradeVolumeFitSignal,
     EventWeightedEMATradePriceFitSignal,
     FitSignal,
     MidpointFitSignal,
@@ -26,6 +27,7 @@ from algo_trading.signal_families.trade_price import (
     get_volume_clocked_ema_trade_price_signals,
 )
 from algo_trading.signals import (
+    Accumulator,
     Constant,
     EMA,
     Expression,
@@ -35,6 +37,7 @@ from algo_trading.signals import (
     PriceForRestingQuantity,
     TimeClock,
     TradeAttrImpulse,
+    TradePacketAccumulatorImpulse,
     VolumeClockedEMA,
     WeightedEMA,
 )
@@ -228,6 +231,23 @@ class SignalFamiliesTests(unittest.TestCase):
                 "BINANCE.MONUSDTP",
                 half_lives=[0],
             )
+
+    def test_cumulative_trade_volume_fit_signal_returns_monotonic_volume_recipe(
+        self,
+    ) -> None:
+        fit_signal = CumulativeTradeVolumeFitSignal("BINANCE.MONUSDTP")
+        packet_quantity = TradePacketAccumulatorImpulse("BINANCE.MONUSDTP", "quantity")
+        expected = Accumulator(
+            input_signal=packet_quantity,
+            snap_signal=packet_quantity,
+        )
+
+        self.assertEqual(fit_signal.name, "trade_cumulative_volume_BINANCE.MONUSDTP")
+        self.assertEqual(fit_signal.parameters, {"instrument": "BINANCE.MONUSDTP"})
+        self.assertFalse(fit_signal.price_centered)
+        self.assertTrue(fit_signal.zero_centered)
+        self.assertEqual(fit_signal.get_signal(), expected)
+        self.assertEqual(expected.required_instruments, {"BINANCE.MONUSDTP"})
 
     def test_get_relative_price_signals_auto_ratio_returns_adjusted_relative_price_signal(
         self,
