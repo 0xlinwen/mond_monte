@@ -108,6 +108,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "algo-mm-market-data-viewer"
+version = "0.1.0"
+dependencies = [
+ "algo-mm-core",
+ "algo-mm-engine",
+ "algo-mm-feed",
+ "algo-mm-valuation",
+ "anyhow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "algo-mm-post-trade"
 version = "0.1.0"
 dependencies = [

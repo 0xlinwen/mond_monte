@@ -1,16 +1,9 @@
-#[path = "market_data_viewer/apply.rs"]
 mod apply;
-#[path = "market_data_viewer/config.rs"]
 mod config;
-#[path = "market_data_viewer/http.rs"]
 mod http;
-#[path = "market_data_viewer/nats.rs"]
 mod nats;
-#[path = "market_data_viewer/parser.rs"]
 mod parser;
-#[path = "market_data_viewer/state.rs"]
 mod state;
-#[path = "market_data_viewer/ui.rs"]
 mod ui;
 
 use anyhow::Result;
@@ -36,5 +29,4 @@ fn main() -> Result<()> {
 }
 
 #[cfg(test)]
-#[path = "market_data_viewer/tests.rs"]
 mod tests;
