@@ -94,6 +94,14 @@ impl SignalContext {
             .and_then(|index| self.snapshots.get(*index))
     }
 
+    pub fn signal_index(&self, id: &SignalId) -> Option<usize> {
+        self.signal_indices.get(id).copied()
+    }
+
+    pub fn snapshot_by_index(&self, index: usize) -> Option<&SignalSnapshot> {
+        self.snapshots.get(index)
+    }
+
     pub fn number(&self, id: &SignalId) -> Option<f64> {
         self.snapshot(id)
             .and_then(|snapshot| snapshot.value.as_f64())

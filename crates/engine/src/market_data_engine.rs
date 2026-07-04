@@ -866,6 +866,14 @@ impl MarketDataEngine {
         self.valuation.signal_snapshot(id)
     }
 
+    pub fn signal_index(&self, id: &SignalId) -> Option<usize> {
+        self.valuation.signal_index(id)
+    }
+
+    pub fn signal_snapshot_by_index(&self, index: usize) -> Option<&SignalSnapshot> {
+        self.valuation.signal_snapshot_by_index(index)
+    }
+
     pub fn signal_snapshots(&self) -> BTreeMap<SignalId, SignalSnapshot> {
         self.valuation
             .topological_order()

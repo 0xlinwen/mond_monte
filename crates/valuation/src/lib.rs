@@ -281,6 +281,14 @@ impl ValuationRuntime {
         self.context.snapshot(id).cloned()
     }
 
+    pub fn signal_index(&self, id: &SignalId) -> Option<usize> {
+        self.context.signal_index(id)
+    }
+
+    pub fn signal_snapshot_by_index(&self, index: usize) -> Option<&SignalSnapshot> {
+        self.context.snapshot_by_index(index)
+    }
+
     pub fn signal_value(&self, id: &SignalId) -> Option<SignalValue> {
         self.signal_snapshot(id).map(|snapshot| snapshot.value)
     }

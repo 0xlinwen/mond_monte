@@ -52,7 +52,8 @@ impl HistoricalSignalDumpRun {
             market_data.set_profiling_enabled(profiling_enabled);
             market_data
         };
-        let data_capture = DataCaptureProcess::new(&config, start_ns, end_ns)?;
+        let mut data_capture = DataCaptureProcess::new(&config, start_ns, end_ns)?;
+        data_capture.resolve_signal_indices(&market_data)?;
         let clock_config = capture_event_loop_clock_config(&config, start_ns)?;
         #[cfg(feature = "profiling")]
         let data_capture = {

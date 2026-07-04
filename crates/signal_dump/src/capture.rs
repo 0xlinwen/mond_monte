@@ -1,7 +1,7 @@
 #[cfg(feature = "profiling")]
 use crate::profile::SignalDumpProfile;
 use crate::{
-    formatting::{formatted_signal_snapshot, signal_column},
+    formatting::{formatted_signal_snapshot, formatted_signal_snapshot_ref, signal_column},
     lookaheads::{LookaheadInstance, LookaheadKind, LookaheadNode},
     samplers::SamplerNode,
 };
@@ -220,6 +220,7 @@ pub(crate) struct DataCaptureProcess {
     packet_bbo_quantity_change_instruments: BTreeSet<InstrumentId>,
     packet_dirty_signals: BTreeSet<SignalId>,
     signal_ids: Vec<SignalId>,
+    signal_indices: Option<Vec<usize>>,
     columns: Vec<String>,
     rows: Vec<CaptureRow>,
     #[cfg(feature = "profiling")]
@@ -405,6 +406,7 @@ impl DataCaptureProcess {
             packet_bbo_quantity_change_instruments: BTreeSet::new(),
             packet_dirty_signals: BTreeSet::new(),
             signal_ids,
+            signal_indices: None,
             columns,
             rows: Vec::new(),
             #[cfg(feature = "profiling")]
@@ -415,6 +417,20 @@ impl DataCaptureProcess {
     #[cfg(feature = "profiling")]
     pub(crate) fn set_profiling_enabled(&mut self, enabled: bool) {
         self.profile.set_enabled(enabled);
+    }
+
+    pub(crate) fn resolve_signal_indices(&mut self, engine: &MarketDataEngine) -> Result<()> {
+        let signal_indices = self
+            .signal_ids
+            .iter()
+            .map(|id| {
+                engine
+                    .signal_index(id)
+                    .ok_or_else(|| anyhow!("capture signal {id} is not defined"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.signal_indices = Some(signal_indices);
+        Ok(())
     }
 
     pub(crate) fn on_market_data_update(
@@ -871,10 +887,16 @@ impl DataCaptureProcess {
         let row_index = self.rows.len();
         #[cfg(feature = "profiling")]
         let signal_start = self.profile.enabled().then(Instant::now);
+        if self.signal_indices.is_none() {
+            self.resolve_signal_indices(engine)
+                .expect("capture signals are validated at startup");
+        }
         let signal_values = self
-            .signal_ids
+            .signal_indices
+            .as_ref()
+            .expect("capture signal indices are resolved")
             .iter()
-            .map(|id| formatted_signal_snapshot(engine, id))
+            .map(|index| formatted_signal_snapshot_ref(engine.signal_snapshot_by_index(*index)))
             .collect();
         #[cfg(feature = "profiling")]
         if let Some(signal_start) = signal_start {

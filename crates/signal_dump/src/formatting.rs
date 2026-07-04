@@ -1,7 +1,7 @@
 use algo_mm_config::{DataCaptureConfig, SignalConfig};
 use algo_mm_core::{Side, SignalId, Timestamp};
 use algo_mm_engine::MarketDataEngine;
-use algo_mm_valuation::SignalValue;
+use algo_mm_valuation::{SignalSnapshot, SignalValue};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
@@ -155,8 +155,12 @@ pub(crate) fn format_signal_value(value: &SignalValue) -> String {
 }
 
 pub(crate) fn formatted_signal_snapshot(engine: &MarketDataEngine, id: &SignalId) -> String {
-    engine
-        .signal_snapshot(id)
+    let snapshot = engine.signal_snapshot(id);
+    formatted_signal_snapshot_ref(snapshot.as_ref())
+}
+
+pub(crate) fn formatted_signal_snapshot_ref(snapshot: Option<&SignalSnapshot>) -> String {
+    snapshot
         .filter(|snapshot| snapshot.is_valid)
         .map(|snapshot| format_signal_value(&snapshot.value))
         .unwrap_or_default()
