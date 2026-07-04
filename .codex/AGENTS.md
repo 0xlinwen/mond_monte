@@ -10,6 +10,12 @@
 - Explain both what changed and why when the context is not obvious.
 - Bias toward brevity. Less-important changes should be more brief.
 
+## Python And Rust Module Size
+
+- Try to avoid creating long Python or Rust files (>500 LOC). If a file grows
+  this large, consider whether it should be broken up into smaller modules that
+  are logically organized.
+
 ## New Signals
 
 - When adding a new signal, add a capture test with reasonable sampling that
