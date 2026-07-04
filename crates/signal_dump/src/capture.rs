@@ -62,10 +62,12 @@ pub(crate) fn apply_packet_to_capture(
 ) {
     #[cfg(feature = "profiling")]
     let packet_start = data_capture.profile.enabled().then(Instant::now);
+    let mut cycles = Vec::with_capacity(2);
     for update in packet.into_updates() {
+        cycles.clear();
         #[cfg(feature = "profiling")]
         let market_data_start = data_capture.profile.enabled().then(Instant::now);
-        let cycles = market_data.on_update(update);
+        market_data.on_update_into(update, &mut cycles);
         #[cfg(feature = "profiling")]
         {
             if let Some(market_data_start) = market_data_start {
@@ -859,13 +861,9 @@ impl DataCaptureProcess {
     }
 
     pub(crate) fn record_cycle_signal_notifications(&mut self, cycles: &[MarketDataEngineCycle]) {
-        self.record_signal_notifications(
-            &cycles
-                .iter()
-                .flat_map(MarketDataEngineCycle::signal_notifications)
-                .cloned()
-                .collect::<Vec<_>>(),
-        );
+        for cycle in cycles {
+            self.record_signal_notifications(cycle.signal_notifications());
+        }
     }
 
     pub(crate) fn record_signal_notifications(&mut self, notifications: &[SignalNotification]) {

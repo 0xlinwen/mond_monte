@@ -240,11 +240,13 @@ impl HistoricalSignalTraceRun {
         let packet_instruments = packet_instruments(&packet);
         let packet_in_range = packet_timestamp >= self.start_ns && packet_timestamp < self.end_ns;
 
+        let mut cycles = Vec::with_capacity(2);
         for (packet_update_index, update) in packet.into_updates().into_iter().enumerate() {
+            cycles.clear();
             let timestamp_ns = update.timestamp();
             let update_in_range = timestamp_ns >= self.start_ns && timestamp_ns < self.end_ns;
             let trace_update = trace_update(&update);
-            let cycles = self.market_data.on_update(update);
+            self.market_data.on_update_into(update, &mut cycles);
             let notifications = trace_cycle_notifications(&cycles);
             if update_in_range {
                 frames.push(self.trace_frame(
