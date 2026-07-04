@@ -18,8 +18,6 @@ from .samplers import (
     Sampler,
     TradeSampler,
 )
-from .signal_viewer import SignalViewerServer, build_signal_viewer
-
 __all__ = [
     "BBOPriceChangeLookahead",
     "BBOQuantityChangeLookahead",
@@ -40,3 +38,14 @@ __all__ = [
     "build_signal_viewer",
     "capture_book_fields_from_market_data_to_csv",
 ]
+
+
+def __getattr__(name: str) -> object:
+    if name in {"SignalViewerServer", "build_signal_viewer"}:
+        from .signal_viewer import SignalViewerServer, build_signal_viewer
+
+        return {
+            "SignalViewerServer": SignalViewerServer,
+            "build_signal_viewer": build_signal_viewer,
+        }[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
