@@ -5,6 +5,58 @@ use algo_mm_feed::{BookUpdate, FeedBookLevel, OrderBookUpdate, TradeUpdate};
 use std::collections::BTreeSet;
 
 #[test]
+fn omitted_init_ts_defaults_to_ten_seconds_before_start_ts() {
+    let json = r#"{
+          "samplers": [],
+          "signals": [],
+          "capture_signals": [],
+          "feeds": [],
+          "start_ts": 20000000000,
+          "end_ts": 30000000000,
+          "output_format": "csv"
+        }"#;
+    let config = DataCaptureConfig::from_json(json).unwrap();
+
+    assert_eq!(
+        init_ns_from_config(&config, 20_000_000_000).unwrap(),
+        10_000_000_000
+    );
+}
+
+#[test]
+fn omitted_init_ts_saturates_at_zero() {
+    let json = r#"{
+          "samplers": [],
+          "signals": [],
+          "capture_signals": [],
+          "feeds": [],
+          "start_ts": 5000000000,
+          "end_ts": 30000000000,
+          "output_format": "csv"
+        }"#;
+    let config = DataCaptureConfig::from_json(json).unwrap();
+
+    assert_eq!(init_ns_from_config(&config, 5_000_000_000).unwrap(), 0);
+}
+
+#[test]
+fn explicit_init_ts_is_honored() {
+    let json = r#"{
+          "samplers": [],
+          "signals": [],
+          "capture_signals": [],
+          "feeds": [],
+          "init_ts": 123,
+          "start_ts": 20000000000,
+          "end_ts": 30000000000,
+          "output_format": "csv"
+        }"#;
+    let config = DataCaptureConfig::from_json(json).unwrap();
+
+    assert_eq!(init_ns_from_config(&config, 20_000_000_000).unwrap(), 123);
+}
+
+#[test]
 fn trade_sampler_snapshots_signals_at_callback_time() {
     let json = r#"{
           "samplers": [

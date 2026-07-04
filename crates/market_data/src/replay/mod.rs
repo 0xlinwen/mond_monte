@@ -38,8 +38,6 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 use std::{env, path::PathBuf};
 
-const THREE_HOURS_NS: i64 = 3 * 60 * 60 * 1_000_000_000;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ChainPosition {
     block_number: u64,

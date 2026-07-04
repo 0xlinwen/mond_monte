@@ -28,6 +28,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+const DEFAULT_INIT_LOOKBACK_NS: Timestamp = 10 * 1_000_000_000;
+
 const SIGNAL_CAPTURE_ROOT_ENV: &str = "SIGNAL_CAPTURE_ROOT";
 
 fn main() -> Result<()> {
@@ -332,10 +334,7 @@ impl HistoricalSignalDumpRun {
 
         let start_ns = required_timestamp_ns(config.start_ts.as_ref(), "start_ts")?;
         let end_ns = required_timestamp_ns(config.end_ts.as_ref(), "end_ts")?;
-        let init_ns = match config.init_ts.as_ref() {
-            Some(value) => required_timestamp_ns(Some(value), "init_ts")?,
-            None => start_ns,
-        };
+        let init_ns = init_ns_from_config(&config, start_ns)?;
         if init_ns > start_ns {
             bail!("init_ts must be <= start_ts");
         }
@@ -593,10 +592,7 @@ impl HistoricalSignalTraceRun {
     ) -> Result<Self> {
         let start_ns = required_timestamp_ns(config.start_ts.as_ref(), "start_ts")?;
         let end_ns = required_timestamp_ns(config.end_ts.as_ref(), "end_ts")?;
-        let init_ns = match config.init_ts.as_ref() {
-            Some(value) => required_timestamp_ns(Some(value), "init_ts")?,
-            None => start_ns,
-        };
+        let init_ns = init_ns_from_config(&config, start_ns)?;
         if init_ns > start_ns {
             bail!("init_ts must be <= start_ts");
         }
@@ -1975,6 +1971,13 @@ fn formatted_signal_snapshot(engine: &MarketDataEngine, id: &SignalId) -> String
         .filter(|snapshot| snapshot.is_valid)
         .map(|snapshot| format_signal_value(&snapshot.value))
         .unwrap_or_default()
+}
+
+fn init_ns_from_config(config: &DataCaptureConfig, start_ns: Timestamp) -> Result<Timestamp> {
+    match config.init_ts.as_ref() {
+        Some(value) => required_timestamp_ns(Some(value), "init_ts"),
+        None => Ok(start_ns.saturating_sub(DEFAULT_INIT_LOOKBACK_NS)),
+    }
 }
 
 fn required_timestamp_ns(value: Option<&JsonValue>, field: &str) -> Result<Timestamp> {

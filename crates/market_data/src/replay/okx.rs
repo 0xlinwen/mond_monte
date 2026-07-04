@@ -13,8 +13,8 @@ use std::{
 #[cfg(feature = "profiling")]
 use super::{HistoricalReplayProfile, record_replay_avro_read, replay_profile_start};
 use super::{
-    THREE_HOURS_NS, array_field_at, canonical_market_data_config_path, collect_packets,
-    double_field_at, long_field_at, record_fields, side_field_at, union_record_field_at,
+    array_field_at, canonical_market_data_config_path, collect_packets, double_field_at,
+    long_field_at, record_fields, side_field_at, union_record_field_at,
 };
 
 pub(crate) struct OkxHistoricalSource {
@@ -62,7 +62,6 @@ impl OkxHistoricalSource {
         let market = self.market_for_instrument(instrument)?;
         let start_ns_i64 = i64::try_from(start_ns).context("start_ts exceeds i64")?;
         let end_ns_i64 = i64::try_from(end_ns).context("end_ts exceeds i64")?;
-        let replay_start_ns = start_ns_i64.saturating_sub(THREE_HOURS_NS);
         let mut raw_events = Vec::new();
         #[cfg(feature = "profiling")]
         let raw_events_before = raw_events.len();
@@ -72,7 +71,7 @@ impl OkxHistoricalSource {
             market_data_root,
             market.category,
             &market.inst_id,
-            replay_start_ns,
+            start_ns_i64,
             end_ns_i64,
             &mut raw_events,
         )?;

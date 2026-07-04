@@ -161,6 +161,71 @@ pub fn discover_avro_files(
     Ok(files.into_iter().map(|window| window.path).collect())
 }
 
+pub fn discover_avro_files_at_or_before(
+    partition_root: &Path,
+    target_ns: i64,
+) -> Result<Vec<PathBuf>> {
+    if !partition_root.exists() {
+        return Ok(Vec::new());
+    }
+
+    let mut files = Vec::new();
+    for year_entry in fs::read_dir(partition_root)
+        .with_context(|| format!("failed to read directory {}", partition_root.display()))?
+    {
+        let year_entry = year_entry
+            .with_context(|| format!("failed to read entry in {}", partition_root.display()))?;
+        let year_path = year_entry.path();
+        if !year_path.is_dir() {
+            continue;
+        }
+        for month_entry in fs::read_dir(&year_path)
+            .with_context(|| format!("failed to read directory {}", year_path.display()))?
+        {
+            let month_entry = month_entry
+                .with_context(|| format!("failed to read entry in {}", year_path.display()))?;
+            let month_path = month_entry.path();
+            if !month_path.is_dir() {
+                continue;
+            }
+            for day_entry in fs::read_dir(&month_path)
+                .with_context(|| format!("failed to read directory {}", month_path.display()))?
+            {
+                let day_entry = day_entry
+                    .with_context(|| format!("failed to read entry in {}", month_path.display()))?;
+                let day_path = day_entry.path();
+                if !day_path.is_dir() {
+                    continue;
+                }
+                for file_entry in fs::read_dir(&day_path)
+                    .with_context(|| format!("failed to read directory {}", day_path.display()))?
+                {
+                    let file_entry = file_entry.with_context(|| {
+                        format!("failed to read entry in {}", day_path.display())
+                    })?;
+                    let path = file_entry.path();
+                    let Some(window) = parse_avro_file_name(&path) else {
+                        continue;
+                    };
+                    if window.start_ns <= target_ns {
+                        files.push(window);
+                    }
+                }
+            }
+        }
+    }
+
+    files.sort_by(|left, right| {
+        (
+            right.start_ns,
+            right.stop_ns.unwrap_or(i64::MAX),
+            &right.path,
+        )
+            .cmp(&(left.start_ns, left.stop_ns.unwrap_or(i64::MAX), &left.path))
+    });
+    Ok(files.into_iter().map(|window| window.path).collect())
+}
+
 fn last_avro_timestamp_ns(path: &Path, timestamp_fields: &[&str]) -> Result<Option<i64>> {
     let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let reader = Reader::new(file).with_context(|| format!("failed to read {}", path.display()))?;
@@ -245,6 +310,9 @@ fn dated_partition_dir(root: &Path, timestamp_ns: i64) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     const FIVE_MIN_NS: i64 = 5 * 60 * 1_000_000_000;
 
@@ -260,6 +328,34 @@ mod tests {
             live_segment_end_for(10 * 60 * 1_000_000_000, Some(FIVE_MIN_NS)),
             15 * 60 * 1_000_000_000
         );
+    }
+
+    #[test]
+    fn discover_avro_files_at_or_before_returns_newest_first() {
+        let root = unique_temp_dir("algo-mm-avro-before");
+        let day = root.join("2026").join("06").join("29");
+        fs::create_dir_all(&day).unwrap();
+        fs::write(day.join("100_199.avro"), b"").unwrap();
+        fs::write(day.join("200.avro"), b"").unwrap();
+        fs::write(day.join("300.avro"), b"").unwrap();
+        fs::write(day.join("not-avro.txt"), b"").unwrap();
+
+        let files = discover_avro_files_at_or_before(&root, 250).unwrap();
+        let names = files
+            .iter()
+            .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+
+        assert_eq!(names, vec!["200.avro", "100_199.avro"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn unique_temp_dir(prefix: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("{prefix}-{nanos}"))
     }
 
     #[test]

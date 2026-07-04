@@ -1,4 +1,4 @@
-use crate::avro_files::discover_avro_files;
+use crate::avro_files::{discover_avro_files, discover_avro_files_at_or_before};
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_engine::{
     BookSnapshot, KuruAddOrderUpdate, KuruCancelOrderUpdate, KuruSourceEventType,
@@ -17,10 +17,10 @@ use std::{
 };
 
 use super::{
-    ChainPosition, THREE_HOURS_NS, array_field, blockchain_attrs,
-    canonical_market_data_config_path, collect_packets, decimal_field, decimal_to_f64,
-    fixed_hex_field, is_after_seed_position, long_field, optional_chain_position,
-    optional_long_field, record_fields, side_field, union_record_field,
+    ChainPosition, array_field, blockchain_attrs, canonical_market_data_config_path,
+    collect_packets, decimal_field, decimal_to_f64, fixed_hex_field, is_after_seed_position,
+    long_field, optional_chain_position, optional_long_field, record_fields, side_field,
+    union_record_field,
 };
 #[cfg(feature = "profiling")]
 use super::{HistoricalReplayProfile, record_replay_avro_read, replay_profile_start};
@@ -60,17 +60,12 @@ impl KuruHistoricalSource {
         let market = self.market_for_instrument(instrument)?;
         let start_ns_i64 = i64::try_from(start_ns).context("start_ts exceeds i64")?;
         let end_ns_i64 = i64::try_from(end_ns).context("end_ts exceeds i64")?;
-        let seed_start_ns = start_ns_i64.saturating_sub(THREE_HOURS_NS);
         // Preserve Avro replay order: use one seed snapshot, then consume
         // incremental records in their file order without timestamp sorting.
         #[cfg(feature = "profiling")]
         let snapshot_read_start = replay_profile_start(profile.as_deref());
-        let seed_snapshot = self.latest_snapshot(
-            market_data_root,
-            &market.address,
-            seed_start_ns,
-            start_ns_i64,
-        )?;
+        let seed_snapshot =
+            self.latest_snapshot(market_data_root, &market.address, start_ns_i64)?;
         #[cfg(feature = "profiling")]
         record_replay_avro_read(
             profile.as_deref_mut(),
@@ -80,14 +75,10 @@ impl KuruHistoricalSource {
         let seed_position = seed_snapshot
             .as_ref()
             .and_then(|snapshot| snapshot.chain_position);
-        let incremental_start_ns = if seed_position.is_some() {
-            seed_start_ns
-        } else {
-            seed_snapshot
-                .as_ref()
-                .map(|snapshot| snapshot.timestamp_ns)
-                .unwrap_or(seed_start_ns)
-        };
+        let incremental_start_ns = seed_snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.timestamp_ns)
+            .unwrap_or(start_ns_i64);
 
         let mut book = KuruBookState::default();
         let mut packets = Vec::new();
@@ -153,14 +144,16 @@ impl KuruHistoricalSource {
         &self,
         market_data_root: &Path,
         market_address: &str,
-        start_ns: i64,
         target_ns: i64,
     ) -> Result<Option<KuruRawBookEvent>> {
         let mut latest = None;
         let partition_root =
             market_data_partition_root(market_data_root, "snapshot", market_address);
-        for path in discover_avro_files(&partition_root, start_ns, target_ns.saturating_add(1))? {
-            read_latest_snapshot_file(&path, start_ns, target_ns, &mut latest)?;
+        for path in discover_avro_files_at_or_before(&partition_root, target_ns)? {
+            read_latest_snapshot_file(&path, i64::MIN, target_ns, &mut latest)?;
+            if latest.is_some() {
+                break;
+            }
         }
         Ok(latest)
     }

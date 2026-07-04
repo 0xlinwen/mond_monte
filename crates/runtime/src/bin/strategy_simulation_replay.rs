@@ -24,6 +24,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const DEFAULT_INIT_LOOKBACK_NS: Timestamp = 10 * 1_000_000_000;
+
 fn main() -> Result<()> {
     let args = CliArgs::parse(env::args().skip(1))?;
     let spec = SimulationSpec::from_path(&args.config_path)?;
@@ -102,6 +104,9 @@ impl SimulationSpec {
         if self.start_ns >= self.end_ns {
             bail!("start_ns must be less than end_ns");
         }
+        if self.init_ns.is_some_and(|init_ns| init_ns > self.start_ns) {
+            bail!("init_ns must be less than or equal to start_ns");
+        }
         if self.default_tick_size <= 0.0 || !self.default_tick_size.is_finite() {
             bail!("default_tick_size must be positive and finite");
         }
@@ -148,6 +153,9 @@ struct SimulationSummary {
 }
 
 fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
+    let init_ns = spec
+        .init_ns
+        .unwrap_or_else(|| spec.start_ns.saturating_sub(DEFAULT_INIT_LOOKBACK_NS));
     let mut options = RuntimeBuildOptions::new(spec.default_tick_size);
     for (instrument, tick_size) in &spec.tick_sizes {
         options = options.with_tick_size(instrument.clone(), *tick_size);
@@ -178,11 +186,11 @@ fn run_simulation(spec: SimulationSpec) -> Result<SimulationSummary> {
             spec.market_data_config.clone(),
         )?,
         spec.instruments.clone(),
-        spec.init_ns.unwrap_or(spec.start_ns),
+        init_ns,
         spec.end_ns,
     )?;
     let mut event_loop = VenueEventLoop::new(
-        spec.init_ns.unwrap_or(spec.start_ns),
+        init_ns,
         spec.end_ns,
         EventLoopClockConfig::from_signal_configs(&spec.strategy.signals)?,
     )?;
