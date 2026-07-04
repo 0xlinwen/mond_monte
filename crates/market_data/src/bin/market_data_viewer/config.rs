@@ -1,0 +1,121 @@
+use anyhow::{Context, Result, anyhow, bail};
+use std::env;
+
+const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8787";
+const DEFAULT_NATS_ADDR: &str = "127.0.0.1:4222";
+const DEFAULT_SUBJECT: &str = "md.*.*.*";
+const DEFAULT_BOOK_DEPTH: usize = 50;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ViewerConfig {
+    pub(crate) bind_addr: String,
+    pub(crate) nats_addr: String,
+    pub(crate) nats_label: String,
+    pub(crate) subjects: Vec<String>,
+    pub(crate) book_depth: usize,
+    pub(crate) show_help: bool,
+}
+
+impl ViewerConfig {
+    pub(crate) fn from_env_and_args(args: impl IntoIterator<Item = String>) -> Result<Self> {
+        let mut config = Self {
+            bind_addr: env::var("MARKET_DATA_VIEWER_BIND")
+                .unwrap_or_else(|_| DEFAULT_BIND_ADDR.to_owned()),
+            nats_label: env::var("NATS_URL")
+                .or_else(|_| env::var("NATS_ADDR"))
+                .unwrap_or_else(|_| DEFAULT_NATS_ADDR.to_owned()),
+            nats_addr: String::new(),
+            subjects: parse_subjects_env().unwrap_or_else(|| vec![DEFAULT_SUBJECT.to_owned()]),
+            book_depth: env::var("MARKET_DATA_VIEWER_BOOK_DEPTH")
+                .ok()
+                .map(|value| parse_book_depth(&value))
+                .transpose()?
+                .unwrap_or(DEFAULT_BOOK_DEPTH),
+            show_help: false,
+        };
+        config.nats_addr = nats_addr_from_url(&config.nats_label)?;
+
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--bind" => {
+                    config.bind_addr = next_arg(&mut args, "--bind")?;
+                }
+                "--nats-url" | "--nats-addr" => {
+                    config.nats_label = next_arg(&mut args, arg.as_str())?;
+                    config.nats_addr = nats_addr_from_url(&config.nats_label)?;
+                }
+                "--subject" => {
+                    config.subjects.push(next_arg(&mut args, "--subject")?);
+                }
+                "--clear-subjects" => {
+                    config.subjects.clear();
+                }
+                "--book-depth" => {
+                    config.book_depth = parse_book_depth(&next_arg(&mut args, "--book-depth")?)?;
+                }
+                "--help" | "-h" => {
+                    config.show_help = true;
+                }
+                unknown => {
+                    bail!("unknown argument {unknown}\n{}", usage());
+                }
+            }
+        }
+        if config.subjects.is_empty() && !config.show_help {
+            bail!("at least one --subject is required");
+        }
+        Ok(config)
+    }
+}
+
+fn parse_subjects_env() -> Option<Vec<String>> {
+    env::var("MARKET_DATA_VIEWER_SUBJECTS")
+        .ok()
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(ToOwned::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .filter(|items| !items.is_empty())
+}
+
+fn next_arg(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String> {
+    args.next()
+        .ok_or_else(|| anyhow!("{flag} requires a value"))
+}
+
+fn parse_book_depth(value: &str) -> Result<usize> {
+    let depth = value
+        .parse::<usize>()
+        .with_context(|| format!("invalid book depth {value}"))?;
+    if depth == 0 {
+        bail!("book depth must be positive");
+    }
+    Ok(depth)
+}
+
+fn nats_addr_from_url(value: &str) -> Result<String> {
+    let raw = value.trim();
+    if raw.is_empty() {
+        bail!("NATS address must be non-empty");
+    }
+    let stripped = raw
+        .strip_prefix("nats://")
+        .or_else(|| raw.strip_prefix("tcp://"))
+        .unwrap_or(raw);
+    if stripped.starts_with("tls://") {
+        bail!("tls:// NATS URLs are not supported by the built-in viewer client");
+    }
+    let without_path = stripped.split('/').next().unwrap_or(stripped);
+    if without_path.is_empty() {
+        bail!("NATS address must include host:port");
+    }
+    Ok(without_path.to_owned())
+}
+
+pub(crate) fn usage() -> &'static str {
+    "usage: market_data_viewer [--bind HOST:PORT] [--nats-url nats://HOST:PORT] [--clear-subjects] [--subject SUBJECT] [--book-depth N]"
+}

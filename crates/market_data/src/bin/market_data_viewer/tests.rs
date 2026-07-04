@@ -1,0 +1,91 @@
+use crate::apply::apply_envelope;
+use crate::config::ViewerConfig;
+use crate::parser::parse_market_data_envelope;
+use algo_mm_core::InstrumentId;
+use algo_mm_engine::MarketDataEngine;
+use algo_mm_valuation::{SignalRegistry, ValuationRuntime};
+use serde_json::json;
+
+#[test]
+fn parses_book_snapshot_envelope() {
+    let payload = json!({
+        "schema_version": 1,
+        "feed_id": "KURU.MONUSDC.default",
+        "exchange": "KURU",
+        "instrument": "MONUSDC",
+        "channel": "default",
+        "publisher_sequence": 7,
+        "publisher_session_id": "session-1",
+        "packet_type": "Data",
+        "event_ts_ns": 1780000000000000000_u64,
+        "received_ts_ns": 1780000000000000100_u64,
+        "updates": [{
+            "type": "BookSnapshot",
+            "bids": [{"price": 1.01, "quantity": 10.0}],
+            "asks": [{"price": 1.02, "quantity": 11.0}]
+        }]
+    });
+
+    let parsed = parse_market_data_envelope(payload.to_string().as_bytes())
+        .unwrap()
+        .unwrap();
+    assert_eq!(parsed.meta.instrument.as_str(), "KURU.MONUSDC");
+    assert_eq!(parsed.meta.publisher_sequence, Some(7));
+    let packet = parsed.packet.unwrap();
+    assert_eq!(packet.len(), 1);
+    assert_eq!(packet.instrument().as_str(), "KURU.MONUSDC");
+    let snapshot = packet.updates()[0].as_book_snapshot().unwrap();
+    assert_eq!(snapshot.bids[0].price, 1.01);
+    assert_eq!(snapshot.asks[0].quantity(), 11.0);
+}
+
+#[test]
+fn applies_delta_through_market_data_engine() {
+    let registry = SignalRegistry::with_builtins();
+    let valuation = ValuationRuntime::from_configs(&[], &registry).unwrap();
+    let mut engine = MarketDataEngine::new(valuation, Vec::<InstrumentId>::new());
+    let payload = json!({
+        "schema_version": 1,
+        "feed_id": "COINBASE.MONUSD.default",
+        "exchange": "COINBASE",
+        "instrument": "MONUSD",
+        "channel": "default",
+        "event_ts_ns": 1780000000000000000_u64,
+        "updates": [{
+            "type": "BookDelta",
+            "side": "bid",
+            "price": 1.25,
+            "qty_after": 3.0
+        }]
+    });
+    let envelope = parse_market_data_envelope(payload.to_string().as_bytes())
+        .unwrap()
+        .unwrap();
+    let applied = apply_envelope(envelope, &mut engine, 10).unwrap().unwrap();
+
+    assert_eq!(applied.books.len(), 1);
+    assert_eq!(applied.books[0].instrument, "COINBASE.MONUSD");
+    assert_eq!(applied.books[0].bids[0].price, 1.25);
+    assert_eq!(applied.books[0].bids[0].quantity, 3.0);
+}
+
+#[test]
+fn parses_cli_subjects_and_nats_url() {
+    let config = ViewerConfig::from_env_and_args([
+        "--bind".to_owned(),
+        "0.0.0.0:9000".to_owned(),
+        "--nats-url".to_owned(),
+        "nats://localhost:4222".to_owned(),
+        "--clear-subjects".to_owned(),
+        "--subject".to_owned(),
+        "md.kuru.monusdc.default".to_owned(),
+        "--book-depth".to_owned(),
+        "25".to_owned(),
+    ])
+    .unwrap();
+
+    assert_eq!(config.bind_addr, "0.0.0.0:9000");
+    assert_eq!(config.nats_addr, "localhost:4222");
+    assert_eq!(config.subjects, vec!["md.kuru.monusdc.default"]);
+    assert_eq!(config.book_depth, 25);
+}
