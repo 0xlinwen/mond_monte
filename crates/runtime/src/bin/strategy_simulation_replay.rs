@@ -6,7 +6,7 @@ use algo_mm_engine::{
 use algo_mm_execution::{OrderEvent, OrderRequest};
 use algo_mm_market_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
 use algo_mm_post_trade::{
-    ActionRecord, ActionType, FillRecord, InMemoryPostTradeSink, PostTradeRecord,
+    ActionRecord, ActionTriggerType, ActionType, FillRecord, InMemoryPostTradeSink, PostTradeRecord,
 };
 use algo_mm_simulator::{OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig};
 use algo_mm_strategy::{
@@ -604,6 +604,7 @@ fn write_simulation_csv_logs(
             "actor_type",
             "strategy_mode",
             "action_type",
+            "trigger_type",
             "client_order_id",
             "instrument",
             "side",
@@ -748,6 +749,7 @@ fn action_csv_row(record: &ActionRecord, context: &SimulationCsvContext<'_>) -> 
         record.actor_type.clone(),
         strategy_mode_text(record.strategy_mode).to_owned(),
         action_type_text(record.action_type).to_owned(),
+        trigger_type_text(record.trigger_type).to_owned(),
         record
             .client_order_id
             .as_ref()
@@ -1012,6 +1014,22 @@ fn action_type_text(action_type: ActionType) -> &'static str {
         ActionType::Cancel => "cancel",
         ActionType::IocSubmit => "ioc_submit",
         ActionType::Modify => "modify",
+    }
+}
+
+fn trigger_type_text(trigger_type: ActionTriggerType) -> &'static str {
+    match trigger_type {
+        ActionTriggerType::MarketData => "market_data",
+        ActionTriggerType::EndOfPacket => "end_of_packet",
+        ActionTriggerType::TimeClock => "time_clock",
+        ActionTriggerType::Accepted => "accepted",
+        ActionTriggerType::Rejected => "rejected",
+        ActionTriggerType::CancelAccepted => "cancel_accepted",
+        ActionTriggerType::CancelRejected => "cancel_rejected",
+        ActionTriggerType::ModifyAccepted => "modify_accepted",
+        ActionTriggerType::ModifyRejected => "modify_rejected",
+        ActionTriggerType::Fill => "fill",
+        ActionTriggerType::Expired => "expired",
     }
 }
 

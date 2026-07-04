@@ -9,7 +9,9 @@ use algo_mm_execution::{
     LiveOrder, OrderEvent, OrderManager, OrderManagerError, OrderRequest, OrderStatus,
 };
 use algo_mm_feed::{BookUpdate, TradeUpdate};
-use algo_mm_post_trade::{ActionRecord, DecisionContextRecord, FillRecord, SignalRecord};
+use algo_mm_post_trade::{
+    ActionRecord, ActionTriggerType, DecisionContextRecord, FillRecord, SignalRecord,
+};
 use algo_mm_valuation::{
     BuildError as ValuationBuildError, SignalNotification, SignalRegistry, SignalSnapshot,
 };
@@ -130,7 +132,12 @@ impl StrategyEngine {
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
         let timestamp = packet.timestamp();
         let signal_notifications = flatten_signal_notifications(self.market_data.on_packet(packet));
-        let mut strategy_cycle = self.collect_cycle(signal_notifications, timestamp, false)?;
+        let mut strategy_cycle = self.collect_cycle(
+            signal_notifications,
+            timestamp,
+            false,
+            ActionTriggerType::MarketData,
+        )?;
         self.collect_end_of_packet_cycle(timestamp, &mut strategy_cycle)?;
         Ok(strategy_cycle)
     }
@@ -155,8 +162,12 @@ impl StrategyEngine {
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
         let force_actor_evaluation = !self.strategy.state.launch_fair_value_initialized;
         let signal_notifications = self.market_data.on_time_clock(timestamp);
-        let mut strategy_cycle =
-            self.collect_cycle(signal_notifications, timestamp, force_actor_evaluation)?;
+        let mut strategy_cycle = self.collect_cycle(
+            signal_notifications,
+            timestamp,
+            force_actor_evaluation,
+            ActionTriggerType::TimeClock,
+        )?;
         self.collect_time_clock_tail(timestamp, &mut strategy_cycle)?;
         Ok(strategy_cycle)
     }
@@ -200,8 +211,12 @@ impl StrategyEngine {
             let force_actor_evaluation = !self.strategy.state.launch_fair_value_initialized;
             let signal_notifications =
                 flatten_signal_notifications(self.market_data.on_packet(packet));
-            let mut strategy_cycle =
-                self.collect_cycle(signal_notifications, timestamp, force_actor_evaluation)?;
+            let mut strategy_cycle = self.collect_cycle(
+                signal_notifications,
+                timestamp,
+                force_actor_evaluation,
+                ActionTriggerType::MarketData,
+            )?;
             self.collect_end_of_packet_cycle(timestamp, &mut strategy_cycle)?;
             Ok(strategy_cycle)
         }
@@ -247,7 +262,11 @@ impl StrategyEngine {
             order_requests = self
                 .order_manager
                 .apply_intents(order_intents.clone(), timestamp)?;
-            action_records = self.action_records_for_requests(&order_requests, &fair_values);
+            action_records = self.action_records_for_requests(
+                &order_requests,
+                &fair_values,
+                ActionTriggerType::from_order_event(applied_order_event),
+            );
             self.strategy.sync_resting_orders(&self.order_manager);
         }
         let metrics = self.mark_to_fair_value();
@@ -266,6 +285,7 @@ impl StrategyEngine {
         signal_notifications: Vec<SignalNotification>,
         timestamp: Timestamp,
         force_actor_evaluation: bool,
+        trigger_type: ActionTriggerType,
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
         let prior_mode = self.strategy.state.mode;
         let fair_values = self.signal_snapshots();
@@ -281,7 +301,8 @@ impl StrategyEngine {
         let order_requests = self
             .order_manager
             .apply_intents(order_intents.clone(), timestamp)?;
-        let action_records = self.action_records_for_requests(&order_requests, &fair_values);
+        let action_records =
+            self.action_records_for_requests(&order_requests, &fair_values, trigger_type);
         self.strategy.sync_resting_orders(&self.order_manager);
 
         Ok(StrategyEngineCycle {
@@ -313,7 +334,11 @@ impl StrategyEngine {
             let order_requests = self
                 .order_manager
                 .apply_intents(order_intents.clone(), timestamp)?;
-            let action_records = self.action_records_for_requests(&order_requests, &fair_values);
+            let action_records = self.action_records_for_requests(
+                &order_requests,
+                &fair_values,
+                ActionTriggerType::EndOfPacket,
+            );
             self.strategy.sync_resting_orders(&self.order_manager);
 
             cycle.order_intents.extend(order_intents);
@@ -345,7 +370,11 @@ impl StrategyEngine {
             let order_requests = self
                 .order_manager
                 .apply_intents(order_intents.clone(), timestamp)?;
-            let action_records = self.action_records_for_requests(&order_requests, &fair_values);
+            let action_records = self.action_records_for_requests(
+                &order_requests,
+                &fair_values,
+                ActionTriggerType::TimeClock,
+            );
             self.strategy.sync_resting_orders(&self.order_manager);
 
             cycle.order_intents.extend(order_intents);
@@ -385,6 +414,7 @@ impl StrategyEngine {
         &self,
         requests: &[OrderRequest],
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        trigger_type: ActionTriggerType,
     ) -> Vec<ActionRecord> {
         let books = self.aggregate_books();
         requests
@@ -392,10 +422,11 @@ impl StrategyEngine {
             .filter_map(|request| {
                 self.decision_context_for_request(request, fair_values, &books)
                     .map(|context| {
-                        ActionRecord::from_order_request_with_live_order(
+                        ActionRecord::from_order_request_with_live_order_and_trigger(
                             request,
                             context,
                             self.order_manager.live_order(request.client_order_id()),
+                            trigger_type,
                         )
                     })
             })

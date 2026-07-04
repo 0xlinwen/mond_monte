@@ -39,6 +39,37 @@ pub enum ActionType {
     Modify,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionTriggerType {
+    MarketData,
+    EndOfPacket,
+    TimeClock,
+    Accepted,
+    Rejected,
+    CancelAccepted,
+    CancelRejected,
+    ModifyAccepted,
+    ModifyRejected,
+    Fill,
+    Expired,
+}
+
+impl ActionTriggerType {
+    pub fn from_order_event(event: &OrderEvent) -> Self {
+        match event {
+            OrderEvent::Accepted { .. } => Self::Accepted,
+            OrderEvent::Rejected { .. } => Self::Rejected,
+            OrderEvent::CancelAccepted { .. } => Self::CancelAccepted,
+            OrderEvent::CancelRejected { .. } => Self::CancelRejected,
+            OrderEvent::ModifyAccepted { .. } => Self::ModifyAccepted,
+            OrderEvent::ModifyRejected { .. } => Self::ModifyRejected,
+            OrderEvent::Filled { .. } => Self::Fill,
+            OrderEvent::Expired { .. } => Self::Expired,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BboRecord {
     pub best_bid_price: Option<f64>,
@@ -133,6 +164,7 @@ pub struct ActionRecord {
     pub actor_type: String,
     pub strategy_mode: RecordStrategyMode,
     pub action_type: ActionType,
+    pub trigger_type: ActionTriggerType,
     pub client_order_id: Option<ClientOrderId>,
     pub instrument: InstrumentId,
     pub side: Side,
@@ -154,10 +186,32 @@ impl ActionRecord {
         Self::from_order_request_with_live_order(request, context, None)
     }
 
+    pub fn from_order_request_with_trigger(
+        request: &OrderRequest,
+        context: DecisionContextRecord,
+        trigger_type: ActionTriggerType,
+    ) -> Self {
+        Self::from_order_request_with_live_order_and_trigger(request, context, None, trigger_type)
+    }
+
     pub fn from_order_request_with_live_order(
         request: &OrderRequest,
         context: DecisionContextRecord,
         live_order: Option<&LiveOrder>,
+    ) -> Self {
+        Self::from_order_request_with_live_order_and_trigger(
+            request,
+            context,
+            live_order,
+            ActionTriggerType::MarketData,
+        )
+    }
+
+    pub fn from_order_request_with_live_order_and_trigger(
+        request: &OrderRequest,
+        context: DecisionContextRecord,
+        live_order: Option<&LiveOrder>,
+        trigger_type: ActionTriggerType,
     ) -> Self {
         match request {
             OrderRequest::Submit(request) => Self {
@@ -172,6 +226,7 @@ impl ActionRecord {
                 } else {
                     ActionType::Submit
                 },
+                trigger_type,
                 client_order_id: Some(request.client_order_id.clone()),
                 instrument: request.instrument.clone(),
                 side: request.side,
@@ -200,6 +255,7 @@ impl ActionRecord {
                     actor_type: context.actor_type,
                     strategy_mode: context.strategy_mode,
                     action_type: ActionType::Cancel,
+                    trigger_type,
                     client_order_id: Some(request.client_order_id.clone()),
                     instrument: request.instrument.clone(),
                     side: request.side,
@@ -224,6 +280,7 @@ impl ActionRecord {
                 actor_type: context.actor_type,
                 strategy_mode: context.strategy_mode,
                 action_type: ActionType::Modify,
+                trigger_type,
                 client_order_id: Some(request.client_order_id.clone()),
                 instrument: request.instrument.clone(),
                 side: request.side,
@@ -431,6 +488,7 @@ mod tests {
         let record = ActionRecord::from_order_request(&request, context);
 
         assert_eq!(record.action_type, ActionType::Submit);
+        assert_eq!(record.trigger_type, ActionTriggerType::MarketData);
         assert_eq!(record.prod_strategy_id, 42);
         assert_eq!(record.price, Some(99.98));
         assert_eq!(record.quantity, Some(1000.0));
@@ -484,6 +542,7 @@ mod tests {
         );
 
         assert_eq!(record.action_type, ActionType::Cancel);
+        assert_eq!(record.trigger_type, ActionTriggerType::MarketData);
         assert_eq!(record.price, Some(99.0));
         assert_eq!(record.quantity, Some(900.0));
         assert_eq!(record.order_type, Some(OrderType::Limit));
@@ -511,10 +570,32 @@ mod tests {
         );
 
         assert_eq!(record.action_type, ActionType::Modify);
+        assert_eq!(record.trigger_type, ActionTriggerType::MarketData);
         assert_eq!(record.price, Some(98.75));
         assert_eq!(record.quantity, Some(500.0));
         assert_eq!(record.order_type, Some(OrderType::Limit));
         assert_eq!(record.time_in_force, Some(TimeInForce::Gtc));
+    }
+
+    #[test]
+    fn action_record_can_capture_fill_trigger() {
+        let request = OrderRequest::Cancel(algo_mm_execution::CancelOrderRequest {
+            timestamp: 300,
+            client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+            venue_order_id: Some(algo_mm_core::VenueOrderId::from("11560335")),
+            actor_id: ActorId::from("Quoter:q"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            side: Side::Buy,
+        });
+
+        let record = ActionRecord::from_order_request_with_trigger(
+            &request,
+            context(),
+            ActionTriggerType::Fill,
+        );
+
+        assert_eq!(record.action_type, ActionType::Cancel);
+        assert_eq!(record.trigger_type, ActionTriggerType::Fill);
     }
 
     #[test]
@@ -588,6 +669,7 @@ mod tests {
         assert!(output.ends_with('\n'));
         assert!(output.contains("\"record_type\":\"action\""));
         assert!(output.contains("\"action_type\":\"cancel\""));
+        assert!(output.contains("\"trigger_type\":\"market_data\""));
     }
 
     fn context() -> DecisionContextRecord {

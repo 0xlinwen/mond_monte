@@ -103,6 +103,7 @@ class StrategySimulationTests(unittest.TestCase):
             )
             with output.actions_csv.open() as handle:
                 action_rows = list(csv.DictReader(handle))
+            self.assertEqual({row["trigger_type"] for row in action_rows}, {"market_data"})
             submit_ids = [
                 row["client_order_id"]
                 for row in action_rows
@@ -183,6 +184,7 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual({row["actor_type"] for row in action_rows}, {"Aggressor"})
             self.assertEqual({row["prod_strategy_id"] for row in action_rows}, {"0"})
             self.assertEqual({row["action_type"] for row in action_rows}, {"ioc_submit"})
+            self.assertEqual({row["trigger_type"] for row in action_rows}, {"market_data"})
             self.assertEqual({row["time_in_force"] for row in action_rows}, {"ioc"})
             self.assertEqual(
                 [row["client_order_id"] for row in action_rows],
@@ -253,6 +255,7 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual({row["actor_type"] for row in action_rows}, {"Quoter"})
             self.assertEqual({row["prod_strategy_id"] for row in action_rows}, {"0"})
             self.assertEqual({row["instrument"] for row in action_rows}, {"PERPL.MONAUSDP"})
+            self.assertEqual({row["trigger_type"] for row in action_rows}, {"market_data"})
             self.assertEqual(
                 [
                     row["client_order_id"]
