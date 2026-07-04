@@ -1,0 +1,419 @@
+use super::*;
+
+pub(super) fn order_change_book_attrs(
+    markets: &HashMap<u64, MarketRuntime>,
+    request: &OrderRequest,
+    order_id: u64,
+) -> Option<(OrderType, BookSide)> {
+    if let Some(side) = request.order_type.side() {
+        return Some((request.order_type, side));
+    }
+    if request.order_type != OrderType::Change {
+        return None;
+    }
+    markets
+        .get(&request.perp_id)?
+        .orders
+        .get(&OrderKey::new(request.account_id, order_id))
+        .map(|order| (order.order_type, order.side))
+}
+
+pub(super) struct MarketRuntime {
+    pub(super) config: MarketConfig,
+    pub(super) publisher: BestEffortNatsPublisher,
+    pub(super) publisher_session_id: String,
+    pub(super) live_sequence_number: i64,
+    pub(super) orders: HashMap<OrderKey, ActiveOrder>,
+    pub(super) next_queue_sequence: u64,
+    pub(super) last_snapshot_minute_ns: Option<i64>,
+    pub(super) last_position: Option<PersistedPosition>,
+    pub(super) event_writer: RotatingAvroWriter,
+    pub(super) snapshot_writer: RotatingAvroWriter,
+}
+
+impl MarketRuntime {
+    pub(super) fn next_snapshot_boundary(&mut self, target_minute_ns: i64) -> bool {
+        let next = self
+            .last_snapshot_minute_ns
+            .unwrap_or(target_minute_ns - MINUTE_NS)
+            + MINUTE_NS;
+        if next <= target_minute_ns {
+            self.last_snapshot_minute_ns = Some(next);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn publish_live_snapshot(&mut self, snapshot_time_ns: i64) {
+        match self.live_snapshot_update() {
+            Ok(update) => self.publish_live_updates(snapshot_time_ns, vec![update]),
+            Err(error) => eprintln!(
+                "failed to build Perpl live market-data snapshot for {}: {error:#}",
+                self.config.symbol
+            ),
+        }
+    }
+
+    pub(super) fn publish_live_updates(
+        &mut self,
+        timestamp_ns: i64,
+        updates: Vec<LiveMarketDataUpdate>,
+    ) {
+        let sequence_number = self.live_sequence_number;
+        self.live_sequence_number += 1;
+        let meta = LiveEnvelopeMeta::new(
+            "PERPL",
+            self.config.symbol.clone(),
+            sequence_number,
+            &self.publisher_session_id,
+            timestamp_ns,
+            timestamp_ns,
+        )
+        .with_market_type("perp");
+        self.publisher.publish_envelope(meta, updates);
+    }
+
+    pub(super) fn live_order_updates(
+        &self,
+        event: &DecodedEvent,
+        payload: &NormalizedPayload,
+    ) -> Result<Vec<LiveMarketDataUpdate>> {
+        match payload {
+            NormalizedPayload::OrderPlaced(order) | NormalizedPayload::OrderChanged(order) => {
+                Ok(vec![self.live_order_delta(order)?])
+            }
+            NormalizedPayload::OrderCancelled {
+                account_id,
+                order_id,
+                ..
+            }
+            | NormalizedPayload::AuthorityCancelled {
+                account_id,
+                order_id,
+                ..
+            } => {
+                let previous_order = self.orders.get(&OrderKey::new(*account_id, *order_id));
+                let Some(side) = previous_order.map(|order| order.side) else {
+                    return Ok(Vec::new());
+                };
+                let Some(price) = previous_order
+                    .map(|order| {
+                        scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals)
+                    })
+                    .transpose()?
+                else {
+                    return Ok(Vec::new());
+                };
+                Ok(vec![LiveMarketDataUpdate::OrderBookDelta {
+                    side: side.live_side(),
+                    price,
+                    qty_before: None,
+                    qty_after: 0.0,
+                    order_id: perpl_order_id(*account_id, *order_id),
+                    order_qty_after: 0.0,
+                    previous_order_side: None,
+                    previous_order_price: None,
+                }])
+            }
+            NormalizedPayload::ClearingOrder {
+                account_id,
+                order_id,
+                price_raw,
+                ..
+            } => {
+                let previous_order = self.orders.get(&OrderKey::new(*account_id, *order_id));
+                let Some(side) = previous_order.map(|order| order.side) else {
+                    return Ok(Vec::new());
+                };
+                let price = previous_order
+                    .map(|order| {
+                        scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals)
+                    })
+                    .transpose()?
+                    .or_else(|| {
+                        price_raw
+                            .as_ref()
+                            .map(|raw| scaled_biguint_to_f64(raw, self.config.price_decimals))
+                            .transpose()
+                            .ok()
+                            .flatten()
+                    });
+                let Some(price) = price else {
+                    return Ok(Vec::new());
+                };
+                Ok(vec![LiveMarketDataUpdate::OrderBookDelta {
+                    side: side.live_side(),
+                    price,
+                    qty_before: None,
+                    qty_after: 0.0,
+                    order_id: perpl_order_id(*account_id, *order_id),
+                    order_qty_after: 0.0,
+                    previous_order_side: None,
+                    previous_order_price: None,
+                }])
+            }
+            NormalizedPayload::MakerOrderSettlementFailed {
+                account_id,
+                order_id,
+                order_type,
+                price_raw,
+                ..
+            } => {
+                let previous_order = self.orders.get(&OrderKey::new(*account_id, *order_id));
+                let Some(side) = previous_order
+                    .map(|order| order.side)
+                    .or_else(|| OrderType::parse(*order_type).side())
+                else {
+                    return Ok(Vec::new());
+                };
+                let price = previous_order
+                    .map(|order| {
+                        scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals)
+                    })
+                    .transpose()?
+                    .unwrap_or(scaled_biguint_to_f64(
+                        price_raw,
+                        self.config.price_decimals,
+                    )?);
+                Ok(vec![LiveMarketDataUpdate::OrderBookDelta {
+                    side: side.live_side(),
+                    price,
+                    qty_before: None,
+                    qty_after: 0.0,
+                    order_id: perpl_order_id(*account_id, *order_id),
+                    order_qty_after: 0.0,
+                    previous_order_side: None,
+                    previous_order_price: None,
+                }])
+            }
+            NormalizedPayload::MakerOrderFilled(fill) => {
+                let key = OrderKey::new(fill.account_id, fill.order_id);
+                let Some(order_before) = self.orders.get(&key) else {
+                    return Ok(Vec::new());
+                };
+                let remaining_lot_raw = fill.remaining_lot_raw.clone().unwrap_or_else(|| {
+                    if fill.filled_lot_raw >= order_before.lot_raw {
+                        BigUint::zero()
+                    } else {
+                        &order_before.lot_raw - &fill.filled_lot_raw
+                    }
+                });
+                let side = order_before.side;
+                let price =
+                    scaled_biguint_to_f64(&order_before.price_raw, self.config.price_decimals)?;
+                let filled_lot =
+                    scaled_biguint_to_f64(&fill.filled_lot_raw, self.config.size_decimals)?;
+                let remaining_lot =
+                    scaled_biguint_to_f64(&remaining_lot_raw, self.config.size_decimals)?;
+                Ok(vec![
+                    LiveMarketDataUpdate::OrderBookDelta {
+                        side: side.live_side(),
+                        price,
+                        qty_before: None,
+                        qty_after: remaining_lot,
+                        order_id: perpl_order_id(fill.account_id, fill.order_id),
+                        order_qty_after: remaining_lot,
+                        previous_order_side: None,
+                        previous_order_price: None,
+                    },
+                    LiveMarketDataUpdate::Trade {
+                        side: side.taker_live_side(),
+                        price,
+                        quantity: filled_lot,
+                        trade_id: Some(format!(
+                            "{}:{}",
+                            hash_hex(&event.transaction_hash),
+                            event.log_index
+                        )),
+                    },
+                ])
+            }
+            NormalizedPayload::OrderRequest(_)
+            | NormalizedPayload::TakerOrderFilled(_)
+            | NormalizedPayload::OrderPostFailed { .. }
+            | NormalizedPayload::UnableToCancelOrder { .. }
+            | NormalizedPayload::OrderBatchCompleted(_)
+            | NormalizedPayload::PositionClosed(_) => Ok(Vec::new()),
+        }
+    }
+
+    pub(super) fn live_order_delta(&self, order: &NormalizedOrder) -> Result<LiveMarketDataUpdate> {
+        let order_qty_after = scaled_biguint_to_f64(&order.lot_raw, self.config.size_decimals)?;
+        let previous_order = self.orders.get(&order.key()).filter(|previous| {
+            previous.side != order.side || previous.price_raw != order.price_raw
+        });
+        let previous_order_side = previous_order.map(|order| order.side.live_side());
+        let previous_order_price = previous_order
+            .map(|order| scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals))
+            .transpose()?;
+        Ok(LiveMarketDataUpdate::OrderBookDelta {
+            side: order.side.live_side(),
+            price: scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals)?,
+            qty_before: None,
+            qty_after: order_qty_after,
+            order_id: perpl_order_id(order.account_id, order.order_id),
+            order_qty_after,
+            previous_order_side,
+            previous_order_price,
+        })
+    }
+
+    pub(super) fn live_snapshot_update(&self) -> Result<LiveMarketDataUpdate> {
+        let mut bid_levels: BTreeMap<BigUint, BigUint> = BTreeMap::new();
+        let mut ask_levels: BTreeMap<BigUint, BigUint> = BTreeMap::new();
+        for order in self.orders.values() {
+            let levels = match order.side {
+                BookSide::Buy => &mut bid_levels,
+                BookSide::Sell => &mut ask_levels,
+            };
+            let entry = levels
+                .entry(order.price_raw.clone())
+                .or_insert_with(BigUint::zero);
+            *entry += &order.lot_raw;
+        }
+        let bids = bid_levels
+            .iter()
+            .rev()
+            .map(|(price_raw, lot_raw)| {
+                Ok(LiveBookLevel::new(
+                    scaled_biguint_to_f64(price_raw, self.config.price_decimals)?,
+                    scaled_biguint_to_f64(lot_raw, self.config.size_decimals)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let asks = ask_levels
+            .iter()
+            .map(|(price_raw, lot_raw)| {
+                Ok(LiveBookLevel::new(
+                    scaled_biguint_to_f64(price_raw, self.config.price_decimals)?,
+                    scaled_biguint_to_f64(lot_raw, self.config.size_decimals)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(LiveMarketDataUpdate::BookSnapshot { bids, asks })
+    }
+
+    pub(super) fn insert_order(&mut self, order: &NormalizedOrder, event: &DecodedEvent) {
+        let queue_sequence = self.allocate_queue_sequence();
+        self.orders.insert(
+            order.key(),
+            ActiveOrder {
+                order_id: order.order_id,
+                account_id: order.account_id,
+                order_type: order.order_type,
+                side: order.side,
+                price_raw: order.price_raw.clone(),
+                lot_raw: order.lot_raw.clone(),
+                expiry_block: order.expiry_block,
+                queue_sequence,
+                last_block_number: event.block_number,
+                last_transaction_hash: event.transaction_hash,
+                last_log_index: event.log_index,
+                last_timestamp_ns: event.timestamp_ns,
+            },
+        );
+    }
+
+    pub(super) fn change_order(&mut self, order: &NormalizedOrder, event: &DecodedEvent) {
+        let key = order.key();
+        let queue_sequence = match self.orders.get(&key) {
+            Some(active) if active.price_raw == order.price_raw => active.queue_sequence,
+            _ => self.allocate_queue_sequence(),
+        };
+        let active = self.orders.entry(key).or_insert_with(|| ActiveOrder {
+            order_id: order.order_id,
+            account_id: order.account_id,
+            order_type: order.order_type,
+            side: order.side,
+            price_raw: order.price_raw.clone(),
+            lot_raw: BigUint::zero(),
+            expiry_block: order.expiry_block,
+            queue_sequence,
+            last_block_number: event.block_number,
+            last_transaction_hash: event.transaction_hash,
+            last_log_index: event.log_index,
+            last_timestamp_ns: event.timestamp_ns,
+        });
+        active.queue_sequence = queue_sequence;
+        active.account_id = order.account_id;
+        active.order_type = order.order_type;
+        active.side = order.side;
+        active.price_raw = order.price_raw.clone();
+        active.lot_raw = order.lot_raw.clone();
+        active.expiry_block = order.expiry_block;
+        active.last_block_number = event.block_number;
+        active.last_transaction_hash = event.transaction_hash;
+        active.last_log_index = event.log_index;
+        active.last_timestamp_ns = event.timestamp_ns;
+        if active.lot_raw.is_zero() {
+            self.orders.remove(&key);
+        }
+    }
+
+    pub(super) fn fill_maker_order(&mut self, fill: &NormalizedMakerFill, event: &DecodedEvent) {
+        let mut remove_order = false;
+        let key = OrderKey::new(fill.account_id, fill.order_id);
+        if let Some(order) = self.orders.get_mut(&key) {
+            if let Some(remaining_lot) = &fill.remaining_lot_raw {
+                if remaining_lot.is_zero() {
+                    remove_order = true;
+                } else {
+                    order.lot_raw = remaining_lot.clone();
+                    order.last_block_number = event.block_number;
+                    order.last_transaction_hash = event.transaction_hash;
+                    order.last_log_index = event.log_index;
+                    order.last_timestamp_ns = event.timestamp_ns;
+                }
+            } else if fill.filled_lot_raw >= order.lot_raw {
+                remove_order = true;
+            } else {
+                order.lot_raw -= &fill.filled_lot_raw;
+                order.last_block_number = event.block_number;
+                order.last_transaction_hash = event.transaction_hash;
+                order.last_log_index = event.log_index;
+                order.last_timestamp_ns = event.timestamp_ns;
+            }
+        }
+        if remove_order {
+            self.orders.remove(&key);
+        }
+    }
+
+    pub(super) fn remove_order(&mut self, account_id: u64, order_id: u64) {
+        self.orders.remove(&OrderKey::new(account_id, order_id));
+    }
+
+    pub(super) fn prune_expired_orders_before(
+        &mut self,
+        block_number: u64,
+    ) -> Result<Vec<LiveMarketDataUpdate>> {
+        let expired_updates = self
+            .orders
+            .values()
+            .filter(|order| order.expires_before(block_number))
+            .map(|order| self.live_order_removal(order))
+            .collect::<Result<Vec<_>>>()?;
+        self.orders
+            .retain(|_, order| !order.expires_before(block_number));
+        Ok(expired_updates)
+    }
+
+    pub(super) fn live_order_removal(&self, order: &ActiveOrder) -> Result<LiveMarketDataUpdate> {
+        Ok(LiveMarketDataUpdate::OrderBookDelta {
+            side: order.side.live_side(),
+            price: scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals)?,
+            qty_before: None,
+            qty_after: 0.0,
+            order_id: perpl_order_id(order.account_id, order.order_id),
+            order_qty_after: 0.0,
+            previous_order_side: None,
+            previous_order_price: None,
+        })
+    }
+
+    pub(super) fn allocate_queue_sequence(&mut self) -> u64 {
+        let sequence = self.next_queue_sequence;
+        self.next_queue_sequence = self.next_queue_sequence.saturating_add(1);
+        sequence
+    }
+}
