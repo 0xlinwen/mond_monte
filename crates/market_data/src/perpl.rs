@@ -488,6 +488,7 @@ impl App {
         let normalized = self.normalize_event(&event)?;
 
         let Some(normalized) = normalized else {
+            self.update_order_context(&event);
             return Ok(());
         };
         let should_write = self.should_write_timestamp(event.timestamp_ns);

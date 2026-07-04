@@ -64,6 +64,56 @@ fn test_runtime(market: MarketConfig) -> MarketRuntime {
     }
 }
 
+fn test_app(runtime: MarketRuntime) -> App {
+    let market = runtime.config.clone();
+    let event_schema = Box::leak(Box::new(
+        Schema::parse_str(include_str!("../../schemas/perpl_order_event.avsc")).unwrap(),
+    ));
+    let snapshot_schema = Box::leak(Box::new(
+        Schema::parse_str(include_str!("../../schemas/perpl_snapshot.avsc")).unwrap(),
+    ));
+    let mut markets = HashMap::new();
+    markets.insert(market.id, runtime);
+    App {
+        config: Config {
+            http_rpc_url: "http://127.0.0.1:0".to_string(),
+            ws_rpc_url: "ws://127.0.0.1:0".to_string(),
+            clickhouse_url: None,
+            data_dir: PathBuf::from("/tmp"),
+            checkpoint_path: PathBuf::from("/tmp/perpl-test-checkpoint.json"),
+            instance_address: [0; 20],
+            confirmations: 0,
+            start_block: None,
+            end_block: None,
+            write_start_ns: Some(i64::MAX),
+            write_end_ns: None,
+            rpc_timeout_secs: 1,
+            rpc_log_block_span: 1,
+            avro_codec: AvroCodecChoice::Null,
+            segment_duration: None,
+            markets: vec![market],
+        },
+        event_schema,
+        snapshot_schema,
+        rpc: RpcClient::new(
+            "http://127.0.0.1:0".to_string(),
+            "ws://127.0.0.1:0".to_string(),
+            1,
+        )
+        .unwrap(),
+        clickhouse: None,
+        markets,
+        checkpoint: CheckpointFile::default(),
+        next_block: 0,
+        latest_head: 0,
+        block_cache: HashMap::new(),
+        current_transaction: None,
+        order_context: None,
+        publisher: BestEffortNatsPublisher::disabled(),
+        publisher_session_id: "test-session".to_string(),
+    }
+}
+
 #[test]
 fn order_type_maps_to_book_side() {
     assert_eq!(OrderType::OpenLong.side(), Some(BookSide::Buy));
@@ -234,6 +284,109 @@ fn change_request_uses_existing_order_side() {
         order_change_book_attrs(&markets, &request, 14),
         Some((OrderType::OpenLong, BookSide::Buy))
     );
+}
+
+#[test]
+fn unconfigured_market_request_claims_following_payload_events() {
+    let market = test_market();
+    let mut runtime = test_runtime(market.clone());
+    let resting_order = NormalizedOrder {
+        order_id: 10,
+        account_id: 25,
+        order_type: OrderType::OpenLong,
+        side: BookSide::Buy,
+        price_raw: BigUint::from(19_905u64),
+        lot_raw: BigUint::from(1_502_707u64),
+        expiry_block: None,
+        locked_balance_cns: None,
+        amount_cns: None,
+        balance_cns: None,
+    };
+    runtime.insert_order(
+        &resting_order,
+        &event(
+            RawPayload::OrderPlaced(OrderPlaced {
+                order_id: 10,
+                lot_lns: BigUint::from(1_502_707u64),
+                locked_balance_cns: BigUint::zero(),
+                amount_cns: BigInt::zero(),
+                balance_cns: BigUint::zero(),
+            }),
+            1,
+        ),
+    );
+    let mut app = test_app(runtime);
+
+    let configured_change_request = OrderRequest {
+        perp_id: market.id,
+        account_id: 25,
+        order_desc_id: 7_962,
+        order_id: 10,
+        order_type: OrderType::Change,
+        price_pns: BigUint::from(19_905u64),
+        lot_lns: BigUint::from(1_502_707u64),
+        expiry_block: Some(83138826),
+        post_only: true,
+        fill_or_kill: false,
+        immediate_or_cancel: false,
+        max_matches: 0,
+        leverage_hdths: 300,
+        last_execution_block: None,
+        amount_cns: BigInt::zero(),
+        max_neg_pnl_collat_bps: 1_000,
+        gas_left: 10,
+    };
+    app.apply_event(event(
+        RawPayload::OrderRequest(configured_change_request),
+        79,
+    ))
+    .unwrap();
+    assert_eq!(
+        app.order_context.as_ref().unwrap().request.perp_id,
+        market.id
+    );
+
+    app.apply_event(event(
+        RawPayload::OrderRequest(OrderRequest {
+            perp_id: 40,
+            account_id: 25,
+            order_desc_id: 7_917,
+            order_id: 10,
+            order_type: OrderType::Change,
+            price_pns: BigUint::from(629_251u64),
+            lot_lns: BigUint::from(47_724u64),
+            expiry_block: Some(83138826),
+            post_only: true,
+            fill_or_kill: false,
+            immediate_or_cancel: false,
+            max_matches: 0,
+            leverage_hdths: 300,
+            last_execution_block: None,
+            amount_cns: BigInt::zero(),
+            max_neg_pnl_collat_bps: 1_000,
+            gas_left: 10,
+        }),
+        81,
+    ))
+    .unwrap();
+    assert_eq!(app.order_context.as_ref().unwrap().request.perp_id, 40);
+
+    app.apply_event(event(
+        RawPayload::OrderChanged(OrderChanged {
+            order_id: 10,
+            price_pns: BigUint::from(629_251u64),
+            lot_lns: BigUint::from(47_724u64),
+            expiry_block: Some(83138826),
+            locked_balance_cns: BigUint::zero(),
+            balance_cns: BigUint::zero(),
+        }),
+        82,
+    ))
+    .unwrap();
+
+    let order = &app.markets[&market.id].orders[&OrderKey::new(25, 10)];
+    assert_eq!(order.price_raw, BigUint::from(19_905u64));
+    assert_eq!(order.lot_raw, BigUint::from(1_502_707u64));
 }
 
 #[test]
