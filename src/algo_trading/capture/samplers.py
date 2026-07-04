@@ -35,6 +35,8 @@ class Sampler:
 
 @dataclass(frozen=True)
 class BookSampler(Sampler):
+    """Capture book snapshots for an instrument, optionally limited to BBO fields."""
+
     def __init__(
         self,
         instrument: str,
@@ -69,6 +71,8 @@ class BookSampler(Sampler):
 
 @dataclass(frozen=True)
 class TradeSampler(Sampler):
+    """Capture trades for an instrument, optionally filtered by quantity and packet end."""
+
     def __init__(
         self,
         instrument: str,
@@ -104,6 +108,8 @@ class TradeSampler(Sampler):
 
 @dataclass(frozen=True)
 class ClockSampler(Sampler):
+    """Emit capture rows on a fixed millisecond interval."""
+
     def __init__(self, interval_ms: int) -> None:
         if interval_ms <= 0:
             raise ValueError("interval_ms must be positive")
@@ -120,6 +126,8 @@ class ClockSampler(Sampler):
 
 @dataclass(frozen=True)
 class EOPSignalSampler(Sampler):
+    """Capture end-of-packet rows when a signal moves past a threshold."""
+
     def __init__(
         self,
         input_signal: Signal | Mapping[str, Any],
@@ -161,6 +169,8 @@ class EOPSignalSampler(Sampler):
 
 @dataclass(frozen=True)
 class ImpulseSampler(Sampler):
+    """Capture rows whenever an input signal produces an impulse."""
+
     def __init__(self, input_signal: Signal | Mapping[str, Any]) -> None:
         super().__init__(
             type="ImpulseSampler",

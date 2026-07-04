@@ -7,6 +7,8 @@ from .signal import Signal
 
 @dataclass(frozen=True)
 class Midpoint(Signal):
+    """Best-bid/best-ask midpoint signal for one instrument."""
+
     def __init__(self, instrument: str) -> None:
         super().__init__(name="Midpoint", params={"instrument": instrument})
 
@@ -24,6 +26,8 @@ class Midpoint(Signal):
 
 @dataclass(frozen=True)
 class BookField(Signal):
+    """Book field signal for a bid or ask price/quantity level."""
+
     def __init__(
         self,
         instrument: str,
@@ -77,6 +81,8 @@ class BookField(Signal):
 
 @dataclass(frozen=True)
 class PriceForSize(Signal):
+    """Book-derived price required to execute a target base quantity."""
+
     def __init__(
         self,
         instrument: str,
@@ -135,6 +141,8 @@ class PriceForSize(Signal):
 
 @dataclass(frozen=True)
 class PriceForNotional(Signal):
+    """Book-derived price required to execute a target quote notional."""
+
     def __init__(
         self,
         instrument: str,
@@ -194,6 +202,8 @@ class PriceForNotional(Signal):
 
 @dataclass(frozen=True)
 class PriceForRestingQuantity(Signal):
+    """Book-derived price inferred from resting quantity across book levels."""
+
     def __init__(
         self,
         instrument: str,

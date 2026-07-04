@@ -7,6 +7,8 @@ from .signal import Signal
 
 @dataclass(frozen=True)
 class BlockchainAttr(Signal):
+    """Market-update signal exposing blockchain metadata for one instrument."""
+
     def __init__(self, instrument: str, attr: str) -> None:
         if attr not in {
             "BlockNumber",
@@ -40,6 +42,8 @@ class BlockchainAttr(Signal):
 
 @dataclass(frozen=True)
 class MarketDataCounter(Signal):
+    """Signal counting packets or updates observed for one instrument."""
+
     def __init__(self, instrument: str, mode: str) -> None:
         if mode not in {"packets", "updates"}:
             raise ValueError("mode must be 'packets' or 'updates'")

@@ -60,6 +60,8 @@ def _readable_weight(value: int | float) -> str:
 
 @dataclass(frozen=True)
 class Accumulator(Signal):
+    """Accumulate input values, snapshot on a signal, and optionally reset."""
+
     def __init__(
         self,
         input_signal: Signal | Mapping[str, Any],
@@ -104,6 +106,8 @@ class Accumulator(Signal):
 
 @dataclass(frozen=True)
 class Hold(Signal):
+    """Hold the latest input value when an update signal permits a refresh."""
+
     def __init__(
         self,
         input_signal: Signal | Mapping[str, Any],
@@ -140,6 +144,8 @@ class Hold(Signal):
 
 @dataclass(frozen=True)
 class PreviousPacket(Signal):
+    """Emit the input signal's value from the previous packet."""
+
     def __init__(self, input_signal: Signal | Mapping[str, Any]) -> None:
         super().__init__(
             name="PreviousPacket",
@@ -160,6 +166,8 @@ class PreviousPacket(Signal):
 
 @dataclass(frozen=True)
 class Constant(Signal):
+    """Numeric constant signal used inside signal graphs."""
+
     def __init__(self, value: int | float) -> None:
         super().__init__(name="Constant", params={"value": value})
 
@@ -180,6 +188,8 @@ class Constant(Signal):
 
 @dataclass(frozen=True)
 class Invalid(Signal):
+    """Signal that is always invalid."""
+
     def __init__(self) -> None:
         super().__init__(name="Invalid")
 
@@ -193,6 +203,8 @@ class Invalid(Signal):
 
 @dataclass(frozen=True)
 class TimeClock(Signal):
+    """Time-based clock signal that ticks at a fixed second interval."""
+
     def __init__(self, interval_seconds: int | float) -> None:
         super().__init__(
             name="TimeClock",
@@ -213,6 +225,8 @@ class TimeClock(Signal):
 
 @dataclass(frozen=True)
 class Cond(Signal):
+    """Select between two signals based on a condition signal."""
+
     def __init__(
         self,
         condition: Signal | Mapping[str, Any],
@@ -260,6 +274,8 @@ class Cond(Signal):
 
 @dataclass(frozen=True)
 class Expression(Signal):
+    """Evaluate an expression over positional child signals."""
+
     def __init__(
         self,
         expression: str,
@@ -314,6 +330,8 @@ class Expression(Signal):
 
 @dataclass(frozen=True)
 class EMA(Signal):
+    """Exponential moving average driven by an explicit clock signal."""
+
     def __init__(
         self,
         input: Signal | Mapping[str, Any],
@@ -353,6 +371,8 @@ class EMA(Signal):
 
 @dataclass(frozen=True)
 class WeightedEMA(Signal):
+    """Weighted exponential moving average over an input signal."""
+
     def __init__(
         self,
         input: Signal | Mapping[str, Any],
@@ -418,6 +438,8 @@ class WeightedEMA(Signal):
 
 @dataclass(frozen=True)
 class VolumeClockedEMA(Signal):
+    """Exponential moving average whose decay advances by observed volume."""
+
     def __init__(
         self,
         input: Signal | Mapping[str, Any],
@@ -466,6 +488,8 @@ class VolumeClockedEMA(Signal):
 
 @dataclass(frozen=True)
 class LinearCombination(Signal):
+    """Weighted sum of child signals."""
+
     def __init__(
         self,
         weights: Sequence[int | float],
