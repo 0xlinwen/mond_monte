@@ -37,6 +37,7 @@ struct SignalTraceOutput {
     start: String,
     end: String,
     book_depth: usize,
+    book_depths: BTreeMap<String, usize>,
     signals: Vec<TraceSignal>,
     frames: Vec<TraceFrame>,
 }
@@ -189,7 +190,12 @@ impl HistoricalSignalTraceRun {
         })
     }
 
-    pub(crate) fn run_json(&mut self, book_depth: usize) -> Result<String> {
+    pub(crate) fn run_json(
+        &mut self,
+        book_depth: usize,
+        viewer_instrument_depths: BTreeMap<InstrumentId, usize>,
+    ) -> Result<String> {
+        let book_depths = self.viewer_book_depths(book_depth, viewer_instrument_depths);
         let packets = self.replay.load_packet_stream()?;
         let packet_count = packets.packet_count();
         let mut frames = Vec::new();
@@ -203,6 +209,7 @@ impl HistoricalSignalTraceRun {
                 next_packet_index: 0,
                 next_synthetic_packet_index: packet_count,
                 book_depth,
+                book_depths: &book_depths,
             };
             event_loop.run_replay(packets, &mut handler)?;
         }
@@ -220,10 +227,33 @@ impl HistoricalSignalTraceRun {
             start: timestamp_iso(self.start_ns),
             end: timestamp_iso(self.end_ns),
             book_depth,
+            book_depths: book_depths
+                .iter()
+                .map(|(instrument, depth)| (instrument.to_string(), *depth))
+                .collect(),
             signals: self.trace_signals(),
             frames,
         };
         serde_json::to_string_pretty(&output).context("failed to serialize signal trace")
+    }
+
+    fn viewer_book_depths(
+        &self,
+        default_depth: usize,
+        viewer_instrument_depths: BTreeMap<InstrumentId, usize>,
+    ) -> BTreeMap<InstrumentId, usize> {
+        self.viewer_instruments
+            .iter()
+            .map(|instrument| {
+                (
+                    instrument.clone(),
+                    viewer_instrument_depths
+                        .get(instrument)
+                        .copied()
+                        .unwrap_or(default_depth),
+                )
+            })
+            .collect()
     }
 
     fn apply_packet_to_trace(
@@ -233,6 +263,7 @@ impl HistoricalSignalTraceRun {
         frames: &mut Vec<TraceFrame>,
         frame_index: &mut usize,
         book_depth: usize,
+        book_depths: &BTreeMap<InstrumentId, usize>,
     ) {
         let packet_timestamp = packet.timestamp();
         let packet_update_count = packet.len();
@@ -259,6 +290,7 @@ impl HistoricalSignalTraceRun {
                     Some(trace_update),
                     notifications,
                     book_depth,
+                    book_depths,
                 ));
                 *frame_index += 1;
             }
@@ -279,6 +311,7 @@ impl HistoricalSignalTraceRun {
                 )),
                 notifications,
                 book_depth,
+                book_depths,
             ));
             *frame_index += 1;
         }
@@ -292,6 +325,7 @@ impl HistoricalSignalTraceRun {
         frames: &mut Vec<TraceFrame>,
         frame_index: &mut usize,
         book_depth: usize,
+        book_depths: &BTreeMap<InstrumentId, usize>,
     ) {
         let mut notifications = trace_notifications(&self.market_data.on_time_clock(timestamp_ns));
         notifications.extend(trace_notifications(
@@ -308,6 +342,7 @@ impl HistoricalSignalTraceRun {
                 Some(trace_time_clock_update()),
                 notifications,
                 book_depth,
+                book_depths,
             ));
             *frame_index += 1;
         }
@@ -328,8 +363,9 @@ impl HistoricalSignalTraceRun {
         update: Option<TraceUpdate>,
         notifications: Vec<TraceNotification>,
         book_depth: usize,
+        book_depths: &BTreeMap<InstrumentId, usize>,
     ) -> TraceFrame {
-        let books = self.trace_books(book_depth);
+        let books = self.trace_books(book_depth, book_depths);
         let book = books[0].clone();
         TraceFrame {
             index,
@@ -347,12 +383,22 @@ impl HistoricalSignalTraceRun {
         }
     }
 
-    fn trace_books(&self, depth: usize) -> Vec<TraceBook> {
+    fn trace_books(
+        &self,
+        default_depth: usize,
+        book_depths: &BTreeMap<InstrumentId, usize>,
+    ) -> Vec<TraceBook> {
         let mut books_by_instrument = self.market_data.aggregate_books();
         self.viewer_instruments
             .iter()
             .map(|instrument| match books_by_instrument.remove(instrument) {
-                Some(book) => trace_book_event(book, depth),
+                Some(book) => trace_book_event(
+                    book,
+                    book_depths
+                        .get(instrument)
+                        .copied()
+                        .unwrap_or(default_depth),
+                ),
                 None => empty_trace_book(instrument),
             })
             .collect()
@@ -380,6 +426,7 @@ struct SignalTraceReplayHandler<'a> {
     next_packet_index: usize,
     next_synthetic_packet_index: usize,
     book_depth: usize,
+    book_depths: &'a BTreeMap<InstrumentId, usize>,
 }
 
 impl EventLoopHandler for SignalTraceReplayHandler<'_> {
@@ -393,6 +440,7 @@ impl EventLoopHandler for SignalTraceReplayHandler<'_> {
                 self.frames,
                 self.frame_index,
                 self.book_depth,
+                self.book_depths,
             );
             self.next_synthetic_packet_index = self.next_synthetic_packet_index.saturating_add(1);
         }
@@ -408,6 +456,7 @@ impl EventLoopHandler for SignalTraceReplayHandler<'_> {
             self.frames,
             self.frame_index,
             self.book_depth,
+            self.book_depths,
         );
         Ok(())
     }

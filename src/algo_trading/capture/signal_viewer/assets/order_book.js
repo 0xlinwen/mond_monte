@@ -5,6 +5,10 @@ let syncingBookScroll = false;
 const PRICE_SCALE = 100000000;
 const DENSE_LEVEL_LIMIT = 50;
 const ALIGNED_BOOK_MIDPOINT_TOLERANCE = 0.05;
+const BOOK_HEADER_HEIGHT_PX = 28;
+const BOOK_LEVEL_HEIGHT_PX = 24;
+const REFERENCE_BOOK_VISIBLE_ROWS = 16;
+const TRADED_BOOK_VISIBLE_ROW_MULTIPLIER = 1.25;
 
 function priceInt(price) {
   return Number.isFinite(price) ? Math.round(price * PRICE_SCALE) : null;
@@ -378,7 +382,7 @@ function denseBookWindow(prices, step, bestBid, bestAsk, forcePrices = []) {
 }
 
 function renderCompactBook(book, meta, orderCellsByPrice = null) {
-  const depth = Math.max(book.bids.length, book.asks.length, trace.book_depth || 0);
+  const depth = Math.max(book.bids.length, book.asks.length, viewerInstrumentDepth(book.instrument));
   const asks = compactSideRows(book, "ask", depth, meta, orderCellsByPrice);
   const bids = compactSideRows(book, "bid", depth, meta, orderCellsByPrice, asks.length ? "book-bid-start" : "");
   return [...asks, ...bids];
@@ -463,6 +467,57 @@ function viewerInstruments() {
   return trace.viewer_instrument ? [trace.viewer_instrument] : [];
 }
 
+function viewerInstrumentDepth(instrument) {
+  const depths = trace?.book_depths || {};
+  const depth = depths[instrument || ""];
+  if (Number.isFinite(Number(depth))) return Number(depth);
+  return Number.isFinite(Number(trace?.book_depth)) ? Number(trace.book_depth) : 0;
+}
+
+function bookVisibleRows(book) {
+  const emittedDepth = viewerInstrumentDepth(book.instrument);
+  if (!tracedTradedInstrumentSet().has(book.instrument || "")) {
+    return REFERENCE_BOOK_VISIBLE_ROWS;
+  }
+  return Math.min(38, Math.max(10, Math.ceil((emittedDepth || 8) * TRADED_BOOK_VISIBLE_ROW_MULTIPLIER)));
+}
+
+function bookViewportHeightPx(visibleRows) {
+  return BOOK_HEADER_HEIGHT_PX + BOOK_LEVEL_HEIGHT_PX * visibleRows;
+}
+
+function tracedTradedInstrumentSet() {
+  if (Array.isArray(trace?.traded_instruments) && trace.traded_instruments.length) {
+    return new Set(trace.traded_instruments);
+  }
+  const instruments = new Set();
+  for (const action of simulationActions()) {
+    if (action.instrument) instruments.add(action.instrument);
+  }
+  for (const response of simulationResponses()) {
+    if (response.instrument) instruments.add(response.instrument);
+  }
+  for (const fill of simulationFills()) {
+    if (fill.instrument) instruments.add(fill.instrument);
+  }
+  if (!instruments.size && viewerInstruments().length) instruments.add(viewerInstruments()[0]);
+  return instruments;
+}
+
+function groupedBooks(books) {
+  const tradedInstruments = tracedTradedInstrumentSet();
+  const traded = [];
+  const reference = [];
+  for (const book of books) {
+    const target = tradedInstruments.has(book.instrument || "") ? traded : reference;
+    target.push(book);
+  }
+  if (!traded.length && reference.length) {
+    traded.push(reference.shift());
+  }
+  return { traded, reference };
+}
+
 function frameUpdatedInstruments(frame) {
   const update = frame.update || {};
   const instruments = new Set();
@@ -480,9 +535,11 @@ function orderBookPanelHtml(book, bookIndex, isUpdating) {
   const hasOrderColumn = simulationHasOrdersForInstrument(instrument);
   const cls = ["order-book-panel", isUpdating ? "updating" : "", hasOrderColumn ? "has-orders" : ""].filter(Boolean).join(" ");
   const meta = bookMeta(book);
+  const visibleRows = bookVisibleRows(book);
+  const style = `${bookPanelStyle(meta, hasOrderColumn)};--book-visible-levels:${visibleRows};--book-viewport-height:${bookViewportHeightPx(visibleRows)}px`;
   const orderCol = hasOrderColumn ? `<col class="book-col-orders">` : "";
   const orderHeader = hasOrderColumn ? `<th>Orders</th>` : "";
-  return `<section class="${cls}" data-book-index="${bookIndex}" data-instrument="${escapeHtml(instrument)}" style="${bookPanelStyle(meta, hasOrderColumn)}">
+  return `<section class="${cls}" data-book-index="${bookIndex}" data-instrument="${escapeHtml(instrument)}" style="${style}">
     <div class="section-title">
       <span class="pill book-instrument">${escapeHtml(instrument)}</span>
       <span class="strategy-position" data-strategy-position hidden title="Current strategy position"></span>
@@ -515,9 +572,9 @@ function scrollTopForPrice(panel, price) {
   return target.offsetTop - scroll.clientHeight / 2 + target.offsetHeight / 2;
 }
 
-function setSharedBookScrollTop(scrollTop) {
+function setSharedBookScrollTop(scrollTop, root = document) {
   syncingBookScroll = true;
-  for (const scroll of document.querySelectorAll(".book-scroll")) {
+  for (const scroll of root.querySelectorAll(".book-scroll")) {
     scroll.scrollTop = scrollTop;
   }
   syncingBookScroll = false;
@@ -567,35 +624,36 @@ function restoreBookScrollOrCenter(book, panel, scrollTop = null) {
   centerBookAtMidpoint(book, panel);
 }
 
-function centerAlignedBooks(layout) {
-  const firstPanel = document.querySelector(".order-book-panel");
+function centerAlignedBooks(layout, root = document) {
+  const firstPanel = root.querySelector(".order-book-panel");
   if (!firstPanel) return;
   const scrollTop = scrollTopForPrice(firstPanel, layout.midpoint);
   if (scrollTop === null) return;
-  requestAnimationFrame(() => setSharedBookScrollTop(scrollTop));
+  requestAnimationFrame(() => setSharedBookScrollTop(scrollTop, root));
 }
 
-function restoreAlignedBookScrollOrCenter(layout, scrollTop = null) {
+function restoreAlignedBookScrollOrCenter(layout, scrollTop = null, root = document) {
   if (hideEmptyLevels) return;
-  const scroll = document.querySelector(".order-book-panel .book-scroll");
+  const scroll = root.querySelector(".order-book-panel .book-scroll");
   if (scroll && Number.isFinite(scrollTop)) {
-    requestAnimationFrame(() => setSharedBookScrollTop(clampScrollTop(scroll, scrollTop)));
+    requestAnimationFrame(() => setSharedBookScrollTop(clampScrollTop(scroll, scrollTop), root));
     return;
   }
-  centerAlignedBooks(layout);
+  centerAlignedBooks(layout, root);
 }
 
 function syncBookScroll(source) {
   if (syncingBookScroll) return;
   syncingBookScroll = true;
-  for (const scroll of document.querySelectorAll(".book-scroll")) {
+  const root = source.closest(".book-group-body") || document;
+  for (const scroll of root.querySelectorAll(".book-scroll")) {
     if (scroll !== source) scroll.scrollTop = source.scrollTop;
   }
   syncingBookScroll = false;
 }
 
-function setupSharedBookScroll(aligned) {
-  const scrolls = Array.from(document.querySelectorAll(".book-scroll"));
+function setupSharedBookScroll(root, aligned) {
+  const scrolls = Array.from(root.querySelectorAll(".book-scroll"));
   for (const [index, scroll] of scrolls.entries()) {
     scroll.classList.toggle("shared-scroll-primary", Boolean(aligned) && index === 0);
     scroll.classList.toggle("shared-scroll-follower", Boolean(aligned) && index !== 0);
@@ -649,7 +707,7 @@ function renderStrategyPosition(frame, book, panel) {
   const badge = panel.querySelector("[data-strategy-position]");
   if (!badge) return;
   const instrument = book.instrument || "";
-  const position = simulationPositionsThroughPacket(frame.packet_index).get(instrument);
+  const position = simulationPositionsThroughFrame(frame).get(instrument);
   if (position === undefined) {
     badge.hidden = true;
     badge.textContent = "";
@@ -710,25 +768,31 @@ function orderCellsByInstrumentForBooks(frame, books) {
   return cells;
 }
 
-function renderOrderBooks(frame) {
-  const books = frameBooks(frame);
-  const updated = frameUpdatedInstruments(frame);
-  const orderBooks = $("order-books");
-  const scrollTops = currentBookScrollTops();
-  const sharedScrollTop = currentSharedBookScrollTop();
-  if (!books.length) {
-    orderBooks.classList.remove("aligned-books");
-    orderBooks.innerHTML = `<section class="order-book-panel"><div class="content">No order books</div></section>`;
-    return;
-  }
-  const orderCellsByInstrument = orderCellsByInstrumentForBooks(frame, books);
+function referenceBookRowCount(books) {
+  const visibleColumns = Math.min(2, Math.max(1, books.length));
+  return Math.max(1, Math.ceil(books.length / visibleColumns));
+}
+
+function orderBookGroupHtml(kind, books, updated, orderCellsByInstrument) {
+  const bodyStyle = kind === "reference"
+    ? ` style="--reference-book-row-count:${referenceBookRowCount(books)}"`
+    : "";
   const layout = alignedBookLayout(books, orderCellsByInstrument);
-  orderBooks.classList.toggle("aligned-books", Boolean(layout));
-  orderBooks.innerHTML = books.map((book, bookIndex) => (
-    orderBookPanelHtml(book, bookIndex, updated.has(book.instrument))
+  const bodyClass = ["book-group-body", layout ? "aligned-books" : ""].filter(Boolean).join(" ");
+  const panels = books.map(book => (
+    orderBookPanelHtml(book, book.index, updated.has(book.instrument))
   )).join("");
-  for (const panel of orderBooks.querySelectorAll(".order-book-panel")) {
-    const book = books[Number(panel.dataset.bookIndex)];
+  return `<div class="order-book-group ${kind}-book-group" data-book-group="${kind}">
+    <div class="${bodyClass}"${bodyStyle}>${panels}</div>
+  </div>`;
+}
+
+function renderBookGroup(root, frame, books, orderCellsByInstrument, scrollTops, sharedScrollTop) {
+  const body = root.querySelector(".book-group-body");
+  if (!body) return;
+  const layout = alignedBookLayout(books, orderCellsByInstrument);
+  for (const panel of body.querySelectorAll(".order-book-panel")) {
+    const book = books.find(item => String(item.index) === String(panel.dataset.bookIndex));
     const instrument = book?.instrument || "";
     if (book) renderBook(
       book,
@@ -739,6 +803,33 @@ function renderOrderBooks(frame) {
       scrollTops.get(instrument),
     );
   }
-  setupSharedBookScroll(layout);
-  if (layout) restoreAlignedBookScrollOrCenter(layout, sharedScrollTop);
+  setupSharedBookScroll(body, layout);
+  if (layout) restoreAlignedBookScrollOrCenter(layout, sharedScrollTop, body);
+}
+
+function renderOrderBooks(frame) {
+  const books = frameBooks(frame).map((book, index) => ({ ...book, index }));
+  const updated = frameUpdatedInstruments(frame);
+  const orderBooks = $("order-books");
+  const scrollTops = currentBookScrollTops();
+  const sharedScrollTop = currentSharedBookScrollTop();
+  if (!books.length) {
+    orderBooks.innerHTML = `<section class="order-book-panel"><div class="content">No order books</div></section>`;
+    return;
+  }
+  const orderCellsByInstrument = orderCellsByInstrumentForBooks(frame, books);
+  const groups = groupedBooks(books);
+  const groupHtml = [
+    groups.traded.length
+      ? orderBookGroupHtml("traded", groups.traded, updated, orderCellsByInstrument)
+      : "",
+    groups.reference.length
+      ? orderBookGroupHtml("reference", groups.reference, updated, orderCellsByInstrument)
+      : "",
+  ].join("");
+  orderBooks.innerHTML = groupHtml;
+  for (const group of orderBooks.querySelectorAll("[data-book-group]")) {
+    const booksInGroup = group.dataset.bookGroup === "traded" ? groups.traded : groups.reference;
+    renderBookGroup(group, frame, booksInGroup, orderCellsByInstrument, scrollTops, sharedScrollTop);
+  }
 }

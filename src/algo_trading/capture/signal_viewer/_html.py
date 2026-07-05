@@ -64,7 +64,7 @@ def _viewer_html(title: str) -> str:
   --book-header-height: 28px;
   --book-level-height: 24px;
   --book-visible-levels: 30;
-  --book-viewport-height: calc(var(--book-header-height) + (var(--book-level-height) * var(--book-visible-levels)));
+  --book-viewport-height: 748px;
 }}
 :root[data-theme="dark"] {{
   color-scheme: dark;
@@ -267,22 +267,51 @@ section {{
   min-width: 0;
 }}
 section[hidden] {{ display: none; }}
-.order-books {{
+.order-book-layout {{
   display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: max-content;
+  grid-template-columns: max-content max-content;
   gap: 12px;
   align-items: flex-start;
+  justify-content: start;
   min-height: 0;
   overflow: auto;
-  max-width: min(48vw, calc(100vw - 24px));
+  width: max-content;
+  max-width: min(64vw, calc(100vw - 24px));
   padding-bottom: 2px;
 }}
-.order-books.aligned-books .book-scroll.shared-scroll-follower {{
+.order-book-group {{
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}}
+.book-group-body {{
+  display: grid;
+  gap: 12px;
+}}
+.traded-book-group .book-group-body {{
+  grid-auto-columns: max-content;
+  grid-auto-flow: column;
+}}
+.reference-book-group .book-group-body {{
+  display: grid;
+  gap: 12px;
+  grid-auto-columns: max-content;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(var(--reference-book-row-count, 1), max-content);
+  max-height: calc(100vh - 154px);
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  overflow: auto;
+}}
+.reference-book-group .order-book-panel {{
+  display: block;
+  margin: 0;
+}}
+.book-group-body.aligned-books .book-scroll.shared-scroll-follower {{
   overflow: hidden;
   scrollbar-width: none;
 }}
-.order-books.aligned-books .book-scroll.shared-scroll-follower::-webkit-scrollbar {{
+.book-group-body.aligned-books .book-scroll.shared-scroll-follower::-webkit-scrollbar {{
   display: none;
 }}
 .order-book-panel {{
@@ -917,7 +946,9 @@ pre {{
   body {{ height: auto; overflow: auto; }}
   header {{ align-items: flex-start; flex-direction: column; }}
   main {{ grid-template-columns: 1fr; overflow: visible; }}
-  .order-books {{ max-width: calc(100vw - 24px); overflow: auto; }}
+  .order-book-layout {{ grid-template-columns: 1fr; max-width: calc(100vw - 24px); overflow: auto; width: auto; }}
+  .traded-book-group .book-group-body {{ grid-auto-flow: row; }}
+  .reference-book-group .book-group-body {{ grid-auto-flow: row; grid-template-rows: none; max-height: none; width: auto; }}
   .everything-pane,
   .everything-else-1,
   .everything-else-2 {{ grid-template-columns: 1fr; max-height: none; overflow: visible; padding-right: 0; }}
@@ -953,7 +984,7 @@ pre {{
   </div>
 </header>
 <main>
-  <div class="order-books" id="order-books"></div>
+  <div class="order-book-layout" id="order-books"></div>
   <div class="everything-pane">
     <section class="timeline-panel collapsible-panel" data-panel="timeline">
       <div class="section-title" onclick="togglePanel('timeline')"><span>Timeline</span><button class="collapse-toggle" type="button" aria-expanded="true" title="Collapse Timeline">-</button></div>
@@ -1221,7 +1252,15 @@ function buildPacketOrdinals() {{
 }}
 
 function packetPosition(frame) {{
-  return packetOrdinalByIndex.get(frame.packet_index) ?? frame.packet_index;
+  return packetOrdinalForPacketIndex(frame.packet_index) ?? frame.packet_index;
+}}
+
+function packetOrdinalForPacketIndex(packetIndex) {{
+  const direct = packetOrdinalByIndex.get(packetIndex);
+  if (direct !== undefined) return direct;
+  const numericPacketIndex = finiteNumber(packetIndex);
+  if (numericPacketIndex === null) return null;
+  return packetOrdinalByIndex.get(numericPacketIndex) ?? numericPacketIndex;
 }}
 
 function lastPacketPosition() {{
@@ -1652,12 +1691,28 @@ function allSimulationEvents() {{
   ];
 }}
 
-function simulationEventsThroughPacket(packetIndex) {{
-  const currentPacket = finiteNumber(packetIndex);
-  if (currentPacket === null) return [];
+function simulationEventOccursAtOrBeforeFrame(event, frame) {{
+  const record = event.record || {{}};
+  const eventFrameIndex = finiteNumber(record.frame_index);
+  const currentFrameIndex = finiteNumber(frame?.index);
+  if (eventFrameIndex !== null && currentFrameIndex !== null) {{
+    return eventFrameIndex <= currentFrameIndex;
+  }}
+
+  const eventTimestamp = finiteNumber(record.timestamp_ns);
+  const currentTimestamp = finiteNumber(frame?.timestamp_ns);
+  if (eventTimestamp !== null && currentTimestamp !== null) {{
+    return eventTimestamp <= currentTimestamp;
+  }}
+
+  const eventPacket = packetOrdinalForPacketIndex(record.packet_index);
+  const currentPacket = frame ? packetPosition(frame) : null;
+  return eventPacket !== null && currentPacket !== null && eventPacket <= currentPacket;
+}}
+
+function simulationEventsThroughFrame(frame) {{
   return allSimulationEvents().filter(event => {{
-    const eventPacket = finiteNumber(event.record?.packet_index);
-    return eventPacket !== null && eventPacket <= currentPacket;
+    return simulationEventOccursAtOrBeforeFrame(event, frame);
   }}).sort(compareSimulationEvents);
 }}
 
@@ -1667,9 +1722,9 @@ function simulationPositionValue(event) {{
   return finiteNumber(record.strategy_position ?? record.position_instr);
 }}
 
-function simulationPositionsThroughPacket(packetIndex) {{
+function simulationPositionsThroughFrame(frame) {{
   const positions = new Map();
-  for (const event of simulationEventsThroughPacket(packetIndex)) {{
+  for (const event of simulationEventsThroughFrame(frame)) {{
     const instrument = event.record?.instrument;
     const position = simulationPositionValue(event);
     if (instrument && position !== null) positions.set(instrument, position);
@@ -1779,12 +1834,11 @@ function applyFillToOrder(order, fill) {{
 }}
 
 function simulationOrderState(frame) {{
-  const packetIndex = frame.packet_index;
   const activeOrders = new Map();
   const packetFills = [];
-  for (const event of simulationEventsThroughPacket(packetIndex)) {{
+  for (const event of simulationEventsThroughFrame(frame)) {{
     const record = event.record;
-    const isCurrentPacket = record.packet_index === packetIndex;
+    const isCurrentPacket = record.packet_index === frame.packet_index;
     if (event.kind === "response") {{
       const responseType = String(record.response_type || "");
       if (responseType === "accepted") {{

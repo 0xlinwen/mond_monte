@@ -1,6 +1,7 @@
 use algo_mm_config::DataCaptureConfig;
 use algo_mm_core::InstrumentId;
 use anyhow::{Context, Result, anyhow, bail};
+use std::collections::BTreeMap;
 use std::{
     env, fs,
     io::{self, Read},
@@ -65,6 +66,7 @@ pub(crate) struct Args {
     pub(crate) trace_json: bool,
     pub(crate) viewer_instruments: Vec<InstrumentId>,
     pub(crate) book_depth: usize,
+    pub(crate) viewer_instrument_depths: BTreeMap<InstrumentId, usize>,
 }
 
 impl Args {
@@ -113,6 +115,11 @@ impl Args {
                         bail!("--book-depth must be positive");
                     }
                 }
+                "--viewer-instrument-depth" => {
+                    let value = required_arg(&mut args, "--viewer-instrument-depth")?;
+                    let (instrument, depth) = parse_viewer_instrument_depth(&value)?;
+                    parsed.viewer_instrument_depths.insert(instrument, depth);
+                }
                 "--help" | "-h" => {
                     print_usage();
                     std::process::exit(0);
@@ -141,6 +148,22 @@ impl Args {
     }
 }
 
+fn parse_viewer_instrument_depth(value: &str) -> Result<(InstrumentId, usize)> {
+    let (instrument, depth) = value
+        .split_once('=')
+        .ok_or_else(|| anyhow!("--viewer-instrument-depth must be INSTRUMENT=DEPTH"))?;
+    if instrument.is_empty() {
+        bail!("--viewer-instrument-depth instrument must be non-empty");
+    }
+    let depth = depth
+        .parse::<usize>()
+        .with_context(|| format!("invalid --viewer-instrument-depth {value}"))?;
+    if depth == 0 {
+        bail!("--viewer-instrument-depth depth must be positive");
+    }
+    Ok((InstrumentId::from(instrument), depth))
+}
+
 fn required_arg<I>(args: &mut I, flag: &str) -> Result<String>
 where
     I: Iterator<Item = String>,
@@ -151,6 +174,6 @@ where
 
 fn print_usage() {
     eprintln!(
-        "usage: signal_dump [--spec <PATH>] [--output-path <PATH>] [--market-data-root <PATH>] [--market-data-config <PATH>] [--trace-json [--viewer-instrument <INSTRUMENT>]... [--book-depth <N>]]"
+        "usage: signal_dump [--spec <PATH>] [--output-path <PATH>] [--market-data-root <PATH>] [--market-data-config <PATH>] [--trace-json [--viewer-instrument <INSTRUMENT>]... [--book-depth <N>] [--viewer-instrument-depth <INSTRUMENT=DEPTH>]...]"
     );
 }

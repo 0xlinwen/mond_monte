@@ -10,8 +10,10 @@ import tempfile
 import threading
 from typing import BinaryIO
 from urllib.parse import urlparse
+import webbrowser
 
 from ._html import _viewer_html
+from ._simulation import _enrich_viewer_trace_signal_tree_from_strategy
 
 _FRAME_SUMMARY_KEYS = (
     "index",
@@ -22,6 +24,8 @@ _FRAME_SUMMARY_KEYS = (
     "timestamp_ns",
     "timestamp",
 )
+_TRACE_INDEX_SCHEMA_VERSION = 1
+_TRACE_INDEX_SUFFIX = ".signal-viewer-index.json"
 
 @dataclass
 class SignalViewerServer:
@@ -46,10 +50,16 @@ class SignalViewerServer:
             if background and self._thread is None:
                 self._start_background_thread()
             return
-        self._trace_store = _LazyTraceStore(self.trace_path)
-        handler = _viewer_handler(self.trace_path, self.title, self._trace_store)
-        self._httpd = ThreadingHTTPServer((self.host, self.port), handler)
-        self._httpd.daemon_threads = True
+        trace_store = _LazyTraceStore(self.trace_path)
+        try:
+            trace_store.warm()
+            handler = _viewer_handler(self.trace_path, self.title, trace_store)
+            self._httpd = ThreadingHTTPServer((self.host, self.port), handler)
+            self._httpd.daemon_threads = True
+        except Exception:
+            trace_store.close()
+            raise
+        self._trace_store = trace_store
         if background:
             self._start_background_thread()
 
@@ -81,6 +91,48 @@ class SignalViewerServer:
             daemon=True,
         )
         self._thread.start()
+
+
+def serve_signal_viewer_trace(
+    trace_path: str | Path,
+    *,
+    title: str | None = None,
+    host: str = "127.0.0.1",
+    port: int = 0,
+    open_browser: bool = True,
+    block: bool = True,
+) -> SignalViewerServer:
+    """Serve an existing signal viewer trace without regenerating it."""
+
+    path = Path(trace_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"signal viewer trace does not exist: {path}")
+    _enrich_viewer_trace_signal_tree_from_strategy(path)
+    temp_dir = tempfile.TemporaryDirectory(prefix="algo-mm-signal-viewer-serve-")
+    server = SignalViewerServer(
+        temp_dir=temp_dir,
+        trace_path=path,
+        host=host,
+        port=port,
+        title=title or f"Signal viewer: {path.name}",
+    )
+    try:
+        server.start(background=not block)
+    except Exception:
+        temp_dir.cleanup()
+        raise
+    if open_browser:
+        webbrowser.open(server.url)
+    print(f"signal viewer: {server.url}", flush=True)
+    if block:
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.shutdown()
+    return server
+
 
 def _viewer_timestamp(value: int | str | datetime) -> int | str:
     if isinstance(value, int):
@@ -192,6 +244,9 @@ class _LazyTraceStore:
     def manifest_bytes(self) -> bytes:
         return self._ensure_index().manifest_bytes
 
+    def warm(self) -> None:
+        self._ensure_index()
+
     def packet_bytes(self, packet_ordinal: int) -> bytes | None:
         indexed = self._ensure_index()
         if packet_ordinal < 0 or packet_ordinal >= len(indexed.packet_frame_ranges):
@@ -232,32 +287,44 @@ class _IndexedTrace:
     def from_trace(cls, trace_path: Path) -> "_IndexedTrace":
         trace_file = trace_path.open("rb")
         try:
+            trace_stat = trace_path.stat()
             trace_mmap = mmap.mmap(trace_file.fileno(), 0, access=mmap.ACCESS_READ)
         except Exception:
             trace_file.close()
             raise
         try:
-            frames_start, frames_end = _find_top_level_frames_array(trace_mmap)
-            metadata = _trace_metadata_without_frames(
-                trace_mmap,
-                frames_start,
-                frames_end,
-            )
-            summary_signal_ids = _summary_signal_ids(metadata)
-            summaries, packet_frame_ranges = _index_trace_frames(
-                trace_mmap,
-                frames_start,
-                frames_end,
-                summary_signal_ids,
-            )
-            metadata["frames"] = summaries
-            metadata["lazy_frames"] = True
-            metadata["frame_count"] = len(summaries)
-            metadata["packet_count"] = len(packet_frame_ranges)
-            manifest_bytes = json.dumps(
-                metadata,
-                separators=(",", ":"),
-            ).encode("utf-8")
+            index_path = _trace_index_path(trace_path)
+            cached = _load_trace_index(index_path, trace_stat)
+            if cached is None:
+                frames_start, frames_end = _find_top_level_frames_array(trace_mmap)
+                metadata = _trace_metadata_without_frames(
+                    trace_mmap,
+                    frames_start,
+                    frames_end,
+                )
+                summary_signal_ids = _summary_signal_ids(metadata)
+                summaries, packet_frame_ranges = _index_trace_frames(
+                    trace_mmap,
+                    frames_start,
+                    frames_end,
+                    summary_signal_ids,
+                )
+                metadata["frames"] = summaries
+                metadata["lazy_frames"] = True
+                metadata["frame_count"] = len(summaries)
+                metadata["packet_count"] = len(packet_frame_ranges)
+                manifest_bytes = json.dumps(
+                    metadata,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                _write_trace_index(
+                    index_path,
+                    trace_stat,
+                    manifest_bytes,
+                    packet_frame_ranges,
+                )
+            else:
+                manifest_bytes, packet_frame_ranges = cached
         except Exception:
             trace_mmap.close()
             trace_file.close()
@@ -272,6 +339,93 @@ class _IndexedTrace:
     def close(self) -> None:
         self.trace_mmap.close()
         self.trace_file.close()
+
+
+def _trace_index_path(trace_path: Path) -> Path:
+    return trace_path.with_name(f"{trace_path.name}{_TRACE_INDEX_SUFFIX}")
+
+
+def _load_trace_index(
+    index_path: Path,
+    trace_stat: object,
+) -> tuple[bytes, list[list[tuple[int, int]]]] | None:
+    try:
+        payload = json.loads(index_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("schema_version") != _TRACE_INDEX_SCHEMA_VERSION:
+        return None
+    trace = payload.get("trace")
+    if not isinstance(trace, dict):
+        return None
+    if trace.get("size") != trace_stat.st_size:
+        return None
+    if trace.get("mtime_ns") != trace_stat.st_mtime_ns:
+        return None
+    manifest = payload.get("manifest")
+    if not isinstance(manifest, dict):
+        return None
+    packet_frame_ranges = _packet_frame_ranges_from_json(
+        payload.get("packet_frame_ranges")
+    )
+    if packet_frame_ranges is None:
+        return None
+    return (
+        json.dumps(manifest, separators=(",", ":")).encode("utf-8"),
+        packet_frame_ranges,
+    )
+
+
+def _write_trace_index(
+    index_path: Path,
+    trace_stat: object,
+    manifest_bytes: bytes,
+    packet_frame_ranges: list[list[tuple[int, int]]],
+) -> None:
+    try:
+        manifest = json.loads(manifest_bytes)
+        payload = {
+            "schema_version": _TRACE_INDEX_SCHEMA_VERSION,
+            "trace": {
+                "size": trace_stat.st_size,
+                "mtime_ns": trace_stat.st_mtime_ns,
+            },
+            "manifest": manifest,
+            "packet_frame_ranges": packet_frame_ranges,
+        }
+        temp_path = index_path.with_name(f".{index_path.name}.tmp")
+        temp_path.write_text(
+            json.dumps(payload, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        temp_path.replace(index_path)
+    except (OSError, json.JSONDecodeError):
+        return
+
+
+def _packet_frame_ranges_from_json(
+    value: object,
+) -> list[list[tuple[int, int]]] | None:
+    if not isinstance(value, list):
+        return None
+    packet_frame_ranges: list[list[tuple[int, int]]] = []
+    for packet_ranges in value:
+        if not isinstance(packet_ranges, list):
+            return None
+        ranges: list[tuple[int, int]] = []
+        for item in packet_ranges:
+            if not isinstance(item, list | tuple) or len(item) != 2:
+                return None
+            start, end = item
+            if not isinstance(start, int) or not isinstance(end, int):
+                return None
+            if start < 0 or end < start:
+                return None
+            ranges.append((start, end))
+        packet_frame_ranges.append(ranges)
+    return packet_frame_ranges
 
 
 def _trace_metadata_without_frames(

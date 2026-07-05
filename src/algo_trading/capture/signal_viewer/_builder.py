@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 from collections.abc import Sequence
 from datetime import datetime
 import json
@@ -21,6 +22,9 @@ from ._prefetch import _prefetch_viewer_market_data
 from ._server import SignalViewerServer, _viewer_timestamp
 from ._simulation import _annotate_viewer_trace
 
+DEFAULT_REFERENCE_BOOK_DEPTH = 8
+DEFAULT_TRADED_BOOK_DEPTH = 20
+
 def build_signal_viewer(
     instrument: str | Sequence[str],
     signals: Sequence[Signal],
@@ -31,7 +35,10 @@ def build_signal_viewer(
     market_data_root: str | Path | None = None,
     market_data_config_path: str | Path | None = None,
     binary_path: str | Path | Sequence[str | Path] | None = None,
-    book_depth: int = 50,
+    book_depth: int | None = None,
+    reference_book_depth: int = DEFAULT_REFERENCE_BOOK_DEPTH,
+    traded_book_depth: int = DEFAULT_TRADED_BOOK_DEPTH,
+    traded_instruments: Sequence[str] | None = None,
     actions_csv: str | Path | None = None,
     fills_csv: str | Path | None = None,
     source_from_cloud: bool = False,
@@ -51,11 +58,28 @@ def build_signal_viewer(
 ) -> "SignalViewerServer":
     """Build a packet-level signal trace and serve it in a local browser UI."""
 
-    if book_depth <= 0:
+    if book_depth is not None and book_depth <= 0:
         raise ValueError("book_depth must be positive")
+    if reference_book_depth <= 0:
+        raise ValueError("reference_book_depth must be positive")
+    if traded_book_depth <= 0:
+        raise ValueError("traded_book_depth must be positive")
     if not signals:
         raise ValueError("signals must include at least one signal")
     viewer_instruments = _viewer_instruments(instrument)
+    traded_viewer_instruments = _viewer_traded_instruments(
+        viewer_instruments,
+        actions_csv=actions_csv,
+        fills_csv=fills_csv,
+        traded_instruments=traded_instruments,
+    )
+    default_book_depth, viewer_book_depths = _viewer_book_depths(
+        viewer_instruments,
+        traded_viewer_instruments,
+        book_depth=book_depth,
+        reference_book_depth=reference_book_depth,
+        traded_book_depth=traded_book_depth,
+    )
     capture_signals = _viewer_capture_signals(signals)
 
     spec = DataCaptureSpec(
@@ -108,7 +132,7 @@ def build_signal_viewer(
         *_capture_command(binary_path),
         "--trace-json",
         "--book-depth",
-        str(book_depth),
+        str(default_book_depth),
         "--spec",
         str(spec_path),
         "--output-path",
@@ -116,6 +140,8 @@ def build_signal_viewer(
     ]
     for viewer_instrument in viewer_instruments:
         command.extend(["--viewer-instrument", viewer_instrument])
+    for viewer_instrument, depth in viewer_book_depths.items():
+        command.extend(["--viewer-instrument-depth", f"{viewer_instrument}={depth}"])
     result = subprocess.run(
         command,
         text=True,
@@ -141,6 +167,8 @@ def build_signal_viewer(
             signals,
             actions_csv=actions_csv,
             fills_csv=fills_csv,
+            traded_instruments=traded_viewer_instruments,
+            signal_specs=spec_payload.get("signals", []),
         )
     except Exception:
         temp_dir.cleanup()
@@ -156,7 +184,7 @@ def build_signal_viewer(
     server.start(background=not block)
     if open_browser:
         webbrowser.open(server.url)
-    print(f"signal viewer: {server.url}")
+    print(f"signal viewer: {server.url}", flush=True)
     if block:
         try:
             server.serve_forever()
@@ -185,6 +213,82 @@ def _viewer_capture_signals(signals: Sequence[Signal]) -> list[Signal]:
         for closure_signal in signal.closure():
             capture_signals.setdefault(closure_signal.id, closure_signal)
     return list(capture_signals.values())
+
+
+def _viewer_traded_instruments(
+    viewer_instruments: Sequence[str],
+    *,
+    actions_csv: str | Path | None,
+    fills_csv: str | Path | None,
+    traded_instruments: Sequence[str] | None,
+) -> list[str]:
+    viewer_set = set(viewer_instruments)
+    if traded_instruments is not None:
+        traded = [str(item) for item in traded_instruments if str(item) in viewer_set]
+        return list(dict.fromkeys(traded))
+
+    inferred = _simulation_instruments(actions_csv, fills_csv)
+    traded = [instrument for instrument in viewer_instruments if instrument in inferred]
+    if traded:
+        return traded
+    return [viewer_instruments[0]] if viewer_instruments else []
+
+
+def _viewer_book_depths(
+    viewer_instruments: Sequence[str],
+    traded_instruments: Sequence[str],
+    *,
+    book_depth: int | None,
+    reference_book_depth: int,
+    traded_book_depth: int,
+) -> tuple[int, dict[str, int]]:
+    if book_depth is not None:
+        return book_depth, {}
+
+    traded = set(traded_instruments)
+    overrides = {
+        instrument: traded_book_depth
+        for instrument in viewer_instruments
+        if instrument in traded and traded_book_depth != reference_book_depth
+    }
+    return reference_book_depth, overrides
+
+
+def _simulation_instruments(
+    actions_csv: str | Path | None,
+    fills_csv: str | Path | None,
+) -> set[str]:
+    paths: list[Path] = []
+    if actions_csv is not None:
+        action_path = Path(actions_csv)
+        paths.append(action_path)
+        if fills_csv is None:
+            responses_sibling = action_path.with_name("responses.csv")
+            fills_sibling = action_path.with_name("fills.csv")
+            if responses_sibling.is_file():
+                paths.append(responses_sibling)
+            elif fills_sibling.is_file():
+                paths.append(fills_sibling)
+    if fills_csv is not None:
+        paths.append(Path(fills_csv))
+
+    instruments: set[str] = set()
+    for path in paths:
+        if path.is_file():
+            instruments.update(_csv_instruments(path))
+    return instruments
+
+
+def _csv_instruments(path: Path) -> set[str]:
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        if "instrument" not in (reader.fieldnames or []):
+            return set()
+        return {
+            instrument
+            for row in reader
+            if (instrument := (row.get("instrument") or "").strip())
+        }
 
 
 def _viewer_title(viewer_instruments: Sequence[str], signals: Sequence[Signal]) -> str:

@@ -14,6 +14,10 @@ from urllib.request import urlopen
 
 from algo_trading.capture import build_signal_viewer
 from algo_trading.capture.signal_viewer._html import _viewer_html
+from algo_trading.capture.signal_viewer._server import (
+    _trace_index_path,
+    serve_signal_viewer_trace,
+)
 from algo_trading.signals import Constant, Expression, PriceForSize
 
 
@@ -40,6 +44,8 @@ class SignalViewerTests(unittest.TestCase):
                     block=False,
                 )
             try:
+                self.assertIsNotNone(server._trace_store)
+                self.assertIsNotNone(server._trace_store._index)
                 expected_title = (
                     "Signal viewer: KURU.MONUSDC "
                     "PriceForSize(KURU.MONUSDC, qty=10000, metric=mean)"
@@ -138,6 +144,206 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertIn(server.url, stdout.getvalue())
             finally:
                 server.shutdown()
+
+    def test_serve_signal_viewer_trace_serves_existing_trace(self) -> None:
+        with TemporaryDirectory() as root:
+            trace_path = Path(root) / "trace.json"
+            trace_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "viewer_instrument": "KURU.MONUSDC",
+                        "viewer_instruments": ["KURU.MONUSDC"],
+                        "start_ns": 1782694800000000000,
+                        "end_ns": 1782694860000000000,
+                        "start": "2026-06-29T01:00:00Z",
+                        "end": "2026-06-29T01:01:00Z",
+                        "book_depth": 2,
+                        "book_depths": {"KURU.MONUSDC": 2},
+                        "signals": [],
+                        "frames": [
+                            {
+                                "index": 0,
+                                "kind": "end_of_packet",
+                                "packet_index": 0,
+                                "packet_update_count": 0,
+                                "timestamp_ns": 1782694800000000000,
+                                "timestamp": "2026-06-29T01:00:00Z",
+                                "books": [],
+                                "signals": {},
+                                "notifications": [],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                server = serve_signal_viewer_trace(
+                    trace_path,
+                    title="Existing trace",
+                    open_browser=False,
+                    block=False,
+                )
+            try:
+                self.assertEqual(server.trace_path, trace_path)
+                self.assertIsNotNone(server._trace_store)
+                self.assertIsNotNone(server._trace_store._index)
+                index_path = _trace_index_path(trace_path)
+                self.assertTrue(index_path.is_file())
+                with urlopen(server.url, timeout=2) as response:
+                    html = response.read().decode("utf-8")
+                self.assertIn("<title>Existing trace</title>", html)
+                with urlopen(f"{server.url}trace-manifest.json", timeout=2) as response:
+                    manifest = json.loads(response.read())
+                self.assertTrue(manifest["lazy_frames"])
+                self.assertEqual(manifest["frame_count"], 1)
+                self.assertIn(server.url, stdout.getvalue())
+            finally:
+                server.shutdown()
+
+            cached_index = json.loads(index_path.read_text(encoding="utf-8"))
+            cached_index["manifest"]["cached_marker"] = "from-index"
+            index_path.write_text(json.dumps(cached_index), encoding="utf-8")
+
+            server = serve_signal_viewer_trace(
+                trace_path,
+                title="Existing trace",
+                open_browser=False,
+                block=False,
+            )
+            try:
+                with urlopen(f"{server.url}trace-manifest.json", timeout=2) as response:
+                    manifest = json.loads(response.read())
+                self.assertEqual(manifest["cached_marker"], "from-index")
+            finally:
+                server.shutdown()
+
+    def test_serve_signal_viewer_trace_enriches_signal_tree_from_strategy_json(self) -> None:
+        with TemporaryDirectory() as root:
+            root_path = Path(root)
+            actions_csv = root_path / "actions.csv"
+            actions_csv.write_text("timestamp,action_type,instrument\n", encoding="utf-8")
+            strategy_path = root_path / "strategy.json"
+            strategy_path.write_text(
+                json.dumps(
+                    {
+                        "actors": [
+                            {"valuation": "LinearCombination:aaaaaaaaaaaaaaaa"}
+                        ],
+                        "signals": [
+                            {
+                                "id": "Constant:bbbbbbbbbbbbbbbb",
+                                "type": "Constant",
+                                "value": 1,
+                            },
+                            {
+                                "id": "Constant:cccccccccccccccc",
+                                "type": "Constant",
+                                "value": 2,
+                            },
+                            {
+                                "id": "LinearCombination:aaaaaaaaaaaaaaaa",
+                                "type": "LinearCombination",
+                                "signals": [
+                                    "Constant:bbbbbbbbbbbbbbbb",
+                                    "Constant:cccccccccccccccc",
+                                ],
+                                "weights": [0.25, 0.75],
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            trace_path = root_path / "trace.json"
+            trace_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "viewer_instrument": "KURU.MONUSDC",
+                        "viewer_instruments": ["KURU.MONUSDC"],
+                        "start_ns": 1782694800000000000,
+                        "end_ns": 1782694860000000000,
+                        "start": "2026-06-29T01:00:00Z",
+                        "end": "2026-06-29T01:01:00Z",
+                        "book_depth": 2,
+                        "book_depths": {"KURU.MONUSDC": 2},
+                        "signals": [
+                            {
+                                "id": "LinearCombination:aaaaaaaaaaaaaaaa",
+                                "label": "LinearCombination",
+                            },
+                            {
+                                "id": "Constant:bbbbbbbbbbbbbbbb",
+                                "label": "Constant(1)",
+                            },
+                            {
+                                "id": "Constant:cccccccccccccccc",
+                                "label": "Constant(2)",
+                            },
+                        ],
+                        "top_level_signals": [
+                            {
+                                "id": "LinearCombination:aaaaaaaaaaaaaaaa",
+                                "label": "LinearCombination",
+                            }
+                        ],
+                        "signal_tree": [
+                            {
+                                "id": "LinearCombination:aaaaaaaaaaaaaaaa",
+                                "label": "LinearCombination",
+                                "children": [],
+                            }
+                        ],
+                        "simulation_actions_source": str(actions_csv),
+                        "frames": [
+                            {
+                                "index": 0,
+                                "kind": "end_of_packet",
+                                "packet_index": 0,
+                                "packet_update_count": 0,
+                                "timestamp_ns": 1782694800000000000,
+                                "timestamp": "2026-06-29T01:00:00Z",
+                                "books": [],
+                                "signals": {},
+                                "notifications": [],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            server = serve_signal_viewer_trace(
+                trace_path,
+                title="Existing trace",
+                open_browser=False,
+                block=False,
+            )
+            try:
+                with urlopen(f"{server.url}trace-manifest.json", timeout=2) as response:
+                    manifest = json.loads(response.read())
+                tree = manifest["signal_tree"][0]
+                self.assertEqual(tree["id"], "LinearCombination:aaaaaaaaaaaaaaaa")
+                self.assertEqual(
+                    [(child["role"], child["id"]) for child in tree["children"]],
+                    [
+                        ("s0", "Constant:bbbbbbbbbbbbbbbb"),
+                        ("s1", "Constant:cccccccccccccccc"),
+                    ],
+                )
+                self.assertEqual(
+                    manifest["signal_tree_strategy_source"],
+                    str(strategy_path),
+                )
+            finally:
+                server.shutdown()
+
+            saved_trace = json.loads(trace_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved_trace["signal_tree"][0]["children"][0]["role"], "s0")
 
     def test_order_book_ladder_marks_two_sided_levels_without_hiding_price(self) -> None:
         result = _run_order_book_js(
@@ -356,7 +562,7 @@ class SignalViewerTests(unittest.TestCase):
               simulationOrderState({ timestamp_ns: 110, packet_index: 0 }).activeOrders[0]
             );
             const ackedThisPacket = orderCellEntryFromOrder(
-              simulationOrderState({ timestamp_ns: 110, packet_index: 1 }).activeOrders[0]
+              simulationOrderState({ timestamp_ns: 118, packet_index: 1 }).activeOrders[0]
             );
             const pendingCancelOrders = simulationOrderState({ timestamp_ns: 136, packet_index: 2 }).activeOrders;
             const pendingCancelAcked = orderCellEntryFromOrder(
@@ -366,10 +572,10 @@ class SignalViewerTests(unittest.TestCase):
               pendingCancelOrders.find(order => order.client_order_id === "2")
             );
             const fillEntries = Array.from(
-              bookOrderCellsByPrice({ timestamp_ns: 110, packet_index: 1 }, "KURU.MONUSDC").values()
+              bookOrderCellsByPrice({ timestamp_ns: 118, packet_index: 1 }, "KURU.MONUSDC").values()
             ).flat();
             const fillHtml = fillEntries.map(renderBookOrderEntry).join("");
-            const afterCancelAckIds = simulationOrderState({ timestamp_ns: 136, packet_index: 3 })
+            const afterCancelAckIds = simulationOrderState({ timestamp_ns: 145, packet_index: 3 })
               .activeOrders.map(order => order.client_order_id);
             this.__result = {
               ackRow: renderResponseRow(trace.simulation_responses[0]),
@@ -411,6 +617,39 @@ class SignalViewerTests(unittest.TestCase):
         self.assertIn("order-fill-box", result["fillHtml"])
         self.assertIn("F 5", result["fillHtml"])
         self.assertNotIn("1", result["afterCancelAckIds"])
+
+    def test_simulation_order_state_uses_frame_order_not_raw_packet_ids(self) -> None:
+        result = _run_viewer_js(
+            """
+            trace = {
+              simulation_actions: [
+                {
+                  timestamp_ns: 2_000,
+                  frame_index: 20,
+                  packet_index: 10,
+                  action_type: "submit",
+                  client_order_id: "future-low-packet",
+                  instrument: "KURU.MONUSDC",
+                  side: "buy",
+                  price: 1.23,
+                  quantity: 10,
+                  time_in_force: "gtc",
+                },
+              ],
+              simulation_responses: [],
+              simulation_fills: [],
+            };
+            this.__result = {
+              early: simulationOrderState({ index: 5, timestamp_ns: 1_000, packet_index: 100 })
+                .activeOrders.map(order => order.client_order_id),
+              late: simulationOrderState({ index: 25, timestamp_ns: 2_500, packet_index: 110 })
+                .activeOrders.map(order => order.client_order_id),
+            };
+            """
+        )
+
+        self.assertEqual(result["early"], [])
+        self.assertEqual(result["late"], ["future-low-packet"])
 
     def test_signal_tree_starts_collapsed_and_state_survives_packet_rerender(self) -> None:
         result = _run_viewer_js(
@@ -528,6 +767,70 @@ class SignalViewerTests(unittest.TestCase):
         )
         self.assertIn("loading packet data", result["position"])
         self.assertEqual(result["frameKind"], "loading")
+
+    def test_order_books_split_traded_and_reference_groups(self) -> None:
+        result = _run_viewer_js(
+            """
+            trace = {
+              book_depth: 8,
+              book_depths: {
+                "KURU.MONUSDC": 20,
+                "BINANCE.MONUSDTP": 8,
+                "BYBIT.MONUSDT": 8,
+                "COINBASE.MONUSD": 8,
+              },
+              traded_instruments: ["KURU.MONUSDC"],
+              simulation_actions: [],
+              simulation_responses: [],
+              simulation_fills: [],
+              viewer_instruments: ["KURU.MONUSDC", "BINANCE.MONUSDTP", "BYBIT.MONUSDT", "COINBASE.MONUSD"],
+            };
+            const books = [
+              { instrument: "BINANCE.MONUSDTP", bids: [], asks: [] },
+              { instrument: "BYBIT.MONUSDT", bids: [], asks: [] },
+              { instrument: "COINBASE.MONUSD", bids: [], asks: [] },
+              { instrument: "KURU.MONUSDC", bids: [], asks: [] },
+            ];
+            const groups = groupedBooks(books);
+            this.__result = {
+              traded: groups.traded.map(book => book.instrument),
+              reference: groups.reference.map(book => book.instrument),
+              tradedRows: bookVisibleRows(books[3]),
+              referenceRows: bookVisibleRows(books[0]),
+              tradedHtml: orderBookGroupHtml(
+                "traded",
+                groups.traded.map((book, index) => ({ ...book, index })),
+                new Set(),
+                new Map()
+              ),
+              referenceHtml: orderBookGroupHtml(
+                "reference",
+                groups.reference.map((book, index) => ({ ...book, index })),
+                new Set(),
+                new Map()
+              ),
+            };
+            """
+        )
+
+        self.assertEqual(result["traded"], ["KURU.MONUSDC"])
+        self.assertEqual(
+            result["reference"],
+            ["BINANCE.MONUSDTP", "BYBIT.MONUSDT", "COINBASE.MONUSD"],
+        )
+        self.assertEqual(result["tradedRows"], 25)
+        self.assertEqual(result["referenceRows"], 16)
+        self.assertIn('data-book-group="traded"', result["tradedHtml"])
+        self.assertIn('data-book-group="reference"', result["referenceHtml"])
+        self.assertIn("--book-visible-levels:25", result["tradedHtml"])
+        self.assertIn("--book-visible-levels:16", result["referenceHtml"])
+        self.assertIn("--book-viewport-height:628px", result["tradedHtml"])
+        self.assertIn("--book-viewport-height:412px", result["referenceHtml"])
+        self.assertIn("--reference-book-row-count:2", result["referenceHtml"])
+        self.assertNotIn("--reference-book-column-width", result["referenceHtml"])
+        self.assertNotIn("book-group-title", result["tradedHtml"])
+        self.assertNotIn(">Traded<", result["tradedHtml"])
+        self.assertNotIn(">Reference<", result["referenceHtml"])
 
     def test_build_signal_viewer_loads_simulation_actions_from_fixture(self) -> None:
         with TemporaryDirectory() as root:
@@ -760,6 +1063,53 @@ class SignalViewerTests(unittest.TestCase):
             finally:
                 server.shutdown()
 
+    def test_build_signal_viewer_defaults_to_mixed_book_depths(self) -> None:
+        with TemporaryDirectory() as root:
+            root_path = Path(root)
+            fake_signal_dump = root_path / "fake_signal_dump.py"
+            fake_signal_dump.write_text(_FAKE_SIGNAL_DUMP, encoding="utf-8")
+            fake_signal_dump.chmod(0o755)
+            actions_csv = root_path / "actions.csv"
+            actions_csv.write_text(
+                "\n".join(
+                    [
+                        "timestamp,action_type,instrument",
+                        "1782694800000000000,submit,KURU.MONUSDC",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            signal = PriceForSize("KURU.MONUSDC", target_qty=10000, metric="mean")
+            server = build_signal_viewer(
+                ["KURU.MONUSDC", "BINANCE.MONUSDTP"],
+                [signal],
+                "2026-06-29 01:00:00Z",
+                "2026-06-29 01:01:00Z",
+                binary_path=[sys.executable, fake_signal_dump],
+                actions_csv=actions_csv,
+                open_browser=False,
+                block=False,
+            )
+            try:
+                trace = json.loads(server.trace_path.read_text())
+                self.assertEqual(trace["book_depth"], 8)
+                self.assertEqual(
+                    trace["book_depths"],
+                    {"KURU.MONUSDC": 20, "BINANCE.MONUSDTP": 8},
+                )
+                self.assertEqual(trace["traded_instruments"], ["KURU.MONUSDC"])
+                first_books = {
+                    book["instrument"]: book for book in trace["frames"][0]["books"]
+                }
+                self.assertEqual(len(first_books["KURU.MONUSDC"]["bids"]), 20)
+                self.assertEqual(len(first_books["KURU.MONUSDC"]["asks"]), 20)
+                self.assertEqual(len(first_books["BINANCE.MONUSDTP"]["bids"]), 8)
+                self.assertEqual(len(first_books["BINANCE.MONUSDTP"]["asks"]), 8)
+            finally:
+                server.shutdown()
+
     def test_build_signal_viewer_can_prefetch_from_cloud_storage(self) -> None:
         with TemporaryDirectory() as root:
             root_path = Path(root)
@@ -961,6 +1311,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--trace-json", action="store_true")
 parser.add_argument("--viewer-instrument", action="append", required=True)
 parser.add_argument("--book-depth", type=int, required=True)
+parser.add_argument("--viewer-instrument-depth", action="append", default=[])
 parser.add_argument("--spec", required=True)
 parser.add_argument("--output-path", required=True)
 args = parser.parse_args()
@@ -968,12 +1319,23 @@ args = parser.parse_args()
 spec = json.loads(Path(args.spec).read_text())
 signal_ids = spec["capture_signals"]
 viewer_instrument = args.viewer_instrument[0]
+book_depths = {instrument: args.book_depth for instrument in args.viewer_instrument}
+for item in args.viewer_instrument_depth:
+    instrument, raw_depth = item.split("=", 1)
+    book_depths[instrument] = int(raw_depth)
 
 def book(instrument):
+    depth = book_depths[instrument]
     return {
         "instrument": instrument,
-        "bids": [{"price": 1.0, "quantity": 10000.0}],
-        "asks": [{"price": 1.1, "quantity": 10000.0}],
+        "bids": [
+            {"price": 1.0 - level * 0.01, "quantity": 10000.0 + level}
+            for level in range(depth)
+        ],
+        "asks": [
+            {"price": 1.1 + level * 0.01, "quantity": 10000.0 + level}
+            for level in range(depth)
+        ],
         "best_bid": {"price": 1.0, "quantity": 10000.0},
         "best_ask": {"price": 1.1, "quantity": 10000.0},
     }
@@ -987,6 +1349,7 @@ trace = {
     "start": spec["start_ts"],
     "end": spec["end_ts"],
     "book_depth": args.book_depth,
+    "book_depths": book_depths,
     "signals": [{"id": signal_id, "label": signal_id} for signal_id in signal_ids],
     "frames": [
         {

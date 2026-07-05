@@ -30,7 +30,7 @@ fn main() -> Result<()> {
             args.market_data_config,
             args.viewer_instruments,
         )?;
-        run.run_json(args.book_depth)?
+        run.run_json(args.book_depth, args.viewer_instrument_depths)?
     } else {
         let mut run =
             HistoricalSignalDumpRun::new(config, args.market_data_root, args.market_data_config)?;

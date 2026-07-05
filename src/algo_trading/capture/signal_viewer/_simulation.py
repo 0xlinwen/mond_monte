@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 from bisect import bisect_left
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import csv
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+from typing import Any
 
 from algo_trading.signals import Signal
 
-from ._signals import _signal_tree
+from ._signals import _signal_tree, _signal_trees_from_specs
 from ._types import JsonObject
 
 _SIMULATION_ACTION_REQUIRED_COLUMNS = {"timestamp", "action_type", "instrument"}
@@ -56,12 +57,22 @@ def _annotate_viewer_trace(
     *,
     actions_csv: str | Path | None = None,
     fills_csv: str | Path | None = None,
+    traded_instruments: Sequence[str] = (),
+    signal_specs: Sequence[Mapping[str, Any]] = (),
 ) -> None:
     trace = json.loads(trace_path.read_text(encoding="utf-8"))
     trace["top_level_signals"] = [
         {"id": signal.id, "label": signal.readable_str()} for signal in signals
     ]
-    trace["signal_tree"] = [_signal_tree(signal) for signal in signals]
+    trace["signal_tree"] = _merge_signal_trees(
+        [_signal_tree(signal) for signal in signals],
+        _signal_trees_from_specs(
+            [signal.id for signal in signals],
+            signal_specs,
+            labels=_signal_labels(trace, trace["top_level_signals"]),
+        ),
+    )
+    trace["traded_instruments"] = list(dict.fromkeys(str(item) for item in traded_instruments))
     trace["simulation_actions"] = []
     trace["simulation_responses"] = []
     trace["simulation_fills"] = []
@@ -92,6 +103,205 @@ def _annotate_viewer_trace(
         trace["simulation_fills_source"] = str(fills_path)
         trace["simulation_fills"] = fills
     trace_path.write_text(f"{json.dumps(trace, indent=2)}\n", encoding="utf-8")
+
+
+def _enrich_viewer_trace_signal_tree_from_strategy(trace_path: Path) -> bool:
+    trace = json.loads(trace_path.read_text(encoding="utf-8"))
+    strategy_path = _trace_strategy_path(trace, trace_path)
+    if strategy_path is None:
+        return False
+    try:
+        strategy = json.loads(strategy_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(strategy, Mapping):
+        return False
+    signal_specs = _strategy_signal_specs(strategy)
+    if not signal_specs:
+        return False
+
+    top_level_signals = _trace_top_level_signals(trace) or [
+        {"id": signal_id, "label": signal_id}
+        for signal_id in _strategy_root_signal_ids(strategy)
+    ]
+    root_ids = [
+        str(item["id"])
+        for item in top_level_signals
+        if isinstance(item, Mapping) and isinstance(item.get("id"), str)
+    ]
+    if not root_ids:
+        return False
+
+    labels = _signal_labels(trace, top_level_signals)
+    signal_trees = _signal_trees_from_specs(root_ids, signal_specs, labels=labels)
+    if not signal_trees:
+        return False
+
+    changed = False
+    if trace.get("top_level_signals") != top_level_signals:
+        trace["top_level_signals"] = top_level_signals
+        changed = True
+    if trace.get("signal_tree") != signal_trees:
+        trace["signal_tree"] = signal_trees
+        changed = True
+    if trace.get("signal_tree_strategy_source") != str(strategy_path):
+        trace["signal_tree_strategy_source"] = str(strategy_path)
+        changed = True
+
+    if changed:
+        trace_path.write_text(f"{json.dumps(trace, indent=2)}\n", encoding="utf-8")
+    return changed
+
+
+def _merge_signal_trees(
+    primary_trees: Sequence[JsonObject],
+    fallback_trees: Sequence[JsonObject],
+) -> list[JsonObject]:
+    fallback_by_id = {
+        tree.get("id"): tree
+        for tree in fallback_trees
+        if isinstance(tree.get("id"), str)
+    }
+    merged: list[JsonObject] = []
+    for tree in primary_trees:
+        children = tree.get("children")
+        if isinstance(children, list) and children:
+            merged.append(tree)
+            continue
+        fallback = fallback_by_id.get(tree.get("id"))
+        if fallback is not None and fallback.get("children"):
+            merged.append(fallback)
+        else:
+            merged.append(tree)
+    return merged
+
+
+def _signal_labels(
+    trace: Mapping[str, Any],
+    top_level_signals: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, str]:
+    labels: dict[str, str] = {}
+    signals = trace.get("signals")
+    if isinstance(signals, Sequence) and not isinstance(signals, str | bytes | bytearray):
+        for signal in signals:
+            if not isinstance(signal, Mapping):
+                continue
+            signal_id = signal.get("id")
+            label = signal.get("label")
+            if isinstance(signal_id, str) and isinstance(label, str):
+                labels[signal_id] = label
+    for signal in top_level_signals:
+        signal_id = signal.get("id")
+        label = signal.get("label")
+        if isinstance(signal_id, str) and isinstance(label, str):
+            labels[signal_id] = label
+    return labels
+
+
+def _trace_top_level_signals(trace: Mapping[str, Any]) -> list[JsonObject]:
+    top_level = trace.get("top_level_signals")
+    if not isinstance(top_level, list):
+        return []
+    normalized: list[JsonObject] = []
+    for item in top_level:
+        if not isinstance(item, Mapping):
+            continue
+        signal_id = item.get("id")
+        if not isinstance(signal_id, str):
+            continue
+        label = item.get("label")
+        normalized.append(
+            {
+                "id": signal_id,
+                "label": label if isinstance(label, str) else signal_id,
+            }
+        )
+    return normalized
+
+
+def _strategy_signal_specs(strategy: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    signals = strategy.get("signals") or strategy.get("signal_specs")
+    if not isinstance(signals, Sequence) or isinstance(signals, str | bytes | bytearray):
+        return []
+    return [signal for signal in signals if isinstance(signal, Mapping)]
+
+
+def _strategy_root_signal_ids(strategy: Mapping[str, Any]) -> list[str]:
+    roots: list[str] = []
+    for key in ("valuation_id", "valuation_signal_id", "pnl_valuation_id", "pnl_valuation"):
+        value = strategy.get(key)
+        if isinstance(value, str):
+            roots.append(value)
+    actors = strategy.get("actors")
+    if isinstance(actors, Sequence) and not isinstance(actors, str | bytes | bytearray):
+        for actor in actors:
+            if not isinstance(actor, Mapping):
+                continue
+            valuation = actor.get("valuation")
+            if isinstance(valuation, str):
+                roots.append(valuation)
+    return list(dict.fromkeys(roots))
+
+
+def _trace_strategy_path(trace: Mapping[str, Any], trace_path: Path) -> Path | None:
+    base_dir = trace_path.parent
+    for key in ("strategy_source", "strategy_path"):
+        path = _path_from_trace_value(trace.get(key), base_dir)
+        if path is not None and path.is_file():
+            return path
+
+    for source_path in _trace_simulation_source_paths(trace, base_dir):
+        sibling_strategy = source_path.with_name("strategy.json")
+        if sibling_strategy.is_file():
+            return sibling_strategy
+        sibling_simulation = source_path.with_name("simulation.json")
+        strategy_path = _strategy_path_from_simulation_config(sibling_simulation)
+        if strategy_path is not None:
+            return strategy_path
+
+    local_strategy = trace_path.with_name("strategy.json")
+    return local_strategy if local_strategy.is_file() else None
+
+
+def _trace_simulation_source_paths(
+    trace: Mapping[str, Any],
+    base_dir: Path,
+) -> list[Path]:
+    paths: list[Path] = []
+    for key in (
+        "simulation_actions_source",
+        "simulation_responses_source",
+        "simulation_fills_source",
+    ):
+        path = _path_from_trace_value(trace.get(key), base_dir)
+        if path is not None:
+            paths.append(path)
+    return paths
+
+
+def _path_from_trace_value(value: Any, base_dir: Path) -> Path | None:
+    if not isinstance(value, str) or not value:
+        return None
+    path = Path(value)
+    return path if path.is_absolute() else base_dir / path
+
+
+def _strategy_path_from_simulation_config(simulation_path: Path) -> Path | None:
+    if not simulation_path.is_file():
+        return None
+    try:
+        simulation = json.loads(simulation_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(simulation, Mapping):
+        return None
+    strategy_value = simulation.get("strategy_path")
+    if not isinstance(strategy_value, str) or not strategy_value:
+        return None
+    strategy_path = Path(strategy_value)
+    if not strategy_path.is_absolute():
+        strategy_path = simulation_path.parent / strategy_path
+    return strategy_path if strategy_path.is_file() else None
 
 
 def _simulation_fills_path(
