@@ -74,10 +74,11 @@ class StrategySimulation:
     tick_sizes: Mapping[str, int | float] = field(default_factory=dict)
     pnl_valuation: str | None = None
     market_data_config: Path | None = None
+    strategy_json: Path | None = None
 
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
-            "strategy": self.strategy.to_dict(),
+            "strategy_path": self._strategy_path_for_spec(),
             "market_data_root": str(self.market_data_root),
             "instruments": list(self.instruments) if self.instruments is not None else self._infer_instruments(),
             "start_ns": self.start_ns,
@@ -98,6 +99,19 @@ class StrategySimulation:
     def to_json(self, *, indent: int | None = 2) -> str:
         return json.dumps(self.to_dict(), indent=indent)
 
+    @property
+    def strategy_json_path(self) -> Path:
+        return self.strategy_json or self.output.actions_csv.with_name("strategy.json")
+
+    def _strategy_path_for_spec(self) -> str:
+        path = self.strategy_json_path
+        if path.is_absolute():
+            return str(path)
+        try:
+            return str(path.relative_to(self.output.actions_csv.parent))
+        except ValueError:
+            return str(path)
+
     def run(
         self,
         repo_root: Path,
@@ -109,6 +123,11 @@ class StrategySimulation:
         self.output.responses_csv.parent.mkdir(parents=True, exist_ok=True)
         self.output.states_csv_path.parent.mkdir(parents=True, exist_ok=True)
         config_path = self.output.actions_csv.parent / "simulation.json"
+        self.strategy_json_path.parent.mkdir(parents=True, exist_ok=True)
+        self.strategy_json_path.write_text(
+            self.strategy.to_json(),
+            encoding="utf-8",
+        )
         config_path.write_text(self.to_json(), encoding="utf-8")
 
         run_env = os.environ.copy()

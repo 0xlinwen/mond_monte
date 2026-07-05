@@ -435,11 +435,16 @@ class RemoteHistoricalResearchClient:
         job_id = _remote_simulation_job_id(payload)
         remote_dir = _posix_join(str(self.config.remote_output_root), job_id)
         remote_spec_path = _posix_join(remote_dir, "simulation.json")
+        remote_strategy_path = _posix_join(remote_dir, "strategy.json")
         remote_actions_path = _posix_join(remote_dir, "actions.csv")
         remote_responses_path = _posix_join(remote_dir, "responses.csv")
         remote_states_path = _posix_join(remote_dir, "states.csv")
         remote_summary_path = _posix_join(remote_dir, "summary.json")
         remote_archive_path = _posix_join(remote_dir, "results.tar.gz")
+        strategy_payload = simulation_strategy_payload(simulation, payload)
+        if strategy_payload is not None:
+            payload["strategy_path"] = remote_strategy_path
+            payload.pop("strategy", None)
         payload["market_data_root"] = str(self.config.market_data_root)
         payload["output"] = {
             **payload["output"],
@@ -451,12 +456,20 @@ class RemoteHistoricalResearchClient:
         with tempfile.TemporaryDirectory(prefix="algo-mm-remote-simulation-") as tmpdir:
             tmp_path = Path(tmpdir)
             spec_path = tmp_path / "simulation.json"
+            strategy_path = tmp_path / "strategy.json"
             archive_path = tmp_path / "results.tar.gz"
+            if strategy_payload is not None:
+                strategy_path.write_text(
+                    f"{json.dumps(strategy_payload, indent=2, sort_keys=True)}\n",
+                    encoding="utf-8",
+                )
             spec_path.write_text(
                 f"{json.dumps(payload, indent=2, sort_keys=True)}\n",
                 encoding="utf-8",
             )
             runner(self._ssh_argv(f"mkdir -p {shlex.quote(remote_dir)}"))
+            if strategy_payload is not None:
+                runner(self._scp_to_argv(strategy_path, remote_strategy_path))
             runner(self._scp_to_argv(spec_path, remote_spec_path))
 
             if prefetch:
@@ -668,6 +681,23 @@ def simulation_spec_dict(spec: StrategySimulation | JsonObject) -> JsonObject:
     if isinstance(spec, StrategySimulation):
         return spec.to_dict()
     return json.loads(json.dumps(spec))
+
+
+def simulation_strategy_payload(
+    spec: StrategySimulation | JsonObject,
+    payload: JsonObject,
+) -> JsonObject | None:
+    if isinstance(spec, StrategySimulation):
+        return spec.strategy.to_dict()
+    strategy = payload.get("strategy")
+    if isinstance(strategy, dict):
+        return json.loads(json.dumps(strategy))
+    strategy_path = payload.get("strategy_path")
+    if isinstance(strategy_path, str):
+        path = Path(strategy_path)
+        if path.exists():
+            return _read_json(path)
+    return None
 
 
 def _local_output_path(

@@ -38,7 +38,9 @@ class StrategySimulationTests(unittest.TestCase):
         payload = simulation.to_dict()
 
         self.assertEqual(payload["market_data_root"], str(self.FIXTURES / "market_data"))
-        self.assertNotIn("prod_strategy_id", payload["strategy"])
+        self.assertEqual(payload["strategy_path"], "/tmp/strategy.json")
+        self.assertNotIn("strategy", payload)
+        self.assertNotIn("prod_strategy_id", simulation.strategy.to_dict())
         self.assertEqual(
             payload["output"],
             {
@@ -83,6 +85,14 @@ class StrategySimulationTests(unittest.TestCase):
                 submit_latency_to_md_ms=400,
                 cancel_latency_to_md_ms=400,
             ).run(self.REPO_ROOT, cargo=cargo)
+            simulation_json = json.loads((Path(tmp) / "simulation.json").read_text())
+            strategy_json = json.loads((Path(tmp) / "strategy.json").read_text())
+            self.assertEqual(
+                simulation_json["strategy_path"],
+                str(Path(tmp) / "strategy.json"),
+            )
+            self.assertNotIn("strategy", simulation_json)
+            self.assertEqual(strategy_json["actors"][0]["type"], "Quoter")
             expected_result = json.loads((expected_dir / "result.json").read_text())
 
             self.assertEqual(result.summary, expected_result)

@@ -453,7 +453,7 @@ class HistoricalResearchTests(unittest.TestCase):
                 )
             )
             commands: list[list[str]] = []
-            uploaded_spec: dict[str, object] | None = None
+            uploaded_files: dict[str, dict[str, object]] = {}
 
             def write_result_archive(path: Path) -> None:
                 with tarfile.open(path, "w:gz") as archive:
@@ -477,12 +477,12 @@ class HistoricalResearchTests(unittest.TestCase):
                         archive.addfile(info, io.BytesIO(data))
 
             def fake_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
-                nonlocal uploaded_spec
                 commands.append(argv)
                 if argv[0] == "scp" and not str(argv[-1]).startswith("algo@"):
                     write_result_archive(Path(argv[-1]))
                 if argv[0] == "scp" and str(argv[-1]).startswith("algo@"):
-                    uploaded_spec = json.loads(
+                    remote_path = str(argv[-1]).split(":", 1)[1]
+                    uploaded_files[Path(remote_path).name] = json.loads(
                         Path(argv[-2]).read_text(encoding="utf-8")
                     )
                 return subprocess.CompletedProcess(argv, 0, "", "")
@@ -519,9 +519,21 @@ class HistoricalResearchTests(unittest.TestCase):
             progress = stdout.getvalue()
             self.assertIn("remote simulation completed at ", progress)
             self.assertIn("remote simulation copied back to ", progress)
-            self.assertIsNotNone(uploaded_spec)
-            assert uploaded_spec is not None
+            self.assertIn("simulation.json", uploaded_files)
+            self.assertIn("strategy.json", uploaded_files)
+            uploaded_spec = uploaded_files["simulation.json"]
+            uploaded_strategy = uploaded_files["strategy.json"]
+            self.assertNotIn("strategy", uploaded_spec)
+            self.assertEqual(uploaded_strategy["actors"][0]["type"], "Quoter")
             self.assertEqual(uploaded_spec["market_data_root"], "/data/market_data")
+            self.assertEqual(
+                uploaded_spec["strategy_path"],
+                (
+                    "/data/historical_outputs/"
+                    "simulation_KURU.MONUSDC_1782018000000000000_1782018300000000000/"
+                    "strategy.json"
+                ),
+            )
             self.assertEqual(
                 uploaded_spec["output"],
                 {
