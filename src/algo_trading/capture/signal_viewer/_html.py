@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import html
-import json
 
 from ._assets import _asset_text
 
 def _viewer_html(title: str) -> str:
     title_html = html.escape(title)
-    title_json = json.dumps(title)
     order_book_js = _asset_text("order_book.js")
     return f"""<!doctype html>
 <html lang="en">
@@ -139,11 +137,6 @@ header {{
   position: sticky;
   top: 0;
   z-index: 2;
-}}
-h1 {{
-  margin: 0;
-  font-size: 15px;
-  font-weight: 650;
 }}
 button {{
   width: 34px;
@@ -772,6 +765,30 @@ th {{
   gap: 6px;
   min-width: 0;
 }}
+.signal-toggle {{
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: var(--muted);
+  display: inline-flex;
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 700;
+  height: 18px;
+  justify-content: center;
+  padding: 0;
+  width: 18px;
+}}
+.signal-toggle:hover {{
+  background: var(--accent-soft);
+  border-color: transparent;
+}}
+.signal-toggle-placeholder {{
+  flex: 0 0 18px;
+  height: 18px;
+  width: 18px;
+}}
 .signal-role {{
   border: 1px solid var(--signal-key-line);
   border-radius: 4px;
@@ -913,7 +930,6 @@ pre {{
 <body>
 <header>
   <div>
-    <h1 id="title"></h1>
     <div class="status frame-meta"><span class="frame-timestamp" id="frame-title"></span><span class="pill" id="frame-kind"></span></div>
     <div class="book-controls global-book-controls">
       <label class="toggle"><input id="hide-empty-levels" type="checkbox">Hide empty levels</label>
@@ -969,11 +985,11 @@ pre {{
   <div class="status run-range" id="range"></div>
 </footer>
 <script>
-const pageTitle = {title_json};
 let trace = null;
 let index = 0;
 let packetOrdinalByIndex = new Map();
 let hideEmptyLevels = false;
+const expandedSignalIds = new Set();
 let timelineModel = null;
 let timelineView = null;
 let timelineHoverIndex = null;
@@ -1190,6 +1206,10 @@ function signalInfoById() {{
 
 function signalInfo(signalId, byId = signalInfoById()) {{
   return byId.get(signalId) || {{ id: signalId, label: signalId }};
+}}
+
+function initializeExpandedSignalIds() {{
+  expandedSignalIds.clear();
 }}
 
 function signalValueText(frame, signalId) {{
@@ -2619,19 +2639,26 @@ function renderSignalNode(node, frame, changed, byId, depth, signalIndex) {{
   const label = node.label || info.readable_label || info.label || info.id;
   const role = node.role ? `<span class="signal-role">${{escapeHtml(String(node.role))}}</span>` : "";
   const value = signalValueText(frame, node.id);
+  const children = Array.isArray(node.children) ? node.children : [];
+  const hasChildren = children.length > 0;
+  const isExpanded = hasChildren && expandedSignalIds.has(node.id);
+  const toggle = hasChildren
+    ? `<button class="signal-toggle" type="button" data-signal-id="${{escapeHtml(node.id)}}" aria-expanded="${{isExpanded ? "true" : "false"}}" title="${{isExpanded ? "Collapse" : "Expand"}} signal">${{isExpanded ? "-" : "+"}}</button>`
+    : `<span class="signal-toggle-placeholder" aria-hidden="true"></span>`;
   const classes = [
     "signal-node",
     depth === 0 ? "top-level" : "child",
     changed.has(node.id) ? "changed" : "",
   ].filter(Boolean).join(" ");
-  const children = Array.isArray(node.children) ? node.children : [];
-  return `<div class="${{classes}}" style="--signal-color:${{signalColor(signalIndex)}}; --signal-depth:${{depth}}"><div class="signal-line">${{role}}<span class="signal-label" title="${{escapeHtml(String(label))}}">${{escapeHtml(String(label))}}</span><span class="signal-id" title="${{escapeHtml(info.id)}}">${{escapeHtml(info.id)}}</span></div><div class="value">${{escapeHtml(value)}}</div></div>${{children.map(child => renderSignalNode(child, frame, changed, byId, depth + 1, signalIndex)).join("")}}`;
+  const childHtml = isExpanded
+    ? children.map(child => renderSignalNode(child, frame, changed, byId, depth + 1, signalIndex)).join("")
+    : "";
+  return `<div class="${{classes}}" style="--signal-color:${{signalColor(signalIndex)}}; --signal-depth:${{depth}}"><div class="signal-line">${{toggle}}${{role}}<span class="signal-label" title="${{escapeHtml(String(label))}}">${{escapeHtml(String(label))}}</span><span class="signal-id" title="${{escapeHtml(info.id)}}">${{escapeHtml(info.id)}}</span></div><div class="value">${{escapeHtml(value)}}</div></div>${{childHtml}}`;
 }}
 
 function render() {{
   const frame = trace.frames[index];
   const packetOrdinal = packetPosition(frame);
-  $("title").textContent = pageTitle;
   $("range").textContent = `${{viewerInstruments().join(", ")}} | ${{trace.start}} -> ${{trace.end}}`;
   $("position").innerHTML = `<span>packet ${{packetOrdinal}} of ${{lastPacketPosition()}}</span><span>update ${{updatePosition(frame)}} of ${{frame.packet_update_count}}</span>`;
   $("frame-title").textContent = frameTimestamp(frame);
@@ -2658,6 +2685,7 @@ async function boot() {{
   if (!trace.frames.length) throw new Error("trace has no frames");
   bookDisplayMeta = inferBookDisplayMeta(trace.frames);
   buildPacketOrdinals();
+  initializeExpandedSignalIds();
   timelineModel = buildTimelineModel();
   timelineView = timelineModel?.samples?.length ? fullTimelineView(timelineModel.samples.length) : null;
   setupTimelineResize();
@@ -2667,6 +2695,18 @@ async function boot() {{
   $("next-update").onclick = () => moveUpdateInPacket(1);
   $("prev-eop").onclick = () => movePacket(-1);
   $("next-eop").onclick = () => movePacket(1);
+  $("signals").onclick = event => {{
+    const toggle = event.target.closest(".signal-toggle");
+    if (!toggle) return;
+    const signalId = toggle.dataset.signalId;
+    if (!signalId) return;
+    if (expandedSignalIds.has(signalId)) {{
+      expandedSignalIds.delete(signalId);
+    }} else {{
+      expandedSignalIds.add(signalId);
+    }}
+    renderSignals(trace.frames[index]);
+  }};
   $("hide-empty-levels").onchange = event => {{
     hideEmptyLevels = event.target.checked;
     render();
