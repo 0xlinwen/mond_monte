@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import json
 import shutil
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -304,6 +305,99 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(state_rows[-1]["state"], "normal")
             self.assertEqual({row["state"] for row in state_rows}, {"normal", "normal_paused"})
             self.assertIn("false", {row["fair_value_is_valid"] for row in state_rows})
+
+    def test_kuru_monusdc_20260628_simulation_matches_fixtures(self) -> None:
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+
+        expected_dir = (
+            self.FIXTURES
+            / "simulations/kuru_monusdc_20260628"
+        )
+        expected_config = json.loads((expected_dir / "simulation.json").read_text())
+        expected_strategy_path = expected_dir / "strategy.json"
+        expected_strategy = json.loads(expected_strategy_path.read_text())
+        self.assertEqual(expected_config["start_ns"], 1_782_658_800_000_000_000)
+        self.assertEqual(expected_config["end_ns"], 1_782_659_700_000_000_000)
+        self.assertEqual(expected_config["strategy_path"], "strategy.json")
+        self.assertNotIn("strategy", expected_config)
+        self.assertEqual(
+            expected_strategy["actors"][0]["valuation"],
+            "LinearCombination:1d31ebfac90b6b4e",
+        )
+
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            config = dict(expected_config)
+            config["market_data_root"] = str(self.FIXTURES / "market_data")
+            config["output"] = {
+                "actions_csv": str(tmp_path / "actions.csv"),
+                "responses_csv": str(tmp_path / "responses.csv"),
+                "states_csv": str(tmp_path / "states.csv"),
+            }
+            config_path = tmp_path / "simulation.json"
+            config_path.write_text(
+                json.dumps(config, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            shutil.copyfile(expected_strategy_path, tmp_path / "strategy.json")
+
+            completed = subprocess.run(
+                [
+                    cargo,
+                    "run",
+                    "-q",
+                    "-p",
+                    "algo-mm-runtime",
+                    "--bin",
+                    "strategy_simulation_replay",
+                    "--",
+                    "--config",
+                    str(config_path),
+                ],
+                cwd=self.REPO_ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(
+                completed.returncode,
+                0,
+                "strategy simulation failed\n"
+                f"stdout:\n{completed.stdout}\n"
+                f"stderr:\n{completed.stderr}",
+            )
+
+            expected_result = json.loads((expected_dir / "result.json").read_text())
+            self.assertEqual(json.loads(completed.stdout), expected_result)
+            self.assertEqual(expected_result["num_orders_sent"], 1383)
+            self.assertEqual(expected_result["num_orders_cancelled"], 1139)
+            self.assertEqual(expected_result["num_fills"], 338)
+            self.assertAlmostEqual(expected_result["ending_position"], -2_763_897.583835)
+            self.assertAlmostEqual(expected_result["pnl"], -155.81234511950606)
+            self.assertEqual(
+                (tmp_path / "actions.csv").read_text(),
+                (expected_dir / "actions.csv").read_text(),
+            )
+            self.assertEqual(
+                (tmp_path / "responses.csv").read_text(),
+                (expected_dir / "responses.csv").read_text(),
+            )
+            self.assertEqual(
+                (tmp_path / "states.csv").read_text(),
+                (expected_dir / "states.csv").read_text(),
+            )
+            with (tmp_path / "states.csv").open() as handle:
+                state_rows = list(csv.DictReader(handle))
+            self.assertEqual(
+                [row["state"] for row in state_rows],
+                ["normal"],
+            )
+            self.assertEqual(
+                {row["fair_value_is_valid"] for row in state_rows},
+                {"true"},
+            )
 
     def _simulation(
         self,
