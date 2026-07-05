@@ -988,6 +988,9 @@ pre {{
 let trace = null;
 let index = 0;
 let packetOrdinalByIndex = new Map();
+let traceUsesLazyFrames = false;
+const loadedPacketOrdinals = new Set();
+const packetLoadPromises = new Map();
 let hideEmptyLevels = false;
 const expandedSignalIds = new Set();
 let timelineModel = null;
@@ -1036,6 +1039,114 @@ function setupThemeToggle() {{
     const theme = event.target.checked ? "dark" : "light";
     applyTheme(theme);
   }};
+}}
+
+async function loadTrace() {{
+  let manifestResponse = null;
+  try {{
+    manifestResponse = await fetch("/trace-manifest.json");
+  }} catch (_error) {{
+    manifestResponse = null;
+  }}
+  if (manifestResponse?.ok) {{
+    const manifest = await manifestResponse.json();
+    traceUsesLazyFrames = Boolean(manifest.lazy_frames);
+    return manifest;
+  }}
+
+  const response = await fetch("/trace.json");
+  if (!response.ok) {{
+    throw new Error(`failed to load trace: HTTP ${{response.status}}`);
+  }}
+  traceUsesLazyFrames = false;
+  return response.json();
+}}
+
+function isPacketLoaded(packetOrdinal) {{
+  return !traceUsesLazyFrames || loadedPacketOrdinals.has(packetOrdinal);
+}}
+
+async function ensurePacketLoadedForFrameIndex(frameIndex) {{
+  if (!traceUsesLazyFrames) return;
+  const frame = trace.frames[frameIndex];
+  if (!frame) return;
+  const packetOrdinal = packetPosition(frame);
+  if (isPacketLoaded(packetOrdinal)) return;
+
+  let promise = packetLoadPromises.get(packetOrdinal);
+  if (!promise) {{
+    promise = fetch(`/packets/${{packetOrdinal}}.json`)
+      .then(response => {{
+        if (!response.ok) {{
+          throw new Error(`failed to load packet ${{packetOrdinal}}: HTTP ${{response.status}}`);
+        }}
+        return response.json();
+      }})
+      .then(packet => {{
+        for (const loadedFrame of packet.frames || []) {{
+          let targetIndex = Number.isInteger(loadedFrame.index) ? loadedFrame.index : -1;
+          if (
+            targetIndex < 0 ||
+            targetIndex >= trace.frames.length ||
+            trace.frames[targetIndex]?.index !== loadedFrame.index
+          ) {{
+            targetIndex = trace.frames.findIndex(existing => existing.index === loadedFrame.index);
+          }}
+          if (targetIndex >= 0) trace.frames[targetIndex] = loadedFrame;
+        }}
+        loadedPacketOrdinals.add(packetOrdinal);
+        bookDisplayMeta = inferBookDisplayMeta(trace.frames);
+        packetLoadPromises.delete(packetOrdinal);
+      }})
+      .catch(error => {{
+        packetLoadPromises.delete(packetOrdinal);
+        throw error;
+      }});
+    packetLoadPromises.set(packetOrdinal, promise);
+  }}
+  await promise;
+}}
+
+function renderLoadingFrame(frame) {{
+  const packetOrdinal = packetPosition(frame);
+  $("range").textContent = `${{viewerInstruments().join(", ")}} | ${{trace.start}} -> ${{trace.end}}`;
+  $("position").innerHTML = `<span>packet ${{packetOrdinal}} of ${{lastPacketPosition()}}</span><span>loading packet data</span>`;
+  $("frame-title").textContent = frameTimestamp(frame);
+  $("frame-kind").textContent = "loading";
+}}
+
+function prefetchPacketForFrameIndex(frameIndex) {{
+  void ensurePacketLoadedForFrameIndex(frameIndex).catch(error => {{
+    console.warn("failed to prefetch signal viewer packet", error);
+  }});
+}}
+
+function prefetchAdjacentPackets(frameIndex) {{
+  if (!traceUsesLazyFrames) return;
+  const frame = trace.frames[frameIndex];
+  if (!frame) return;
+  const packetOrdinal = packetPosition(frame);
+  for (const offset of [-1, 1]) {{
+    const nextPacketOrdinal = packetOrdinal + offset;
+    if (nextPacketOrdinal < 0 || nextPacketOrdinal > lastPacketPosition()) continue;
+    prefetchPacketForFrameIndex(packetFrameIndex(nextPacketOrdinal));
+  }}
+}}
+
+async function renderCurrentFrame() {{
+  const requestedIndex = index;
+  const frame = trace.frames[index];
+  if (!frame) return;
+  const packetOrdinal = packetPosition(frame);
+  if (traceUsesLazyFrames && !isPacketLoaded(packetOrdinal)) {{
+    renderLoadingFrame(frame);
+  }}
+  await ensurePacketLoadedForFrameIndex(requestedIndex);
+  if (index !== requestedIndex) {{
+    await ensurePacketLoadedForFrameIndex(index);
+  }}
+  render();
+  prefetchAdjacentPackets(index);
 }}
 
 function defaultFrameIndex() {{
@@ -1089,15 +1200,15 @@ function hasPacket(dir) {{
   return target >= 0 && target <= lastPacketPosition();
 }}
 
-function moveUpdateInPacket(dir) {{
+async function moveUpdateInPacket(dir) {{
   index = marketUpdateFrameInCurrentPacket(dir);
-  render();
+  await renderCurrentFrame();
 }}
 
-function movePacket(dir) {{
+async function movePacket(dir) {{
   if (!hasPacket(dir)) return;
   index = packetFrameIndex(packetPosition(trace.frames[index]) + dir);
-  render();
+  await renderCurrentFrame();
 }}
 
 function buildPacketOrdinals() {{
@@ -2442,7 +2553,7 @@ function timelineMouseUp() {{
   timelineDrag = null;
 }}
 
-function timelineClick(event) {{
+async function timelineClick(event) {{
   if (!timelineModel?.samples?.length) return;
   if (timelineSuppressClick) {{
     timelineSuppressClick = false;
@@ -2458,7 +2569,7 @@ function timelineClick(event) {{
   const sample = timelineModel.samples[sampleIndex];
   if (!sample) return;
   index = sample.frameIndex;
-  render();
+  await renderCurrentFrame();
 }}
 
 function timelineHover(event) {{
@@ -2607,11 +2718,11 @@ function syncSelectedMarketUpdate() {{
   if (selected) selected.scrollIntoView({{ block: "nearest" }});
 }}
 
-function selectMarketUpdate(frameIndex) {{
+async function selectMarketUpdate(frameIndex) {{
   const nextFrame = trace.frames[frameIndex];
   if (!nextFrame || (nextFrame.kind !== "market_update" && nextFrame.kind !== "end_of_packet")) return;
   index = frameIndex;
-  render();
+  await renderCurrentFrame();
 }}
 
 function renderUpdate(frame) {{
@@ -2681,7 +2792,7 @@ function escapeHtml(value) {{
 
 async function boot() {{
   setupThemeToggle();
-  trace = await fetch("/trace.json").then(response => response.json());
+  trace = await loadTrace();
   if (!trace.frames.length) throw new Error("trace has no frames");
   bookDisplayMeta = inferBookDisplayMeta(trace.frames);
   buildPacketOrdinals();
@@ -2691,10 +2802,10 @@ async function boot() {{
   setupTimelineResize();
   setupTimelineDragEvents();
   index = frameIndexFromUrl();
-  $("prev-update").onclick = () => moveUpdateInPacket(-1);
-  $("next-update").onclick = () => moveUpdateInPacket(1);
-  $("prev-eop").onclick = () => movePacket(-1);
-  $("next-eop").onclick = () => movePacket(1);
+  $("prev-update").onclick = () => void moveUpdateInPacket(-1);
+  $("next-update").onclick = () => void moveUpdateInPacket(1);
+  $("prev-eop").onclick = () => void movePacket(-1);
+  $("next-eop").onclick = () => void movePacket(1);
   $("signals").onclick = event => {{
     const toggle = event.target.closest(".signal-toggle");
     if (!toggle) return;
@@ -2709,7 +2820,7 @@ async function boot() {{
   }};
   $("hide-empty-levels").onchange = event => {{
     hideEmptyLevels = event.target.checked;
-    render();
+    void renderCurrentFrame();
     if (hideEmptyLevels) {{
       scrollBookToTop();
     }}
@@ -2717,12 +2828,12 @@ async function boot() {{
   window.addEventListener("keydown", event => {{
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
     event.preventDefault();
-    if (event.key === "ArrowLeft") movePacket(-1);
-    if (event.key === "ArrowRight") movePacket(1);
-    if (event.key === "ArrowUp") moveUpdateInPacket(-1);
-    if (event.key === "ArrowDown") moveUpdateInPacket(1);
+    if (event.key === "ArrowLeft") void movePacket(-1);
+    if (event.key === "ArrowRight") void movePacket(1);
+    if (event.key === "ArrowUp") void moveUpdateInPacket(-1);
+    if (event.key === "ArrowDown") void moveUpdateInPacket(1);
   }});
-  render();
+  await renderCurrentFrame();
 }}
 
 boot().catch(error => {{

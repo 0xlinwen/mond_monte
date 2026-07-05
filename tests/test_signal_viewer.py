@@ -104,6 +104,37 @@ class SignalViewerTests(unittest.TestCase):
                     served_trace["signal_tree"],
                     [{"id": signal.id, "label": signal.readable_str(), "children": []}],
                 )
+                with urlopen(f"{server.url}trace-manifest.json", timeout=2) as response:
+                    manifest = json.loads(response.read())
+                self.assertTrue(manifest["lazy_frames"])
+                self.assertEqual(manifest["frame_count"], 2)
+                self.assertEqual(manifest["packet_count"], 1)
+                self.assertEqual(
+                    [frame["kind"] for frame in manifest["frames"]],
+                    ["market_update", "end_of_packet"],
+                )
+                self.assertNotIn("signals", manifest["frames"][0])
+                self.assertIn("signals", manifest["frames"][1])
+                self.assertEqual(
+                    manifest["frames"][1]["books"][0]["bids"],
+                    [{"price": 1.0, "quantity": 10000.0}],
+                )
+
+                with urlopen(f"{server.url}packets/0.json", timeout=2) as response:
+                    packet = json.loads(response.read())
+                self.assertEqual(packet["packet"], 0)
+                self.assertEqual(
+                    [frame["kind"] for frame in packet["frames"]],
+                    ["market_update", "end_of_packet"],
+                )
+                self.assertEqual(
+                    packet["frames"][0]["books"][0]["instrument"],
+                    "KURU.MONUSDC",
+                )
+                self.assertEqual(
+                    packet["frames"][0]["signals"][signal.id]["formatted"],
+                    "1.050000",
+                )
                 self.assertIn(server.url, stdout.getvalue())
             finally:
                 server.shutdown()
@@ -444,6 +475,59 @@ class SignalViewerTests(unittest.TestCase):
         self.assertIn("ChildSignal", result["expandedAfterPacket"])
         self.assertIn('aria-expanded="false"', result["collapsedAgain"])
         self.assertNotIn("ChildSignal", result["collapsedAgain"])
+
+    def test_lazy_packet_loading_preserves_existing_ladder_dom(self) -> None:
+        result = _run_viewer_js(
+            """
+            const elements = new Map([
+              ["range", { textContent: "" }],
+              ["position", { innerHTML: "" }],
+              ["frame-title", { textContent: "" }],
+              ["frame-kind", { textContent: "" }],
+              ["order-books", { innerHTML: "<section class=\\"order-book-panel\\">existing ladder</section>" }],
+            ]);
+            document = {
+              getElementById: id => elements.get(id),
+            };
+            trace = {
+              start: "start",
+              end: "end",
+              viewer_instruments: ["KURU.MONUSDC"],
+              frames: [
+                {
+                  index: 0,
+                  kind: "end_of_packet",
+                  packet_index: 0,
+                  packet_update_count: 0,
+                  timestamp_ns: 1,
+                  timestamp: "t0",
+                },
+                {
+                  index: 1,
+                  kind: "end_of_packet",
+                  packet_index: 1,
+                  packet_update_count: 0,
+                  timestamp_ns: 2,
+                  timestamp: "t1",
+                },
+              ],
+            };
+            buildPacketOrdinals();
+            renderLoadingFrame(trace.frames[1]);
+            this.__result = {
+              orderBooks: elements.get("order-books").innerHTML,
+              position: elements.get("position").innerHTML,
+              frameKind: elements.get("frame-kind").textContent,
+            };
+            """
+        )
+
+        self.assertEqual(
+            result["orderBooks"],
+            '<section class="order-book-panel">existing ladder</section>',
+        )
+        self.assertIn("loading packet data", result["position"])
+        self.assertEqual(result["frameKind"], "loading")
 
     def test_build_signal_viewer_loads_simulation_actions_from_fixture(self) -> None:
         with TemporaryDirectory() as root:

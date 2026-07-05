@@ -3,12 +3,25 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mmap
 from pathlib import Path
 import tempfile
 import threading
+from typing import BinaryIO
 from urllib.parse import urlparse
 
 from ._html import _viewer_html
+
+_FRAME_SUMMARY_KEYS = (
+    "index",
+    "kind",
+    "packet_index",
+    "packet_update_index",
+    "packet_update_count",
+    "timestamp_ns",
+    "timestamp",
+)
 
 @dataclass
 class SignalViewerServer:
@@ -19,6 +32,7 @@ class SignalViewerServer:
     title: str
     _httpd: ThreadingHTTPServer | None = None
     _thread: threading.Thread | None = None
+    _trace_store: "_LazyTraceStore | None" = None
 
     @property
     def url(self) -> str:
@@ -32,7 +46,8 @@ class SignalViewerServer:
             if background and self._thread is None:
                 self._start_background_thread()
             return
-        handler = _viewer_handler(self.trace_path, self.title)
+        self._trace_store = _LazyTraceStore(self.trace_path)
+        handler = _viewer_handler(self.trace_path, self.title, self._trace_store)
         self._httpd = ThreadingHTTPServer((self.host, self.port), handler)
         self._httpd.daemon_threads = True
         if background:
@@ -53,6 +68,9 @@ class SignalViewerServer:
         if self._thread is not None:
             self._thread.join(timeout=1)
             self._thread = None
+        if self._trace_store is not None:
+            self._trace_store.close()
+            self._trace_store = None
         self.temp_dir.cleanup()
 
     def _start_background_thread(self) -> None:
@@ -85,7 +103,11 @@ def _viewer_timestamp(value: int | str | datetime) -> int | str:
     return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _viewer_handler(trace_path: Path, title: str) -> type[BaseHTTPRequestHandler]:
+def _viewer_handler(
+    trace_path: Path,
+    title: str,
+    trace_store: "_LazyTraceStore",
+) -> type[BaseHTTPRequestHandler]:
     page = _viewer_html(title)
 
     class Handler(BaseHTTPRequestHandler):
@@ -101,6 +123,36 @@ def _viewer_handler(trace_path: Path, title: str) -> type[BaseHTTPRequestHandler
                     trace_path.read_bytes(),
                 )
                 return
+            if route == "/trace-manifest.json":
+                try:
+                    body = trace_store.manifest_bytes()
+                except Exception as exc:  # pragma: no cover - defensive HTTP path
+                    self._send(
+                        500,
+                        "text/plain; charset=utf-8",
+                        f"failed to build trace manifest: {exc}\n".encode("utf-8"),
+                    )
+                    return
+                self._send(200, "application/json; charset=utf-8", body)
+                return
+            packet_ordinal = _packet_route_ordinal(route)
+            if packet_ordinal is not None:
+                try:
+                    body = trace_store.packet_bytes(packet_ordinal)
+                except Exception as exc:  # pragma: no cover - defensive HTTP path
+                    self._send(
+                        500,
+                        "text/plain; charset=utf-8",
+                        f"failed to load packet {packet_ordinal}: {exc}\n".encode(
+                            "utf-8"
+                        ),
+                    )
+                    return
+                if body is None:
+                    self._send(404, "text/plain; charset=utf-8", b"not found\n")
+                    return
+                self._send(200, "application/json; charset=utf-8", body)
+                return
             self._send(404, "text/plain; charset=utf-8", b"not found\n")
 
         def log_message(self, format: str, *args: object) -> None:
@@ -114,3 +166,330 @@ def _viewer_handler(trace_path: Path, title: str) -> type[BaseHTTPRequestHandler
             self.wfile.write(body)
 
     return Handler
+
+
+def _packet_route_ordinal(route: str) -> int | None:
+    prefix = "/packets/"
+    suffix = ".json"
+    if not route.startswith(prefix) or not route.endswith(suffix):
+        return None
+    raw = route[len(prefix) : -len(suffix)]
+    if not raw:
+        return None
+    try:
+        ordinal = int(raw)
+    except ValueError:
+        return None
+    return ordinal if ordinal >= 0 else None
+
+
+class _LazyTraceStore:
+    def __init__(self, trace_path: Path) -> None:
+        self._trace_path = trace_path
+        self._lock = threading.Lock()
+        self._index: _IndexedTrace | None = None
+
+    def manifest_bytes(self) -> bytes:
+        return self._ensure_index().manifest_bytes
+
+    def packet_bytes(self, packet_ordinal: int) -> bytes | None:
+        indexed = self._ensure_index()
+        if packet_ordinal < 0 or packet_ordinal >= len(indexed.packet_frame_ranges):
+            return None
+        ranges = indexed.packet_frame_ranges[packet_ordinal]
+        body = bytearray()
+        body.extend(b'{"packet":')
+        body.extend(str(packet_ordinal).encode("ascii"))
+        body.extend(b',"frames":[')
+        for item_index, (start, end) in enumerate(ranges):
+            if item_index:
+                body.extend(b",")
+            body.extend(indexed.trace_mmap[start:end])
+        body.extend(b"]}")
+        return bytes(body)
+
+    def close(self) -> None:
+        with self._lock:
+            if self._index is not None:
+                self._index.close()
+                self._index = None
+
+    def _ensure_index(self) -> "_IndexedTrace":
+        with self._lock:
+            if self._index is None:
+                self._index = _IndexedTrace.from_trace(self._trace_path)
+            return self._index
+
+
+@dataclass
+class _IndexedTrace:
+    trace_file: BinaryIO
+    trace_mmap: mmap.mmap
+    manifest_bytes: bytes
+    packet_frame_ranges: list[list[tuple[int, int]]]
+
+    @classmethod
+    def from_trace(cls, trace_path: Path) -> "_IndexedTrace":
+        trace_file = trace_path.open("rb")
+        try:
+            trace_mmap = mmap.mmap(trace_file.fileno(), 0, access=mmap.ACCESS_READ)
+        except Exception:
+            trace_file.close()
+            raise
+        try:
+            frames_start, frames_end = _find_top_level_frames_array(trace_mmap)
+            metadata = _trace_metadata_without_frames(
+                trace_mmap,
+                frames_start,
+                frames_end,
+            )
+            summary_signal_ids = _summary_signal_ids(metadata)
+            summaries, packet_frame_ranges = _index_trace_frames(
+                trace_mmap,
+                frames_start,
+                frames_end,
+                summary_signal_ids,
+            )
+            metadata["frames"] = summaries
+            metadata["lazy_frames"] = True
+            metadata["frame_count"] = len(summaries)
+            metadata["packet_count"] = len(packet_frame_ranges)
+            manifest_bytes = json.dumps(
+                metadata,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        except Exception:
+            trace_mmap.close()
+            trace_file.close()
+            raise
+        return cls(
+            trace_file=trace_file,
+            trace_mmap=trace_mmap,
+            manifest_bytes=manifest_bytes,
+            packet_frame_ranges=packet_frame_ranges,
+        )
+
+    def close(self) -> None:
+        self.trace_mmap.close()
+        self.trace_file.close()
+
+
+def _trace_metadata_without_frames(
+    trace_mmap: mmap.mmap,
+    frames_start: int,
+    frames_end: int,
+) -> dict[str, object]:
+    metadata_bytes = trace_mmap[: frames_start + 1] + trace_mmap[frames_end - 1 :]
+    metadata = json.loads(metadata_bytes)
+    if not isinstance(metadata, dict):
+        raise ValueError("trace root must be a JSON object")
+    metadata["frames"] = []
+    return metadata
+
+
+def _index_trace_frames(
+    trace_mmap: mmap.mmap,
+    frames_start: int,
+    frames_end: int,
+    summary_signal_ids: list[str],
+) -> tuple[list[dict[str, object]], list[list[tuple[int, int]]]]:
+    summaries: list[dict[str, object]] = []
+    packet_ordinals: dict[object, int] = {}
+    packet_frame_ranges: list[list[tuple[int, int]]] = []
+    pos = _skip_json_ws(trace_mmap, frames_start + 1, frames_end)
+    while pos < frames_end - 1:
+        if trace_mmap[pos] == ord("]"):
+            break
+        if trace_mmap[pos] != ord("{"):
+            raise ValueError(f"expected trace frame object at byte {pos}")
+        frame_start = pos
+        frame_end = _scan_json_value_end(trace_mmap, frame_start, frames_end)
+        frame = json.loads(trace_mmap[frame_start:frame_end])
+        if not isinstance(frame, dict):
+            raise ValueError(f"trace frame at byte {frame_start} is not an object")
+        summaries.append(_frame_summary(frame, summary_signal_ids))
+        packet_key = frame.get("packet_index")
+        if packet_key not in packet_ordinals:
+            packet_ordinals[packet_key] = len(packet_frame_ranges)
+            packet_frame_ranges.append([])
+        packet_frame_ranges[packet_ordinals[packet_key]].append((frame_start, frame_end))
+        pos = _skip_json_ws(trace_mmap, frame_end, frames_end)
+        if pos < frames_end and trace_mmap[pos] == ord(","):
+            pos = _skip_json_ws(trace_mmap, pos + 1, frames_end)
+    return summaries, packet_frame_ranges
+
+
+def _summary_signal_ids(metadata: dict[str, object]) -> list[str]:
+    top_level = metadata.get("top_level_signals")
+    if isinstance(top_level, list):
+        ids = [
+            item.get("id")
+            for item in top_level
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        ]
+        if ids:
+            return ids
+    signals = metadata.get("signals")
+    if isinstance(signals, list):
+        for item in signals:
+            if isinstance(item, dict) and isinstance(item.get("id"), str):
+                return [item["id"]]
+    return []
+
+
+def _frame_summary(
+    frame: dict[str, object],
+    summary_signal_ids: list[str],
+) -> dict[str, object]:
+    summary = {key: frame[key] for key in _FRAME_SUMMARY_KEYS if key in frame}
+    if frame.get("kind") == "end_of_packet":
+        book = frame.get("book")
+        if isinstance(book, dict):
+            summary["book"] = _book_summary(book)
+        books = frame.get("books")
+        if isinstance(books, list):
+            summary["books"] = [
+                _book_summary(item) for item in books if isinstance(item, dict)
+            ]
+        signals = frame.get("signals")
+        if isinstance(signals, dict):
+            summary["signals"] = {
+                signal_id: signals[signal_id]
+                for signal_id in summary_signal_ids
+                if signal_id in signals
+            }
+    return summary
+
+
+def _book_summary(book: dict[str, object]) -> dict[str, object]:
+    summary: dict[str, object] = {}
+    if "instrument" in book:
+        summary["instrument"] = book["instrument"]
+    best_bid = _best_book_level(book, "best_bid", "bids")
+    best_ask = _best_book_level(book, "best_ask", "asks")
+    if best_bid is not None:
+        summary["best_bid"] = best_bid
+        summary["bids"] = [best_bid]
+    else:
+        summary["bids"] = []
+    if best_ask is not None:
+        summary["best_ask"] = best_ask
+        summary["asks"] = [best_ask]
+    else:
+        summary["asks"] = []
+    return summary
+
+
+def _best_book_level(
+    book: dict[str, object],
+    best_key: str,
+    levels_key: str,
+) -> object | None:
+    best = book.get(best_key)
+    if best is not None:
+        return best
+    levels = book.get(levels_key)
+    if isinstance(levels, list) and levels:
+        return levels[0]
+    return None
+
+
+def _find_top_level_frames_array(trace_mmap: mmap.mmap) -> tuple[int, int]:
+    end = len(trace_mmap)
+    pos = _skip_json_ws(trace_mmap, 0, end)
+    if pos >= end or trace_mmap[pos] != ord("{"):
+        raise ValueError("trace root must be a JSON object")
+    pos = _skip_json_ws(trace_mmap, pos + 1, end)
+    while pos < end:
+        if trace_mmap[pos] == ord("}"):
+            break
+        if trace_mmap[pos] != ord('"'):
+            raise ValueError(f"expected top-level key at byte {pos}")
+        key_start = pos
+        key_end = _scan_json_string_end(trace_mmap, key_start, end)
+        key = json.loads(trace_mmap[key_start:key_end])
+        pos = _skip_json_ws(trace_mmap, key_end, end)
+        if pos >= end or trace_mmap[pos] != ord(":"):
+            raise ValueError(f"expected ':' after top-level key at byte {key_end}")
+        value_start = _skip_json_ws(trace_mmap, pos + 1, end)
+        value_end = _scan_json_value_end(trace_mmap, value_start, end)
+        if key == "frames":
+            if trace_mmap[value_start] != ord("["):
+                raise ValueError("trace frames field must be an array")
+            return value_start, value_end
+        pos = _skip_json_ws(trace_mmap, value_end, end)
+        if pos < end and trace_mmap[pos] == ord(","):
+            pos = _skip_json_ws(trace_mmap, pos + 1, end)
+    raise ValueError("trace JSON does not contain a top-level frames array")
+
+
+def _skip_json_ws(trace_mmap: mmap.mmap, pos: int, end: int) -> int:
+    while pos < end and trace_mmap[pos] in b" \t\r\n":
+        pos += 1
+    return pos
+
+
+def _scan_json_string_end(trace_mmap: mmap.mmap, pos: int, end: int) -> int:
+    if pos >= end or trace_mmap[pos] != ord('"'):
+        raise ValueError(f"expected JSON string at byte {pos}")
+    pos += 1
+    escaped = False
+    while pos < end:
+        char = trace_mmap[pos]
+        if escaped:
+            escaped = False
+        elif char == ord("\\"):
+            escaped = True
+        elif char == ord('"'):
+            return pos + 1
+        pos += 1
+    raise ValueError("unterminated JSON string")
+
+
+def _scan_json_value_end(trace_mmap: mmap.mmap, pos: int, end: int) -> int:
+    pos = _skip_json_ws(trace_mmap, pos, end)
+    if pos >= end:
+        raise ValueError("unexpected end of JSON")
+    first = trace_mmap[pos]
+    if first == ord('"'):
+        return _scan_json_string_end(trace_mmap, pos, end)
+    if first not in (ord("{"), ord("[")):
+        while pos < end and trace_mmap[pos] not in b",]} \t\r\n":
+            pos += 1
+        return pos
+
+    stack = [first]
+    pos += 1
+    in_string = False
+    escaped = False
+    while pos < end:
+        char = trace_mmap[pos]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == ord("\\"):
+                escaped = True
+            elif char == ord('"'):
+                in_string = False
+            pos += 1
+            continue
+
+        if char == ord('"'):
+            in_string = True
+        elif char in (ord("{"), ord("[")):
+            stack.append(char)
+        elif char in (ord("}"), ord("]")):
+            if not stack:
+                raise ValueError(f"unexpected closing JSON delimiter at byte {pos}")
+            opener = stack.pop()
+            if (
+                opener == ord("{")
+                and char != ord("}")
+                or opener == ord("[")
+                and char != ord("]")
+            ):
+                raise ValueError(f"mismatched JSON delimiter at byte {pos}")
+            if not stack:
+                return pos + 1
+        pos += 1
+    raise ValueError("unterminated JSON value")
