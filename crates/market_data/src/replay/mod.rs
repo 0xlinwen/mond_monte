@@ -57,6 +57,8 @@ impl ChainPosition {
     }
 }
 
+const SNAPSHOT_INCREMENTAL_LOOKBACK_NS: i64 = 10 * 1_000_000_000;
+
 pub(crate) fn canonical_market_data_config_path(file_name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("config")
@@ -678,6 +680,19 @@ fn is_after_seed_position(
         .unwrap_or(true)
 }
 
+fn replay_incremental_start_ns(
+    seed_position: Option<ChainPosition>,
+    snapshot_start_ns: i64,
+) -> i64 {
+    if seed_position.is_some() {
+        snapshot_start_ns
+            .saturating_sub(SNAPSHOT_INCREMENTAL_LOOKBACK_NS)
+            .max(0)
+    } else {
+        snapshot_start_ns
+    }
+}
+
 fn record_fields(value: &AvroValue) -> Result<&[(String, AvroValue)]> {
     match value {
         AvroValue::Record(fields) => Ok(fields),
@@ -967,6 +982,21 @@ mod tests {
         assert!(!is_after_seed_position(seed, Some(&same)));
         assert!(is_after_seed_position(seed, Some(&after_same_timestamp)));
         assert!(is_after_seed_position(seed, Some(&later_block)));
+    }
+
+    #[test]
+    fn chain_seed_replays_incrementals_before_snapshot_timestamp() {
+        let seed = Some(ChainPosition {
+            block_number: 10,
+            log_index: 7,
+        });
+
+        assert_eq!(
+            replay_incremental_start_ns(seed, 12_000_000_000),
+            2_000_000_000
+        );
+        assert_eq!(replay_incremental_start_ns(seed, 5), 0);
+        assert_eq!(replay_incremental_start_ns(None, 123), 123);
     }
 
     #[test]

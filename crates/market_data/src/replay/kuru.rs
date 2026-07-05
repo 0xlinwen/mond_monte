@@ -19,8 +19,8 @@ use std::{
 use super::{
     ChainPosition, array_field, blockchain_attrs, canonical_market_data_config_path,
     collect_packets, decimal_field, decimal_to_f64, fixed_hex_field, is_after_seed_position,
-    long_field, optional_chain_position, optional_long_field, record_fields, side_field,
-    union_record_field,
+    long_field, optional_chain_position, optional_long_field, record_fields,
+    replay_incremental_start_ns, side_field, union_record_field,
 };
 #[cfg(feature = "profiling")]
 use super::{HistoricalReplayProfile, record_replay_avro_read, replay_profile_start};
@@ -75,10 +75,11 @@ impl KuruHistoricalSource {
         let seed_position = seed_snapshot
             .as_ref()
             .and_then(|snapshot| snapshot.chain_position);
-        let incremental_start_ns = seed_snapshot
+        let snapshot_start_ns = seed_snapshot
             .as_ref()
             .map(|snapshot| snapshot.timestamp_ns)
             .unwrap_or(start_ns_i64);
+        let incremental_start_ns = replay_incremental_start_ns(seed_position, snapshot_start_ns);
 
         let mut book = KuruBookState::default();
         let mut packets = Vec::new();
