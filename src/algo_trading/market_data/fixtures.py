@@ -17,7 +17,7 @@ from algo_trading.market_data.backfill import (
 NS_PER_SECOND = 1_000_000_000
 MINUTE_NS = 60 * NS_PER_SECOND
 DEFAULT_REPLAY_LOOKBACK_SECONDS = 3 * 60 * 60
-DEFAULT_START_PADDING_SECONDS = 0
+DEFAULT_START_PADDING_SECONDS = 10
 DEFAULT_END_PADDING_SECONDS = 60
 DEFAULT_SEGMENT_SECONDS = 15 * 60
 
@@ -252,7 +252,7 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
         default=DEFAULT_REPLAY_LOOKBACK_SECONDS,
         help=(
             "warmup horizon metadata; persisted fixtures start at the seed snapshot "
-            "before --start"
+            "before --start minus --start-padding-seconds"
         ),
     )
     parser.add_argument(

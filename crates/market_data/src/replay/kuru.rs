@@ -1,4 +1,6 @@
-use crate::avro_files::{discover_avro_files, discover_avro_files_at_or_before};
+use crate::avro_files::{
+    discover_avro_files, discover_avro_files_at_or_before, ensure_avro_files_cover_start,
+};
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_engine::{
     BookSnapshot, KuruAddOrderUpdate, KuruCancelOrderUpdate, KuruSourceEventType,
@@ -113,6 +115,7 @@ impl KuruHistoricalSource {
             &market.address,
             incremental_start_ns,
             end_ns_i64,
+            seed_position.is_some(),
             &mut raw_events,
         )?;
         raw_events
@@ -165,11 +168,16 @@ impl KuruHistoricalSource {
         market_address: &str,
         start_ns: i64,
         end_ns: i64,
+        require_start_coverage: bool,
         events: &mut Vec<KuruRawBookEvent>,
     ) -> Result<()> {
         let partition_root =
             market_data_partition_root(market_data_root, "incremental", market_address);
-        for path in discover_avro_files(&partition_root, start_ns, end_ns)? {
+        let paths = discover_avro_files(&partition_root, start_ns, end_ns)?;
+        if require_start_coverage {
+            ensure_avro_files_cover_start(&paths, start_ns, "Kuru incremental")?;
+        }
+        for path in paths {
             read_incremental_file(&path, start_ns, end_ns, events)?;
         }
         Ok(())

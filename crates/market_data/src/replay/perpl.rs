@@ -1,4 +1,6 @@
-use crate::avro_files::{discover_avro_files, discover_avro_files_at_or_before};
+use crate::avro_files::{
+    discover_avro_files, discover_avro_files_at_or_before, ensure_avro_files_cover_start,
+};
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_engine::{
     BookSnapshot, MarketDataPacket, MarketDataUpdate, PerplMakerOrderFilledUpdate,
@@ -113,6 +115,7 @@ impl PerplHistoricalSource {
             market.size_decimals,
             event_start_ns,
             end_ns_i64,
+            seed_position.is_some(),
             &mut raw_events,
         )?;
         raw_events
@@ -577,10 +580,15 @@ fn read_order_events(
     size_decimals: u32,
     start_ns: i64,
     end_ns: i64,
+    require_start_coverage: bool,
     events: &mut Vec<PerplRawEvent>,
 ) -> Result<()> {
     let partition_root = market_data_partition_root(market_data_root, "order_events", market_id);
-    for path in discover_avro_files(&partition_root, start_ns, end_ns)? {
+    let paths = discover_avro_files(&partition_root, start_ns, end_ns)?;
+    if require_start_coverage {
+        ensure_avro_files_cover_start(&paths, start_ns, "Perpl order events")?;
+    }
+    for path in paths {
         read_order_event_file(&path, size_decimals, start_ns, end_ns, events)?;
     }
     Ok(())

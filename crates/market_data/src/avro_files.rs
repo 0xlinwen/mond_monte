@@ -161,6 +161,41 @@ pub fn discover_avro_files(
     Ok(files.into_iter().map(|window| window.path).collect())
 }
 
+pub fn ensure_avro_files_cover_start(
+    files: &[PathBuf],
+    start_ns: i64,
+    dataset_name: &str,
+) -> Result<()> {
+    for path in files {
+        let Some(window) = parse_avro_file_name(path) else {
+            continue;
+        };
+        if window.start_ns <= start_ns
+            && window
+                .stop_ns
+                .map(|stop_ns| stop_ns >= start_ns)
+                .unwrap_or(true)
+        {
+            return Ok(());
+        }
+    }
+
+    let first = files
+        .iter()
+        .filter_map(|path| parse_avro_file_name(path))
+        .min_by(|left, right| {
+            (left.start_ns, left.stop_ns.unwrap_or(i64::MAX), &left.path).cmp(&(
+                right.start_ns,
+                right.stop_ns.unwrap_or(i64::MAX),
+                &right.path,
+            ))
+        });
+    let first_text = first
+        .map(|window| format!("; first discovered segment starts at {}", window.start_ns))
+        .unwrap_or_default();
+    bail!("missing {dataset_name} Avro segment covering replay start {start_ns}{first_text}")
+}
+
 pub fn discover_avro_files_at_or_before(
     partition_root: &Path,
     target_ns: i64,
@@ -347,6 +382,26 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(names, vec!["200.avro", "100_199.avro"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ensure_avro_files_cover_start_requires_covering_segment() {
+        let root = unique_temp_dir("algo-mm-avro-cover");
+        fs::create_dir_all(&root).unwrap();
+        let first = root.join("100_199.avro");
+        let second = root.join("200_299.avro");
+        fs::write(&first, b"").unwrap();
+        fs::write(&second, b"").unwrap();
+
+        ensure_avro_files_cover_start(&[first.clone(), second], 150, "incremental").unwrap();
+        let error = ensure_avro_files_cover_start(&[first], 99, "incremental").unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("missing incremental Avro segment covering replay start 99")
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

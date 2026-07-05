@@ -65,9 +65,11 @@ PYTHONPATH=src python3 scripts/market_data_fixture.py plan \
 
 Change `plan` to `run` to generate the fixture. Choose a replay start block or
 seed checkpoint that is early enough to warm the in-memory book before the seed
-snapshot is written. The command reports the requested start/end separately from
-the persisted `seed_snapshot_ns`, `WRITE_START_NS`, and `WRITE_END_NS` passed to
-the writer.
+snapshot is written. Fixture generation writes from `seed_snapshot_ns` minus
+`--start-padding-seconds`, which defaults to 10 seconds so order-book replay has
+the incremental tail needed to position the snapshot in the event stream. The
+command reports the requested start/end separately from the persisted
+`seed_snapshot_ns`, `WRITE_START_NS`, and `WRITE_END_NS` passed to the writer.
 
 ## References
 
