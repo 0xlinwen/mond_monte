@@ -18,6 +18,12 @@ from .regression import (
     fit_target_horizons,
     fitted_delta_signal,
 )
+from .valuation import (
+    load_signal,
+    save_signal,
+    signal_from_dict,
+    signal_to_dict,
+)
 
 __all__ = [
     "RegressionFeatureData",
@@ -31,7 +37,11 @@ __all__ = [
     "fit_target_horizon",
     "fit_target_horizons",
     "fitted_delta_signal",
+    "load_signal",
     "read_labeled_capture",
+    "save_signal",
     "short_family_label",
     "signal_dump_timestamp",
+    "signal_from_dict",
+    "signal_to_dict",
 ]

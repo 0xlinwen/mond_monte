@@ -22,6 +22,7 @@ from .component import (
     WeightedEMA,
 )
 from .market_update import BlockchainAttr, MarketDataCounter
+from .serde import deserialize_signal, deserialize_signal_closure
 from .signal import JsonObject, Signal
 from .trade import TradeAttrImpulse, TradePacketAccumulatorImpulse
 
@@ -49,4 +50,6 @@ __all__ = [
     "TradePacketAccumulatorImpulse",
     "VolumeClockedEMA",
     "WeightedEMA",
+    "deserialize_signal",
+    "deserialize_signal_closure",
 ]
