@@ -1,3 +1,5 @@
+#[cfg(feature = "profiling")]
+use crate::profile::{StrategyEngineProfile, profile_start, record_profile_counter};
 use crate::{
     Fill, MarketDataEngine, MarketDataEngineCycle, MarketDataPacket, RuntimeBuildOptions,
     StrategyBuildError, StrategyMetrics, StrategyRuntime,
@@ -24,6 +26,8 @@ pub struct StrategyEngine {
     pub order_manager: OrderManager,
     pub prod_strategy_id: u64,
     pub pnl_valuation: SignalId,
+    #[cfg(feature = "profiling")]
+    pub(crate) profile: StrategyEngineProfile,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,7 +111,20 @@ impl StrategyEngine {
             order_manager: OrderManager::new(options.strategy_id.clone()),
             prod_strategy_id: options.prod_strategy_id,
             pnl_valuation,
+            #[cfg(feature = "profiling")]
+            profile: StrategyEngineProfile::default(),
         })
+    }
+
+    #[cfg(feature = "profiling")]
+    pub fn set_profiling_enabled(&mut self, enabled: bool) {
+        self.profile.set_enabled(enabled);
+        self.market_data.set_profiling_enabled(enabled);
+    }
+
+    #[cfg(feature = "profiling")]
+    pub fn profiling_summary(&self) -> String {
+        self.profile.summary()
     }
 
     pub fn on_book_update(
@@ -226,6 +243,8 @@ impl StrategyEngine {
         &mut self,
         event: OrderEvent,
     ) -> Result<StrategyEngineOrderEventCycle, OrderManagerError> {
+        #[cfg(feature = "profiling")]
+        let order_event_start = profile_start(self.profile.enabled());
         let timestamp = event.timestamp();
         let applied_order_event = self.order_manager.apply_order_event(event)?;
         let mut order_intents = Vec::new();
@@ -244,7 +263,7 @@ impl StrategyEngine {
                 .state
                 .apply_fill(Fill::new(*side, *price, *quantity, *fee_quote));
         }
-        self.strategy.sync_resting_orders(&self.order_manager);
+        self.sync_resting_orders();
         if let Some(applied_order_event) = &applied_order_event {
             let client_order_id = applied_order_event.client_order_id();
             let Some(order) = self.order_manager.live_order(client_order_id) else {
@@ -254,30 +273,45 @@ impl StrategyEngine {
             fill_record = self.fill_record_for(applied_order_event, &order);
             let actor_order_event = actor_order_event_from_execution(applied_order_event, &order);
             let fair_values = self.signal_snapshots();
+            let books = self.aggregate_books();
+            #[cfg(feature = "profiling")]
+            let actor_start = profile_start(self.profile.enabled());
             order_intents = self.strategy.collect_actor_intents_from_order_event(
                 &fair_values,
-                &self.aggregate_books(),
+                &books,
                 &actor_order_event,
             );
+            #[cfg(feature = "profiling")]
+            record_profile_counter(&mut self.profile.actor_intents, actor_start);
+            #[cfg(feature = "profiling")]
+            let order_manager_start = profile_start(self.profile.enabled());
             order_requests = self
                 .order_manager
                 .apply_intents(order_intents.clone(), timestamp)?;
+            #[cfg(feature = "profiling")]
+            record_profile_counter(
+                &mut self.profile.order_manager_apply_intents,
+                order_manager_start,
+            );
             action_records = self.action_records_for_requests(
                 &order_requests,
                 &fair_values,
                 ActionTriggerType::from_order_event(applied_order_event),
             );
-            self.strategy.sync_resting_orders(&self.order_manager);
+            self.sync_resting_orders();
         }
         let metrics = self.mark_to_fair_value(timestamp);
-        Ok(StrategyEngineOrderEventCycle {
+        let cycle = StrategyEngineOrderEventCycle {
             applied_order_event,
             metrics,
             order_intents,
             order_requests,
             action_records,
             fill_record,
-        })
+        };
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.order_event_cycle, order_event_start);
+        Ok(cycle)
     }
 
     fn collect_cycle(
@@ -287,32 +321,49 @@ impl StrategyEngine {
         force_actor_evaluation: bool,
         trigger_type: ActionTriggerType,
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
+        #[cfg(feature = "profiling")]
+        let cycle_start = profile_start(self.profile.enabled());
         let prior_mode = self.strategy.state.mode;
         let fair_values = self.signal_snapshots();
         let metrics = self.mark_to_fair_value_from(&fair_values, timestamp);
         let force_all = force_actor_evaluation || self.strategy.state.mode != prior_mode;
-        self.strategy.sync_resting_orders(&self.order_manager);
+        self.sync_resting_orders();
+        let books = self.aggregate_books();
+        #[cfg(feature = "profiling")]
+        let actor_start = profile_start(self.profile.enabled());
         let order_intents = self.strategy.collect_actor_intents_from_updates(
             &fair_values,
-            &self.aggregate_books(),
+            &books,
             &signal_notifications,
             force_all,
         );
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.actor_intents, actor_start);
+        #[cfg(feature = "profiling")]
+        let order_manager_start = profile_start(self.profile.enabled());
         let order_requests = self
             .order_manager
             .apply_intents(order_intents.clone(), timestamp)?;
+        #[cfg(feature = "profiling")]
+        record_profile_counter(
+            &mut self.profile.order_manager_apply_intents,
+            order_manager_start,
+        );
         let action_records =
             self.action_records_for_requests(&order_requests, &fair_values, trigger_type);
-        self.strategy.sync_resting_orders(&self.order_manager);
+        self.sync_resting_orders();
 
-        Ok(StrategyEngineCycle {
+        let cycle = StrategyEngineCycle {
             signal_notifications,
             end_of_packet_signal_notifications: Vec::new(),
             metrics,
             order_intents,
             order_requests,
             action_records,
-        })
+        };
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.collect_cycle, cycle_start);
+        Ok(cycle)
     }
 
     fn collect_end_of_packet_cycle(
@@ -320,26 +371,40 @@ impl StrategyEngine {
         timestamp: Timestamp,
         cycle: &mut StrategyEngineCycle,
     ) -> Result<(), OrderManagerError> {
+        #[cfg(feature = "profiling")]
+        let cycle_start = profile_start(self.profile.enabled());
         let signal_notifications = self.market_data.on_before_end_of_packet();
         if !signal_notifications.is_empty() {
             let fair_values = self.signal_snapshots();
-            self.strategy.sync_resting_orders(&self.order_manager);
+            self.sync_resting_orders();
+            let books = self.aggregate_books();
+            #[cfg(feature = "profiling")]
+            let actor_start = profile_start(self.profile.enabled());
             let order_intents = self
                 .strategy
                 .collect_actor_intents_from_end_of_packet_updates(
                     &fair_values,
-                    &self.aggregate_books(),
+                    &books,
                     &signal_notifications,
                 );
+            #[cfg(feature = "profiling")]
+            record_profile_counter(&mut self.profile.actor_intents, actor_start);
+            #[cfg(feature = "profiling")]
+            let order_manager_start = profile_start(self.profile.enabled());
             let order_requests = self
                 .order_manager
                 .apply_intents(order_intents.clone(), timestamp)?;
+            #[cfg(feature = "profiling")]
+            record_profile_counter(
+                &mut self.profile.order_manager_apply_intents,
+                order_manager_start,
+            );
             let action_records = self.action_records_for_requests(
                 &order_requests,
                 &fair_values,
                 ActionTriggerType::EndOfPacket,
             );
-            self.strategy.sync_resting_orders(&self.order_manager);
+            self.sync_resting_orders();
 
             cycle.order_intents.extend(order_intents);
             cycle.order_requests.extend(order_requests);
@@ -348,6 +413,8 @@ impl StrategyEngine {
 
         cycle.end_of_packet_signal_notifications = signal_notifications;
         self.market_data.on_after_packet();
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.collect_end_of_packet_cycle, cycle_start);
         Ok(())
     }
 
@@ -356,26 +423,40 @@ impl StrategyEngine {
         timestamp: Timestamp,
         cycle: &mut StrategyEngineCycle,
     ) -> Result<(), OrderManagerError> {
+        #[cfg(feature = "profiling")]
+        let cycle_start = profile_start(self.profile.enabled());
         let signal_notifications = self.market_data.on_before_end_of_packet();
         if !signal_notifications.is_empty() {
             let fair_values = self.signal_snapshots();
-            self.strategy.sync_resting_orders(&self.order_manager);
+            self.sync_resting_orders();
+            let books = self.aggregate_books();
+            #[cfg(feature = "profiling")]
+            let actor_start = profile_start(self.profile.enabled());
             let order_intents = self
                 .strategy
                 .collect_actor_intents_from_end_of_packet_updates(
                     &fair_values,
-                    &self.aggregate_books(),
+                    &books,
                     &signal_notifications,
                 );
+            #[cfg(feature = "profiling")]
+            record_profile_counter(&mut self.profile.actor_intents, actor_start);
+            #[cfg(feature = "profiling")]
+            let order_manager_start = profile_start(self.profile.enabled());
             let order_requests = self
                 .order_manager
                 .apply_intents(order_intents.clone(), timestamp)?;
+            #[cfg(feature = "profiling")]
+            record_profile_counter(
+                &mut self.profile.order_manager_apply_intents,
+                order_manager_start,
+            );
             let action_records = self.action_records_for_requests(
                 &order_requests,
                 &fair_values,
                 ActionTriggerType::TimeClock,
             );
-            self.strategy.sync_resting_orders(&self.order_manager);
+            self.sync_resting_orders();
 
             cycle.order_intents.extend(order_intents);
             cycle.order_requests.extend(order_requests);
@@ -385,6 +466,8 @@ impl StrategyEngine {
         cycle.end_of_packet_signal_notifications = signal_notifications;
         self.market_data.on_time_clock_cleanup();
         self.market_data.on_after_packet();
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.collect_time_clock_tail, cycle_start);
         Ok(())
     }
 
@@ -398,29 +481,54 @@ impl StrategyEngine {
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         timestamp: Timestamp,
     ) -> Option<StrategyMetrics> {
-        fair_values.get(&self.pnl_valuation).and_then(|snapshot| {
+        #[cfg(feature = "profiling")]
+        let mark_start = profile_start(self.profile.enabled());
+        let metrics = fair_values.get(&self.pnl_valuation).and_then(|snapshot| {
             self.strategy
                 .state
                 .mark_to_fair_value_at(snapshot, timestamp)
-        })
+        });
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.mark_to_fair_value, mark_start);
+        metrics
     }
 
-    fn signal_snapshots(&self) -> BTreeMap<SignalId, SignalSnapshot> {
-        self.market_data.signal_snapshots()
+    fn signal_snapshots(&mut self) -> BTreeMap<SignalId, SignalSnapshot> {
+        #[cfg(feature = "profiling")]
+        let start = profile_start(self.profile.enabled());
+        let snapshots = self.market_data.signal_snapshots();
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.signal_snapshots, start);
+        snapshots
     }
 
-    fn aggregate_books(&self) -> BTreeMap<InstrumentId, BookEvent> {
-        self.market_data.aggregate_books()
+    fn aggregate_books(&mut self) -> BTreeMap<InstrumentId, BookEvent> {
+        #[cfg(feature = "profiling")]
+        let start = profile_start(self.profile.enabled());
+        let books = self.market_data.aggregate_books();
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.aggregate_books, start);
+        books
+    }
+
+    fn sync_resting_orders(&mut self) {
+        #[cfg(feature = "profiling")]
+        let start = profile_start(self.profile.enabled());
+        self.strategy.sync_resting_orders(&self.order_manager);
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.sync_resting_orders, start);
     }
 
     fn action_records_for_requests(
-        &self,
+        &mut self,
         requests: &[OrderRequest],
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         trigger_type: ActionTriggerType,
     ) -> Vec<ActionRecord> {
+        #[cfg(feature = "profiling")]
+        let start = profile_start(self.profile.enabled());
         let books = self.aggregate_books();
-        requests
+        let records = requests
             .iter()
             .filter_map(|request| {
                 self.decision_context_for_request(request, fair_values, &books)
@@ -433,14 +541,22 @@ impl StrategyEngine {
                         )
                     })
             })
-            .collect()
+            .collect();
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.action_records, start);
+        records
     }
 
-    fn fill_record_for(&self, event: &OrderEvent, order: &LiveOrder) -> Option<FillRecord> {
+    fn fill_record_for(&mut self, event: &OrderEvent, order: &LiveOrder) -> Option<FillRecord> {
+        #[cfg(feature = "profiling")]
+        let start = profile_start(self.profile.enabled());
         let fair_values = self.signal_snapshots();
         let books = self.aggregate_books();
         let context = self.decision_context_for_order(order, &fair_values, &books)?;
-        FillRecord::from_order_event(event, order, context)
+        let record = FillRecord::from_order_event(event, order, context);
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.fill_records, start);
+        record
     }
 
     fn decision_context_for_request(

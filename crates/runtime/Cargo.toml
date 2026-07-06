@@ -5,6 +5,14 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+profiling = [
+    "algo-mm-engine/profiling",
+    "algo-mm-market-data/profiling",
+    "algo-mm-strategy/profiling",
+    "algo-mm-valuation/profiling",
+]
+
 [dependencies]
 algo-mm-config.workspace = true
 algo-mm-core.workspace = true

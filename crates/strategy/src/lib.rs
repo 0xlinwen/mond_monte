@@ -1,5 +1,7 @@
 pub use algo_mm_actors::StrategyMode;
 pub mod engine;
+#[cfg(feature = "profiling")]
+mod profile;
 pub mod runner;
 pub mod runtime;
 pub mod state;
@@ -7,6 +9,8 @@ pub mod state;
 use algo_mm_core::{InstrumentId, SignalId};
 pub use algo_mm_engine::*;
 pub use engine::*;
+#[cfg(feature = "profiling")]
+pub use profile::StrategyEngineProfile;
 pub use runner::*;
 pub use runtime::*;
 pub use state::*;

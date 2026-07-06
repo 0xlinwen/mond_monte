@@ -1158,6 +1158,8 @@ fn engine_routes_end_of_packet_actor_decisions_before_impulse_reset() {
         order_manager: OrderManager::new("Strategy:test"),
         prod_strategy_id: 0,
         pnl_valuation: fair_signal.clone(),
+        #[cfg(feature = "profiling")]
+        profile: StrategyEngineProfile::default(),
     };
 
     engine

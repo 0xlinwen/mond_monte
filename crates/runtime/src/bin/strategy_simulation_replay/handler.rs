@@ -1,3 +1,5 @@
+#[cfg(feature = "profiling")]
+use crate::profile::{SimulationHandlerProfile, profile_start, record_profile_counter};
 use crate::records::{
     SimulationResponseRecord, SimulationStateRecord, record_latest_metrics_and_state,
     record_response,
@@ -23,13 +25,22 @@ pub(crate) struct SimulationReplayHandler {
     pub(crate) last_metrics: Option<StrategyMetrics>,
     pub(crate) responses: Vec<SimulationResponseRecord>,
     pub(crate) state_records: Vec<SimulationStateRecord>,
+    #[cfg(feature = "profiling")]
+    pub(crate) profile: SimulationHandlerProfile,
 }
 
 impl SimulationReplayHandler {
     pub(crate) fn new(
         runner: StrategyRunner<OrderBookExchangeSimulator, InMemoryPostTradeSink>,
         start_ns: Timestamp,
+        profile_enabled: bool,
     ) -> Self {
+        #[cfg(not(feature = "profiling"))]
+        let _ = profile_enabled;
+        #[cfg(feature = "profiling")]
+        let mut profile = SimulationHandlerProfile::default();
+        #[cfg(feature = "profiling")]
+        profile.set_enabled(profile_enabled);
         Self {
             runner,
             start_ns,
@@ -41,10 +52,14 @@ impl SimulationReplayHandler {
             last_metrics: None,
             responses: Vec::new(),
             state_records: Vec::new(),
+            #[cfg(feature = "profiling")]
+            profile,
         }
     }
 
     fn record_strategy_cycle(&mut self, timestamp: Timestamp, cycle: &StrategyEngineCycle) {
+        #[cfg(feature = "profiling")]
+        let record_start = profile_start(self.profile.enabled());
         record_latest_metrics_and_state(
             timestamp,
             cycle.metrics,
@@ -57,6 +72,8 @@ impl SimulationReplayHandler {
             &mut self.submitted_orders,
             &mut self.cancel_requests,
         );
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.record_strategy_cycle, record_start);
     }
 
     pub(crate) fn poll_venue_and_record(
@@ -64,11 +81,15 @@ impl SimulationReplayHandler {
         context: &str,
         fallback_timestamp: Timestamp,
     ) -> Result<()> {
-        for cycle in self
+        #[cfg(feature = "profiling")]
+        let poll_start = profile_start(self.profile.enabled());
+        let cycles = self
             .runner
             .poll_venue()
-            .map_err(|error| anyhow!("failed to poll simulator {context}: {error:?}"))?
-        {
+            .map_err(|error| anyhow!("failed to poll simulator {context}: {error:?}"))?;
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.venue_poll, poll_start);
+        for cycle in cycles {
             self.record_order_event_cycle(&cycle, fallback_timestamp);
         }
         Ok(())
@@ -79,6 +100,12 @@ impl SimulationReplayHandler {
         cycle: &StrategyEngineOrderEventCycle,
         fallback_timestamp: Timestamp,
     ) {
+        #[cfg(feature = "profiling")]
+        let record_start = profile_start(self.profile.enabled());
+        #[cfg(feature = "profiling")]
+        {
+            self.profile.order_event_cycles += 1;
+        }
         count_order_requests(
             &cycle.order_requests,
             &mut self.submitted_orders,
@@ -107,6 +134,8 @@ impl SimulationReplayHandler {
             &mut self.last_metrics,
             &mut self.state_records,
         );
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.record_order_event_cycle, record_start);
     }
 }
 
@@ -117,35 +146,69 @@ impl EventLoopHandler for SimulationReplayHandler {
         if !tick.time_clock {
             return Ok(());
         }
+        #[cfg(feature = "profiling")]
+        let tick_start = profile_start(self.profile.enabled());
+        #[cfg(feature = "profiling")]
+        let advance_start = profile_start(self.profile.enabled());
         self.runner.venue.advance_to(tick.timestamp_ns);
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.venue_advance, advance_start);
         self.poll_venue_and_record("before time clock", tick.timestamp_ns)?;
 
+        #[cfg(feature = "profiling")]
+        let strategy_start = profile_start(self.profile.enabled());
         let cycle = self
             .runner
             .on_time_clock_with_start_time(tick.timestamp_ns, self.start_ns)
             .map_err(|error| anyhow!("failed to process time clock: {error:?}"))?;
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.strategy_time_clock, strategy_start);
         self.record_strategy_cycle(tick.timestamp_ns, &cycle);
 
+        #[cfg(feature = "profiling")]
+        let advance_start = profile_start(self.profile.enabled());
         self.runner.venue.advance_to(tick.timestamp_ns);
-        self.poll_venue_and_record("after time clock", tick.timestamp_ns)
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.venue_advance, advance_start);
+        self.poll_venue_and_record("after time clock", tick.timestamp_ns)?;
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.time_clock_ticks, tick_start);
+        Ok(())
     }
 
     fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<()> {
+        #[cfg(feature = "profiling")]
+        let packet_start = profile_start(self.profile.enabled());
         let timestamp = packet.timestamp();
         if timestamp >= self.start_ns {
             self.packets_in_window += 1;
         }
+        #[cfg(feature = "profiling")]
+        let venue_start = profile_start(self.profile.enabled());
         self.runner.venue.on_market_data_packet(&packet);
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.venue_on_market_data, venue_start);
         self.poll_venue_and_record("before packet", timestamp)?;
 
+        #[cfg(feature = "profiling")]
+        let strategy_start = profile_start(self.profile.enabled());
         let cycle = self
             .runner
             .on_market_data_packet_with_start_time(packet, self.start_ns)
             .map_err(|error| anyhow!("failed to process strategy packet: {error:?}"))?;
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.strategy_market_data, strategy_start);
         self.record_strategy_cycle(timestamp, &cycle);
 
+        #[cfg(feature = "profiling")]
+        let advance_start = profile_start(self.profile.enabled());
         self.runner.venue.advance_to(timestamp);
-        self.poll_venue_and_record("after packet", timestamp)
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.venue_advance, advance_start);
+        self.poll_venue_and_record("after packet", timestamp)?;
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.market_data_packets, packet_start);
+        Ok(())
     }
 }
 
