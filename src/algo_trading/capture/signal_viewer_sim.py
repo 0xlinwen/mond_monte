@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import argparse
+import csv
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from decimal import Decimal
 import os
-from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import time
 from typing import Any, Sequence
@@ -21,6 +25,17 @@ DEFAULT_PORT = 8765
 DEFAULT_CACHE_ROOT = "target/signal-viewer-traces"
 DEFAULT_REFERENCE_BOOK_DEPTH = 8
 DEFAULT_TRADED_BOOK_DEPTH = 20
+DEFAULT_FOCUS_BEFORE = "2s"
+DEFAULT_FOCUS_AFTER = "2s"
+NS_PER_SECOND = 1_000_000_000
+_SIMULATION_NON_FILL_RESPONSE_TYPES = {"accepted", "cancel_accepted"}
+_DURATION_UNITS_NS = {
+    "ns": 1,
+    "us": 1_000,
+    "ms": 1_000_000,
+    "s": NS_PER_SECOND,
+    "m": 60 * NS_PER_SECOND,
+}
 
 
 @dataclass(frozen=True)
@@ -261,6 +276,57 @@ def serve_simulation_viewer(
     return server
 
 
+def focus_simulation_viewer_request(
+    request: SimulationViewerRequest,
+    *,
+    around: int | str | None = None,
+    around_action: str | None = None,
+    around_fill: str | None = None,
+    before: int | str = DEFAULT_FOCUS_BEFORE,
+    after: int | str = DEFAULT_FOCUS_AFTER,
+) -> SimulationViewerRequest:
+    focus_count = sum(
+        item is not None for item in (around, around_action, around_fill)
+    )
+    if focus_count == 0:
+        return request
+    if focus_count > 1:
+        raise ValueError("pass only one of --around, --around-action, or --around-fill")
+
+    if around is not None:
+        center_ns = _timestamp_to_ns(around)
+    elif around_action is not None:
+        center_ns = _action_timestamp_ns(request, around_action)
+    elif around_fill is not None:
+        center_ns = _fill_timestamp_ns(request, around_fill)
+    else:  # pragma: no cover - kept for type narrowing
+        raise AssertionError("unreachable focus selector")
+
+    before_ns = _duration_to_ns(before)
+    after_ns = _duration_to_ns(after)
+    original_start_ns = _timestamp_to_ns(request.start)
+    original_end_ns = _timestamp_to_ns(request.end)
+    focused_start = max(original_start_ns, center_ns - before_ns, 0)
+    focused_end = min(original_end_ns, center_ns + after_ns)
+    if focused_end <= focused_start:
+        raise ValueError(
+            "focused viewer window is empty; check --around/--before/--after"
+        )
+    focused_init = (
+        request.init
+        if request.init is not None
+        else original_start_ns
+        if original_start_ns < focused_start
+        else None
+    )
+    return replace(
+        request,
+        start=focused_start,
+        end=focused_end,
+        init=focused_init,
+    )
+
+
 def simulation_trace_cache_path(
     request: SimulationViewerRequest,
     *,
@@ -344,6 +410,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         binary_path=args.binary_path,
         prefer_prebuilt_binary=not args.no_prebuilt_binary,
     )
+    request = focus_simulation_viewer_request(
+        request,
+        around=_timestamp_arg(args.around),
+        around_action=args.around_action,
+        around_fill=args.around_fill,
+        before=args.before,
+        after=args.after,
+    )
     if args.print_config:
         print(json.dumps(request_summary(request), indent=2, sort_keys=True))
         return 0
@@ -386,6 +460,34 @@ def _arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--start", help="override simulation start timestamp or ns")
     parser.add_argument("--end", help="override simulation end timestamp or ns")
     parser.add_argument("--init", help="override warmup timestamp or ns")
+    focus = parser.add_mutually_exclusive_group()
+    focus.add_argument(
+        "--around",
+        help="center the visible window on a timestamp, given as ns or ISO-8601",
+    )
+    focus.add_argument(
+        "--around-action",
+        metavar="CLIENT_ORDER_ID",
+        help="center the visible window on the first matching simulation action",
+    )
+    focus.add_argument(
+        "--around-fill",
+        metavar="CLIENT_ORDER_ID",
+        help=(
+            "center the visible window on the first matching simulation fill; "
+            "matches client_order_id, transaction_hash, or venue_order_id"
+        ),
+    )
+    parser.add_argument(
+        "--before",
+        default=DEFAULT_FOCUS_BEFORE,
+        help=f"focused-window padding before the center timestamp (default: {DEFAULT_FOCUS_BEFORE})",
+    )
+    parser.add_argument(
+        "--after",
+        default=DEFAULT_FOCUS_AFTER,
+        help=f"focused-window padding after the center timestamp (default: {DEFAULT_FOCUS_AFTER})",
+    )
     parser.add_argument("--market-data-root", help="override simulation market_data_root")
     parser.add_argument("--market-data-config", help="override simulation market_data_config")
     parser.add_argument("--actions-csv", help="override simulation actions CSV")
@@ -426,6 +528,111 @@ def _arg_parser() -> argparse.ArgumentParser:
         help="print inferred viewer config and exit without starting a server",
     )
     return parser
+
+
+def _action_timestamp_ns(request: SimulationViewerRequest, client_order_id: str) -> int:
+    if request.actions_csv is None:
+        raise ValueError("--around-action requires an actions CSV")
+    return _matching_csv_timestamp_ns(
+        request.actions_csv,
+        match_fields=("client_order_id",),
+        match_value=client_order_id,
+        description=f"action {client_order_id}",
+    )
+
+
+def _fill_timestamp_ns(request: SimulationViewerRequest, fill_id: str) -> int:
+    fills_csv = request.fills_csv
+    if fills_csv is None and request.actions_csv is not None:
+        sibling = request.actions_csv.with_name("responses.csv")
+        if sibling.is_file():
+            fills_csv = sibling
+    if fills_csv is None:
+        raise ValueError("--around-fill requires a fills/responses CSV")
+    return _matching_csv_timestamp_ns(
+        fills_csv,
+        match_fields=("client_order_id", "transaction_hash", "venue_order_id"),
+        match_value=fill_id,
+        description=f"fill {fill_id}",
+        require_fill=True,
+    )
+
+
+def _matching_csv_timestamp_ns(
+    path: Path,
+    *,
+    match_fields: Sequence[str],
+    match_value: str,
+    description: str,
+    require_fill: bool = False,
+) -> int:
+    if not path.is_file():
+        raise FileNotFoundError(f"simulation CSV does not exist: {path}")
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        for row in reader:
+            if require_fill and not _is_fill_row(row):
+                continue
+            if any(str(row.get(field, "")) == match_value for field in match_fields):
+                timestamp = row.get("timestamp")
+                if timestamp is None:
+                    raise ValueError(f"{path} row for {description} is missing timestamp")
+                return _timestamp_to_ns(timestamp)
+    fields = ", ".join(match_fields)
+    raise ValueError(f"could not find {description} in {path} by {fields}")
+
+
+def _is_fill_row(row: dict[str, str]) -> bool:
+    response_type = row.get("response_type")
+    if response_type is None:
+        return True
+    return response_type not in _SIMULATION_NON_FILL_RESPONSE_TYPES
+
+
+def _duration_to_ns(value: int | str) -> int:
+    if isinstance(value, int):
+        if value < 0:
+            raise ValueError("duration must be non-negative")
+        return value
+    raw = str(value).strip()
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)(ns|us|ms|s|m)?", raw)
+    if match is None:
+        raise ValueError(f"invalid duration {value!r}; use ns, us, ms, s, or m")
+    amount = Decimal(match.group(1))
+    unit = match.group(2) or "s"
+    ns = int(amount * _DURATION_UNITS_NS[unit])
+    if ns < 0:
+        raise ValueError("duration must be non-negative")
+    return ns
+
+
+def _timestamp_to_ns(value: int | str) -> int:
+    if isinstance(value, int):
+        return value
+    raw = str(value).strip()
+    if raw.isdigit():
+        return int(raw)
+    if "T" not in raw and " " in raw:
+        raw = raw.replace(" ", "T", 1)
+    if raw.endswith("Z"):
+        raw = f"{raw[:-1]}+00:00"
+    match = re.fullmatch(
+        r"(.+T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?([+-]\d{2}:\d{2})?",
+        raw,
+    )
+    if match is None:
+        raise ValueError(f"invalid timestamp {value!r}; use ns or ISO-8601")
+    head, fraction, offset = match.groups()
+    base = f"{head}{offset or ''}"
+    parsed = datetime.fromisoformat(base)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    utc = parsed.astimezone(timezone.utc)
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    delta = utc - epoch
+    seconds = delta.days * 86_400 + delta.seconds
+    fraction_ns = int((fraction or "").ljust(9, "0"))
+    return seconds * NS_PER_SECOND + fraction_ns
 
 
 def _viewer_instruments(
@@ -593,6 +800,7 @@ __all__ = [
     "DEFAULT_PORT",
     "SimulationViewerRequest",
     "build_simulation_viewer_request",
+    "focus_simulation_viewer_request",
     "main",
     "request_summary",
     "resolve_simulation_run",

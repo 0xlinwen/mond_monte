@@ -7,6 +7,7 @@ import unittest
 from algo_trading.capture.signal_viewer_sim import (
     DEFAULT_CACHE_ROOT,
     build_simulation_viewer_request,
+    focus_simulation_viewer_request,
     request_summary,
     resolve_simulation_run,
     simulation_trace_cache_path,
@@ -104,6 +105,60 @@ class SignalViewerSimTests(unittest.TestCase):
         )
 
         json.dumps(request_summary(request), sort_keys=True)
+
+    def test_focus_window_around_action_uses_original_start_as_warmup(self) -> None:
+        request = build_simulation_viewer_request(
+            self.SIM_RUN,
+            repo_root=self.REPO_ROOT,
+            prefer_prebuilt_binary=False,
+        )
+
+        focused = focus_simulation_viewer_request(
+            request,
+            around_action="1",
+            before="500ms",
+            after="1s",
+        )
+
+        self.assertEqual(focused.start, 1_782_658_819_084_000_000)
+        self.assertEqual(focused.end, 1_782_658_820_584_000_000)
+        self.assertEqual(focused.init, request.start)
+
+    def test_focus_window_around_fill_reads_responses_csv(self) -> None:
+        request = build_simulation_viewer_request(
+            self.SIM_RUN,
+            repo_root=self.REPO_ROOT,
+            prefer_prebuilt_binary=False,
+        )
+
+        focused = focus_simulation_viewer_request(
+            request,
+            around_fill="50",
+            before="1s",
+            after="250ms",
+        )
+
+        self.assertEqual(focused.start, 1_782_658_892_770_546_635)
+        self.assertEqual(focused.end, 1_782_658_894_020_546_635)
+        self.assertEqual(focused.init, request.start)
+
+    def test_focus_window_accepts_iso_timestamp(self) -> None:
+        request = build_simulation_viewer_request(
+            self.SIM_RUN,
+            repo_root=self.REPO_ROOT,
+            prefer_prebuilt_binary=False,
+        )
+
+        focused = focus_simulation_viewer_request(
+            request,
+            around="2026-06-28T15:00:30.123456789Z",
+            before="100ms",
+            after="100ms",
+        )
+
+        self.assertEqual(focused.start, 1_782_658_830_023_456_789)
+        self.assertEqual(focused.end, 1_782_658_830_223_456_789)
+        self.assertEqual(focused.init, request.start)
 
 
 if __name__ == "__main__":

@@ -163,6 +163,15 @@ when available, and caches generated traces under `target/signal-viewer-traces`.
 Use `--refresh-cache` after changing market data, strategy JSON, or viewer
 options.
 
+For faster inspection, focus the visible trace around an action, fill, or
+timestamp. The script keeps the original simulation start as `init` so stateful
+signals warm up before the focused window:
+
+```sh
+PYTHONPATH=src python3 scripts/signal_viewer_sim.py kuru_monusdc_20260628 \
+  --around-fill 50 --before 1s --after 250ms --port 8765
+```
+
 The viewer reads the runtime simulation `actions.csv` and, when available, the
 matching `responses.csv`. It associates each simulation event inside the trace
 window with the nearest end-of-packet frame and leaves events outside the trace
