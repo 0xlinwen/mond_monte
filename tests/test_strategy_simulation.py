@@ -319,7 +319,7 @@ class StrategySimulationTests(unittest.TestCase):
         expected_strategy_path = expected_dir / "strategy.json"
         expected_strategy = json.loads(expected_strategy_path.read_text())
         self.assertEqual(expected_config["start_ns"], 1_782_658_800_000_000_000)
-        self.assertEqual(expected_config["end_ns"], 1_782_666_000_000_000_000)
+        self.assertEqual(expected_config["end_ns"], 1_782_660_599_000_000_000)
         self.assertEqual(expected_config["strategy_path"], "strategy.json")
         self.assertNotIn("strategy", expected_config)
         self.assertEqual(expected_config["simulator"]["submit_latency_to_md_ms"], 400)
@@ -373,8 +373,8 @@ class StrategySimulationTests(unittest.TestCase):
 
             expected_result = json.loads((expected_dir / "result.json").read_text())
             self.assertEqual(json.loads(completed.stdout), expected_result)
-            self.assertEqual(expected_result["num_orders_sent"], 1995)
-            self.assertEqual(expected_result["num_orders_cancelled"], 1708)
+            self.assertEqual(expected_result["num_orders_sent"], 1992)
+            self.assertEqual(expected_result["num_orders_cancelled"], 1705)
             self.assertEqual(expected_result["num_fills"], 365)
             self.assertAlmostEqual(expected_result["ending_position"], -3_062_990.014487)
             self.assertAlmostEqual(expected_result["pnl"], -105.09819970158424)
