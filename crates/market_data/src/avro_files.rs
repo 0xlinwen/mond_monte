@@ -130,7 +130,7 @@ pub fn discover_avro_files(
 
     let mut files = Vec::new();
     let mut day_start_ns = floor_to_utc_day_start(start_ns);
-    let end_day_start_ns = floor_to_utc_day_start(end_ns.saturating_sub(1));
+    let end_day_start_ns = floor_to_utc_day_start(end_ns);
     while day_start_ns <= end_day_start_ns {
         let day_dir = dated_partition_dir(partition_root, day_start_ns)?;
         if day_dir.exists() {
@@ -354,7 +354,7 @@ fn window_overlaps(
     start_ns: i64,
     end_ns: i64,
 ) -> bool {
-    if file_start_ns >= end_ns {
+    if file_start_ns > end_ns {
         return false;
     }
     file_stop_ns
@@ -412,6 +412,37 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(names, vec!["200.avro", "100_199.avro"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn discover_avro_files_includes_segment_starting_at_replay_end() {
+        let root = unique_temp_dir("algo-mm-avro-end-boundary");
+        let start_ns = 1_782_694_800_000_000_000;
+        let end_ns = 1_782_695_700_000_000_000;
+        let day = dated_partition_dir(&root, start_ns).unwrap();
+        fs::create_dir_all(&day).unwrap();
+        fs::write(
+            day.join(format!("{start_ns}_1782695699516000000.avro")),
+            b"",
+        )
+        .unwrap();
+        fs::write(day.join(format!("{end_ns}_1782696599144000000.avro")), b"").unwrap();
+
+        let files = discover_avro_files(&root, start_ns, end_ns).unwrap();
+        let names = files
+            .iter()
+            .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            names,
+            vec![
+                "1782694800000000000_1782695699516000000.avro",
+                "1782695700000000000_1782696599144000000.avro",
+            ]
+        );
+        ensure_avro_files_cover_end(&files, end_ns, "feed").unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 
