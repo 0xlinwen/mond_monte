@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import unittest
@@ -8,8 +10,11 @@ from algo_trading.capture.signal_viewer_sim import (
     DEFAULT_CACHE_ROOT,
     build_simulation_viewer_request,
     focus_simulation_viewer_request,
+    main,
     request_summary,
     resolve_simulation_run,
+    simulation_action_rows,
+    simulation_fill_rows,
     simulation_trace_cache_path,
 )
 
@@ -105,6 +110,63 @@ class SignalViewerSimTests(unittest.TestCase):
         )
 
         json.dumps(request_summary(request), sort_keys=True)
+
+    def test_simulation_action_rows_list_actions_in_window(self) -> None:
+        request = build_simulation_viewer_request(
+            self.SIM_RUN,
+            repo_root=self.REPO_ROOT,
+            prefer_prebuilt_binary=False,
+        )
+
+        rows = simulation_action_rows(request, limit=2)
+
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["timestamp_ns"], 1_782_658_819_584_000_000)
+        self.assertEqual(rows[0]["timestamp_iso"], "2026-06-28T15:00:19.584000000Z")
+        self.assertEqual(rows[0]["client_order_id"], "1")
+        self.assertEqual(rows[0]["action_type"], "submit")
+        self.assertEqual(rows[0]["trigger_type"], "market_data")
+        self.assertEqual(rows[0]["side"], "buy")
+        self.assertEqual(rows[1]["client_order_id"], "2")
+        self.assertEqual(rows[1]["side"], "sell")
+
+    def test_simulation_fill_rows_skip_non_fill_responses(self) -> None:
+        request = build_simulation_viewer_request(
+            self.SIM_RUN,
+            repo_root=self.REPO_ROOT,
+            prefer_prebuilt_binary=False,
+        )
+
+        rows = simulation_fill_rows(request, limit=2)
+
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["timestamp_ns"], 1_782_658_893_770_546_635)
+        self.assertEqual(rows[0]["timestamp_iso"], "2026-06-28T15:01:33.770546635Z")
+        self.assertEqual(rows[0]["response_type"], "fill")
+        self.assertEqual(rows[0]["client_order_id"], "50")
+        self.assertEqual(rows[0]["transaction_hash"], "sim-fill-1")
+        self.assertEqual(rows[1]["client_order_id"], "51")
+
+    def test_list_fills_cli_prints_json_and_exits_without_server(self) -> None:
+        buffer = StringIO()
+
+        with redirect_stdout(buffer):
+            exit_code = main(
+                [
+                    str(self.SIM_RUN),
+                    "--list-fills",
+                    "--list-limit",
+                    "1",
+                    "--list-json",
+                    "--no-prebuilt-binary",
+                ]
+            )
+
+        self.assertEqual(exit_code, 0)
+        payload = json.loads(buffer.getvalue())
+        self.assertEqual(len(payload["fills"]), 1)
+        self.assertEqual(payload["fills"][0]["client_order_id"], "50")
+        self.assertNotIn("actions", payload)
 
     def test_focus_window_around_action_uses_original_start_as_warmup(self) -> None:
         request = build_simulation_viewer_request(

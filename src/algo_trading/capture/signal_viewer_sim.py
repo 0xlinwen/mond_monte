@@ -11,8 +11,9 @@ import json
 from pathlib import Path
 import re
 import shutil
+import sys
 import time
-from typing import Any, Sequence
+from typing import Any, Sequence, TextIO
 
 from algo_trading.capture import build_signal_viewer
 from algo_trading.capture.signal_viewer import SignalViewerServer, serve_signal_viewer_trace
@@ -27,6 +28,7 @@ DEFAULT_REFERENCE_BOOK_DEPTH = 8
 DEFAULT_TRADED_BOOK_DEPTH = 20
 DEFAULT_FOCUS_BEFORE = "2s"
 DEFAULT_FOCUS_AFTER = "2s"
+DEFAULT_EVENT_LIST_LIMIT = 50
 NS_PER_SECOND = 1_000_000_000
 _SIMULATION_NON_FILL_RESPONSE_TYPES = {"accepted", "cancel_accepted"}
 _DURATION_UNITS_NS = {
@@ -36,6 +38,77 @@ _DURATION_UNITS_NS = {
     "s": NS_PER_SECOND,
     "m": 60 * NS_PER_SECOND,
 }
+_ACTION_LIST_FIELDS = (
+    "timestamp_ns",
+    "timestamp_iso",
+    "client_order_id",
+    "action_type",
+    "trigger_type",
+    "side",
+    "price",
+    "quantity",
+)
+_FILL_LIST_FIELDS = (
+    "timestamp_ns",
+    "timestamp_iso",
+    "client_order_id",
+    "transaction_hash",
+    "venue_order_id",
+    "side",
+    "price",
+    "quantity",
+    "remaining_quantity",
+)
+_ACTION_ROW_FIELDS = (
+    "strategy_id",
+    "prod_strategy_id",
+    "actor_id",
+    "actor_type",
+    "strategy_mode",
+    "action_type",
+    "trigger_type",
+    "client_order_id",
+    "instrument",
+    "side",
+    "price",
+    "quantity",
+    "order_type",
+    "time_in_force",
+    "position_instr",
+    "strategy_position",
+    "fair_value_signal_id",
+    "fair_value",
+    "fair_value_is_valid",
+    "best_bid_price",
+    "best_bid_quantity",
+    "best_ask_price",
+    "best_ask_quantity",
+)
+_FILL_ROW_FIELDS = (
+    "response_type",
+    "strategy_id",
+    "prod_strategy_id",
+    "actor_id",
+    "actor_type",
+    "client_order_id",
+    "venue_order_id",
+    "transaction_hash",
+    "instrument",
+    "side",
+    "price",
+    "quantity",
+    "remaining_quantity",
+    "fee_quote",
+    "strategy_position_after_fill",
+    "fair_value_signal_id",
+    "fair_value",
+    "fair_value_is_valid",
+    "fill_edge_bps",
+    "best_bid_price",
+    "best_bid_quantity",
+    "best_ask_price",
+    "best_ask_quantity",
+)
 
 
 @dataclass(frozen=True)
@@ -390,6 +463,108 @@ def request_summary(request: SimulationViewerRequest) -> JsonObject:
     }
 
 
+def simulation_action_rows(
+    request: SimulationViewerRequest,
+    *,
+    limit: int | None = None,
+) -> list[JsonObject]:
+    if request.actions_csv is None:
+        return []
+    return _limit_rows(
+        _simulation_csv_rows(
+            request.actions_csv,
+            request=request,
+            fields=_ACTION_ROW_FIELDS,
+            require_fill=False,
+        ),
+        limit=limit,
+    )
+
+
+def simulation_fill_rows(
+    request: SimulationViewerRequest,
+    *,
+    limit: int | None = None,
+) -> list[JsonObject]:
+    fills_csv = _fills_csv_for_request(request)
+    if fills_csv is None:
+        return []
+    return _limit_rows(
+        _simulation_csv_rows(
+            fills_csv,
+            request=request,
+            fields=_FILL_ROW_FIELDS,
+            require_fill=True,
+        ),
+        limit=limit,
+    )
+
+
+def print_simulation_event_list(
+    request: SimulationViewerRequest,
+    *,
+    include_actions: bool,
+    include_fills: bool,
+    limit: int | None = DEFAULT_EVENT_LIST_LIMIT,
+    json_output: bool = False,
+    stream: TextIO | None = None,
+) -> None:
+    output = stream or sys.stdout
+    all_actions = (
+        _simulation_csv_rows(
+            request.actions_csv,
+            request=request,
+            fields=_ACTION_ROW_FIELDS,
+            require_fill=False,
+        )
+        if include_actions and request.actions_csv is not None
+        else []
+    )
+    all_fills = (
+        _simulation_csv_rows(
+            fills_csv,
+            request=request,
+            fields=_FILL_ROW_FIELDS,
+            require_fill=True,
+        )
+        if include_fills and (fills_csv := _fills_csv_for_request(request)) is not None
+        else []
+    )
+
+    payload: JsonObject = {}
+    if include_actions:
+        payload["actions"] = _limit_rows(all_actions, limit=limit)
+    if include_fills:
+        payload["fills"] = _limit_rows(all_fills, limit=limit)
+
+    if json_output:
+        print(json.dumps(payload, indent=2, sort_keys=True), file=output)
+        return
+
+    printed = False
+    if include_actions:
+        _print_event_table(
+            "actions",
+            payload["actions"],
+            total_count=len(all_actions),
+            fields=_ACTION_LIST_FIELDS,
+            limit=limit,
+            stream=output,
+        )
+        printed = True
+    if include_fills:
+        if printed:
+            print(file=output)
+        _print_event_table(
+            "fills",
+            payload["fills"],
+            total_count=len(all_fills),
+            fields=_FILL_LIST_FIELDS,
+            limit=limit,
+            stream=output,
+        )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _arg_parser().parse_args(argv)
     request = build_simulation_viewer_request(
@@ -420,6 +595,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     if args.print_config:
         print(json.dumps(request_summary(request), indent=2, sort_keys=True))
+        return 0
+
+    if args.list_actions or args.list_fills:
+        print_simulation_event_list(
+            request,
+            include_actions=args.list_actions,
+            include_fills=args.list_fills,
+            limit=None if args.list_limit == 0 else args.list_limit,
+            json_output=args.list_json,
+        )
         return 0
 
     serve_simulation_viewer(
@@ -488,6 +673,30 @@ def _arg_parser() -> argparse.ArgumentParser:
         default=DEFAULT_FOCUS_AFTER,
         help=f"focused-window padding after the center timestamp (default: {DEFAULT_FOCUS_AFTER})",
     )
+    parser.add_argument(
+        "--list-actions",
+        action="store_true",
+        help="print simulation actions in the selected window and exit",
+    )
+    parser.add_argument(
+        "--list-fills",
+        action="store_true",
+        help="print simulation fills in the selected window and exit",
+    )
+    parser.add_argument(
+        "--list-limit",
+        type=_non_negative_int,
+        default=DEFAULT_EVENT_LIST_LIMIT,
+        help=(
+            "maximum rows per event list, or 0 for all rows "
+            f"(default: {DEFAULT_EVENT_LIST_LIMIT})"
+        ),
+    )
+    parser.add_argument(
+        "--list-json",
+        action="store_true",
+        help="print --list-actions/--list-fills output as JSON",
+    )
     parser.add_argument("--market-data-root", help="override simulation market_data_root")
     parser.add_argument("--market-data-config", help="override simulation market_data_config")
     parser.add_argument("--actions-csv", help="override simulation actions CSV")
@@ -542,11 +751,7 @@ def _action_timestamp_ns(request: SimulationViewerRequest, client_order_id: str)
 
 
 def _fill_timestamp_ns(request: SimulationViewerRequest, fill_id: str) -> int:
-    fills_csv = request.fills_csv
-    if fills_csv is None and request.actions_csv is not None:
-        sibling = request.actions_csv.with_name("responses.csv")
-        if sibling.is_file():
-            fills_csv = sibling
+    fills_csv = _fills_csv_for_request(request)
     if fills_csv is None:
         raise ValueError("--around-fill requires a fills/responses CSV")
     return _matching_csv_timestamp_ns(
@@ -556,6 +761,98 @@ def _fill_timestamp_ns(request: SimulationViewerRequest, fill_id: str) -> int:
         description=f"fill {fill_id}",
         require_fill=True,
     )
+
+
+def _fills_csv_for_request(request: SimulationViewerRequest) -> Path | None:
+    if request.fills_csv is not None:
+        return request.fills_csv
+    if request.actions_csv is not None:
+        sibling = request.actions_csv.with_name("responses.csv")
+        if sibling.is_file():
+            return sibling
+    return None
+
+
+def _simulation_csv_rows(
+    path: Path,
+    *,
+    request: SimulationViewerRequest,
+    fields: Sequence[str],
+    require_fill: bool,
+) -> list[JsonObject]:
+    if not path.is_file():
+        raise FileNotFoundError(f"simulation CSV does not exist: {path}")
+    start_ns = _timestamp_to_ns(request.start)
+    end_ns = _timestamp_to_ns(request.end)
+    rows: list[JsonObject] = []
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        for row in reader:
+            if require_fill and not _is_fill_row(row):
+                continue
+            raw_timestamp = row.get("timestamp")
+            if raw_timestamp is None:
+                raise ValueError(f"{path} row is missing timestamp")
+            timestamp_ns = _timestamp_to_ns(raw_timestamp)
+            if not (start_ns <= timestamp_ns < end_ns):
+                continue
+            rows.append(_simulation_event_row(row, timestamp_ns, fields=fields))
+    return rows
+
+
+def _simulation_event_row(
+    row: dict[str, str],
+    timestamp_ns: int,
+    *,
+    fields: Sequence[str],
+) -> JsonObject:
+    event: JsonObject = {
+        "timestamp_ns": timestamp_ns,
+        "timestamp_iso": _timestamp_ns_to_iso(timestamp_ns),
+    }
+    for field in fields:
+        event[field] = row.get(field, "")
+    return event
+
+
+def _limit_rows(rows: list[JsonObject], *, limit: int | None) -> list[JsonObject]:
+    if limit is None:
+        return rows
+    return rows[:limit]
+
+
+def _print_event_table(
+    title: str,
+    rows: list[JsonObject],
+    *,
+    total_count: int,
+    fields: Sequence[str],
+    limit: int | None,
+    stream: TextIO,
+) -> None:
+    print(f"{title} ({len(rows)} of {total_count})", file=stream)
+    if not rows:
+        return
+
+    widths = {
+        field: max(len(field), *(len(_table_value(row.get(field))) for row in rows))
+        for field in fields
+    }
+    print(
+        "  ".join(field.ljust(widths[field]) for field in fields),
+        file=stream,
+    )
+    for row in rows:
+        print(
+            "  ".join(_table_value(row.get(field)).ljust(widths[field]) for field in fields),
+            file=stream,
+        )
+    if limit is not None and total_count > len(rows):
+        print(f"... pass --list-limit 0 to show all {total_count} rows", file=stream)
+
+
+def _table_value(value: Any) -> str:
+    return "" if value is None else str(value)
 
 
 def _matching_csv_timestamp_ns(
@@ -633,6 +930,12 @@ def _timestamp_to_ns(value: int | str) -> int:
     seconds = delta.days * 86_400 + delta.seconds
     fraction_ns = int((fraction or "").ljust(9, "0"))
     return seconds * NS_PER_SECOND + fraction_ns
+
+
+def _timestamp_ns_to_iso(timestamp_ns: int) -> str:
+    seconds, nanos = divmod(timestamp_ns, NS_PER_SECOND)
+    parsed = datetime.fromtimestamp(seconds, timezone.utc)
+    return f"{parsed:%Y-%m-%dT%H:%M:%S}.{nanos:09d}Z"
 
 
 def _viewer_instruments(
@@ -744,6 +1047,13 @@ def _timestamp_arg(value: str | None) -> int | str | None:
     return int(raw) if raw.isdigit() else raw
 
 
+def _non_negative_int(value: str) -> int:
+    parsed = int(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("must be non-negative")
+    return parsed
+
+
 def _csv_values(values: Sequence[str] | None) -> list[str] | None:
     if not values:
         return None
@@ -796,6 +1106,7 @@ def _is_windows() -> bool:
 
 __all__ = [
     "DEFAULT_CACHE_ROOT",
+    "DEFAULT_EVENT_LIST_LIMIT",
     "DEFAULT_HOST",
     "DEFAULT_PORT",
     "SimulationViewerRequest",
@@ -805,5 +1116,7 @@ __all__ = [
     "request_summary",
     "resolve_simulation_run",
     "serve_simulation_viewer",
+    "simulation_action_rows",
+    "simulation_fill_rows",
     "simulation_trace_cache_path",
 ]

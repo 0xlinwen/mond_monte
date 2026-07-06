@@ -163,6 +163,21 @@ when available, and caches generated traces under `target/signal-viewer-traces`.
 Use `--refresh-cache` after changing market data, strategy JSON, or viewer
 options.
 
+Before opening a focused trace, list the simulation events to find the relevant
+IDs:
+
+```sh
+PYTHONPATH=src python3 scripts/signal_viewer_sim.py kuru_monusdc_20260628 \
+  --list-actions --list-limit 20
+
+PYTHONPATH=src python3 scripts/signal_viewer_sim.py kuru_monusdc_20260628 \
+  --list-fills --list-limit 20
+```
+
+Use `--list-json` for machine-readable output, or `--list-limit 0` to show the
+full list. The list commands respect the same `--start`, `--end`, `--around`,
+`--around-action`, and `--around-fill` window options as the viewer.
+
 For faster inspection, focus the visible trace around an action, fill, or
 timestamp. The script keeps the original simulation start as `init` so stateful
 signals warm up before the focused window:
