@@ -145,6 +145,11 @@ instead:
 The Python `StrategySimulation` helper configures those output paths and returns
 the parsed simulator summary JSON.
 
+`StrategySimulationBatch` runs multiple named Strategy cases over one shared
+historical replay. Market data and Signal evaluation are shared, but each case
+gets its own `OrderBookExchangeSimulator` instance. Liquidity consumed by one
+case therefore does not reduce liquidity available to another case.
+
 ## Current Assumptions
 
 - Only the configured simulator instrument is executable in one simulator

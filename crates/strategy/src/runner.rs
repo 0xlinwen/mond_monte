@@ -1,10 +1,12 @@
 use crate::{MarketDataPacket, StrategyEngine, StrategyEngineCycle, StrategyEngineOrderEventCycle};
-use algo_mm_core::{InstrumentId, Timestamp};
+use algo_mm_core::{BookEvent, InstrumentId, SignalId, Timestamp};
 use algo_mm_execution::{
     ExecutionError, ExecutionVenue, OrderEvent, OrderManagerError, OrderRequest,
 };
 use algo_mm_feed::{BookUpdate, TradeUpdate};
-use algo_mm_post_trade::{ActionRecord, PostTradeSink};
+use algo_mm_post_trade::{ActionRecord, ActionTriggerType, PostTradeSink};
+use algo_mm_valuation::{SignalNotification, SignalSnapshot};
+use std::collections::BTreeMap;
 
 pub struct StrategyRunner<V, S> {
     pub engine: StrategyEngine,
@@ -85,6 +87,25 @@ where
         Ok(cycle)
     }
 
+    pub fn on_shared_market_data_cycle(
+        &mut self,
+        timestamp: Timestamp,
+        start_ns: Timestamp,
+        signal_notifications: Vec<SignalNotification>,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+    ) -> Result<StrategyEngineCycle, StrategyRunnerError<S::Error>> {
+        let cycle = self.engine.on_shared_market_data_cycle(
+            timestamp,
+            start_ns,
+            signal_notifications,
+            fair_values,
+            books,
+        )?;
+        self.handle_market_data_cycle_outputs(&cycle)?;
+        Ok(cycle)
+    }
+
     pub fn on_time_clock(
         &mut self,
         timestamp: Timestamp,
@@ -106,11 +127,69 @@ where
         Ok(cycle)
     }
 
+    pub fn on_shared_time_clock_cycle(
+        &mut self,
+        timestamp: Timestamp,
+        start_ns: Timestamp,
+        signal_notifications: Vec<SignalNotification>,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+    ) -> Result<StrategyEngineCycle, StrategyRunnerError<S::Error>> {
+        let cycle = self.engine.on_shared_time_clock_cycle(
+            timestamp,
+            start_ns,
+            signal_notifications,
+            fair_values,
+            books,
+        )?;
+        self.handle_market_data_cycle_outputs(&cycle)?;
+        Ok(cycle)
+    }
+
+    pub fn on_shared_signal_tail(
+        &mut self,
+        timestamp: Timestamp,
+        start_ns: Timestamp,
+        cycle: &mut StrategyEngineCycle,
+        signal_notifications: Vec<SignalNotification>,
+        trigger_type: ActionTriggerType,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+    ) -> Result<(), StrategyRunnerError<S::Error>> {
+        let prior_order_request_count = cycle.order_requests.len();
+        let prior_action_record_count = cycle.action_records.len();
+        self.engine.on_shared_signal_tail(
+            timestamp,
+            start_ns,
+            cycle,
+            signal_notifications,
+            trigger_type,
+            fair_values,
+            books,
+        )?;
+        self.send_requests(&cycle.order_requests[prior_order_request_count..])?;
+        self.write_action_records(&cycle.action_records[prior_action_record_count..])?;
+        Ok(())
+    }
+
     pub fn on_order_event(
         &mut self,
         event: OrderEvent,
     ) -> Result<StrategyEngineOrderEventCycle, StrategyRunnerError<S::Error>> {
         let cycle = self.engine.on_order_event(event)?;
+        self.handle_order_event_cycle_outputs(&cycle)?;
+        Ok(cycle)
+    }
+
+    pub fn on_order_event_with_context(
+        &mut self,
+        event: OrderEvent,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+    ) -> Result<StrategyEngineOrderEventCycle, StrategyRunnerError<S::Error>> {
+        let cycle = self
+            .engine
+            .on_order_event_with_context(event, fair_values, books)?;
         self.handle_order_event_cycle_outputs(&cycle)?;
         Ok(cycle)
     }
@@ -121,6 +200,18 @@ where
         let mut cycles = Vec::new();
         for event in self.venue.poll() {
             cycles.push(self.on_order_event(event)?);
+        }
+        Ok(cycles)
+    }
+
+    pub fn poll_venue_with_context(
+        &mut self,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+    ) -> Result<Vec<StrategyEngineOrderEventCycle>, StrategyRunnerError<S::Error>> {
+        let mut cycles = Vec::new();
+        for event in self.venue.poll() {
+            cycles.push(self.on_order_event_with_context(event, fair_values, books)?);
         }
         Ok(cycles)
     }

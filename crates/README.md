@@ -141,6 +141,12 @@ accepted, canceled, rejected, and filled simulated orders. It should not create
 synthetic market-data updates. See [`simulator/README.md`](simulator/README.md)
 for the queue-position and fill-matching rules.
 
+Historical replay can also run multiple Strategy cases over one shared
+market-data reader and one shared Signal engine. Each case keeps independent
+strategy/order state and an independent simulator liquidity copy, so parameter
+grids avoid duplicate parsing and Signal evaluation without coupling fills
+across cases.
+
 ### `runtime`
 
 Live/runtime assembly. It turns `RuntimeConfig` into a configured strategy

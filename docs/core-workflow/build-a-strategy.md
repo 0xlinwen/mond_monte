@@ -78,6 +78,12 @@ between fitted research Signals and live deployment.
 Python `StrategySimulation` writes the simulation config and invokes the Rust
 `strategy_simulation_replay` binary from `algo-mm-runtime`.
 
+Use `StrategySimulationBatch` when several Strategies should be replayed over
+the same time window. Batch replay reads historical market data once, evaluates
+the union of all requested Signals once, and fans the resulting signal context
+out to each Strategy. Each Strategy owns its own order manager and simulator
+copy, so one case removing simulated liquidity does not affect another case.
+
 ### Simulation Inputs
 
 A simulation spec includes:
@@ -105,6 +111,10 @@ reaches `start_ns`, the same packet/clock ordering drives simulated trading.
 Orders are applied to `algo-mm-simulator`, which emits normalized accepts,
 rejects, cancels, and fills. The Strategy consumes those order events just as it
 would consume events from a live exchange adapter.
+
+For batch simulation, the replay path is still one `VenueEventLoop` and one
+shared `MarketDataEngine`; only strategy/order state and simulated liquidity are
+per case.
 
 ### Outputs
 
@@ -198,6 +208,59 @@ runs the `strategy_simulation_replay` binary from `algo-mm-runtime`. The returne
 
 Use the returned paths with `csv.DictReader`, pandas, DuckDB, or any other CSV
 reader when the caller wants rows in memory rather than files on disk.
+
+To compare several parameterizations over the same replay, build named
+simulation cases:
+
+```python
+from algo_trading.strategy import SimulationCase, StrategySimulationBatch
+
+cases = []
+for edge_bps in [1, 2, 4, 8]:
+    strategy = Strategy(
+        actors=[
+            Quoter(
+                valuation=valuation,
+                instrument="KURU.MONUSDC",
+                quantity=1_000,
+                max_position=3_000,
+                baseline_edge_bps=edge_bps,
+                prop_skew_entry=0,
+                prop_skew_exit=0,
+                prop_maintain=0,
+            )
+        ],
+        pnl_valuation=valuation,
+        pnl_monitor_params={
+            "drawdown_reduce": 500,
+            "drawdown_shutdown": 1_000,
+        },
+    )
+    name = f"edge_{edge_bps}bps"
+    cases.append(
+        SimulationCase(
+            name=name,
+            strategy=strategy,
+            output=SimulationOutput(
+                actions_csv=repo / "target/sim_batch" / name / "actions.csv",
+                responses_csv=repo / "target/sim_batch" / name / "responses.csv",
+            ),
+        )
+    )
+
+batch = StrategySimulationBatch(
+    cases=cases,
+    market_data_root=repo / "tests/fixtures/market_data",
+    start_ns=1782694800000000000,
+    end_ns=1782694860000000000,
+    simulator=SimulatorConfig("KURU.MONUSDC"),
+    instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
+    tick_sizes={"KURU.MONUSDC": 0.000001},
+)
+
+batch_result = batch.run(repo)
+print(batch_result.summary["strategies"])
+```
 
 ## Validation
 

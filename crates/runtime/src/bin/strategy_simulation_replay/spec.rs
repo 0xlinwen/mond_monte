@@ -3,7 +3,7 @@ use algo_mm_core::{InstrumentId, SignalId, Timestamp};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -28,12 +28,28 @@ struct RawSimulationSpec {
     #[serde(default)]
     pnl_valuation: Option<SignalId>,
     simulator: SimulatorSpec,
+    #[serde(default)]
+    output: Option<OutputSpec>,
+    #[serde(default)]
+    strategy_cases: Vec<RawSimulationCaseSpec>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct RawSimulationCaseSpec {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    strategy: Option<StrategyConfig>,
+    #[serde(default)]
+    strategy_path: Option<PathBuf>,
+    #[serde(default)]
+    pnl_valuation: Option<SignalId>,
     output: OutputSpec,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct SimulationSpec {
-    pub(crate) strategy: StrategyConfig,
+    pub(crate) strategy_cases: Vec<SimulationStrategyCaseSpec>,
     pub(crate) market_data_root: PathBuf,
     pub(crate) market_data_config: Option<PathBuf>,
     pub(crate) instruments: Vec<InstrumentId>,
@@ -44,6 +60,13 @@ pub(crate) struct SimulationSpec {
     pub(crate) tick_sizes: BTreeMap<InstrumentId, f64>,
     pub(crate) pnl_valuation: Option<SignalId>,
     pub(crate) simulator: SimulatorSpec,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SimulationStrategyCaseSpec {
+    pub(crate) name: String,
+    pub(crate) strategy: StrategyConfig,
+    pub(crate) pnl_valuation: Option<SignalId>,
     pub(crate) output: OutputSpec,
 }
 
@@ -53,9 +76,9 @@ impl SimulationSpec {
             .with_context(|| format!("failed to read {}", path.display()))?;
         let raw: RawSimulationSpec = serde_json::from_str(&input)
             .with_context(|| format!("failed to parse {}", path.display()))?;
-        let strategy = raw.load_strategy(path)?;
+        let strategy_cases = raw.load_strategy_cases(path)?;
         let spec = Self {
-            strategy,
+            strategy_cases,
             market_data_root: raw.market_data_root,
             market_data_config: raw.market_data_config,
             instruments: raw.instruments,
@@ -66,14 +89,25 @@ impl SimulationSpec {
             tick_sizes: raw.tick_sizes,
             pnl_valuation: raw.pnl_valuation,
             simulator: raw.simulator,
-            output: raw.output,
         };
         spec.validate()?;
         Ok(spec)
     }
 
     fn validate(&self) -> Result<()> {
-        self.strategy.validate()?;
+        if self.strategy_cases.is_empty() {
+            bail!("simulation requires at least one strategy case");
+        }
+        let mut case_names = BTreeSet::new();
+        for case in &self.strategy_cases {
+            if case.name.is_empty() {
+                bail!("simulation strategy case names cannot be empty");
+            }
+            if !case_names.insert(case.name.clone()) {
+                bail!("duplicate simulation strategy case name {}", case.name);
+            }
+            case.strategy.validate()?;
+        }
         if self.instruments.is_empty() {
             bail!("simulation requires at least one feed instrument");
         }
@@ -91,15 +125,67 @@ impl SimulationSpec {
 }
 
 impl RawSimulationSpec {
-    fn load_strategy(&self, config_path: &Path) -> Result<StrategyConfig> {
-        match (&self.strategy, &self.strategy_path) {
-            (Some(_), Some(_)) => {
-                bail!("simulation must specify only one of strategy or strategy_path")
-            }
-            (Some(strategy), None) => Ok(strategy.clone()),
-            (None, Some(strategy_path)) => load_strategy_config(config_path, strategy_path),
-            (None, None) => bail!("simulation requires strategy_path"),
+    fn load_strategy_cases(&self, config_path: &Path) -> Result<Vec<SimulationStrategyCaseSpec>> {
+        if self.strategy_cases.is_empty() {
+            let output = self
+                .output
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("simulation requires output"))?;
+            let strategy = load_strategy_choice(
+                config_path,
+                &self.strategy,
+                &self.strategy_path,
+                "simulation",
+            )?;
+            return Ok(vec![SimulationStrategyCaseSpec {
+                name: "default".to_owned(),
+                strategy,
+                pnl_valuation: None,
+                output,
+            }]);
         }
+
+        if self.strategy.is_some() || self.strategy_path.is_some() || self.output.is_some() {
+            bail!(
+                "simulation must specify either top-level strategy/output or strategy_cases, not both"
+            );
+        }
+
+        self.strategy_cases
+            .iter()
+            .enumerate()
+            .map(|(index, case)| {
+                let strategy = load_strategy_choice(
+                    config_path,
+                    &case.strategy,
+                    &case.strategy_path,
+                    "simulation strategy case",
+                )?;
+                Ok(SimulationStrategyCaseSpec {
+                    name: case
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| format!("strategy_{}", index + 1)),
+                    strategy,
+                    pnl_valuation: case.pnl_valuation.clone(),
+                    output: case.output.clone(),
+                })
+            })
+            .collect()
+    }
+}
+
+fn load_strategy_choice(
+    config_path: &Path,
+    strategy: &Option<StrategyConfig>,
+    strategy_path: &Option<PathBuf>,
+    context: &str,
+) -> Result<StrategyConfig> {
+    match (strategy, strategy_path) {
+        (Some(_), Some(_)) => bail!("{context} must specify only one of strategy or strategy_path"),
+        (Some(strategy), None) => Ok(strategy.clone()),
+        (None, Some(strategy_path)) => load_strategy_config(config_path, strategy_path),
+        (None, None) => bail!("{context} requires strategy_path"),
     }
 }
 
@@ -180,10 +266,63 @@ mod tests {
 
         let spec = SimulationSpec::from_path(&simulation_path).unwrap();
 
-        assert_eq!(spec.strategy.feeds.len(), 1);
+        assert_eq!(spec.strategy_cases.len(), 1);
+        assert_eq!(spec.strategy_cases[0].name, "default");
+        assert_eq!(spec.strategy_cases[0].strategy.feeds.len(), 1);
         assert_eq!(
-            spec.strategy.feeds[0].params["instrument"],
+            spec.strategy_cases[0].strategy.feeds[0].params["instrument"],
             serde_json::json!("KURU.MONUSDC")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn loads_named_strategy_cases() {
+        let dir = test_dir("loads-strategy-cases");
+        let strategy_path = dir.join("strategy.json");
+        let simulation_path = dir.join("simulation.json");
+        std::fs::write(&strategy_path, minimal_strategy_json()).unwrap();
+        std::fs::write(
+            &simulation_path,
+            r#"{
+              "market_data_root": "/data/market_data",
+              "instruments": ["KURU.MONUSDC"],
+              "start_ns": 1,
+              "end_ns": 2,
+              "default_tick_size": 0.000001,
+              "simulator": {
+                "instrument": "KURU.MONUSDC"
+              },
+              "strategy_cases": [
+                {
+                  "name": "edge_1bps",
+                  "strategy_path": "strategy.json",
+                  "output": {
+                    "actions_csv": "edge_1bps/actions.csv",
+                    "responses_csv": "edge_1bps/responses.csv"
+                  }
+                },
+                {
+                  "name": "edge_2bps",
+                  "strategy_path": "strategy.json",
+                  "output": {
+                    "actions_csv": "edge_2bps/actions.csv",
+                    "responses_csv": "edge_2bps/responses.csv"
+                  }
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
+
+        let spec = SimulationSpec::from_path(&simulation_path).unwrap();
+
+        assert_eq!(spec.strategy_cases.len(), 2);
+        assert_eq!(spec.strategy_cases[0].name, "edge_1bps");
+        assert_eq!(spec.strategy_cases[1].name, "edge_2bps");
+        assert_eq!(
+            spec.strategy_cases[1].output.states_csv_path(),
+            PathBuf::from("edge_2bps/states.csv")
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

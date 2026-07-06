@@ -4,15 +4,19 @@ use crate::records::{
     SimulationResponseRecord, SimulationStateRecord, record_latest_metrics_and_state,
     record_response,
 };
-use algo_mm_core::Timestamp;
-use algo_mm_engine::{ClockTick, EventLoopHandler, MarketDataPacket};
+use algo_mm_core::{BookEvent, InstrumentId, SignalId, Timestamp};
+use algo_mm_engine::{
+    ClockTick, EventLoopHandler, MarketDataEngine, MarketDataEngineCycle, MarketDataPacket,
+};
 use algo_mm_execution::{OrderEvent, OrderRequest};
-use algo_mm_post_trade::InMemoryPostTradeSink;
+use algo_mm_post_trade::{ActionTriggerType, InMemoryPostTradeSink};
 use algo_mm_simulator::OrderBookExchangeSimulator;
 use algo_mm_strategy::{
     StrategyEngineCycle, StrategyEngineOrderEventCycle, StrategyMetrics, StrategyRunner,
 };
+use algo_mm_valuation::{SignalNotification, SignalSnapshot};
 use anyhow::{Result, anyhow};
+use std::collections::BTreeMap;
 
 pub(crate) struct SimulationReplayHandler {
     pub(crate) runner: StrategyRunner<OrderBookExchangeSimulator, InMemoryPostTradeSink>,
@@ -210,6 +214,328 @@ impl EventLoopHandler for SimulationReplayHandler {
         record_profile_counter(&mut self.profile.market_data_packets, packet_start);
         Ok(())
     }
+}
+
+pub(crate) struct SimulationStrategyCase {
+    pub(crate) name: String,
+    pub(crate) runner: StrategyRunner<OrderBookExchangeSimulator, InMemoryPostTradeSink>,
+    pub(crate) submitted_orders: usize,
+    pub(crate) cancel_requests: usize,
+    pub(crate) cancelled_orders: usize,
+    pub(crate) filled_orders: usize,
+    pub(crate) last_metrics: Option<StrategyMetrics>,
+    pub(crate) responses: Vec<SimulationResponseRecord>,
+    pub(crate) state_records: Vec<SimulationStateRecord>,
+}
+
+impl SimulationStrategyCase {
+    pub(crate) fn new(
+        name: String,
+        runner: StrategyRunner<OrderBookExchangeSimulator, InMemoryPostTradeSink>,
+    ) -> Self {
+        Self {
+            name,
+            runner,
+            submitted_orders: 0,
+            cancel_requests: 0,
+            cancelled_orders: 0,
+            filled_orders: 0,
+            last_metrics: None,
+            responses: Vec::new(),
+            state_records: Vec::new(),
+        }
+    }
+
+    fn record_strategy_cycle(&mut self, timestamp: Timestamp, cycle: &StrategyEngineCycle) {
+        record_latest_metrics_and_state(
+            timestamp,
+            cycle.metrics,
+            &self.runner.engine.strategy.state,
+            &mut self.last_metrics,
+            &mut self.state_records,
+        );
+        count_order_requests(
+            &cycle.order_requests,
+            &mut self.submitted_orders,
+            &mut self.cancel_requests,
+        );
+    }
+
+    pub(crate) fn poll_venue_and_record_with_context(
+        &mut self,
+        context: &str,
+        fallback_timestamp: Timestamp,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+    ) -> Result<()> {
+        let cycles = self
+            .runner
+            .poll_venue_with_context(fair_values, books)
+            .map_err(|error| {
+                anyhow!(
+                    "failed to poll simulator {context} for strategy case {}: {error:?}",
+                    self.name
+                )
+            })?;
+        for cycle in cycles {
+            self.record_order_event_cycle(&cycle, fallback_timestamp);
+        }
+        Ok(())
+    }
+
+    fn record_order_event_cycle(
+        &mut self,
+        cycle: &StrategyEngineOrderEventCycle,
+        fallback_timestamp: Timestamp,
+    ) {
+        count_order_requests(
+            &cycle.order_requests,
+            &mut self.submitted_orders,
+            &mut self.cancel_requests,
+        );
+        count_order_event(
+            cycle.applied_order_event.as_ref(),
+            &mut self.cancelled_orders,
+            &mut self.filled_orders,
+        );
+        record_response(
+            cycle.applied_order_event.as_ref(),
+            cycle.fill_record.as_ref(),
+            self.runner.engine.prod_strategy_id,
+            &mut self.responses,
+        );
+        let event_timestamp = cycle
+            .applied_order_event
+            .as_ref()
+            .map(OrderEvent::timestamp)
+            .unwrap_or(fallback_timestamp);
+        record_latest_metrics_and_state(
+            event_timestamp,
+            cycle.metrics,
+            &self.runner.engine.strategy.state,
+            &mut self.last_metrics,
+            &mut self.state_records,
+        );
+    }
+}
+
+pub(crate) struct MultiSimulationReplayHandler {
+    pub(crate) market_data: MarketDataEngine,
+    pub(crate) cases: Vec<SimulationStrategyCase>,
+    pub(crate) start_ns: Timestamp,
+    pub(crate) packets_in_window: usize,
+    #[cfg(feature = "profiling")]
+    pub(crate) profile: SimulationHandlerProfile,
+}
+
+impl MultiSimulationReplayHandler {
+    pub(crate) fn new(
+        market_data: MarketDataEngine,
+        cases: Vec<SimulationStrategyCase>,
+        start_ns: Timestamp,
+        profile_enabled: bool,
+    ) -> Self {
+        #[cfg(not(feature = "profiling"))]
+        let _ = profile_enabled;
+        #[cfg(feature = "profiling")]
+        let mut profile = SimulationHandlerProfile::default();
+        #[cfg(feature = "profiling")]
+        profile.set_enabled(profile_enabled);
+        Self {
+            market_data,
+            cases,
+            start_ns,
+            packets_in_window: 0,
+            #[cfg(feature = "profiling")]
+            profile,
+        }
+    }
+
+    fn snapshots(&self) -> BTreeMap<SignalId, SignalSnapshot> {
+        self.market_data.signal_snapshots()
+    }
+
+    fn books(&self) -> BTreeMap<InstrumentId, BookEvent> {
+        self.market_data.aggregate_books()
+    }
+
+    fn poll_all_venues(
+        &mut self,
+        context: &str,
+        fallback_timestamp: Timestamp,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+    ) -> Result<()> {
+        for case in &mut self.cases {
+            case.poll_venue_and_record_with_context(
+                context,
+                fallback_timestamp,
+                fair_values,
+                books,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl EventLoopHandler for MultiSimulationReplayHandler {
+    type Error = anyhow::Error;
+
+    fn on_clock_tick(&mut self, tick: ClockTick) -> Result<()> {
+        if !tick.time_clock {
+            return Ok(());
+        }
+
+        let pre_fair_values = self.snapshots();
+        let pre_books = self.books();
+        for case in &mut self.cases {
+            case.runner.venue.advance_to(tick.timestamp_ns);
+        }
+        self.poll_all_venues(
+            "before time clock",
+            tick.timestamp_ns,
+            &pre_fair_values,
+            &pre_books,
+        )?;
+
+        let signal_notifications = self.market_data.on_time_clock(tick.timestamp_ns);
+        let fair_values = self.snapshots();
+        let books = self.books();
+        let mut cycles = Vec::with_capacity(self.cases.len());
+        for case in &mut self.cases {
+            let cycle = case
+                .runner
+                .on_shared_time_clock_cycle(
+                    tick.timestamp_ns,
+                    self.start_ns,
+                    signal_notifications.clone(),
+                    &fair_values,
+                    &books,
+                )
+                .map_err(|error| {
+                    anyhow!(
+                        "failed to process time clock for strategy case {}: {error:?}",
+                        case.name
+                    )
+                })?;
+            cycles.push(cycle);
+        }
+
+        let tail_notifications = self.market_data.on_before_end_of_packet();
+        let tail_fair_values = self.snapshots();
+        let tail_books = self.books();
+        for (case, cycle) in self.cases.iter_mut().zip(cycles.iter_mut()) {
+            case.runner
+                .on_shared_signal_tail(
+                    tick.timestamp_ns,
+                    self.start_ns,
+                    cycle,
+                    tail_notifications.clone(),
+                    ActionTriggerType::TimeClock,
+                    &tail_fair_values,
+                    &tail_books,
+                )
+                .map_err(|error| {
+                    anyhow!(
+                        "failed to process time clock tail for strategy case {}: {error:?}",
+                        case.name
+                    )
+                })?;
+            case.record_strategy_cycle(tick.timestamp_ns, cycle);
+        }
+
+        self.market_data.on_time_clock_cleanup();
+        self.market_data.on_after_packet();
+        let post_fair_values = self.snapshots();
+        let post_books = self.books();
+        for case in &mut self.cases {
+            case.runner.venue.advance_to(tick.timestamp_ns);
+        }
+        self.poll_all_venues(
+            "after time clock",
+            tick.timestamp_ns,
+            &post_fair_values,
+            &post_books,
+        )?;
+        Ok(())
+    }
+
+    fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<()> {
+        let timestamp = packet.timestamp();
+        if timestamp >= self.start_ns {
+            self.packets_in_window += 1;
+        }
+
+        let pre_fair_values = self.snapshots();
+        let pre_books = self.books();
+        for case in &mut self.cases {
+            case.runner.venue.on_market_data_packet(&packet);
+        }
+        self.poll_all_venues("before packet", timestamp, &pre_fair_values, &pre_books)?;
+
+        let signal_notifications = flatten_signal_notifications(self.market_data.on_packet(packet));
+        let fair_values = self.snapshots();
+        let books = self.books();
+        let mut cycles = Vec::with_capacity(self.cases.len());
+        for case in &mut self.cases {
+            let cycle = case
+                .runner
+                .on_shared_market_data_cycle(
+                    timestamp,
+                    self.start_ns,
+                    signal_notifications.clone(),
+                    &fair_values,
+                    &books,
+                )
+                .map_err(|error| {
+                    anyhow!(
+                        "failed to process strategy packet for strategy case {}: {error:?}",
+                        case.name
+                    )
+                })?;
+            cycles.push(cycle);
+        }
+
+        let tail_notifications = self.market_data.on_before_end_of_packet();
+        let tail_fair_values = self.snapshots();
+        let tail_books = self.books();
+        for (case, cycle) in self.cases.iter_mut().zip(cycles.iter_mut()) {
+            case.runner
+                .on_shared_signal_tail(
+                    timestamp,
+                    self.start_ns,
+                    cycle,
+                    tail_notifications.clone(),
+                    ActionTriggerType::EndOfPacket,
+                    &tail_fair_values,
+                    &tail_books,
+                )
+                .map_err(|error| {
+                    anyhow!(
+                        "failed to process packet tail for strategy case {}: {error:?}",
+                        case.name
+                    )
+                })?;
+            case.record_strategy_cycle(timestamp, cycle);
+        }
+
+        self.market_data.on_after_packet();
+        let post_fair_values = self.snapshots();
+        let post_books = self.books();
+        for case in &mut self.cases {
+            case.runner.venue.advance_to(timestamp);
+        }
+        self.poll_all_venues("after packet", timestamp, &post_fair_values, &post_books)?;
+        Ok(())
+    }
+}
+
+fn flatten_signal_notifications(cycles: Vec<MarketDataEngineCycle>) -> Vec<SignalNotification> {
+    let mut notifications = Vec::new();
+    for cycle in cycles {
+        notifications.extend(cycle.signal_notifications().iter().cloned());
+    }
+    notifications
 }
 
 fn count_order_requests(

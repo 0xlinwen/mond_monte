@@ -23,10 +23,12 @@ from algo_trading.capture.historical_research import (
 from algo_trading.signals import Midpoint
 from algo_trading.strategy import (
     Quoter,
+    SimulationCase,
     SimulationOutput,
     SimulatorConfig,
     Strategy,
     StrategySimulation,
+    StrategySimulationBatch,
 )
 
 
@@ -579,6 +581,172 @@ class HistoricalResearchTests(unittest.TestCase):
             self.assertIn("summary.json", remote_run)
             self.assertIn("states.csv", remote_run)
             self.assertIn("tar -czf", remote_run)
+
+    def test_remote_simulation_batch_runs_on_host_and_copies_archive_back(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            valuation = Midpoint("COINBASE.MONUSD")
+
+            def strategy(edge_bps: float) -> Strategy:
+                return Strategy(
+                    actors=[
+                        Quoter(
+                            valuation=valuation,
+                            instrument="KURU.MONUSDC",
+                            quantity=1000,
+                            max_position=3000,
+                            baseline_edge_bps=edge_bps,
+                            prop_skew_entry=0,
+                            prop_skew_exit=0,
+                            prop_maintain=0,
+                        )
+                    ],
+                    pnl_monitor_params={
+                        "drawdown_reduce": 500,
+                        "drawdown_shutdown": 1000,
+                    },
+                )
+
+            batch = StrategySimulationBatch(
+                cases=[
+                    SimulationCase(
+                        "edge_1",
+                        strategy(1),
+                        SimulationOutput(
+                            actions_csv=root / "edge_1" / "actions.csv",
+                            responses_csv=root / "edge_1" / "responses.csv",
+                        ),
+                    ),
+                    SimulationCase(
+                        "edge_2",
+                        strategy(2),
+                        SimulationOutput(
+                            actions_csv=root / "edge_2" / "actions.csv",
+                            responses_csv=root / "edge_2" / "responses.csv",
+                        ),
+                    ),
+                ],
+                market_data_root=Path("/local/market_data"),
+                start_ns=1782018000000000000,
+                end_ns=1782018300000000000,
+                simulator=SimulatorConfig("KURU.MONUSDC"),
+                instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
+                tick_sizes={"KURU.MONUSDC": 0.000001},
+                pnl_valuation=valuation.id,
+                config_json=root / "simulation.json",
+            )
+            client = RemoteHistoricalResearchClient(
+                RemoteHistoricalResearchConfig(
+                    host="hetzner",
+                    user="algo",
+                    repo_path="/srv/algo-mm",
+                    market_data_root="/data/market_data",
+                    catalog_root="/data/algo-mm-catalog",
+                    remote="hetzner:algo-trading",
+                    remote_rclone_config_path="/etc/algo-mm/rclone.conf",
+                    remote_output_root="/data/historical_outputs",
+                )
+            )
+            commands: list[list[str]] = []
+            uploaded_files: dict[str, dict[str, object]] = {}
+
+            summary = {
+                "strategies": {
+                    "edge_1": {
+                        "pnl": 0.0,
+                        "num_orders_sent": 1,
+                        "num_orders_cancelled": 0,
+                        "num_fills": 0,
+                        "ending_position": 0.0,
+                    },
+                    "edge_2": {
+                        "pnl": 1.0,
+                        "num_orders_sent": 2,
+                        "num_orders_cancelled": 1,
+                        "num_fills": 1,
+                        "ending_position": 1000.0,
+                    },
+                }
+            }
+
+            def write_result_archive(path: Path) -> None:
+                with tarfile.open(path, "w:gz") as archive:
+                    files = {
+                        "edge_1/actions.csv": "timestamp,action_type\n1,submit\n",
+                        "edge_1/responses.csv": "timestamp,response_type\n1,accepted\n",
+                        "edge_1/states.csv": "timestamp,state\n1,normal\n",
+                        "edge_2/actions.csv": "timestamp,action_type\n2,cancel\n",
+                        "edge_2/responses.csv": "timestamp,response_type\n2,fill\n",
+                        "edge_2/states.csv": "timestamp,state\n2,normal\n",
+                        "summary.json": json.dumps(summary),
+                    }
+                    for name, text in files.items():
+                        data = text.encode("utf-8")
+                        info = tarfile.TarInfo(name)
+                        info.size = len(data)
+                        archive.addfile(info, io.BytesIO(data))
+
+            def fake_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+                commands.append(argv)
+                if argv[0] == "scp" and not str(argv[-1]).startswith("algo@"):
+                    write_result_archive(Path(argv[-1]))
+                if argv[0] == "scp" and str(argv[-1]).startswith("algo@"):
+                    remote_path = str(argv[-1]).split(":", 1)[1]
+                    uploaded_files[remote_path] = json.loads(
+                        Path(argv[-2]).read_text(encoding="utf-8")
+                    )
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                result = client.run_simulation_batch(batch, runner=fake_runner)
+
+            self.assertEqual(result.summary, summary)
+            self.assertEqual(
+                (root / "edge_1" / "actions.csv").read_text(),
+                "timestamp,action_type\n1,submit\n",
+            )
+            self.assertEqual(
+                (root / "edge_2" / "responses.csv").read_text(),
+                "timestamp,response_type\n2,fill\n",
+            )
+            self.assertEqual((root / "summary.json").read_text(), json.dumps(summary))
+            progress = stdout.getvalue()
+            self.assertIn("remote simulation batch completed at ", progress)
+            self.assertIn("remote simulation batch copied back to ", progress)
+
+            uploaded_spec_path = next(
+                path for path in uploaded_files if path.endswith("/simulation.json")
+            )
+            uploaded_spec = uploaded_files[uploaded_spec_path]
+            self.assertNotIn("output", uploaded_spec)
+            self.assertEqual(
+                [case["name"] for case in uploaded_spec["strategy_cases"]],
+                ["edge_1", "edge_2"],
+            )
+            self.assertTrue(
+                uploaded_spec["strategy_cases"][0]["strategy_path"].endswith(
+                    "/edge_1/strategy.json"
+                )
+            )
+            self.assertTrue(
+                uploaded_spec["strategy_cases"][1]["output"]["actions_csv"].endswith(
+                    "/edge_2/actions.csv"
+                )
+            )
+            strategy_uploads = [
+                path for path in uploaded_files if path.endswith("/strategy.json")
+            ]
+            self.assertEqual(len(strategy_uploads), 2)
+            ssh_commands = [command[-1] for command in commands if command[0] == "ssh"]
+            remote_run = next(
+                command
+                for command in ssh_commands
+                if "strategy_simulation_replay" in command
+            )
+            self.assertIn("edge_1", remote_run)
+            self.assertIn("edge_2", remote_run)
+            self.assertIn("summary.json", remote_run)
 
     def test_cli_partitions_prints_needed_partitions(self) -> None:
         stdout = io.StringIO()

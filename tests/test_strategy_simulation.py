@@ -13,10 +13,12 @@ from algo_trading.signals import Midpoint
 from algo_trading.strategy import (
     Aggressor,
     Quoter,
+    SimulationCase,
     SimulationOutput,
     SimulatorConfig,
     Strategy,
     StrategySimulation,
+    StrategySimulationBatch,
 )
 
 
@@ -154,6 +156,103 @@ class StrategySimulationTests(unittest.TestCase):
                 [row["state"] for row in state_rows],
                 ["normal_paused", "normal"],
             )
+
+    def test_kuru_coinbase_multi_strategy_simulation_keeps_liquidity_separate(self) -> None:
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = self._simulation(
+                SimulationOutput(
+                    actions_csv=root / "edge_0_5" / "actions.csv",
+                    responses_csv=root / "edge_0_5" / "responses.csv",
+                ),
+                submit_latency_to_md_ms=400,
+                cancel_latency_to_md_ms=400,
+            )
+            clone = self._simulation(
+                SimulationOutput(
+                    actions_csv=root / "edge_0_5_clone" / "actions.csv",
+                    responses_csv=root / "edge_0_5_clone" / "responses.csv",
+                ),
+                submit_latency_to_md_ms=400,
+                cancel_latency_to_md_ms=400,
+            )
+            wide = self._simulation(
+                SimulationOutput(
+                    actions_csv=root / "edge_5" / "actions.csv",
+                    responses_csv=root / "edge_5" / "responses.csv",
+                ),
+                submit_latency_to_md_ms=400,
+                cancel_latency_to_md_ms=400,
+                baseline_edge_bps=5,
+            )
+            batch = StrategySimulationBatch(
+                cases=[
+                    SimulationCase(
+                        "edge_0_5",
+                        base.strategy,
+                        base.output,
+                        pnl_valuation=base.pnl_valuation,
+                    ),
+                    SimulationCase(
+                        "edge_0_5_clone",
+                        clone.strategy,
+                        clone.output,
+                        pnl_valuation=clone.pnl_valuation,
+                    ),
+                    SimulationCase(
+                        "edge_5",
+                        wide.strategy,
+                        wide.output,
+                        pnl_valuation=wide.pnl_valuation,
+                    ),
+                ],
+                market_data_root=self.FIXTURES / "market_data",
+                start_ns=self.START_NS,
+                end_ns=self.END_NS,
+                simulator=SimulatorConfig(
+                    "KURU.MONUSDC",
+                    submit_latency_to_md_ms=400,
+                    cancel_latency_to_md_ms=400,
+                ),
+                instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
+                tick_sizes={"KURU.MONUSDC": 0.000001},
+                config_json=root / "simulation.json",
+            )
+
+            result = batch.run(self.REPO_ROOT, cargo=cargo)
+            simulation_json = json.loads((root / "simulation.json").read_text())
+
+            self.assertNotIn("strategy_path", simulation_json)
+            self.assertNotIn("output", simulation_json)
+            self.assertEqual(
+                [case["name"] for case in simulation_json["strategy_cases"]],
+                ["edge_0_5", "edge_0_5_clone", "edge_5"],
+            )
+            self.assertEqual(
+                set(result.summary["strategies"]),
+                {"edge_0_5", "edge_0_5_clone", "edge_5"},
+            )
+            self.assertEqual(
+                result.summary["strategies"]["edge_0_5"],
+                result.summary["strategies"]["edge_0_5_clone"],
+            )
+            self.assertEqual(
+                base.output.actions_csv.read_text(),
+                clone.output.actions_csv.read_text(),
+            )
+            self.assertEqual(
+                base.output.responses_csv.read_text(),
+                clone.output.responses_csv.read_text(),
+            )
+            self.assertNotEqual(
+                base.output.actions_csv.read_text(),
+                wide.output.actions_csv.read_text(),
+            )
+            self.assertTrue(wide.output.responses_csv.exists())
 
     def test_kuru_coinbase_aggressor_simulation_matches_fixtures(self) -> None:
         cargo = shutil.which("cargo")
@@ -464,6 +563,7 @@ class StrategySimulationTests(unittest.TestCase):
         submit_latency_to_md_ms: int = 0,
         cancel_latency_to_md_ms: int = 0,
         fill_delta_vs_md_ms: int = 0,
+        baseline_edge_bps: float = 0.5,
     ) -> StrategySimulation:
         valuation = Midpoint("COINBASE.MONUSD")
         quoter = Quoter(
@@ -471,7 +571,7 @@ class StrategySimulationTests(unittest.TestCase):
             instrument="KURU.MONUSDC",
             quantity=1000,
             max_position=3000,
-            baseline_edge_bps=0.5,
+            baseline_edge_bps=baseline_edge_bps,
             prop_skew_entry=0,
             prop_skew_exit=0,
             prop_maintain=0,

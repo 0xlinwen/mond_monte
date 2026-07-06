@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 import posixpath
 from pathlib import Path
 import shutil
@@ -14,7 +15,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from algo_trading.capture import Capturer, DataCaptureSpec
 from algo_trading.capture.cloud_prefetch import (
@@ -28,7 +29,13 @@ from algo_trading.market_data.sync import (
     FetchPlan,
     ObjectStore,
 )
-from algo_trading.strategy import SimulationResult, StrategySimulation
+from algo_trading.strategy import (
+    SimulationBatchResult,
+    SimulationOutput,
+    SimulationResult,
+    StrategySimulation,
+    StrategySimulationBatch,
+)
 
 JsonObject = dict[str, Any]
 
@@ -550,6 +557,167 @@ class RemoteHistoricalResearchClient:
             stderr="",
         )
 
+    def run_simulation_batch(
+        self,
+        simulation: StrategySimulationBatch | JsonObject,
+        *,
+        prefetch: bool = True,
+        channel: str = DEFAULT_CHANNEL,
+        refresh_manifest: bool = True,
+        runner: Runner | None = None,
+    ) -> SimulationBatchResult:
+        runner = runner or _run_checked
+        payload = simulation_spec_dict(simulation)
+        local_outputs = _local_simulation_case_outputs(payload)
+        for output in local_outputs.values():
+            output.actions_csv.parent.mkdir(parents=True, exist_ok=True)
+            output.responses_csv.parent.mkdir(parents=True, exist_ok=True)
+            output.states_csv_path.parent.mkdir(parents=True, exist_ok=True)
+
+        instruments = _simulation_instruments(payload)
+        start = payload.get("start_ns")
+        end = payload.get("end_ns")
+        if start is None or end is None:
+            raise ValueError("remote simulation spec requires start_ns and end_ns")
+
+        job_id = _remote_simulation_job_id(payload)
+        remote_dir = _posix_join(str(self.config.remote_output_root), job_id)
+        remote_spec_path = _posix_join(remote_dir, "simulation.json")
+        remote_summary_path = _posix_join(remote_dir, "summary.json")
+        remote_archive_path = _posix_join(remote_dir, "results.tar.gz")
+        remote_case_dirs = _remote_simulation_case_dirs(payload)
+        strategy_payloads = simulation_case_strategy_payloads(simulation, payload)
+
+        payload["market_data_root"] = str(self.config.market_data_root)
+        for case in payload["strategy_cases"]:
+            name = _simulation_case_name(case)
+            remote_case_dir = _posix_join(remote_dir, remote_case_dirs[name])
+            if name in strategy_payloads:
+                case["strategy_path"] = _posix_join(remote_case_dir, "strategy.json")
+                case.pop("strategy", None)
+            case["output"] = {
+                **case["output"],
+                "actions_csv": _posix_join(remote_case_dir, "actions.csv"),
+                "responses_csv": _posix_join(remote_case_dir, "responses.csv"),
+                "states_csv": _posix_join(remote_case_dir, "states.csv"),
+            }
+
+        with tempfile.TemporaryDirectory(prefix="algo-mm-remote-simulation-batch-") as tmpdir:
+            tmp_path = Path(tmpdir)
+            spec_path = tmp_path / "simulation.json"
+            archive_path = tmp_path / "results.tar.gz"
+            strategy_uploads: list[tuple[Path, str]] = []
+            for name, strategy_payload in strategy_payloads.items():
+                local_strategy_path = tmp_path / f"{remote_case_dirs[name]}-strategy.json"
+                remote_strategy_path = _posix_join(
+                    remote_dir,
+                    remote_case_dirs[name],
+                    "strategy.json",
+                )
+                local_strategy_path.write_text(
+                    f"{json.dumps(strategy_payload, indent=2, sort_keys=True)}\n",
+                    encoding="utf-8",
+                )
+                strategy_uploads.append((local_strategy_path, remote_strategy_path))
+
+            spec_path.write_text(
+                f"{json.dumps(payload, indent=2, sort_keys=True)}\n",
+                encoding="utf-8",
+            )
+            runner(
+                self._ssh_argv(
+                    "mkdir -p "
+                    + " ".join(
+                        shlex.quote(path)
+                        for path in [
+                            remote_dir,
+                            *(
+                                _posix_join(remote_dir, case_dir)
+                                for case_dir in remote_case_dirs.values()
+                            ),
+                        ]
+                    )
+                )
+            )
+            for local_strategy_path, remote_strategy_path in strategy_uploads:
+                runner(self._scp_to_argv(local_strategy_path, remote_strategy_path))
+            runner(self._scp_to_argv(spec_path, remote_spec_path))
+
+            if prefetch:
+                runner(
+                    self._ssh_argv(
+                        _join_remote_commands_in_dir(
+                            str(self.config.repo_path),
+                            [
+                                self._remote_prefetch_command(
+                                    instruments=instruments,
+                                    start=str(start),
+                                    end=str(end),
+                                    channel=channel,
+                                    refresh_manifest=refresh_manifest,
+                                )
+                            ],
+                        )
+                    )
+                )
+
+            remote_start = time.perf_counter()
+            runner(
+                self._ssh_argv(
+                    _join_remote_commands_in_dir(
+                        str(self.config.repo_path),
+                        [
+                            self._remote_simulation_command(
+                                remote_spec_path,
+                                remote_summary_path,
+                            ),
+                            _remote_tar_command(
+                                remote_dir,
+                                remote_archive_path,
+                                [
+                                    *remote_case_dirs.values(),
+                                    "summary.json",
+                                ],
+                            ),
+                        ],
+                    )
+                )
+            )
+            remote_elapsed = time.perf_counter() - remote_start
+            remote_completed_at = datetime.now(timezone.utc).isoformat(
+                timespec="seconds"
+            )
+            print(
+                "remote simulation batch completed at "
+                f"{remote_completed_at} in {remote_elapsed:.3f}s",
+                flush=True,
+            )
+
+            copy_start = time.perf_counter()
+            runner(self._scp_from_argv(remote_archive_path, archive_path))
+            summary_path = _local_simulation_batch_summary_path(local_outputs)
+            _extract_remote_simulation_batch_results(
+                archive_path,
+                outputs=local_outputs,
+                case_dirs=remote_case_dirs,
+                summary_path=summary_path,
+            )
+            copy_elapsed = time.perf_counter() - copy_start
+
+        print(
+            "remote simulation batch copied back to "
+            f"{_local_simulation_batch_summary_path(local_outputs).parent} "
+            f"in {copy_elapsed:.3f}s",
+            flush=True,
+        )
+        summary = _read_json(_local_simulation_batch_summary_path(local_outputs))
+        return SimulationBatchResult(
+            summary=summary,
+            outputs=local_outputs,
+            stdout=json.dumps(summary, separators=(",", ":")),
+            stderr="",
+        )
+
     def _remote_prefetch_command(
         self,
         *,
@@ -677,8 +845,10 @@ def data_capture_spec_dict(spec: DataCaptureSpec | JsonObject) -> JsonObject:
     return json.loads(json.dumps(spec))
 
 
-def simulation_spec_dict(spec: StrategySimulation | JsonObject) -> JsonObject:
-    if isinstance(spec, StrategySimulation):
+def simulation_spec_dict(
+    spec: StrategySimulation | StrategySimulationBatch | JsonObject,
+) -> JsonObject:
+    if isinstance(spec, (StrategySimulation, StrategySimulationBatch)):
         return spec.to_dict()
     return json.loads(json.dumps(spec))
 
@@ -698,6 +868,33 @@ def simulation_strategy_payload(
         if path.exists():
             return _read_json(path)
     return None
+
+
+def simulation_case_strategy_payloads(
+    spec: StrategySimulationBatch | JsonObject,
+    payload: JsonObject,
+) -> dict[str, JsonObject]:
+    cases = payload.get("strategy_cases")
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("remote simulation batch requires strategy_cases")
+    if isinstance(spec, StrategySimulationBatch):
+        return {case.name: case.strategy.to_dict() for case in spec.cases}
+
+    payloads: dict[str, JsonObject] = {}
+    for case in cases:
+        if not isinstance(case, dict):
+            raise ValueError("remote simulation batch strategy_cases must be objects")
+        name = _simulation_case_name(case)
+        strategy = case.get("strategy")
+        if isinstance(strategy, dict):
+            payloads[name] = json.loads(json.dumps(strategy))
+            continue
+        strategy_path = case.get("strategy_path")
+        if isinstance(strategy_path, str):
+            path = Path(strategy_path)
+            if path.exists():
+                payloads[name] = _read_json(path)
+    return payloads
 
 
 def _local_output_path(
@@ -729,11 +926,83 @@ def _local_simulation_output_paths(payload: JsonObject) -> tuple[Path, Path, Pat
     return Path(actions_csv), Path(responses_csv), Path(states_csv)
 
 
+def _local_simulation_case_outputs(payload: JsonObject) -> dict[str, SimulationOutput]:
+    cases = payload.get("strategy_cases")
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("remote simulation batch requires strategy_cases")
+    outputs: dict[str, SimulationOutput] = {}
+    for case in cases:
+        if not isinstance(case, dict):
+            raise ValueError("remote simulation batch strategy_cases must be objects")
+        name = _simulation_case_name(case)
+        output = case.get("output")
+        if not isinstance(output, dict):
+            raise ValueError(f"remote simulation case {name} requires output paths")
+        actions_csv = output.get("actions_csv")
+        responses_csv = output.get("responses_csv")
+        states_csv = output.get("states_csv")
+        if not isinstance(actions_csv, str) or not isinstance(responses_csv, str):
+            raise ValueError(
+                f"remote simulation case {name} requires actions_csv and responses_csv"
+            )
+        if not isinstance(states_csv, str):
+            states_csv = str(Path(actions_csv).with_name("states.csv"))
+        outputs[name] = SimulationOutput(
+            actions_csv=Path(actions_csv),
+            responses_csv=Path(responses_csv),
+            states_csv=Path(states_csv),
+        )
+    return outputs
+
+
+def _local_simulation_batch_summary_path(
+    outputs: Mapping[str, SimulationOutput],
+) -> Path:
+    if not outputs:
+        raise ValueError("remote simulation batch requires at least one output")
+    parents = [output.actions_csv.parent for output in outputs.values()]
+    common_parent = Path(os.path.commonpath([str(parent) for parent in parents]))
+    return common_parent / "summary.json"
+
+
 def _simulation_instruments(payload: JsonObject) -> list[str]:
     instruments = payload.get("instruments")
     if not isinstance(instruments, list) or not instruments:
         raise ValueError("remote simulation requires instruments")
     return [str(instrument) for instrument in instruments]
+
+
+def _simulation_case_name(case: JsonObject) -> str:
+    name = case.get("name")
+    if not isinstance(name, str) or not name:
+        raise ValueError("remote simulation batch cases require non-empty names")
+    return name
+
+
+def _remote_simulation_case_dirs(payload: JsonObject) -> dict[str, str]:
+    cases = payload.get("strategy_cases")
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("remote simulation batch requires strategy_cases")
+    case_dirs: dict[str, str] = {}
+    used: set[str] = set()
+    for index, case in enumerate(cases, start=1):
+        if not isinstance(case, dict):
+            raise ValueError("remote simulation batch strategy_cases must be objects")
+        name = _simulation_case_name(case)
+        candidate = _safe_remote_case_dir(name)
+        if candidate in used:
+            candidate = f"{candidate}_{index}"
+        used.add(candidate)
+        case_dirs[name] = candidate
+    return case_dirs
+
+
+def _safe_remote_case_dir(name: str) -> str:
+    safe = "".join(
+        char if char.isalnum() or char in {"-", "_", "."} else "_"
+        for char in name
+    ).strip("._")
+    return safe or "strategy"
 
 
 def _timestamp_ns(value: Any) -> int:
@@ -930,6 +1199,39 @@ def _extract_remote_simulation_results(
                 raise ValueError(f"remote simulation archive missing {name}")
             with destination.open("wb") as target:
                 shutil.copyfileobj(source, target)
+
+
+def _extract_remote_simulation_batch_results(
+    archive_path: Path,
+    *,
+    outputs: Mapping[str, SimulationOutput],
+    case_dirs: Mapping[str, str],
+    summary_path: Path,
+) -> None:
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive_path, "r:gz") as archive:
+        summary_source = archive.extractfile("summary.json")
+        if summary_source is None:
+            raise ValueError("remote simulation archive missing summary.json")
+        with summary_path.open("wb") as target:
+            shutil.copyfileobj(summary_source, target)
+
+        for name, output in outputs.items():
+            case_dir = case_dirs[name]
+            destinations = {
+                f"{case_dir}/actions.csv": output.actions_csv,
+                f"{case_dir}/responses.csv": output.responses_csv,
+                f"{case_dir}/states.csv": output.states_csv_path,
+            }
+            for source_name, destination in destinations.items():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                source = archive.extractfile(source_name)
+                if source is None:
+                    raise ValueError(
+                        f"remote simulation archive missing {source_name}"
+                    )
+                with destination.open("wb") as target:
+                    shutil.copyfileobj(source, target)
 
 
 def _read_json(path: Path) -> JsonObject:

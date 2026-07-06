@@ -61,6 +61,153 @@ class SimulationResult:
 
 
 @dataclass(frozen=True)
+class SimulationCase:
+    name: str
+    strategy: Strategy
+    output: SimulationOutput
+    pnl_valuation: str | None = None
+    strategy_json: Path | None = None
+
+    @property
+    def strategy_json_path(self) -> Path:
+        return self.strategy_json or self.output.actions_csv.with_name("strategy.json")
+
+    def to_dict(self) -> JsonObject:
+        payload: JsonObject = {
+            "name": self.name,
+            "strategy_path": str(self.strategy_json_path),
+            "output": self.output.to_dict(),
+        }
+        if self.pnl_valuation is not None:
+            payload["pnl_valuation"] = self.pnl_valuation
+        return payload
+
+
+@dataclass(frozen=True)
+class SimulationBatchResult:
+    summary: JsonObject
+    outputs: Mapping[str, SimulationOutput]
+    stdout: str
+    stderr: str
+
+
+@dataclass(frozen=True)
+class StrategySimulationBatch:
+    cases: Sequence[SimulationCase]
+    market_data_root: Path
+    start_ns: int
+    end_ns: int
+    simulator: SimulatorConfig
+    instruments: Sequence[str] | None = None
+    init_ns: int | None = None
+    default_tick_size: float = 0.000001
+    tick_sizes: Mapping[str, int | float] = field(default_factory=dict)
+    pnl_valuation: str | None = None
+    market_data_config: Path | None = None
+    config_json: Path | None = None
+
+    def to_dict(self) -> JsonObject:
+        payload: JsonObject = {
+            "strategy_cases": [case.to_dict() for case in self.cases],
+            "market_data_root": str(self.market_data_root),
+            "instruments": (
+                list(self.instruments)
+                if self.instruments is not None
+                else self._infer_instruments()
+            ),
+            "start_ns": self.start_ns,
+            "end_ns": self.end_ns,
+            "default_tick_size": self.default_tick_size,
+            "tick_sizes": dict(self.tick_sizes),
+            "simulator": self.simulator.to_dict(),
+        }
+        if self.init_ns is not None:
+            payload["init_ns"] = self.init_ns
+        if self.pnl_valuation is not None:
+            payload["pnl_valuation"] = self.pnl_valuation
+        if self.market_data_config is not None:
+            payload["market_data_config"] = str(self.market_data_config)
+        return payload
+
+    def to_json(self, *, indent: int | None = 2) -> str:
+        return json.dumps(self.to_dict(), indent=indent)
+
+    @property
+    def config_json_path(self) -> Path:
+        if self.config_json is not None:
+            return self.config_json
+        if not self.cases:
+            raise ValueError("simulation batch requires at least one case")
+        return self.cases[0].output.actions_csv.parent / "simulation.json"
+
+    def run(
+        self,
+        repo_root: Path,
+        *,
+        cargo: str = "cargo",
+        env: Mapping[str, str] | None = None,
+    ) -> SimulationBatchResult:
+        if not self.cases:
+            raise ValueError("simulation batch requires at least one case")
+        for case in self.cases:
+            case.output.actions_csv.parent.mkdir(parents=True, exist_ok=True)
+            case.output.responses_csv.parent.mkdir(parents=True, exist_ok=True)
+            case.output.states_csv_path.parent.mkdir(parents=True, exist_ok=True)
+            case.strategy_json_path.parent.mkdir(parents=True, exist_ok=True)
+            case.strategy_json_path.write_text(
+                case.strategy.to_json(),
+                encoding="utf-8",
+            )
+        config_path = self.config_json_path
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(self.to_json(), encoding="utf-8")
+
+        run_env = os.environ.copy()
+        if env is not None:
+            run_env.update(env)
+        completed = subprocess.run(
+            [
+                cargo,
+                "run",
+                "-q",
+                "-p",
+                "algo-mm-runtime",
+                "--bin",
+                "strategy_simulation_replay",
+                "--",
+                "--config",
+                str(config_path),
+            ],
+            cwd=repo_root,
+            env=run_env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if completed.returncode != 0:
+            raise RuntimeError(
+                "strategy simulation batch failed\n"
+                f"stdout:\n{completed.stdout}\n"
+                f"stderr:\n{completed.stderr}"
+            )
+
+        return SimulationBatchResult(
+            summary=json.loads(completed.stdout),
+            outputs={case.name: case.output for case in self.cases},
+            stdout=completed.stdout,
+            stderr=completed.stderr,
+        )
+
+    def _infer_instruments(self) -> list[str]:
+        instruments: set[str] = set()
+        for case in self.cases:
+            instruments.update(
+                str(feed["instrument"]) for feed in case.strategy.to_dict()["feeds"]
+            )
+        return sorted(instruments)
+
+
+@dataclass(frozen=True)
 class StrategySimulation:
     strategy: Strategy
     market_data_root: Path
