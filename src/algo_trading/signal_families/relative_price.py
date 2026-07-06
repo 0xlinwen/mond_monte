@@ -21,7 +21,7 @@ def get_relative_price_signals_static_ratio(
     ref_size: Sequence[int | float],
     ema_length: Sequence[int | float],
     ratio: int | float = 1,
-    clock_interval_seconds: int | float = 0.1,
+    clock_interval_seconds: int | float = 0.5,
 ) -> list[StaticRatioRelativePriceFitSignal]:
     """Return relative-price fit signals adjusted by a static reference ratio."""
     traded_sizes = positive_number_sequence("traded_size", traded_size)
@@ -52,9 +52,9 @@ def get_relative_price_signals_auto_ratio(
     traded_size: Sequence[int | float],
     ref_size: Sequence[int | float],
     ema_length: Sequence[int | float],
-    ema_length_benchmark: int | float = 100,
+    ema_length_benchmark: int | float = 20,
     tol: int | float = 0.00001,
-    clock_interval_seconds: int | float = 0.1,
+    clock_interval_seconds: int | float = 0.5,
 ) -> list[AutoRatioRelativePriceFitSignal]:
     """Return relative-price fit signals adjusted by the observed reference trend."""
     traded_sizes = positive_number_sequence("traded_size", traded_size)

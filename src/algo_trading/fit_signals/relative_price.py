@@ -24,7 +24,7 @@ class StaticRatioRelativePriceFitSignal(FitSignal):
     ref_size: int | float
     ema_length: int | float
     ratio: int | float = 1
-    clock_interval_seconds: int | float = 0.1
+    clock_interval_seconds: int | float = 0.5
 
     price_centered: ClassVar[bool] = True
 
@@ -74,9 +74,9 @@ class AutoRatioRelativePriceFitSignal(FitSignal):
     traded_size: int | float
     ref_size: int | float
     ema_length: int | float
-    ema_length_benchmark: int | float = 100
+    ema_length_benchmark: int | float = 20
     tol: int | float = 0.00001
-    clock_interval_seconds: int | float = 0.1
+    clock_interval_seconds: int | float = 0.5
 
     price_centered: ClassVar[bool] = True
 

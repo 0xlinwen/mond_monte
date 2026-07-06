@@ -426,7 +426,7 @@ class SignalFamiliesTests(unittest.TestCase):
         )
 
     def expected_static_ratio_signal(self, traded_size: int, ema_length: int) -> Expression:
-        clock = TimeClock(0.1)
+        clock = TimeClock(0.5)
         short_length = Constant(ema_length)
         ref_price = PriceForNotional(
             "OKX.MONUSDT",
@@ -448,7 +448,7 @@ class SignalFamiliesTests(unittest.TestCase):
         )
 
     def expected_auto_ratio_signal(self, traded_size: int, ema_length: int) -> Expression:
-        clock = TimeClock(0.1)
+        clock = TimeClock(0.5)
         short_length = Constant(ema_length)
         long_length = Constant(ema_length + 15)
         ref_price = PriceForNotional(
