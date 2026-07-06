@@ -1,6 +1,6 @@
 {
   "default_tick_size": 1e-06,
-  "end_ns": 1782658920000000000,
+  "end_ns": 1782666000000000000,
   "instruments": [
     "BINANCE.MONUSDTP",
     "BYBIT.MONUSDT",

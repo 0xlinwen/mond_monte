@@ -446,6 +446,41 @@ fn actor_value_callbacks_run_before_actor_validity_callbacks() {
 }
 
 #[test]
+fn actor_valuation_change_filter_ignores_unrelated_clock_notifications() {
+    let mut runtime = StrategyRuntime::new(flat_state(DrawdownParams::new(500.0, 1500.0)));
+    runtime.add_actor(ActorSlot::new(
+        Box::new(ProbeActor::new("Actor:probe")),
+        "Midpoint:fair",
+        "KURU.MONUSDC",
+        0.01,
+    ));
+
+    assert!(!runtime.actor_valuation_notifications_changed(&[
+        SignalNotification {
+            id: SignalId::from("TimeClock:1s"),
+            update: SignalUpdate {
+                value_dirty: true,
+                validity_changed: false,
+            },
+        },
+        SignalNotification {
+            id: SignalId::from("Midpoint:fair"),
+            update: SignalUpdate::none(),
+        },
+    ]));
+
+    assert!(
+        runtime.actor_valuation_notifications_changed(&[SignalNotification {
+            id: SignalId::from("Midpoint:fair"),
+            update: SignalUpdate {
+                value_dirty: true,
+                validity_changed: false,
+            },
+        }])
+    );
+}
+
+#[test]
 fn actor_end_of_packet_signal_changes_use_dedicated_callback() {
     let mut runtime = StrategyRuntime::new(flat_state(DrawdownParams::new(500.0, 1500.0)));
     runtime.add_actor(ActorSlot::new(

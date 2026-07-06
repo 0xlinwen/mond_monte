@@ -327,6 +327,23 @@ impl StrategyEngine {
         let fair_values = self.signal_snapshots();
         let metrics = self.mark_to_fair_value_from(&fair_values, timestamp);
         let force_all = force_actor_evaluation || self.strategy.state.mode != prior_mode;
+        if !force_all
+            && !self
+                .strategy
+                .actor_valuation_notifications_changed(&signal_notifications)
+        {
+            let cycle = StrategyEngineCycle {
+                signal_notifications,
+                end_of_packet_signal_notifications: Vec::new(),
+                metrics,
+                order_intents: Vec::new(),
+                order_requests: Vec::new(),
+                action_records: Vec::new(),
+            };
+            #[cfg(feature = "profiling")]
+            record_profile_counter(&mut self.profile.collect_cycle, cycle_start);
+            return Ok(cycle);
+        }
         self.sync_resting_orders();
         let books = self.aggregate_books();
         #[cfg(feature = "profiling")]

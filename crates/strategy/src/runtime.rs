@@ -229,6 +229,19 @@ impl StrategyRuntime {
         intents
     }
 
+    pub(crate) fn actor_valuation_notifications_changed(
+        &self,
+        signal_notifications: &[SignalNotification],
+    ) -> bool {
+        signal_notifications.iter().any(|notification| {
+            notification.update.has_changes()
+                && self
+                    .actors
+                    .iter()
+                    .any(|slot| slot.valuation == notification.id)
+        })
+    }
+
     pub fn collect_actor_intents_from_end_of_packet_updates(
         &self,
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
