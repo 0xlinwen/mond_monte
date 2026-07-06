@@ -116,6 +116,12 @@ class ScriptWrapperTests(unittest.TestCase):
         self.assertEqual(payload["exchange"], "kuru")
         self.assertLess(payload["write_start_ns"], payload["requested_start_ns"])
 
+    def test_signal_viewer_sim_wrapper_prefers_src_module(self) -> None:
+        result = self._run(["scripts/signal_viewer_sim.py", "--help"])
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Serve signal_viewer for a strategy simulation run", result.stdout)
+
     @staticmethod
     def _run(argv: list[str]) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()

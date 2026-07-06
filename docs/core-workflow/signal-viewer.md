@@ -148,6 +148,21 @@ build_signal_viewer(
 )
 ```
 
+For an existing simulation fixture or output directory, the helper script can
+infer the strategy, time window, traded instrument, market-data root, and
+simulation CSV overlays:
+
+```sh
+PYTHONPATH=src python3 scripts/signal_viewer_sim.py kuru_monusdc_20260628 --port 8765
+```
+
+The script accepts either a fixture name under `tests/fixtures/simulations` or
+a path to a simulation directory. It serves the traded book first, followed by
+reference books from `simulation.json`, auto-uses `target/debug/signal_dump`
+when available, and caches generated traces under `target/signal-viewer-traces`.
+Use `--refresh-cache` after changing market data, strategy JSON, or viewer
+options.
+
 The viewer reads the runtime simulation `actions.csv` and, when available, the
 matching `responses.csv`. It associates each simulation event inside the trace
 window with the nearest end-of-packet frame and leaves events outside the trace
