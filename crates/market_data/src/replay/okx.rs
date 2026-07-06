@@ -1,4 +1,4 @@
-use crate::avro_files::discover_avro_files;
+use crate::avro_files::{discover_avro_files, ensure_avro_files_cover_end};
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_engine::{BookSnapshot, MarketDataPacket, MarketDataUpdate};
 use algo_mm_feed::{BookOrder, BookUpdate, FeedBookLevel, MultiLevelBookUpdate, TradeUpdate};
@@ -73,6 +73,7 @@ impl OkxHistoricalSource {
             &market.inst_id,
             start_ns_i64,
             end_ns_i64,
+            instrument.as_str(),
             &mut raw_events,
         )?;
         #[cfg(feature = "profiling")]
@@ -100,10 +101,13 @@ impl OkxHistoricalSource {
         inst_id: &str,
         start_ns: i64,
         end_ns: i64,
+        dataset_name: &str,
         events: &mut Vec<OkxRawEvent>,
     ) -> Result<()> {
         let partition_root = market_data_partition_root(market_data_root, category, inst_id);
-        for path in discover_avro_files(&partition_root, start_ns, end_ns)? {
+        let paths = discover_avro_files(&partition_root, start_ns, end_ns)?;
+        ensure_avro_files_cover_end(&paths, end_ns, dataset_name)?;
+        for path in paths {
             read_event_file(&path, start_ns, end_ns, events)?;
         }
         Ok(())

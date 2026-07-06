@@ -196,6 +196,36 @@ pub fn ensure_avro_files_cover_start(
     bail!("missing {dataset_name} Avro segment covering replay start {start_ns}{first_text}")
 }
 
+pub fn ensure_avro_files_cover_end(
+    files: &[PathBuf],
+    end_ns: i64,
+    dataset_name: &str,
+) -> Result<()> {
+    for path in files {
+        let Some(window) = parse_avro_file_name(path) else {
+            continue;
+        };
+        if window.start_ns <= end_ns
+            && window
+                .stop_ns
+                .map(|stop_ns| stop_ns >= end_ns)
+                .unwrap_or(true)
+        {
+            return Ok(());
+        }
+    }
+
+    let latest = files
+        .iter()
+        .filter_map(|path| parse_avro_file_name(path))
+        .filter_map(|window| window.stop_ns.map(|stop_ns| (stop_ns, window.path)))
+        .max_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+    let latest_text = latest
+        .map(|(stop_ns, _)| format!("; latest discovered segment ends at {stop_ns}"))
+        .unwrap_or_else(|| "; no finalized Avro segments discovered".to_owned());
+    bail!("data for {dataset_name} cuts off before replay end {end_ns}{latest_text}")
+}
+
 pub fn discover_avro_files_at_or_before(
     partition_root: &Path,
     target_ns: i64,
@@ -401,6 +431,31 @@ mod tests {
             error
                 .to_string()
                 .contains("missing incremental Avro segment covering replay start 99")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ensure_avro_files_cover_end_requires_covering_segment() {
+        let root = unique_temp_dir("algo-mm-avro-cover-end");
+        fs::create_dir_all(&root).unwrap();
+        let first = root.join("100_199.avro");
+        let second = root.join("200_299.avro");
+        fs::write(&first, b"").unwrap();
+        fs::write(&second, b"").unwrap();
+
+        ensure_avro_files_cover_end(&[first.clone(), second.clone()], 250, "feed").unwrap();
+        let error = ensure_avro_files_cover_end(&[first, second], 350, "feed").unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("data for feed cuts off before replay end 350")
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("latest discovered segment ends at 299")
         );
         fs::remove_dir_all(root).unwrap();
     }
