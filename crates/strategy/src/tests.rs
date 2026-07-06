@@ -1103,6 +1103,20 @@ fn engine_processes_book_events_through_valuation_and_strategy() {
         ActionType::Submit
     );
     assert_eq!(quote_cycle.action_records[0].fair_value, 100.0);
+    let slot = engine
+        .strategy
+        .actor_slot(
+            &ActorId::from("Quoter:engine"),
+            &InstrumentId::from("KURU.MONUSDC"),
+        )
+        .unwrap();
+    assert_eq!(slot.resting_orders.len(), 2);
+    assert!(slot.resting_orders.iter().any(|order| {
+        order.side == Side::Buy && order.status == ActorOrderStatus::PendingSubmit
+    }));
+    assert!(slot.resting_orders.iter().any(|order| {
+        order.side == Side::Sell && order.status == ActorOrderStatus::PendingSubmit
+    }));
 
     let maintain_cycle = engine
         .on_book_update(
@@ -1193,6 +1207,7 @@ fn engine_routes_end_of_packet_actor_decisions_before_impulse_reset() {
         order_manager: OrderManager::new("Strategy:test"),
         prod_strategy_id: 0,
         pnl_valuation: fair_signal.clone(),
+        resting_orders_dirty: true,
         #[cfg(feature = "profiling")]
         profile: StrategyEngineProfile::default(),
     };

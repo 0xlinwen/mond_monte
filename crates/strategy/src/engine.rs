@@ -26,6 +26,7 @@ pub struct StrategyEngine {
     pub order_manager: OrderManager,
     pub prod_strategy_id: u64,
     pub pnl_valuation: SignalId,
+    pub(crate) resting_orders_dirty: bool,
     #[cfg(feature = "profiling")]
     pub(crate) profile: StrategyEngineProfile,
 }
@@ -111,6 +112,7 @@ impl StrategyEngine {
             order_manager: OrderManager::new(options.strategy_id.clone()),
             prod_strategy_id: options.prod_strategy_id,
             pnl_valuation,
+            resting_orders_dirty: true,
             #[cfg(feature = "profiling")]
             profile: StrategyEngineProfile::default(),
         })
@@ -263,8 +265,8 @@ impl StrategyEngine {
                 .state
                 .apply_fill(Fill::new(*side, *price, *quantity, *fee_quote));
         }
-        self.sync_resting_orders();
         if let Some(applied_order_event) = &applied_order_event {
+            self.mark_resting_orders_dirty();
             let client_order_id = applied_order_event.client_order_id();
             let Some(order) = self.order_manager.live_order(client_order_id) else {
                 return Err(OrderManagerError::UnknownOrder(client_order_id.clone()));
@@ -274,6 +276,7 @@ impl StrategyEngine {
             let actor_order_event = actor_order_event_from_execution(applied_order_event, &order);
             let fair_values = self.signal_snapshots();
             let books = self.aggregate_books();
+            self.sync_resting_orders_if_dirty();
             #[cfg(feature = "profiling")]
             let actor_start = profile_start(self.profile.enabled());
             order_intents = self.strategy.collect_actor_intents_from_order_event(
@@ -285,9 +288,7 @@ impl StrategyEngine {
             record_profile_counter(&mut self.profile.actor_intents, actor_start);
             #[cfg(feature = "profiling")]
             let order_manager_start = profile_start(self.profile.enabled());
-            order_requests = self
-                .order_manager
-                .apply_intents(order_intents.clone(), timestamp)?;
+            order_requests = self.apply_order_intents(order_intents.clone(), timestamp)?;
             #[cfg(feature = "profiling")]
             record_profile_counter(
                 &mut self.profile.order_manager_apply_intents,
@@ -298,7 +299,7 @@ impl StrategyEngine {
                 &fair_values,
                 ActionTriggerType::from_order_event(applied_order_event),
             );
-            self.sync_resting_orders();
+            self.sync_resting_orders_if_dirty();
         }
         let metrics = self.mark_to_fair_value(timestamp);
         let cycle = StrategyEngineOrderEventCycle {
@@ -344,7 +345,7 @@ impl StrategyEngine {
             record_profile_counter(&mut self.profile.collect_cycle, cycle_start);
             return Ok(cycle);
         }
-        self.sync_resting_orders();
+        self.sync_resting_orders_if_dirty();
         let books = self.aggregate_books();
         #[cfg(feature = "profiling")]
         let actor_start = profile_start(self.profile.enabled());
@@ -358,9 +359,7 @@ impl StrategyEngine {
         record_profile_counter(&mut self.profile.actor_intents, actor_start);
         #[cfg(feature = "profiling")]
         let order_manager_start = profile_start(self.profile.enabled());
-        let order_requests = self
-            .order_manager
-            .apply_intents(order_intents.clone(), timestamp)?;
+        let order_requests = self.apply_order_intents(order_intents.clone(), timestamp)?;
         #[cfg(feature = "profiling")]
         record_profile_counter(
             &mut self.profile.order_manager_apply_intents,
@@ -368,7 +367,7 @@ impl StrategyEngine {
         );
         let action_records =
             self.action_records_for_requests(&order_requests, &fair_values, trigger_type);
-        self.sync_resting_orders();
+        self.sync_resting_orders_if_dirty();
 
         let cycle = StrategyEngineCycle {
             signal_notifications,
@@ -393,7 +392,7 @@ impl StrategyEngine {
         let signal_notifications = self.market_data.on_before_end_of_packet();
         if !signal_notifications.is_empty() {
             let fair_values = self.signal_snapshots();
-            self.sync_resting_orders();
+            self.sync_resting_orders_if_dirty();
             let books = self.aggregate_books();
             #[cfg(feature = "profiling")]
             let actor_start = profile_start(self.profile.enabled());
@@ -408,9 +407,7 @@ impl StrategyEngine {
             record_profile_counter(&mut self.profile.actor_intents, actor_start);
             #[cfg(feature = "profiling")]
             let order_manager_start = profile_start(self.profile.enabled());
-            let order_requests = self
-                .order_manager
-                .apply_intents(order_intents.clone(), timestamp)?;
+            let order_requests = self.apply_order_intents(order_intents.clone(), timestamp)?;
             #[cfg(feature = "profiling")]
             record_profile_counter(
                 &mut self.profile.order_manager_apply_intents,
@@ -421,7 +418,7 @@ impl StrategyEngine {
                 &fair_values,
                 ActionTriggerType::EndOfPacket,
             );
-            self.sync_resting_orders();
+            self.sync_resting_orders_if_dirty();
 
             cycle.order_intents.extend(order_intents);
             cycle.order_requests.extend(order_requests);
@@ -445,7 +442,7 @@ impl StrategyEngine {
         let signal_notifications = self.market_data.on_before_end_of_packet();
         if !signal_notifications.is_empty() {
             let fair_values = self.signal_snapshots();
-            self.sync_resting_orders();
+            self.sync_resting_orders_if_dirty();
             let books = self.aggregate_books();
             #[cfg(feature = "profiling")]
             let actor_start = profile_start(self.profile.enabled());
@@ -460,9 +457,7 @@ impl StrategyEngine {
             record_profile_counter(&mut self.profile.actor_intents, actor_start);
             #[cfg(feature = "profiling")]
             let order_manager_start = profile_start(self.profile.enabled());
-            let order_requests = self
-                .order_manager
-                .apply_intents(order_intents.clone(), timestamp)?;
+            let order_requests = self.apply_order_intents(order_intents.clone(), timestamp)?;
             #[cfg(feature = "profiling")]
             record_profile_counter(
                 &mut self.profile.order_manager_apply_intents,
@@ -473,7 +468,7 @@ impl StrategyEngine {
                 &fair_values,
                 ActionTriggerType::TimeClock,
             );
-            self.sync_resting_orders();
+            self.sync_resting_orders_if_dirty();
 
             cycle.order_intents.extend(order_intents);
             cycle.order_requests.extend(order_requests);
@@ -528,12 +523,32 @@ impl StrategyEngine {
         books
     }
 
-    fn sync_resting_orders(&mut self) {
+    fn mark_resting_orders_dirty(&mut self) {
+        self.resting_orders_dirty = true;
+    }
+
+    fn sync_resting_orders_if_dirty(&mut self) {
+        if !self.resting_orders_dirty {
+            return;
+        }
         #[cfg(feature = "profiling")]
         let start = profile_start(self.profile.enabled());
         self.strategy.sync_resting_orders(&self.order_manager);
+        self.resting_orders_dirty = false;
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.sync_resting_orders, start);
+    }
+
+    fn apply_order_intents(
+        &mut self,
+        order_intents: Vec<OrderIntent>,
+        timestamp: Timestamp,
+    ) -> Result<Vec<OrderRequest>, OrderManagerError> {
+        let order_requests = self.order_manager.apply_intents(order_intents, timestamp)?;
+        if !order_requests.is_empty() {
+            self.mark_resting_orders_dirty();
+        }
+        Ok(order_requests)
     }
 
     fn action_records_for_requests(
