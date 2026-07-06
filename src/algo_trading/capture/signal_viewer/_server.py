@@ -134,6 +134,27 @@ def serve_signal_viewer_trace(
     return server
 
 
+def copy_signal_viewer_trace_index(
+    source_trace_path: str | Path,
+    destination_trace_path: str | Path,
+) -> bool:
+    source = Path(source_trace_path)
+    destination = Path(destination_trace_path)
+    destination_index = _trace_index_path(destination)
+    cached = _load_trace_index(_trace_index_path(source), source.stat())
+    if cached is None:
+        _unlink_missing_ok(destination_index)
+        return False
+    manifest_bytes, packet_frame_ranges = cached
+    _write_trace_index(
+        destination_index,
+        destination.stat(),
+        manifest_bytes,
+        packet_frame_ranges,
+    )
+    return destination_index.is_file()
+
+
 def _viewer_timestamp(value: int | str | datetime) -> int | str:
     if isinstance(value, int):
         return value
@@ -343,6 +364,15 @@ class _IndexedTrace:
 
 def _trace_index_path(trace_path: Path) -> Path:
     return trace_path.with_name(f"{trace_path.name}{_TRACE_INDEX_SUFFIX}")
+
+
+def _unlink_missing_ok(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return
 
 
 def _load_trace_index(

@@ -158,8 +158,9 @@ PYTHONPATH=src python3 scripts/signal_viewer_sim.py kuru_monusdc_20260628 --port
 
 The script accepts either a fixture name under `tests/fixtures/simulations` or
 a path to a simulation directory. It serves the traded book first, followed by
-reference books from `simulation.json`, auto-uses `target/debug/signal_dump`
-when available, and caches generated traces under `target/signal-viewer-traces`.
+reference books from `simulation.json`, auto-uses `target/release/signal_dump`
+or `target/debug/signal_dump` when available, preferring release over debug,
+and caches generated traces under `target/signal-viewer-traces`.
 Use `--refresh-cache` after changing market data, strategy JSON, or viewer
 options.
 

@@ -59,6 +59,7 @@ def _annotate_viewer_trace(
     fills_csv: str | Path | None = None,
     traded_instruments: Sequence[str] = (),
     signal_specs: Sequence[Mapping[str, Any]] = (),
+    strategy_source: str | Path | None = None,
 ) -> None:
     trace = json.loads(trace_path.read_text(encoding="utf-8"))
     trace["top_level_signals"] = [
@@ -72,6 +73,10 @@ def _annotate_viewer_trace(
             labels=_signal_labels(trace, trace["top_level_signals"]),
         ),
     )
+    if strategy_source is not None:
+        strategy_source_text = str(strategy_source)
+        trace["strategy_source"] = strategy_source_text
+        trace["signal_tree_strategy_source"] = strategy_source_text
     trace["traded_instruments"] = list(dict.fromkeys(str(item) for item in traded_instruments))
     trace["simulation_actions"] = []
     trace["simulation_responses"] = []

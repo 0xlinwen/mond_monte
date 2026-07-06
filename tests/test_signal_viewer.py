@@ -15,8 +15,14 @@ from urllib.request import urlopen
 from algo_trading.capture import build_signal_viewer
 from algo_trading.capture.signal_viewer._html import _viewer_html
 from algo_trading.capture.signal_viewer._server import (
+    _IndexedTrace,
+    copy_signal_viewer_trace_index,
     _trace_index_path,
     serve_signal_viewer_trace,
+)
+from algo_trading.capture.signal_viewer._simulation import (
+    _annotate_viewer_trace,
+    _enrich_viewer_trace_signal_tree_from_strategy,
 )
 from algo_trading.signals import Constant, Expression, PriceForSize
 
@@ -220,6 +226,133 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertEqual(manifest["cached_marker"], "from-index")
             finally:
                 server.shutdown()
+
+    def test_copy_signal_viewer_trace_index_rebases_for_destination_trace(self) -> None:
+        with TemporaryDirectory() as root:
+            root_path = Path(root)
+            source_path = root_path / "source.trace.json"
+            destination_path = root_path / "destination.trace.json"
+            source_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "viewer_instrument": "KURU.MONUSDC",
+                        "viewer_instruments": ["KURU.MONUSDC"],
+                        "start_ns": 1782694800000000000,
+                        "end_ns": 1782694860000000000,
+                        "start": "2026-06-29T01:00:00Z",
+                        "end": "2026-06-29T01:01:00Z",
+                        "book_depth": 2,
+                        "book_depths": {"KURU.MONUSDC": 2},
+                        "signals": [],
+                        "frames": [
+                            {
+                                "index": 0,
+                                "kind": "end_of_packet",
+                                "packet_index": 0,
+                                "packet_update_count": 0,
+                                "timestamp_ns": 1782694800000000000,
+                                "timestamp": "2026-06-29T01:00:00Z",
+                                "books": [],
+                                "signals": {},
+                                "notifications": [],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            indexed = _IndexedTrace.from_trace(source_path)
+            indexed.close()
+            shutil.copyfile(source_path, destination_path)
+
+            self.assertTrue(
+                copy_signal_viewer_trace_index(source_path, destination_path)
+            )
+
+            destination_index = _trace_index_path(destination_path)
+            self.assertTrue(destination_index.is_file())
+            payload = json.loads(destination_index.read_text(encoding="utf-8"))
+            destination_stat = destination_path.stat()
+            self.assertEqual(payload["trace"]["size"], destination_stat.st_size)
+            self.assertEqual(payload["trace"]["mtime_ns"], destination_stat.st_mtime_ns)
+
+    def test_annotate_viewer_trace_records_strategy_source(self) -> None:
+        with TemporaryDirectory() as root:
+            root_path = Path(root)
+            trace_path = root_path / "trace.json"
+            strategy_path = root_path / "strategy.json"
+            left = Constant(1)
+            right = Constant(2)
+            signal = Expression("s0 + s1", [left, right])
+            signal_specs = [
+                {"id": left.id, "type": "Constant", "value": 1},
+                {"id": right.id, "type": "Constant", "value": 2},
+                {
+                    "id": signal.id,
+                    "type": "Expression",
+                    "expression": "s0 + s1",
+                    "signals": [left.id, right.id],
+                },
+            ]
+            strategy_path.write_text(
+                json.dumps(
+                    {
+                        "actors": [{"valuation": signal.id}],
+                        "signals": signal_specs,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            trace_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "viewer_instrument": "KURU.MONUSDC",
+                        "viewer_instruments": ["KURU.MONUSDC"],
+                        "start_ns": 1782694800000000000,
+                        "end_ns": 1782694860000000000,
+                        "start": "2026-06-29T01:00:00Z",
+                        "end": "2026-06-29T01:01:00Z",
+                        "book_depth": 2,
+                        "book_depths": {"KURU.MONUSDC": 2},
+                        "signals": [
+                            {"id": item.id, "label": item.readable_str()}
+                            for item in signal.closure()
+                        ],
+                        "frames": [
+                            {
+                                "index": 0,
+                                "kind": "end_of_packet",
+                                "packet_index": 0,
+                                "packet_update_count": 0,
+                                "timestamp_ns": 1782694800000000000,
+                                "timestamp": "2026-06-29T01:00:00Z",
+                                "books": [],
+                                "signals": {},
+                                "notifications": [],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            _annotate_viewer_trace(
+                trace_path,
+                [signal],
+                signal_specs=signal_specs,
+                strategy_source=strategy_path,
+            )
+
+            trace = json.loads(trace_path.read_text(encoding="utf-8"))
+            self.assertEqual(trace["strategy_source"], str(strategy_path))
+            self.assertEqual(trace["signal_tree_strategy_source"], str(strategy_path))
+            self.assertEqual(
+                [(child["role"], child["id"]) for child in trace["signal_tree"][0]["children"]],
+                [("s0", left.id), ("s1", right.id)],
+            )
+            self.assertFalse(_enrich_viewer_trace_signal_tree_from_strategy(trace_path))
 
     def test_serve_signal_viewer_trace_enriches_signal_tree_from_strategy_json(self) -> None:
         with TemporaryDirectory() as root:

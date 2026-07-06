@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 from algo_trading.capture.signal_viewer_sim import (
@@ -38,7 +39,7 @@ class SignalViewerSimTests(unittest.TestCase):
 
         self.assertEqual(request.run_dir, self.SIM_RUN)
         self.assertEqual(request.start, 1_782_658_800_000_000_000)
-        self.assertEqual(request.end, 1_782_658_920_000_000_000)
+        self.assertEqual(request.end, 1_782_660_599_000_000_000)
         self.assertEqual(request.signal.id, "LinearCombination:1d31ebfac90b6b4e")
         self.assertEqual(request.traded_instrument, "KURU.MONUSDC")
         self.assertEqual(
@@ -110,6 +111,23 @@ class SignalViewerSimTests(unittest.TestCase):
         )
 
         json.dumps(request_summary(request), sort_keys=True)
+
+    def test_build_request_prefers_release_signal_dump_over_debug(self) -> None:
+        with TemporaryDirectory() as root:
+            repo_root = Path(root)
+            release = repo_root / "target/release/signal_dump"
+            debug = repo_root / "target/debug/signal_dump"
+            release.parent.mkdir(parents=True)
+            debug.parent.mkdir(parents=True)
+            release.write_text("#!/bin/sh\n", encoding="utf-8")
+            debug.write_text("#!/bin/sh\n", encoding="utf-8")
+
+            request = build_simulation_viewer_request(
+                self.SIM_RUN,
+                repo_root=repo_root,
+            )
+
+        self.assertEqual(request.binary_path, release)
 
     def test_simulation_action_rows_list_actions_in_window(self) -> None:
         request = build_simulation_viewer_request(

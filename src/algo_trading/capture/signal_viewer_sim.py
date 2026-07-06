@@ -16,7 +16,11 @@ import time
 from typing import Any, Sequence, TextIO
 
 from algo_trading.capture import build_signal_viewer
-from algo_trading.capture.signal_viewer import SignalViewerServer, serve_signal_viewer_trace
+from algo_trading.capture.signal_viewer import (
+    SignalViewerServer,
+    copy_signal_viewer_trace_index,
+    serve_signal_viewer_trace,
+)
 from algo_trading.fitting import load_signal
 from algo_trading.signals import Signal
 
@@ -330,6 +334,7 @@ def serve_simulation_viewer(
             traded_instruments=request.traded_instruments,
             actions_csv=request.actions_csv,
             fills_csv=request.fills_csv,
+            strategy_source=request.strategy_path,
             source_from_cloud=source_from_cloud,
             remote=remote,
             catalog_root=catalog_root,
@@ -342,6 +347,7 @@ def serve_simulation_viewer(
         if cache_path is not None:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(server.trace_path, cache_path)
+            copy_signal_viewer_trace_index(server.trace_path, cache_path)
             print(f"cached signal viewer trace: {cache_path}", flush=True)
 
     if block:
@@ -719,7 +725,7 @@ def _arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-prebuilt-binary",
         action="store_true",
-        help="do not auto-use target/debug/signal_dump or target/release/signal_dump",
+        help="do not auto-use target/release/signal_dump or target/debug/signal_dump",
     )
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -973,8 +979,8 @@ def _viewer_binary_path(
         return None
     executable = "signal_dump.exe" if _is_windows() else "signal_dump"
     for candidate in (
-        repo_root / "target" / "debug" / executable,
         repo_root / "target" / "release" / executable,
+        repo_root / "target" / "debug" / executable,
     ):
         if candidate.is_file():
             return candidate

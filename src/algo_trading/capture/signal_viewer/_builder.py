@@ -41,6 +41,7 @@ def build_signal_viewer(
     traded_instruments: Sequence[str] | None = None,
     actions_csv: str | Path | None = None,
     fills_csv: str | Path | None = None,
+    strategy_source: str | Path | None = None,
     source_from_cloud: bool = False,
     remote: str | None = None,
     catalog_root: str | Path | None = None,
@@ -169,6 +170,7 @@ def build_signal_viewer(
             fills_csv=fills_csv,
             traded_instruments=traded_viewer_instruments,
             signal_specs=spec_payload.get("signals", []),
+            strategy_source=strategy_source,
         )
     except Exception:
         temp_dir.cleanup()
