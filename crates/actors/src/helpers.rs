@@ -8,7 +8,15 @@ pub(crate) struct EdgePair {
     pub(crate) sell_edge_bps: f64,
 }
 
-pub(crate) fn skewed_edges(params: &ActorParams, position: f64) -> EdgePair {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PositionSkew {
+    pub(crate) prop_of_max_position: f64,
+    pub(crate) abs_prop_of_max_position: f64,
+    pub(crate) prop_skew_buy: f64,
+    pub(crate) prop_skew_sell: f64,
+}
+
+pub(crate) fn position_skew(params: &ActorParams, position: f64) -> PositionSkew {
     let prop = if params.max_position <= 0.0 {
         0.0
     } else {
@@ -16,21 +24,30 @@ pub(crate) fn skewed_edges(params: &ActorParams, position: f64) -> EdgePair {
     };
     let abs_prop = prop.abs();
 
-    if position > 0.0 {
-        EdgePair {
-            buy_edge_bps: params.baseline_edge_bps * (1.0 + abs_prop * params.prop_skew_entry),
-            sell_edge_bps: params.baseline_edge_bps * (1.0 - abs_prop * params.prop_skew_exit),
-        }
+    let (prop_skew_buy, prop_skew_sell) = if position > 0.0 {
+        (params.prop_skew_entry, -params.prop_skew_exit)
     } else if position < 0.0 {
-        EdgePair {
-            buy_edge_bps: params.baseline_edge_bps * (1.0 - abs_prop * params.prop_skew_exit),
-            sell_edge_bps: params.baseline_edge_bps * (1.0 + abs_prop * params.prop_skew_entry),
-        }
+        (-params.prop_skew_exit, params.prop_skew_entry)
     } else {
-        EdgePair {
-            buy_edge_bps: params.baseline_edge_bps,
-            sell_edge_bps: params.baseline_edge_bps,
-        }
+        (params.prop_skew_entry, params.prop_skew_entry)
+    };
+
+    PositionSkew {
+        prop_of_max_position: prop,
+        abs_prop_of_max_position: abs_prop,
+        prop_skew_buy,
+        prop_skew_sell,
+    }
+}
+
+pub(crate) fn skewed_edges(params: &ActorParams, position: f64) -> EdgePair {
+    let skew = position_skew(params, position);
+
+    EdgePair {
+        buy_edge_bps: params.baseline_edge_bps
+            * (1.0 + skew.abs_prop_of_max_position * skew.prop_skew_buy),
+        sell_edge_bps: params.baseline_edge_bps
+            * (1.0 + skew.abs_prop_of_max_position * skew.prop_skew_sell),
     }
 }
 

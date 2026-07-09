@@ -89,14 +89,12 @@ often called a wedding cake of quotes.
 
 Each Quoter has these parameters:
 
-```text
-quantity
-baseline_edge_bps
-max_position
-prop_skew_entry
-prop_skew_exit
-prop_maintain
-```
+- quantity
+- baseline_edge_bps
+- max_position
+- prop_skew_entry
+- prop_skew_exit
+- prop_maintain
 
 Parameter meanings:
 
@@ -144,6 +142,8 @@ ask_price = round_up_to_tick(raw_ask_price)
 
 ### Position skew (`prop_skew_entry` and `prop_skew_exit`)
 
+Assume `prop_skew_entry` and `prop_skew_exit` are each between 0 and 1. For example, `prop_skew_entry = 0.2`, `prop_skew_exit = 0.1`.
+
 For each Quoter:
 
 ```text
@@ -151,18 +151,34 @@ prop_of_max_position = clamp(strategy_position / max_position, -1, 1)
 abs_prop_of_max_position = abs(prop_of_max_position)
 ```
 
-When the Strategy is long, bids increase the long position and asks reduce it:
+When the Strategy is long, bids would increase the position and asks would it. Accordingly, we should increase the bid edge and decrease the ask edge:
 
 ```text
-bid_edge_bps = baseline_edge_bps * (1 + abs_prop_of_max_position * prop_skew_entry)
-ask_edge_bps = baseline_edge_bps * (1 - abs_prop_of_max_position * prop_skew_exit)
+if strategy_position > 0:
+    prop_skew_bid = prop_skew_entry
+    prop_skew_ask = -prop_skew_exit
 ```
 
-When the Strategy is short, asks increase the short position and bids reduce it:
+When the Strategy is short, asks increase the position and bids reduce it, so we should decrease the bid edge and increase the ask edge:
 
-```text
-bid_edge_bps = baseline_edge_bps * (1 - abs_prop_of_max_position * prop_skew_exit)
-ask_edge_bps = baseline_edge_bps * (1 + abs_prop_of_max_position * prop_skew_entry)
+```
+elif strategy_position < 0:
+    prop_skew_bid = -prop_skew_exit
+    prop_skew_ask = prop_skew_entry
+```
+
+When the Strategy is flat, both sides increase the position:
+
+```
+else:
+    prop_skew_bid = prop_skew_entry
+    prop_skew_ask = prop_skew_entry
+```
+
+Then
+```
+bid_edge_bps = baseline_edge_bps * (1 + abs_prop_of_max_position * prop_skew_bid)
+ask_edge_bps = baseline_edge_bps * (1 + abs_prop_of_max_position * prop_skew_ask)
 ```
 
 The Quoter then generates one bid and one ask:
@@ -216,18 +232,8 @@ Aggressors never leave resting liquidity on the book. If an Aggressor sends an
 order, the order should execute immediately against available liquidity or
 cancel the unfilled remainder.
 
-An aggressor uses the same fair-value and inventory-skew inputs, but omits the
-passive-order maintain threshold:
-
-```text
-quantity
-baseline_edge_bps
-max_position
-prop_skew_entry
-prop_skew_exit
-```
-
-Parameter meanings:
+An aggressor has the same parameters as the quoter, ecxept it doesn't have prop_maintain
+since there is no concept of passive-order maintainance:
 
 - `quantity` is the maximum IOC size in base units.
 - `baseline_edge_bps` is the edge required when the Strategy is flat.
@@ -254,25 +260,17 @@ aggressor = Aggressor(
 
 ### Position skew (`prop_skew_entry` and `prop_skew_exit`)
 
-For each Aggressor:
+Aggressors use the same position-skew calculation as Quoters. As before:
 
-```text
-prop_of_max_position = clamp(strategy_position / max_position, -1, 1)
-abs_prop_of_max_position = abs(prop_of_max_position)
+```
+bid_edge_bps = baseline_edge_bps * (1 + abs_prop_of_max_position * prop_skew_bid)
+ask_edge_bps = baseline_edge_bps * (1 + abs_prop_of_max_position * prop_skew_ask)
 ```
 
-When the Strategy is long, buys increase position and sells reduce it:
-
+Then:
 ```text
-required_buy_edge_bps = baseline_edge_bps * (1 + abs_prop_of_max_position * prop_skew_entry)
-required_sell_edge_bps = baseline_edge_bps * (1 - abs_prop_of_max_position * prop_skew_exit)
-```
-
-When the Strategy is short, sells increase position and buys reduce it:
-
-```text
-required_buy_edge_bps = baseline_edge_bps * (1 - abs_prop_of_max_position * prop_skew_exit)
-required_sell_edge_bps = baseline_edge_bps * (1 + abs_prop_of_max_position * prop_skew_entry)
+required_buy_edge_bps = bid_edge_bps
+required_sell_edge_bps = ask_edge_bps
 ```
 
 The Aggressor converts the required edge into maximum buy and minimum sell
