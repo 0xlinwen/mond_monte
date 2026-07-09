@@ -11,6 +11,7 @@
 - [Aggressor](#aggressor)
 - [Global Position](#global-position)
   - [LinearProjector](#linearprojector)
+  - [Python Construction](#python-construction)
   - [Global Skew](#global-skew)
 - [Inventory And Risk](#inventory-and-risk)
 
@@ -382,6 +383,92 @@ projected_positions = [100, 1]
 
 The Python object should construct a deterministic key using the same general
 approach as Signals, so equivalent projector configs produce the same key.
+
+### Python Construction
+
+When a `LinearProjector` object is passed directly to an Actor, the Python
+helper infers `global_position_projector_output_index` from the Actor's
+instrument:
+
+```python
+from algo_trading.signals import Midpoint
+from algo_trading.strategy import LinearProjector, Quoter
+
+KURU_INSTRUMENT = "KURU.MONUSDC"
+PERPL_INSTRUMENT = "PERPL.MONAUSDP"
+
+fair_value = Midpoint("COINBASE.MONUSD")
+global_position_projector = LinearProjector(
+    instruments=[KURU_INSTRUMENT, PERPL_INSTRUMENT],
+    weights=[1, 1],
+)
+
+common_quoter_params = {
+    "valuation": fair_value,
+    "quantity": 1_000,
+    "max_position": 100_000,
+    "max_global_position": 10_000,
+    "prop_skew_global_entry": 0.2,
+    "prop_skew_global_exit": 0.1,
+    "global_position_projector": global_position_projector,
+    "prop_skew_entry": 0.1,
+    "prop_skew_exit": 0,
+    "prop_maintain": 0.1,
+}
+
+kuru_quoter = Quoter(
+    instrument=KURU_INSTRUMENT,
+    baseline_edge_bps=3,
+    **common_quoter_params,
+)
+
+perpl_quoter = Quoter(
+    instrument=PERPL_INSTRUMENT,
+    baseline_edge_bps=5,
+    **common_quoter_params,
+)
+```
+
+If the Actor references a projector by id string instead of by Python object,
+the output index must be provided explicitly:
+
+```python
+kuru_quoter = Quoter(
+    valuation=fair_value,
+    instrument=KURU_INSTRUMENT,
+    quantity=1_000,
+    max_position=100_000,
+    baseline_edge_bps=3,
+    prop_skew_entry=0.1,
+    prop_skew_exit=0,
+    prop_maintain=0.1,
+    max_global_position=10_000,
+    prop_skew_global_entry=0.2,
+    prop_skew_global_exit=0.1,
+    global_position_projector=global_position_projector.id,
+    global_position_projector_output_index=0,
+)
+```
+
+Aggressors take the same global-position parameters as Quoters:
+
+```python
+from algo_trading.strategy import Aggressor
+
+perpl_aggressor = Aggressor(
+    valuation=fair_value,
+    instrument=PERPL_INSTRUMENT,
+    quantity=1_000,
+    max_position=100_000,
+    baseline_edge_bps=5,
+    prop_skew_entry=0.1,
+    prop_skew_exit=0,
+    max_global_position=10_000,
+    prop_skew_global_entry=0.2,
+    prop_skew_global_exit=0.1,
+    global_position_projector=global_position_projector,
+)
+```
 
 ### Global Skew
 

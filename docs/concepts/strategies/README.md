@@ -5,6 +5,7 @@
 - [Overview](#overview)
 - [Strategy Config](#strategy-config)
 - [Behavioral Details](#behavioral-details)
+  - [Two-Instrument Strategy Example](two_instrument_strategy.md)
 - [Strategy State Machine](#strategy-state-machine)
 
 ## Overview
@@ -136,6 +137,9 @@ Python-facing workflow.
   tracks inventory and the objective it optimizes.
 - [PnL Monitor](pnl_monitor.md) describes drawdown controls and PnL
   calculation.
+- [Two-Instrument Strategy Example](two_instrument_strategy.md) shows full
+  Python code for constructing a Strategy with one Quoter on Kuru and one
+  Quoter on Perpl.
 
 ## Strategy State Machine
 
