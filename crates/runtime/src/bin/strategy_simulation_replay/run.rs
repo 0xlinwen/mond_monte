@@ -435,7 +435,8 @@ fn replay_from_spec(spec: &SimulationSpec, init_ns: Timestamp) -> Result<Histori
         spec.instruments.clone(),
         init_ns,
         spec.end_ns,
-    )?)
+    )?
+    .with_end_coverage_required())
 }
 
 fn combined_signal_configs(cases: &[SimulationStrategyCaseSpec]) -> Result<Vec<SignalConfig>> {

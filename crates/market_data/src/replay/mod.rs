@@ -305,6 +305,7 @@ fn load_instrument_replay_stream(
     instrument: InstrumentId,
     init_ns: Timestamp,
     end_ns: Timestamp,
+    require_end_coverage: bool,
     #[cfg(feature = "profiling")] profiling_enabled: bool,
 ) -> Result<InstrumentReplayLoad> {
     #[cfg(feature = "profiling")]
@@ -318,6 +319,7 @@ fn load_instrument_replay_stream(
         &instrument,
         init_ns,
         end_ns,
+        require_end_coverage,
         #[cfg(feature = "profiling")]
         Some(&mut profile),
     )?;
@@ -363,6 +365,7 @@ impl HistoricalMarketDataReader {
             instrument,
             start_ns,
             end_ns,
+            false,
             #[cfg(feature = "profiling")]
             None,
         )
@@ -373,6 +376,7 @@ impl HistoricalMarketDataReader {
         instrument: &InstrumentId,
         start_ns: Timestamp,
         end_ns: Timestamp,
+        require_end_coverage: bool,
         #[cfg(feature = "profiling")] mut profile: Option<&mut HistoricalReplayProfile>,
     ) -> Result<Vec<MarketDataPacket>> {
         let (exchange, _) = instrument
@@ -385,6 +389,7 @@ impl HistoricalMarketDataReader {
                 instrument,
                 start_ns,
                 end_ns,
+                require_end_coverage,
                 #[cfg(feature = "profiling")]
                 profile.as_deref_mut(),
             ),
@@ -394,6 +399,7 @@ impl HistoricalMarketDataReader {
                     instrument,
                     start_ns,
                     end_ns,
+                    require_end_coverage,
                     #[cfg(feature = "profiling")]
                     profile.as_deref_mut(),
                 ),
@@ -403,6 +409,7 @@ impl HistoricalMarketDataReader {
                     instrument,
                     start_ns,
                     end_ns,
+                    require_end_coverage,
                     #[cfg(feature = "profiling")]
                     profile.as_deref_mut(),
                 ),
@@ -412,6 +419,7 @@ impl HistoricalMarketDataReader {
                     instrument,
                     start_ns,
                     end_ns,
+                    require_end_coverage,
                     #[cfg(feature = "profiling")]
                     profile.as_deref_mut(),
                 ),
@@ -420,6 +428,7 @@ impl HistoricalMarketDataReader {
                 instrument,
                 start_ns,
                 end_ns,
+                require_end_coverage,
                 #[cfg(feature = "profiling")]
                 profile.as_deref_mut(),
             ),
@@ -429,6 +438,7 @@ impl HistoricalMarketDataReader {
                     instrument,
                     start_ns,
                     end_ns,
+                    require_end_coverage,
                     #[cfg(feature = "profiling")]
                     profile.as_deref_mut(),
                 ),
@@ -437,6 +447,7 @@ impl HistoricalMarketDataReader {
                 instrument,
                 start_ns,
                 end_ns,
+                require_end_coverage,
                 #[cfg(feature = "profiling")]
                 profile.as_deref_mut(),
             ),
@@ -445,6 +456,7 @@ impl HistoricalMarketDataReader {
                 instrument,
                 start_ns,
                 end_ns,
+                require_end_coverage,
                 #[cfg(feature = "profiling")]
                 profile.as_deref_mut(),
             ),
@@ -458,6 +470,7 @@ pub struct HistoricalReplayRun {
     instruments: Vec<InstrumentId>,
     init_ns: Timestamp,
     end_ns: Timestamp,
+    require_end_coverage: bool,
     #[cfg(feature = "profiling")]
     profile: RefCell<HistoricalReplayProfile>,
 }
@@ -481,6 +494,7 @@ impl HistoricalReplayRun {
             instruments,
             init_ns,
             end_ns,
+            require_end_coverage: false,
             #[cfg(feature = "profiling")]
             profile: RefCell::new(HistoricalReplayProfile::default()),
         })
@@ -499,6 +513,11 @@ impl HistoricalReplayRun {
             init_ns,
             end_ns,
         )
+    }
+
+    pub fn with_end_coverage_required(mut self) -> Self {
+        self.require_end_coverage = true;
+        self
     }
 
     #[cfg(feature = "profiling")]
@@ -527,12 +546,14 @@ impl HistoricalReplayRun {
                 let instrument = instrument.clone();
                 let init_ns = self.init_ns;
                 let end_ns = self.end_ns;
+                let require_end_coverage = self.require_end_coverage;
                 handles.push(scope.spawn(move || {
                     load_instrument_replay_stream(
                         reader,
                         instrument,
                         init_ns,
                         end_ns,
+                        require_end_coverage,
                         #[cfg(feature = "profiling")]
                         profiling_enabled,
                     )

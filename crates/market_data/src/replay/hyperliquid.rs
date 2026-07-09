@@ -46,6 +46,7 @@ impl HyperliquidHistoricalSource {
         instrument: &InstrumentId,
         start_ns: Timestamp,
         end_ns: Timestamp,
+        require_end_coverage: bool,
         #[cfg(feature = "profiling")] mut profile: Option<&mut HistoricalReplayProfile>,
     ) -> Result<Vec<MarketDataPacket>> {
         let market = self.market_for_instrument(instrument)?;
@@ -62,6 +63,7 @@ impl HyperliquidHistoricalSource {
             start_ns_i64,
             end_ns_i64,
             instrument.as_str(),
+            require_end_coverage,
             &mut raw_events,
         )?;
         #[cfg(feature = "profiling")]
@@ -89,11 +91,14 @@ impl HyperliquidHistoricalSource {
         start_ns: i64,
         end_ns: i64,
         dataset_name: &str,
+        require_end_coverage: bool,
         events: &mut Vec<HyperliquidRawEvent>,
     ) -> Result<()> {
         let partition_root = market_data_partition_root(market_data_root, coin);
         let paths = discover_avro_files(&partition_root, start_ns, end_ns)?;
-        ensure_avro_files_cover_end(&paths, end_ns, dataset_name)?;
+        if require_end_coverage {
+            ensure_avro_files_cover_end(&paths, end_ns, dataset_name)?;
+        }
         for path in paths {
             read_event_file(&path, start_ns, end_ns, events)?;
         }

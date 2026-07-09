@@ -58,6 +58,7 @@ impl KuruHistoricalSource {
         instrument: &InstrumentId,
         start_ns: Timestamp,
         end_ns: Timestamp,
+        require_end_coverage: bool,
         #[cfg(feature = "profiling")] mut profile: Option<&mut HistoricalReplayProfile>,
     ) -> Result<Vec<MarketDataPacket>> {
         let market = self.market_for_instrument(instrument)?;
@@ -119,6 +120,7 @@ impl KuruHistoricalSource {
             end_ns_i64,
             seed_position.is_some(),
             &dataset_name,
+            require_end_coverage,
             &mut raw_events,
         )?;
         raw_events
@@ -173,6 +175,7 @@ impl KuruHistoricalSource {
         end_ns: i64,
         require_start_coverage: bool,
         dataset_name: &str,
+        require_end_coverage: bool,
         events: &mut Vec<KuruRawBookEvent>,
     ) -> Result<()> {
         let partition_root =
@@ -181,7 +184,9 @@ impl KuruHistoricalSource {
         if require_start_coverage {
             ensure_avro_files_cover_start(&paths, start_ns, dataset_name)?;
         }
-        ensure_avro_files_cover_end(&paths, end_ns, dataset_name)?;
+        if require_end_coverage {
+            ensure_avro_files_cover_end(&paths, end_ns, dataset_name)?;
+        }
         for path in paths {
             read_incremental_file(&path, start_ns, end_ns, events)?;
         }
