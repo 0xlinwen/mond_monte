@@ -5,8 +5,13 @@
 - [Overview](#overview)
 - [Fair Value](#fair-value)
 - [Quoter](#quoter)
-  - [Submit Versus Maintain Edges](#submit-versus-maintain-edges)
+  - [Base Edge (`baseline_edge_bps`)](#base-edge-baseline_edge_bps)
+  - [Position Skew (`prop_skew_entry` and `prop_skew_exit`)](#position-skew-prop_skew_entry-and-prop_skew_exit)
+  - [Submit vs maintenance edges](#submit-vs-maintenance-edges)
 - [Aggressor](#aggressor)
+- [Global Position](#global-position)
+  - [LinearProjector](#linearprojector)
+  - [Global Skew](#global-skew)
 - [Inventory And Risk](#inventory-and-risk)
 
 Actors turn signal-derived fair value into orders.
@@ -87,6 +92,11 @@ Use a quoter when you want to earn spread and provide liquidity.
 Multiple Quoters can create layered liquidity at different sizes and edges,
 often called a wedding cake of quotes.
 
+The first part of this section describes Quoter pricing using only the
+position in the instrument being quoted. Multi-instrument strategies can add a
+global position adjustment on top of this local skew; that is described in
+[Global Position](#global-position).
+
 Each Quoter has these parameters:
 
 - quantity
@@ -151,7 +161,9 @@ prop_of_max_position = clamp(strategy_position / max_position, -1, 1)
 abs_prop_of_max_position = abs(prop_of_max_position)
 ```
 
-When the Strategy is long, bids would increase the position and asks would it. Accordingly, we should increase the bid edge and decrease the ask edge:
+When the Strategy is long, bids would increase the position and asks would
+reduce it. Accordingly, we should increase the bid edge and decrease the ask
+edge:
 
 ```text
 if strategy_position > 0:
@@ -232,8 +244,8 @@ Aggressors never leave resting liquidity on the book. If an Aggressor sends an
 order, the order should execute immediately against available liquidity or
 cancel the unfilled remainder.
 
-An aggressor has the same parameters as the quoter, ecxept it doesn't have prop_maintain
-since there is no concept of passive-order maintainance:
+An aggressor has the same parameters as the quoter, except it does not have
+`prop_maintain` since there is no concept of passive-order maintenance:
 
 - `quantity` is the maximum IOC size in base units.
 - `baseline_edge_bps` is the edge required when the Strategy is flat.
@@ -268,6 +280,7 @@ ask_edge_bps = baseline_edge_bps * (1 + abs_prop_of_max_position * prop_skew_ask
 ```
 
 Then:
+
 ```text
 required_buy_edge_bps = bid_edge_bps
 required_sell_edge_bps = ask_edge_bps
@@ -297,14 +310,145 @@ Aggressors must respect Strategy state:
 - In `Stopped`, an Aggressor sends no orders unless a separate emergency policy
   explicitly allows it.
 
+## Global Position
+
+Multi-instrument strategies may want each Actor to react to total strategy
+inventory, not only the position in the instrument that Actor trades. A
+`GlobalPositionProjector` listens to the positions for all instruments in the
+Strategy and summarizes them as equivalent positions in the configured
+instrument set.
+
+Global position adjustment is optional. If an Actor does not set
+`global_position_projector`, it uses only its local `strategy_position`. If an
+Actor sets any global-position parameter, it must also set
+`global_position_projector`; config validation should raise an error otherwise.
+
+Actors support these optional global-position parameters:
+
+- `max_global_position`
+- `prop_skew_global_entry`
+- `prop_skew_global_exit`
+- `global_position_projector`
+- `global_position_projector_output_index`
+
+GlobalPositionProjectors have keys, similar to Signals. Python helpers compute
+the key deterministically based on the inputs, similar to how Signal keys are
+computed.
+
+### LinearProjector
+
+The codebase ships with `LinearProjector`, a simple `GlobalPositionProjector`
+that assigns linear weights to each instrument.
+
+`LinearProjector` takes:
+
+- `instruments`, an array of instrument ids.
+- `weights`, an array of conversion weights with the same length as
+  `instruments`.
+
+The weighted position is:
+
+```text
+weighted_position = dot(weights, positions)
+```
+
+The projected position for each instrument is:
+
+```text
+projected_position[i] = weighted_position / weights[i]
+```
+
+For example, suppose a strategy trades `MON` and a hypothetical `BIGMON`, where
+`BIGMON` is worth `100 MON`:
+
+```python
+from algo_trading.strategy import LinearProjector
+
+global_position_projector = LinearProjector(
+    instruments=["KURU.MONUSDC", "EXCH.BIGMONUSD"],
+    weights=[1, 100],
+)
+```
+
+If the strategy position is `+1000 MON` and `-9 BIGMON`, then:
+
+```text
+weighted_position = 1000 * 1 + -9 * 100
+weighted_position = 100
+
+projected_positions = [100 / 1, 100 / 100]
+projected_positions = [100, 1]
+```
+
+The Python object should construct a deterministic key using the same general
+approach as Signals, so equivalent projector configs produce the same key.
+
+### Global Skew
+
+When an Actor has a global projector, it reads its global position from the
+projector output:
+
+```text
+global_position = global_position_projector.get(global_position_projector_output_index)
+prop_of_max_global_position = clamp(global_position / max_global_position, -1, 1)
+abs_prop_of_max_global_position = abs(prop_of_max_global_position)
+```
+
+The global skew uses the same entry and exit convention as local position skew.
+When the Strategy is globally long, bids increase global position and asks
+reduce it:
+
+```text
+if prop_of_max_global_position > 0:
+    prop_skew_global_bid = prop_skew_global_entry
+    prop_skew_global_ask = -prop_skew_global_exit
+```
+
+When the Strategy is globally short, bids reduce global position and asks
+increase it:
+
+```text
+elif prop_of_max_global_position < 0:
+    prop_skew_global_bid = -prop_skew_global_exit
+    prop_skew_global_ask = prop_skew_global_entry
+```
+
+When the Strategy is globally flat, both sides increase global position:
+
+```text
+else:
+    prop_skew_global_bid = prop_skew_global_entry
+    prop_skew_global_ask = prop_skew_global_entry
+```
+
+The Actor then combines local and global skew into the final bid and ask edges:
+
+```text
+bid_edge_bps = baseline_edge_bps * (
+    1
+    + abs_prop_of_max_position * prop_skew_bid
+    + abs_prop_of_max_global_position * prop_skew_global_bid
+)
+
+ask_edge_bps = baseline_edge_bps * (
+    1
+    + abs_prop_of_max_position * prop_skew_ask
+    + abs_prop_of_max_global_position * prop_skew_global_ask
+)
+```
+
+Usually, if a strategy is trading multiple instruments, the global position
+skew will have a larger magnitude than the local (instrument-specific)
+position skew.
+
 
 ## Inventory And Risk
 
 Actors share strategy position and state. A fill from one actor affects the
 skew and risk limits seen by all other actors.
 
-The `Strategy` helper derives top-level `signals` and `feeds` from the Actor
-dependencies for the Rust runtime config:
+The [`Strategy`](strategies/README.md) helper derives top-level `signals` and
+`feeds` from the Actor dependencies for the Rust runtime config:
 
 ```python
 from algo_trading.strategy import Strategy
