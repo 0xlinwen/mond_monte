@@ -1,5 +1,5 @@
-use algo_mm_config::StrategyConfig;
-use algo_mm_core::{InstrumentId, SignalId, Timestamp};
+use algo_mm_config::{PnlValuationConfig, StrategyConfig};
+use algo_mm_core::{InstrumentId, Timestamp};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::{
@@ -26,8 +26,11 @@ struct RawSimulationSpec {
     #[serde(default)]
     tick_sizes: BTreeMap<InstrumentId, f64>,
     #[serde(default)]
-    pnl_valuation: Option<SignalId>,
-    simulator: SimulatorSpec,
+    pnl_valuation: Option<PnlValuationConfig>,
+    #[serde(default)]
+    simulator: Option<SimulatorSpec>,
+    #[serde(default)]
+    simulators: Vec<SimulatorSpec>,
     #[serde(default)]
     output: Option<OutputSpec>,
     #[serde(default)]
@@ -43,7 +46,7 @@ struct RawSimulationCaseSpec {
     #[serde(default)]
     strategy_path: Option<PathBuf>,
     #[serde(default)]
-    pnl_valuation: Option<SignalId>,
+    pnl_valuation: Option<PnlValuationConfig>,
     output: OutputSpec,
 }
 
@@ -58,15 +61,15 @@ pub(crate) struct SimulationSpec {
     pub(crate) init_ns: Option<Timestamp>,
     pub(crate) default_tick_size: f64,
     pub(crate) tick_sizes: BTreeMap<InstrumentId, f64>,
-    pub(crate) pnl_valuation: Option<SignalId>,
-    pub(crate) simulator: SimulatorSpec,
+    pub(crate) pnl_valuation: Option<PnlValuationConfig>,
+    pub(crate) simulators: Vec<SimulatorSpec>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct SimulationStrategyCaseSpec {
     pub(crate) name: String,
     pub(crate) strategy: StrategyConfig,
-    pub(crate) pnl_valuation: Option<SignalId>,
+    pub(crate) pnl_valuation: Option<PnlValuationConfig>,
     pub(crate) output: OutputSpec,
 }
 
@@ -77,6 +80,7 @@ impl SimulationSpec {
         let raw: RawSimulationSpec = serde_json::from_str(&input)
             .with_context(|| format!("failed to parse {}", path.display()))?;
         let strategy_cases = raw.load_strategy_cases(path)?;
+        let simulators = raw.load_simulators()?;
         let spec = Self {
             strategy_cases,
             market_data_root: raw.market_data_root,
@@ -88,7 +92,7 @@ impl SimulationSpec {
             default_tick_size: raw.default_tick_size,
             tick_sizes: raw.tick_sizes,
             pnl_valuation: raw.pnl_valuation,
-            simulator: raw.simulator,
+            simulators,
         };
         spec.validate()?;
         Ok(spec)
@@ -120,11 +124,25 @@ impl SimulationSpec {
         if self.default_tick_size <= 0.0 || !self.default_tick_size.is_finite() {
             bail!("default_tick_size must be positive and finite");
         }
+        if self.simulators.is_empty() {
+            bail!("simulation requires at least one simulator");
+        }
         Ok(())
     }
 }
 
 impl RawSimulationSpec {
+    fn load_simulators(&self) -> Result<Vec<SimulatorSpec>> {
+        match (&self.simulator, self.simulators.is_empty()) {
+            (Some(simulator), true) => Ok(vec![simulator.clone()]),
+            (None, false) => Ok(self.simulators.clone()),
+            (Some(_), false) => {
+                bail!("simulation must specify either simulator or simulators, not both")
+            }
+            (None, true) => bail!("simulation requires simulator"),
+        }
+    }
+
     fn load_strategy_cases(&self, config_path: &Path) -> Result<Vec<SimulationStrategyCaseSpec>> {
         if self.strategy_cases.is_empty() {
             let output = self
@@ -324,6 +342,49 @@ mod tests {
             spec.strategy_cases[1].output.states_csv_path(),
             PathBuf::from("edge_2bps/states.csv")
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn loads_multiple_simulators() {
+        let dir = test_dir("loads-multiple-simulators");
+        let strategy_path = dir.join("strategy.json");
+        let simulation_path = dir.join("simulation.json");
+        std::fs::write(&strategy_path, minimal_strategy_json()).unwrap();
+        std::fs::write(
+            &simulation_path,
+            r#"{
+              "strategy_path": "strategy.json",
+              "market_data_root": "/data/market_data",
+              "instruments": ["KURU.MONUSDC", "PERPL.MONAUSDP"],
+              "start_ns": 1,
+              "end_ns": 2,
+              "default_tick_size": 0.000001,
+              "simulators": [
+                {
+                  "instrument": "KURU.MONUSDC",
+                  "submit_latency_to_md_ms": 1
+                },
+                {
+                  "instrument": "PERPL.MONAUSDP",
+                  "submit_latency_to_md_ms": 2
+                }
+              ],
+              "output": {
+                "actions_csv": "actions.csv",
+                "responses_csv": "responses.csv"
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let spec = SimulationSpec::from_path(&simulation_path).unwrap();
+
+        assert_eq!(spec.simulators.len(), 2);
+        assert_eq!(spec.simulators[0].instrument, "KURU.MONUSDC".into());
+        assert_eq!(spec.simulators[0].submit_latency_to_md_ms, 1);
+        assert_eq!(spec.simulators[1].instrument, "PERPL.MONAUSDP".into());
+        assert_eq!(spec.simulators[1].submit_latency_to_md_ms, 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

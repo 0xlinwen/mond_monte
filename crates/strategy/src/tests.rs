@@ -887,6 +887,311 @@ fn from_config_builds_runtime_with_actor_valuations() {
 }
 
 #[test]
+fn linear_projector_uses_initial_positions_and_fill_updates() {
+    let config = StrategyConfig::from_json(
+        r#"
+        {
+          "actors": [
+            {
+              "id": "Quoter:global",
+              "type": "Quoter",
+              "valuation": "Midpoint:fair",
+              "instrument": "KURU.MONUSDC",
+              "quantity": 1000,
+              "max_position": 100000,
+              "baseline_edge_bps": 10,
+              "prop_skew_entry": 0,
+              "prop_skew_exit": 0,
+              "prop_maintain": 0.3,
+              "max_global_position": 1000,
+              "prop_skew_global_entry": 1,
+              "prop_skew_global_exit": 1,
+              "global_position_projector": "LinearProjector:mon_bigmon",
+              "global_position_projector_output_index": 0
+            }
+          ],
+          "global_position_projectors": [
+            {
+              "id": "LinearProjector:mon_bigmon",
+              "type": "LinearProjector",
+              "instruments": ["KURU.MONUSDC", "EXCH.BIGMONUSD"],
+              "weights": [1, 100]
+            }
+          ],
+          "signals": [
+            {
+              "id": "Midpoint:fair",
+              "type": "Midpoint",
+              "instrument": "REF.MONUSDC"
+            }
+          ],
+          "feeds": [
+            {
+              "instrument": "KURU.MONUSDC"
+            },
+            {
+              "instrument": "REF.MONUSDC"
+            }
+          ],
+          "starting_positions": {
+            "KURU.MONUSDC": 1000,
+            "EXCH.BIGMONUSD": -9
+          },
+          "pnl_monitor_params": {
+            "drawdown_reduce": 500,
+            "drawdown_shutdown": 1500
+          }
+        }
+        "#,
+    )
+    .unwrap();
+
+    let mut runtime =
+        StrategyRuntime::from_config(&config, &RuntimeBuildOptions::new(0.01)).unwrap();
+    let fair_values = BTreeMap::from([(SignalId::from("Midpoint:fair"), fair_value(100.0, true))]);
+    assert_eq!(
+        runtime.position_for_instrument(&InstrumentId::from("KURU.MONUSDC")),
+        1000.0
+    );
+    assert_eq!(
+        runtime.position_for_instrument(&InstrumentId::from("EXCH.BIGMONUSD")),
+        -9.0
+    );
+
+    assert_eq!(
+        runtime.collect_actor_intents_from_snapshots(&fair_values, &books()),
+        vec![
+            OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:global"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+                price: 99.89,
+                quantity: 1000.0,
+            },
+            OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:global"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+                price: 100.09,
+                quantity: 1000.0,
+            },
+        ]
+    );
+
+    runtime.apply_fill(
+        &InstrumentId::from("EXCH.BIGMONUSD"),
+        Fill::new(Side::Buy, 1.0, 1.0, 0.0),
+    );
+    assert_eq!(
+        runtime.position_for_instrument(&InstrumentId::from("EXCH.BIGMONUSD")),
+        -8.0
+    );
+
+    assert_eq!(
+        runtime.collect_actor_intents_from_snapshots(&fair_values, &books()),
+        vec![
+            OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:global"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+                price: 99.88,
+                quantity: 1000.0,
+            },
+            OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:global"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+                price: 100.08,
+                quantity: 1000.0,
+            },
+        ]
+    );
+}
+
+#[test]
+fn multi_instrument_quoters_use_linear_projector_for_global_skew() {
+    let config = StrategyConfig::from_json(
+        r#"
+        {
+          "actors": [
+            {
+              "id": "Quoter:kuru",
+              "type": "Quoter",
+              "valuation": "Midpoint:coinbase_mon",
+              "instrument": "KURU.MONUSDC",
+              "quantity": 1000,
+              "max_position": 100000,
+              "baseline_edge_bps": 3,
+              "prop_skew_entry": 0.1,
+              "prop_skew_exit": 0,
+              "prop_maintain": 0.1,
+              "max_global_position": 10000,
+              "prop_skew_global_entry": 0.2,
+              "prop_skew_global_exit": 0.1,
+              "global_position_projector": "LinearProjector:mon_venues",
+              "global_position_projector_output_index": 0
+            },
+            {
+              "id": "Quoter:perpl",
+              "type": "Quoter",
+              "valuation": "Midpoint:coinbase_mon",
+              "instrument": "PERPL.MONAUSDP",
+              "quantity": 1000,
+              "max_position": 100000,
+              "baseline_edge_bps": 5,
+              "prop_skew_entry": 0.1,
+              "prop_skew_exit": 0,
+              "prop_maintain": 0.1,
+              "max_global_position": 10000,
+              "prop_skew_global_entry": 0.2,
+              "prop_skew_global_exit": 0.1,
+              "global_position_projector": "LinearProjector:mon_venues",
+              "global_position_projector_output_index": 1
+            }
+          ],
+          "global_position_projectors": [
+            {
+              "id": "LinearProjector:mon_venues",
+              "type": "LinearProjector",
+              "instruments": ["KURU.MONUSDC", "PERPL.MONAUSDP"],
+              "weights": [1, 1]
+            }
+          ],
+          "signals": [
+            {
+              "id": "Midpoint:coinbase_mon",
+              "type": "Midpoint",
+              "instrument": "COINBASE.MONUSDC"
+            }
+          ],
+          "feeds": [
+            {
+              "instrument": "KURU.MONUSDC"
+            },
+            {
+              "instrument": "PERPL.MONAUSDP"
+            },
+            {
+              "instrument": "COINBASE.MONUSDC"
+            }
+          ],
+          "pnl_monitor_params": {
+            "drawdown_reduce": 500,
+            "drawdown_shutdown": 1500
+          }
+        }
+        "#,
+    )
+    .unwrap();
+
+    let mut runtime =
+        StrategyRuntime::from_config(&config, &RuntimeBuildOptions::new(0.01)).unwrap();
+    let fair_values = BTreeMap::from([(
+        SignalId::from("Midpoint:coinbase_mon"),
+        fair_value(100.0, true),
+    )]);
+    let books = BTreeMap::from([
+        (
+            InstrumentId::from("KURU.MONUSDC"),
+            BookEvent::new(
+                "KURU.MONUSDC",
+                vec![BookLevel::new(99.0, 1000.0)],
+                vec![BookLevel::new(101.0, 1000.0)],
+            ),
+        ),
+        (
+            InstrumentId::from("PERPL.MONAUSDP"),
+            BookEvent::new(
+                "PERPL.MONAUSDP",
+                vec![BookLevel::new(99.0, 1000.0)],
+                vec![BookLevel::new(101.0, 1000.0)],
+            ),
+        ),
+    ]);
+
+    let initial_intents = runtime.collect_actor_intents_from_snapshots(&fair_values, &books);
+    assert_submit_intent(
+        &initial_intents[0],
+        "Quoter:kuru",
+        "KURU.MONUSDC",
+        Side::Buy,
+        99.97,
+        1000.0,
+    );
+    assert_submit_intent(
+        &initial_intents[1],
+        "Quoter:kuru",
+        "KURU.MONUSDC",
+        Side::Sell,
+        100.03,
+        1000.0,
+    );
+    assert_submit_intent(
+        &initial_intents[2],
+        "Quoter:perpl",
+        "PERPL.MONAUSDP",
+        Side::Buy,
+        99.95,
+        1000.0,
+    );
+    assert_submit_intent(
+        &initial_intents[3],
+        "Quoter:perpl",
+        "PERPL.MONAUSDP",
+        Side::Sell,
+        100.05,
+        1000.0,
+    );
+
+    runtime.apply_fill(
+        &InstrumentId::from("KURU.MONUSDC"),
+        Fill::new(Side::Buy, 99.97, 1000.0, 0.0),
+    );
+
+    let skewed_intents = runtime.collect_actor_intents_from_snapshots(&fair_values, &books);
+    assert_eq!(
+        runtime.position_for_instrument(&InstrumentId::from("KURU.MONUSDC")),
+        1000.0
+    );
+    assert_eq!(
+        runtime.position_for_instrument(&InstrumentId::from("PERPL.MONAUSDP")),
+        0.0
+    );
+    assert_submit_intent(
+        &skewed_intents[0],
+        "Quoter:kuru",
+        "KURU.MONUSDC",
+        Side::Buy,
+        99.96,
+        1000.0,
+    );
+    assert_submit_intent(
+        &skewed_intents[1],
+        "Quoter:kuru",
+        "KURU.MONUSDC",
+        Side::Sell,
+        100.03,
+        1000.0,
+    );
+    assert_submit_intent(
+        &skewed_intents[2],
+        "Quoter:perpl",
+        "PERPL.MONAUSDP",
+        Side::Buy,
+        99.94,
+        1000.0,
+    );
+    assert_submit_intent(
+        &skewed_intents[3],
+        "Quoter:perpl",
+        "PERPL.MONAUSDP",
+        Side::Sell,
+        100.05,
+        1000.0,
+    );
+}
+
+#[test]
 fn engine_uses_strategy_pnl_valuation_unless_runtime_overrides_it() {
     let config = StrategyConfig::from_json(
         r#"
@@ -961,6 +1266,93 @@ fn engine_uses_strategy_pnl_valuation_unless_runtime_overrides_it() {
     assert_eq!(
         override_pnl_engine.pnl_valuation,
         SignalId::from("Midpoint:actor")
+    );
+}
+
+#[test]
+fn engine_accepts_instrument_pnl_valuation_map() {
+    let config = StrategyConfig::from_json(
+        r#"
+        {
+          "actors": [
+            {
+              "id": "Quoter:kuru",
+              "type": "Quoter",
+              "valuation": "Midpoint:kuru",
+              "instrument": "KURU.MONUSDC",
+              "quantity": 1000,
+              "max_position": 100000,
+              "baseline_edge_bps": 2,
+              "prop_skew_entry": 0.5,
+              "prop_skew_exit": 0.25,
+              "prop_maintain": 0.3
+            },
+            {
+              "id": "Quoter:perpl",
+              "type": "Quoter",
+              "valuation": "Midpoint:perpl",
+              "instrument": "PERPL.MONAUSDP",
+              "quantity": 1000,
+              "max_position": 100000,
+              "baseline_edge_bps": 2,
+              "prop_skew_entry": 0.5,
+              "prop_skew_exit": 0.25,
+              "prop_maintain": 0.3
+            }
+          ],
+          "signals": [
+            {
+              "id": "Midpoint:kuru",
+              "type": "Midpoint",
+              "instrument": "KURU.MONUSDC"
+            },
+            {
+              "id": "Midpoint:perpl",
+              "type": "Midpoint",
+              "instrument": "PERPL.MONAUSDP"
+            }
+          ],
+          "feeds": [
+            {
+              "instrument": "KURU.MONUSDC"
+            },
+            {
+              "instrument": "PERPL.MONAUSDP"
+            }
+          ],
+          "pnl_valuation": {
+            "KURU.MONUSDC": "Midpoint:kuru",
+            "PERPL.MONAUSDP": "Midpoint:perpl"
+          },
+          "pnl_monitor_params": {
+            "drawdown_reduce": 500,
+            "drawdown_shutdown": 1500,
+            "pnl_valuation_resume_delay_seconds": 0
+          }
+        }
+        "#,
+    )
+    .unwrap();
+
+    let engine = StrategyEngine::from_config(
+        &config,
+        &RuntimeBuildOptions::new(0.01),
+        &SignalRegistry::with_builtins(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        engine.pnl_valuations,
+        BTreeMap::from([
+            (
+                InstrumentId::from("KURU.MONUSDC"),
+                SignalId::from("Midpoint:kuru"),
+            ),
+            (
+                InstrumentId::from("PERPL.MONAUSDP"),
+                SignalId::from("Midpoint:perpl"),
+            ),
+        ])
     );
 }
 
@@ -1207,6 +1599,7 @@ fn engine_routes_end_of_packet_actor_decisions_before_impulse_reset() {
         order_manager: OrderManager::new("Strategy:test"),
         prod_strategy_id: 0,
         pnl_valuation: fair_signal.clone(),
+        pnl_valuations: BTreeMap::from([(InstrumentId::from("KURU.MONUSDC"), fair_signal.clone())]),
         resting_orders_dirty: true,
         #[cfg(feature = "profiling")]
         profile: StrategyEngineProfile::default(),
@@ -1949,6 +2342,32 @@ fn cancel(side: Side) -> OrderIntent {
         actor_id: ActorId::from("Actor:test"),
         instrument: InstrumentId::from("KURU.MONUSDC"),
         side,
+    }
+}
+
+fn assert_submit_intent(
+    intent: &OrderIntent,
+    expected_actor_id: &str,
+    expected_instrument: &str,
+    expected_side: Side,
+    expected_price: f64,
+    expected_quantity: f64,
+) {
+    match intent {
+        OrderIntent::SubmitLimit {
+            actor_id,
+            instrument,
+            side,
+            price,
+            quantity,
+        } => {
+            assert_eq!(actor_id, &ActorId::from(expected_actor_id));
+            assert_eq!(instrument, &InstrumentId::from(expected_instrument));
+            assert_eq!(*side, expected_side);
+            assert_close(*price, expected_price);
+            assert_close(*quantity, expected_quantity);
+        }
+        _ => panic!("expected submit limit intent, got {intent:?}"),
     }
 }
 

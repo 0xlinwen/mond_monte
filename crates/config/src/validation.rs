@@ -1,8 +1,9 @@
 use crate::{
-    ActorConfig, FeedConfig, KuruVenueConfig, LookaheadConfig, PnlMonitorParams, PostTradeConfig,
-    SamplerConfig, SignalConfig, StrategyConfig, VenueConfig,
+    ActorConfig, FeedConfig, GlobalPositionProjectorConfig, KuruVenueConfig, LookaheadConfig,
+    PnlMonitorParams, PnlValuationConfig, PostTradeConfig, SamplerConfig, SignalConfig,
+    StrategyConfig, VenueConfig,
 };
-use algo_mm_core::{SignalId, StrategyId};
+use algo_mm_core::{InstrumentId, SignalId, StrategyId};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -344,6 +345,7 @@ pub(crate) fn validate_lookaheads(
 pub(crate) fn validate_actors(
     actors: &[ActorConfig],
     signal_ids: &BTreeSet<SignalId>,
+    global_projectors: &BTreeMap<String, usize>,
     registry: &ValidationRegistry,
     errors: &mut Vec<ValidationError>,
 ) {
@@ -417,12 +419,76 @@ pub(crate) fn validate_actors(
         ] {
             validate_non_negative_param(&actor.params, &owner, field, errors);
         }
+        validate_actor_global_position_params(&actor.params, &owner, global_projectors, errors);
 
         if actor_type == "Quoter" {
             validate_non_negative_param(&actor.params, &owner, "prop_maintain", errors);
             validate_quoter_price_change_mode(&actor.params, &owner, errors);
         }
     }
+}
+
+pub(crate) fn validate_global_position_projectors(
+    projectors: &[GlobalPositionProjectorConfig],
+    errors: &mut Vec<ValidationError>,
+) -> BTreeMap<String, usize> {
+    let mut projector_ids = BTreeMap::new();
+
+    for (index, projector) in projectors.iter().enumerate() {
+        let path = format!("global_position_projectors[{index}]");
+        let Some(id) = &projector.id else {
+            errors.push(ValidationError::new(
+                format!("{path}.id"),
+                "missing projector id",
+            ));
+            continue;
+        };
+
+        if !is_valid_component_id(id) {
+            errors.push(ValidationError::new(
+                format!("{path}.id"),
+                "projector id must have the form ProjectorName:identifier",
+            ));
+        }
+
+        if projector_ids.insert(id.clone(), 0).is_some() {
+            errors.push(ValidationError::new(
+                format!("{path}.id"),
+                format!("duplicate projector id {id}"),
+            ));
+        }
+
+        let Some(projector_type) = &projector.projector_type else {
+            errors.push(ValidationError::new(
+                format!("{path}.type"),
+                "missing projector type",
+            ));
+            continue;
+        };
+
+        if let Some((family, _)) = id.split_once(':')
+            && family != projector_type
+        {
+            errors.push(ValidationError::new(
+                format!("{path}.id"),
+                format!("projector id family {family} does not match type {projector_type}"),
+            ));
+        }
+
+        match projector_type.as_str() {
+            "LinearProjector" => {
+                if let Some(len) = validate_linear_projector(&projector.params, &path, errors) {
+                    projector_ids.insert(id.clone(), len);
+                }
+            }
+            other => errors.push(ValidationError::new(
+                format!("{path}.type"),
+                format!("unknown global position projector type {other}"),
+            )),
+        }
+    }
+
+    projector_ids
 }
 
 pub(crate) fn validate_pnl_monitor_params(
@@ -452,6 +518,106 @@ pub(crate) fn validate_pnl_monitor_params(
         errors.push(ValidationError::new(
             "pnl_monitor_params",
             "drawdown_reduce must be less than or equal to drawdown_shutdown",
+        ));
+    }
+}
+
+fn validate_linear_projector(
+    params: &Map<String, Value>,
+    owner: &str,
+    errors: &mut Vec<ValidationError>,
+) -> Option<usize> {
+    let instruments = validate_instrument_array_param(params, owner, "instruments", errors)?;
+    let weights = validate_number_array_param(params, owner, "weights", errors)?;
+
+    if instruments.is_empty() {
+        errors.push(ValidationError::new(
+            format!("{owner}.instruments"),
+            "must be non-empty",
+        ));
+        return None;
+    }
+    if instruments.len() != weights.len() {
+        errors.push(ValidationError::new(
+            owner,
+            "instruments and weights must have the same length",
+        ));
+        return None;
+    }
+    for (index, weight) in weights.iter().enumerate() {
+        if *weight == 0.0 {
+            errors.push(ValidationError::new(
+                format!("{owner}.weights[{index}]"),
+                "must be non-zero",
+            ));
+        }
+    }
+
+    Some(instruments.len())
+}
+
+fn validate_actor_global_position_params(
+    params: &Map<String, Value>,
+    owner: &str,
+    global_projectors: &BTreeMap<String, usize>,
+    errors: &mut Vec<ValidationError>,
+) {
+    let global_fields = [
+        "max_global_position",
+        "prop_skew_global_entry",
+        "prop_skew_global_exit",
+        "global_position_projector_output_index",
+    ];
+    let projector = match params.get("global_position_projector") {
+        Some(Value::String(projector)) => Some(projector.as_str()),
+        Some(_) => {
+            errors.push(ValidationError::new(
+                format!("{owner}.global_position_projector"),
+                "must be a string",
+            ));
+            None
+        }
+        None => None,
+    };
+
+    let any_global_field = global_fields
+        .iter()
+        .any(|field| params.contains_key(*field));
+    let Some(projector) = projector else {
+        if any_global_field {
+            errors.push(ValidationError::new(
+                owner,
+                "global position params require global_position_projector",
+            ));
+        }
+        return;
+    };
+
+    let projector_len = match global_projectors.get(projector) {
+        Some(projector_len) => Some(*projector_len),
+        None => {
+            errors.push(ValidationError::new(
+                format!("{owner}.global_position_projector"),
+                format!("unknown global position projector {projector}"),
+            ));
+            None
+        }
+    };
+
+    validate_positive_param(params, owner, "max_global_position", errors);
+    validate_non_negative_param(params, owner, "prop_skew_global_entry", errors);
+    validate_non_negative_param(params, owner, "prop_skew_global_exit", errors);
+    if let Some(output_index) = validate_non_negative_integer_param(
+        params,
+        owner,
+        "global_position_projector_output_index",
+        errors,
+    ) && let Some(projector_len) = projector_len
+        && output_index as usize >= projector_len
+    {
+        errors.push(ValidationError::new(
+            format!("{owner}.global_position_projector_output_index"),
+            format!("must be less than projector output length {projector_len}"),
         ));
     }
 }
@@ -739,7 +905,7 @@ pub(crate) fn validate_strategy_venue_compatibility(
 }
 
 pub(crate) fn validate_pnl_valuation(
-    pnl_valuation: Option<&SignalId>,
+    pnl_valuation: Option<&PnlValuationConfig>,
     strategy: &StrategyConfig,
     path: impl Into<String>,
     errors: &mut Vec<ValidationError>,
@@ -747,15 +913,29 @@ pub(crate) fn validate_pnl_valuation(
     let Some(pnl_valuation) = pnl_valuation else {
         return;
     };
-    if !strategy
-        .signals
-        .iter()
-        .any(|signal| signal.id.as_ref() == Some(pnl_valuation))
+    let path = path.into();
+    if let PnlValuationConfig::ByInstrument(signals) = pnl_valuation
+        && signals.is_empty()
     {
         errors.push(ValidationError::new(
-            path,
-            format!("unknown PnL valuation signal {pnl_valuation}"),
+            path.clone(),
+            "must contain at least one instrument valuation",
         ));
+    }
+    for (instrument, signal_id) in pnl_valuation.signal_ids() {
+        if !strategy
+            .signals
+            .iter()
+            .any(|signal| signal.id.as_ref() == Some(signal_id))
+        {
+            let signal_path = instrument
+                .map(|instrument| format!("{path}.{instrument}"))
+                .unwrap_or_else(|| path.clone());
+            errors.push(ValidationError::new(
+                signal_path,
+                format!("unknown PnL valuation signal {signal_id}"),
+            ));
+        }
     }
 }
 
@@ -807,6 +987,26 @@ fn validate_positive_integer_param(
         }
         None if params.contains_key(field) => {
             errors.push(ValidationError::new(path, "must be a positive integer"));
+            None
+        }
+        None => {
+            errors.push(ValidationError::new(path, "missing integer field"));
+            None
+        }
+    }
+}
+
+fn validate_non_negative_integer_param(
+    params: &Map<String, Value>,
+    owner: &str,
+    field: &str,
+    errors: &mut Vec<ValidationError>,
+) -> Option<u64> {
+    let path = format!("{owner}.{field}");
+    match params.get(field).and_then(Value::as_u64) {
+        Some(value) => Some(value),
+        None if params.contains_key(field) => {
+            errors.push(ValidationError::new(path, "must be a non-negative integer"));
             None
         }
         None => {
@@ -877,6 +1077,71 @@ fn validate_number_value(
             None
         }
     }
+}
+
+fn validate_instrument_array_param(
+    params: &Map<String, Value>,
+    owner: &str,
+    field: &str,
+    errors: &mut Vec<ValidationError>,
+) -> Option<Vec<InstrumentId>> {
+    let path = format!("{owner}.{field}");
+    let Some(value) = params.get(field) else {
+        errors.push(ValidationError::new(path, "missing array field"));
+        return None;
+    };
+    let Some(values) = value.as_array() else {
+        errors.push(ValidationError::new(path, "must be an array"));
+        return None;
+    };
+
+    let mut instruments = Vec::with_capacity(values.len());
+    for (index, value) in values.iter().enumerate() {
+        match value.as_str() {
+            Some(instrument) if !instrument.is_empty() => {
+                instruments.push(InstrumentId::from(instrument))
+            }
+            Some(_) => errors.push(ValidationError::new(
+                format!("{path}[{index}]"),
+                "must be non-empty",
+            )),
+            None => errors.push(ValidationError::new(
+                format!("{path}[{index}]"),
+                "must be a string",
+            )),
+        }
+    }
+    Some(instruments)
+}
+
+fn validate_number_array_param(
+    params: &Map<String, Value>,
+    owner: &str,
+    field: &str,
+    errors: &mut Vec<ValidationError>,
+) -> Option<Vec<f64>> {
+    let path = format!("{owner}.{field}");
+    let Some(value) = params.get(field) else {
+        errors.push(ValidationError::new(path, "missing array field"));
+        return None;
+    };
+    let Some(values) = value.as_array() else {
+        errors.push(ValidationError::new(path, "must be an array"));
+        return None;
+    };
+
+    let mut numbers = Vec::with_capacity(values.len());
+    for (index, value) in values.iter().enumerate() {
+        let item_path = format!("{path}[{index}]");
+        if let Some(number) = validate_number_value(value, &item_path, errors) {
+            if !number.is_finite() {
+                errors.push(ValidationError::new(item_path, "must be finite"));
+            } else {
+                numbers.push(number);
+            }
+        }
+    }
+    Some(numbers)
 }
 
 fn validate_string_param(

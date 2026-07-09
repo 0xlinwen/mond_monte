@@ -4,7 +4,7 @@ import json
 import unittest
 
 from algo_trading.fit_signals import SpreadFilteredMidpointFitSignal
-from algo_trading.strategy import Aggressor, Quoter
+from algo_trading.strategy import Aggressor, LinearProjector, Quoter
 from algo_trading.signals import LinearCombination, Midpoint, PriceForSize
 from algo_trading.strategy import Strategy, StrategyRun
 
@@ -154,6 +154,74 @@ class StrategyDefinitionTests(unittest.TestCase):
         self.assertNotEqual(first.id, different_mode.id)
         self.assertTrue(first.id.startswith("Quoter:"))
 
+    def test_linear_projector_serializes_once_for_global_position_actor(self) -> None:
+        valuation = Midpoint("OKX.MONUSDT")
+        projector = LinearProjector(
+            instruments=["KURU.MONUSDC", "EXCH.BIGMONUSD"],
+            weights=[1, 100],
+        )
+        same_projector = LinearProjector(
+            instruments=["KURU.MONUSDC", "EXCH.BIGMONUSD"],
+            weights=[1, 100],
+        )
+        quoter = Quoter(
+            valuation=valuation,
+            instrument="KURU.MONUSDC",
+            quantity=1000,
+            max_position=100_000,
+            baseline_edge_bps=2,
+            prop_skew_entry=0.5,
+            prop_skew_exit=0.25,
+            prop_maintain=0.3,
+            max_global_position=10_000,
+            prop_skew_global_entry=1,
+            prop_skew_global_exit=0.5,
+            global_position_projector=projector,
+        )
+
+        payload = Strategy(
+            actors=[quoter],
+            pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1500},
+            starting_positions={"KURU.MONUSDC": 1000, "EXCH.BIGMONUSD": -9},
+            global_position_projectors=[same_projector],
+        ).to_dict()
+
+        self.assertEqual(projector.id, same_projector.id)
+        self.assertEqual(
+            payload["global_position_projectors"],
+            [
+                {
+                    "id": projector.id,
+                    "type": "LinearProjector",
+                    "instruments": ["KURU.MONUSDC", "EXCH.BIGMONUSD"],
+                    "weights": [1, 100],
+                }
+            ],
+        )
+        self.assertEqual(payload["actors"][0]["global_position_projector"], projector.id)
+        self.assertEqual(
+            payload["actors"][0]["global_position_projector_output_index"],
+            0,
+        )
+        self.assertEqual(
+            payload["starting_positions"],
+            {"KURU.MONUSDC": 1000, "EXCH.BIGMONUSD": -9},
+        )
+
+    def test_actor_global_position_params_require_projector(self) -> None:
+        with self.assertRaisesRegex(ValueError, "global_position_projector"):
+            Quoter(
+                valuation=Midpoint("OKX.MONUSDT"),
+                instrument="KURU.MONUSDC",
+                quantity=1000,
+                max_position=100_000,
+                baseline_edge_bps=2,
+                prop_skew_entry=0.5,
+                prop_skew_exit=0.25,
+                prop_maintain=0.3,
+                max_global_position=10_000,
+            )
+
     def test_strategy_signals_are_derived_from_actor_dependencies(self) -> None:
         midpoint = Midpoint("OKX.MONUSDT")
         quoter = Quoter(
@@ -216,6 +284,50 @@ class StrategyDefinitionTests(unittest.TestCase):
                 {"instrument": "COINBASE.MONUSDC"},
                 {"instrument": "KURU.MONUSDC"},
                 {"instrument": "OKX.MONUSDT"},
+            ],
+        )
+
+    def test_strategy_pnl_valuation_map_adds_all_signal_closures(self) -> None:
+        actor_valuation = Midpoint("OKX.MONUSDT")
+        kuru_pnl = SpreadFilteredMidpointFitSignal("COINBASE.MONUSDC").get_signal()
+        perpl_pnl = Midpoint("PERPL.MONAUSDP")
+        quoter = Quoter(
+            valuation=actor_valuation,
+            instrument="KURU.MONUSDC",
+            quantity=1000,
+            max_position=100_000,
+            baseline_edge_bps=2,
+            prop_skew_entry=0.5,
+            prop_skew_exit=0.25,
+            prop_maintain=0.3,
+        )
+
+        payload = Strategy(
+            actors=[quoter],
+            pnl_valuation={
+                "KURU.MONUSDC": kuru_pnl,
+                "PERPL.MONAUSDP": perpl_pnl,
+            },
+            pnl_monitor_params={"drawdown_reduce": 500, "drawdown_shutdown": 1500},
+        ).to_dict()
+
+        signal_ids = {signal["id"] for signal in payload["signals"]}
+        self.assertEqual(
+            payload["pnl_valuation"],
+            {
+                "KURU.MONUSDC": kuru_pnl.id,
+                "PERPL.MONAUSDP": perpl_pnl.id,
+            },
+        )
+        self.assertTrue({signal.id for signal in kuru_pnl.closure()} <= signal_ids)
+        self.assertIn(perpl_pnl.id, signal_ids)
+        self.assertEqual(
+            payload["feeds"],
+            [
+                {"instrument": "COINBASE.MONUSDC"},
+                {"instrument": "KURU.MONUSDC"},
+                {"instrument": "OKX.MONUSDT"},
+                {"instrument": "PERPL.MONAUSDP"},
             ],
         )
 

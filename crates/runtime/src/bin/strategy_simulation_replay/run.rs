@@ -4,14 +4,19 @@ use crate::{
     csv::write_simulation_csv_logs,
     handler::{MultiSimulationReplayHandler, SimulationReplayHandler, SimulationStrategyCase},
     spec::{SimulationSpec, SimulationStrategyCaseSpec},
-    summary::{SimulationRunSummary, SimulationSummary, final_pnl, final_pnl_from_snapshots},
+    summary::{
+        SimulationRunSummary, SimulationSummary, ending_positions, final_pnl,
+        final_pnl_from_snapshots, final_pnl_valuations, final_pnl_valuations_from_snapshots,
+    },
 };
 use algo_mm_config::SignalConfig;
 use algo_mm_core::{SignalId, Timestamp};
 use algo_mm_engine::{EventLoopClockConfig, MarketDataEngine, VenueEventLoop};
 use algo_mm_market_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
 use algo_mm_post_trade::InMemoryPostTradeSink;
-use algo_mm_simulator::{OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig};
+use algo_mm_simulator::{
+    MultiInstrumentOrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig,
+};
 use algo_mm_strategy::{RuntimeBuildOptions, StrategyEngine, StrategyRunner};
 use algo_mm_valuation::SignalRegistry;
 use anyhow::{Context, Result, bail};
@@ -69,7 +74,7 @@ fn run_single_simulation(
 
     let runner = StrategyRunner::new(
         engine,
-        simulator_from_spec(spec),
+        simulator_from_spec(spec)?,
         InMemoryPostTradeSink::new(),
     );
     let replay = replay_from_spec(spec, init_ns)?;
@@ -177,7 +182,7 @@ fn run_multi_simulation(
         };
         let runner = StrategyRunner::new(
             engine,
-            simulator_from_spec(spec),
+            simulator_from_spec(spec)?,
             InMemoryPostTradeSink::new(),
         );
         cases.push(SimulationStrategyCase::new(case.name.clone(), runner));
@@ -294,12 +299,24 @@ fn summarize_single_case(
         response_fills,
     )?;
 
+    let ending_position = ending_positions(&handler.runner.engine);
+    let pnl_valuation = final_pnl_valuations(
+        &handler.runner.engine,
+        handler.last_pnl_valuations.as_ref(),
+        handler.last_metrics,
+    )?;
+
     Ok(SimulationSummary {
-        pnl: final_pnl(&handler.runner.engine, handler.last_metrics)?,
+        pnl: final_pnl(
+            &handler.runner.engine,
+            handler.last_pnl_valuations.as_ref(),
+            handler.last_metrics,
+        )?,
+        pnl_valuation,
         num_orders_sent: handler.submitted_orders,
         num_orders_cancelled: handler.cancelled_orders,
         num_fills: handler.filled_orders,
-        ending_position: handler.runner.engine.strategy.state.position(),
+        ending_position,
     })
 }
 
@@ -338,17 +355,26 @@ fn summarize_multi_case(
         response_fills,
     )?;
 
+    let ending_position = ending_positions(&case.runner.engine);
+    let pnl_valuation = final_pnl_valuations_from_snapshots(
+        &case.runner.engine,
+        final_fair_values,
+        case.last_pnl_valuations.as_ref(),
+        case.last_metrics,
+    )?;
+
     Ok(SimulationSummary {
         pnl: final_pnl_from_snapshots(
-            &case.runner.engine.strategy.state,
-            &case.runner.engine.pnl_valuation,
+            &case.runner.engine,
             final_fair_values,
+            case.last_pnl_valuations.as_ref(),
             case.last_metrics,
         )?,
+        pnl_valuation,
         num_orders_sent: case.submitted_orders,
         num_orders_cancelled: case.cancelled_orders,
         num_fills: case.filled_orders,
-        ending_position: case.runner.engine.strategy.state.position(),
+        ending_position,
     })
 }
 
@@ -405,25 +431,28 @@ fn runtime_options(
         options = options.with_tick_size(instrument.clone(), *tick_size);
     }
     if let Some(pnl_valuation) = case.pnl_valuation.as_ref().or(spec.pnl_valuation.as_ref()) {
-        options = options.with_pnl_valuation(pnl_valuation.clone());
+        options = options.with_pnl_valuation_config(pnl_valuation.clone());
     }
     options
 }
 
-fn simulator_from_spec(spec: &SimulationSpec) -> OrderBookExchangeSimulator {
-    OrderBookExchangeSimulator::new(
-        spec.simulator.instrument.clone(),
-        OrderBookExchangeSimulatorConfig::new(
-            spec.simulator.submit_latency_to_md_ms,
-            spec.simulator.cancel_latency_to_md_ms,
+fn simulator_from_spec(spec: &SimulationSpec) -> Result<MultiInstrumentOrderBookExchangeSimulator> {
+    MultiInstrumentOrderBookExchangeSimulator::new(spec.simulators.iter().map(|simulator| {
+        (
+            simulator.instrument.clone(),
+            OrderBookExchangeSimulatorConfig::new(
+                simulator.submit_latency_to_md_ms,
+                simulator.cancel_latency_to_md_ms,
+            )
+            .with_modify_latency_to_md_ms(
+                simulator
+                    .modify_latency_to_md_ms
+                    .unwrap_or(simulator.cancel_latency_to_md_ms),
+            )
+            .with_fill_delta_vs_md_ms(simulator.fill_delta_vs_md_ms),
         )
-        .with_modify_latency_to_md_ms(
-            spec.simulator
-                .modify_latency_to_md_ms
-                .unwrap_or(spec.simulator.cancel_latency_to_md_ms),
-        )
-        .with_fill_delta_vs_md_ms(spec.simulator.fill_delta_vs_md_ms),
-    )
+    }))
+    .map_err(anyhow::Error::from)
 }
 
 fn replay_from_spec(spec: &SimulationSpec, init_ns: Timestamp) -> Result<HistoricalReplayRun> {

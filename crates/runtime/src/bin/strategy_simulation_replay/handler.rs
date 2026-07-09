@@ -10,7 +10,7 @@ use algo_mm_engine::{
 };
 use algo_mm_execution::{OrderEvent, OrderRequest};
 use algo_mm_post_trade::{ActionTriggerType, InMemoryPostTradeSink};
-use algo_mm_simulator::OrderBookExchangeSimulator;
+use algo_mm_simulator::MultiInstrumentOrderBookExchangeSimulator;
 use algo_mm_strategy::{
     StrategyEngineCycle, StrategyEngineOrderEventCycle, StrategyMetrics, StrategyRunner,
 };
@@ -19,7 +19,8 @@ use anyhow::{Result, anyhow};
 use std::collections::BTreeMap;
 
 pub(crate) struct SimulationReplayHandler {
-    pub(crate) runner: StrategyRunner<OrderBookExchangeSimulator, InMemoryPostTradeSink>,
+    pub(crate) runner:
+        StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, InMemoryPostTradeSink>,
     pub(crate) start_ns: Timestamp,
     pub(crate) submitted_orders: usize,
     pub(crate) cancel_requests: usize,
@@ -27,6 +28,7 @@ pub(crate) struct SimulationReplayHandler {
     pub(crate) filled_orders: usize,
     pub(crate) packets_in_window: usize,
     pub(crate) last_metrics: Option<StrategyMetrics>,
+    pub(crate) last_pnl_valuations: Option<BTreeMap<InstrumentId, f64>>,
     pub(crate) responses: Vec<SimulationResponseRecord>,
     pub(crate) state_records: Vec<SimulationStateRecord>,
     #[cfg(feature = "profiling")]
@@ -35,7 +37,7 @@ pub(crate) struct SimulationReplayHandler {
 
 impl SimulationReplayHandler {
     pub(crate) fn new(
-        runner: StrategyRunner<OrderBookExchangeSimulator, InMemoryPostTradeSink>,
+        runner: StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, InMemoryPostTradeSink>,
         start_ns: Timestamp,
         profile_enabled: bool,
     ) -> Self {
@@ -54,6 +56,7 @@ impl SimulationReplayHandler {
             filled_orders: 0,
             packets_in_window: 0,
             last_metrics: None,
+            last_pnl_valuations: None,
             responses: Vec::new(),
             state_records: Vec::new(),
             #[cfg(feature = "profiling")]
@@ -71,6 +74,7 @@ impl SimulationReplayHandler {
             &mut self.last_metrics,
             &mut self.state_records,
         );
+        self.record_latest_pnl_valuations_from_engine();
         count_order_requests(
             &cycle.order_requests,
             &mut self.submitted_orders,
@@ -138,8 +142,15 @@ impl SimulationReplayHandler {
             &mut self.last_metrics,
             &mut self.state_records,
         );
+        self.record_latest_pnl_valuations_from_engine();
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.record_order_event_cycle, record_start);
+    }
+
+    fn record_latest_pnl_valuations_from_engine(&mut self) {
+        if let Some(valuations) = self.runner.engine.pnl_valuation_values() {
+            self.last_pnl_valuations = Some(valuations);
+        }
     }
 }
 
@@ -218,12 +229,14 @@ impl EventLoopHandler for SimulationReplayHandler {
 
 pub(crate) struct SimulationStrategyCase {
     pub(crate) name: String,
-    pub(crate) runner: StrategyRunner<OrderBookExchangeSimulator, InMemoryPostTradeSink>,
+    pub(crate) runner:
+        StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, InMemoryPostTradeSink>,
     pub(crate) submitted_orders: usize,
     pub(crate) cancel_requests: usize,
     pub(crate) cancelled_orders: usize,
     pub(crate) filled_orders: usize,
     pub(crate) last_metrics: Option<StrategyMetrics>,
+    pub(crate) last_pnl_valuations: Option<BTreeMap<InstrumentId, f64>>,
     pub(crate) responses: Vec<SimulationResponseRecord>,
     pub(crate) state_records: Vec<SimulationStateRecord>,
 }
@@ -231,7 +244,7 @@ pub(crate) struct SimulationStrategyCase {
 impl SimulationStrategyCase {
     pub(crate) fn new(
         name: String,
-        runner: StrategyRunner<OrderBookExchangeSimulator, InMemoryPostTradeSink>,
+        runner: StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, InMemoryPostTradeSink>,
     ) -> Self {
         Self {
             name,
@@ -241,12 +254,18 @@ impl SimulationStrategyCase {
             cancelled_orders: 0,
             filled_orders: 0,
             last_metrics: None,
+            last_pnl_valuations: None,
             responses: Vec::new(),
             state_records: Vec::new(),
         }
     }
 
-    fn record_strategy_cycle(&mut self, timestamp: Timestamp, cycle: &StrategyEngineCycle) {
+    fn record_strategy_cycle(
+        &mut self,
+        timestamp: Timestamp,
+        cycle: &StrategyEngineCycle,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+    ) {
         record_latest_metrics_and_state(
             timestamp,
             cycle.metrics,
@@ -254,6 +273,7 @@ impl SimulationStrategyCase {
             &mut self.last_metrics,
             &mut self.state_records,
         );
+        self.record_latest_pnl_valuations_from(fair_values);
         count_order_requests(
             &cycle.order_requests,
             &mut self.submitted_orders,
@@ -278,7 +298,7 @@ impl SimulationStrategyCase {
                 )
             })?;
         for cycle in cycles {
-            self.record_order_event_cycle(&cycle, fallback_timestamp);
+            self.record_order_event_cycle(&cycle, fallback_timestamp, fair_values);
         }
         Ok(())
     }
@@ -287,6 +307,7 @@ impl SimulationStrategyCase {
         &mut self,
         cycle: &StrategyEngineOrderEventCycle,
         fallback_timestamp: Timestamp,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
     ) {
         count_order_requests(
             &cycle.order_requests,
@@ -316,6 +337,16 @@ impl SimulationStrategyCase {
             &mut self.last_metrics,
             &mut self.state_records,
         );
+        self.record_latest_pnl_valuations_from(fair_values);
+    }
+
+    fn record_latest_pnl_valuations_from(
+        &mut self,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+    ) {
+        if let Some(valuations) = self.runner.engine.pnl_valuation_values_from(fair_values) {
+            self.last_pnl_valuations = Some(valuations);
+        }
     }
 }
 
@@ -441,7 +472,7 @@ impl EventLoopHandler for MultiSimulationReplayHandler {
                         case.name
                     )
                 })?;
-            case.record_strategy_cycle(tick.timestamp_ns, cycle);
+            case.record_strategy_cycle(tick.timestamp_ns, cycle, &tail_fair_values);
         }
 
         self.market_data.on_time_clock_cleanup();
@@ -516,7 +547,7 @@ impl EventLoopHandler for MultiSimulationReplayHandler {
                         case.name
                     )
                 })?;
-            case.record_strategy_cycle(timestamp, cycle);
+            case.record_strategy_cycle(timestamp, cycle, &tail_fair_values);
         }
 
         self.market_data.on_after_packet();

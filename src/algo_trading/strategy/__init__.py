@@ -1,6 +1,7 @@
 """Strategy and signal specification builders."""
 
 from .actors import Actor, Aggressor, Quoter
+from .projectors import GlobalPositionProjector, LinearProjector
 from .simulation import (
     SimulationBatchResult,
     SimulationCase,
@@ -15,6 +16,8 @@ from .strategies import Strategy, StrategyRun
 __all__ = [
     "Actor",
     "Aggressor",
+    "GlobalPositionProjector",
+    "LinearProjector",
     "Quoter",
     "SimulationBatchResult",
     "SimulationCase",

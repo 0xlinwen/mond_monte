@@ -93,7 +93,91 @@ fn parses_strategy_pnl_valuation() {
 
     let config = StrategyConfig::from_json(&json).unwrap();
 
-    assert_eq!(config.pnl_valuation, Some(SignalId::from("Midpoint:okx")));
+    assert_eq!(
+        config.pnl_valuation,
+        Some(PnlValuationConfig::single("Midpoint:okx"))
+    );
+}
+
+#[test]
+fn parses_global_position_projectors() {
+    let json = VALID_STRATEGY
+        .replacen(
+            "      \"signals\": [",
+            r#"      "global_position_projectors": [
+        {
+          "id": "LinearProjector:mon_bigmon",
+          "type": "LinearProjector",
+          "instruments": ["KURU.MONUSDC", "EXCH.BIGMONUSD"],
+          "weights": [1, 100]
+        }
+      ],
+      "signals": ["#,
+            1,
+        )
+        .replace(
+            "\"prop_maintain\": 0.3",
+            r#""prop_maintain": 0.3,
+          "max_global_position": 1000,
+          "prop_skew_global_entry": 1,
+          "prop_skew_global_exit": 1,
+          "global_position_projector": "LinearProjector:mon_bigmon",
+          "global_position_projector_output_index": 0"#,
+        );
+
+    let config = StrategyConfig::from_json(&json).unwrap();
+
+    assert_eq!(config.global_position_projectors.len(), 1);
+    assert_eq!(
+        config.global_position_projectors[0].id.as_deref(),
+        Some("LinearProjector:mon_bigmon")
+    );
+    assert_eq!(
+        config.actors[0]
+            .params
+            .get("global_position_projector")
+            .and_then(Value::as_str),
+        Some("LinearProjector:mon_bigmon")
+    );
+}
+
+#[test]
+fn rejects_actor_global_position_params_without_projector() {
+    let json = VALID_STRATEGY.replace(
+        "\"prop_maintain\": 0.3",
+        r#""prop_maintain": 0.3,
+          "max_global_position": 1000,
+          "prop_skew_global_entry": 1,
+          "prop_skew_global_exit": 1,
+          "global_position_projector_output_index": 0"#,
+    );
+
+    assert_validation_message_contains(
+        StrategyConfig::from_json(&json),
+        "global position params require global_position_projector",
+    );
+}
+
+#[test]
+fn rejects_linear_projector_with_mismatched_weights() {
+    let json = VALID_STRATEGY.replacen(
+        "      \"signals\": [",
+        r#"      "global_position_projectors": [
+        {
+          "id": "LinearProjector:bad",
+          "type": "LinearProjector",
+          "instruments": ["KURU.MONUSDC", "EXCH.BIGMONUSD"],
+          "weights": [1]
+        }
+      ],
+      "signals": ["#,
+        1,
+    );
+
+    assert_validation_message_contains(
+        StrategyConfig::from_json(&json),
+        "instruments and weights must have the same length",
+    );
 }
 
 #[test]
@@ -156,7 +240,7 @@ fn parses_valid_runtime_json() {
     assert_eq!(config.default_tick_size, Some(0.01));
     assert_eq!(
         config.pnl_valuation,
-        Some(SignalId::from("LinearCombination:fair"))
+        Some(PnlValuationConfig::single("LinearCombination:fair"))
     );
     assert_eq!(config.venue.venue_type(), "Kuru");
     let venue = config.venue.as_kuru().unwrap();

@@ -1,17 +1,21 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 from typing import Any, Mapping, Sequence
 
 from algo_trading.signals import Signal
 
+from .projectors import GlobalPositionProjector
+
 JsonObject = dict[str, Any]
 
 
 def _json_value(value: Any) -> Any:
     if isinstance(value, Signal):
+        return value.id
+    if isinstance(value, GlobalPositionProjector):
         return value.id
     if isinstance(value, Mapping):
         return {str(key): _json_value(item) for key, item in value.items()}
@@ -32,6 +36,15 @@ class Actor:
     baseline_edge_bps: int | float
     prop_skew_entry: int | float
     prop_skew_exit: int | float
+    max_global_position: int | float | None = field(default=None, init=False)
+    prop_skew_global_entry: int | float | None = field(default=None, init=False)
+    prop_skew_global_exit: int | float | None = field(default=None, init=False)
+    global_position_projector: GlobalPositionProjector | str | None = field(
+        default=None, init=False
+    )
+    global_position_projector_output_index: int | None = field(
+        default=None, init=False
+    )
 
     @property
     def id(self) -> str:
@@ -52,8 +65,13 @@ class Actor:
             return self.valuation.closure()
         return []
 
+    def projector_closure(self) -> list[GlobalPositionProjector]:
+        if isinstance(self.global_position_projector, GlobalPositionProjector):
+            return [self.global_position_projector]
+        return []
+
     def _params_for_hash(self) -> JsonObject:
-        return {
+        payload: JsonObject = {
             "valuation": _json_value(self.valuation),
             "instrument": self.instrument,
             "quantity": self.quantity,
@@ -62,6 +80,90 @@ class Actor:
             "prop_skew_entry": self.prop_skew_entry,
             "prop_skew_exit": self.prop_skew_exit,
         }
+        if self.global_position_projector is not None:
+            payload.update(
+                {
+                    "max_global_position": self.max_global_position,
+                    "prop_skew_global_entry": self.prop_skew_global_entry,
+                    "prop_skew_global_exit": self.prop_skew_global_exit,
+                    "global_position_projector": _json_value(
+                        self.global_position_projector
+                    ),
+                    "global_position_projector_output_index": (
+                        self.global_position_projector_output_index
+                    ),
+                }
+            )
+        return payload
+
+
+def _normalize_global_position_params(
+    *,
+    instrument: str,
+    global_position_projector: GlobalPositionProjector | str | None,
+    max_global_position: int | float | None,
+    prop_skew_global_entry: int | float | None,
+    prop_skew_global_exit: int | float | None,
+    global_position_projector_output_index: int | None,
+) -> tuple[
+    GlobalPositionProjector | str | None,
+    int | float | None,
+    int | float | None,
+    int | float | None,
+    int | None,
+]:
+    global_values = [
+        max_global_position,
+        prop_skew_global_entry,
+        prop_skew_global_exit,
+        global_position_projector_output_index,
+    ]
+    if global_position_projector is None:
+        if any(value is not None for value in global_values):
+            raise ValueError(
+                "global position params require global_position_projector"
+            )
+        return None, None, None, None, None
+
+    if (
+        max_global_position is None
+        or prop_skew_global_entry is None
+        or prop_skew_global_exit is None
+    ):
+        raise ValueError(
+            "global position skew requires max_global_position, "
+            "prop_skew_global_entry, and prop_skew_global_exit"
+        )
+    if global_position_projector_output_index is None:
+        if not isinstance(global_position_projector, GlobalPositionProjector):
+            raise ValueError(
+                "global_position_projector_output_index is required when "
+                "global_position_projector is a string"
+            )
+        projector_instruments = getattr(global_position_projector, "instruments", None)
+        if projector_instruments is None:
+            raise ValueError(
+                "global_position_projector_output_index is required when "
+                "the projector does not expose instruments"
+            )
+        try:
+            global_position_projector_output_index = (
+                projector_instruments.index(instrument)
+            )
+        except ValueError as exc:
+            raise ValueError(
+                "global_position_projector_output_index is required when "
+                "the actor instrument is not in the projector"
+            ) from exc
+    if global_position_projector_output_index < 0:
+        raise ValueError("global_position_projector_output_index must be non-negative")
+    return (
+        global_position_projector,
+        max_global_position,
+        prop_skew_global_entry,
+        prop_skew_global_exit,
+        global_position_projector_output_index,
+    )
 
 
 @dataclass(frozen=True)
@@ -80,7 +182,26 @@ class Quoter(Actor):
         prop_skew_exit: int | float,
         prop_maintain: int | float,
         price_change_mode: str = "cancel_and_submit",
+        max_global_position: int | float | None = None,
+        prop_skew_global_entry: int | float | None = None,
+        prop_skew_global_exit: int | float | None = None,
+        global_position_projector: GlobalPositionProjector | str | None = None,
+        global_position_projector_output_index: int | None = None,
     ) -> None:
+        (
+            global_position_projector,
+            max_global_position,
+            prop_skew_global_entry,
+            prop_skew_global_exit,
+            global_position_projector_output_index,
+        ) = _normalize_global_position_params(
+            instrument=instrument,
+            global_position_projector=global_position_projector,
+            max_global_position=max_global_position,
+            prop_skew_global_entry=prop_skew_global_entry,
+            prop_skew_global_exit=prop_skew_global_exit,
+            global_position_projector_output_index=global_position_projector_output_index,
+        )
         object.__setattr__(self, "type", "Quoter")
         object.__setattr__(self, "valuation", valuation)
         object.__setattr__(self, "instrument", instrument)
@@ -91,6 +212,17 @@ class Quoter(Actor):
         object.__setattr__(self, "prop_skew_exit", prop_skew_exit)
         object.__setattr__(self, "prop_maintain", prop_maintain)
         object.__setattr__(self, "price_change_mode", price_change_mode)
+        object.__setattr__(self, "max_global_position", max_global_position)
+        object.__setattr__(self, "prop_skew_global_entry", prop_skew_global_entry)
+        object.__setattr__(self, "prop_skew_global_exit", prop_skew_global_exit)
+        object.__setattr__(
+            self, "global_position_projector", global_position_projector
+        )
+        object.__setattr__(
+            self,
+            "global_position_projector_output_index",
+            global_position_projector_output_index,
+        )
 
     def _params_for_hash(self) -> JsonObject:
         return {
@@ -111,7 +243,26 @@ class Aggressor(Actor):
         baseline_edge_bps: int | float,
         prop_skew_entry: int | float,
         prop_skew_exit: int | float,
+        max_global_position: int | float | None = None,
+        prop_skew_global_entry: int | float | None = None,
+        prop_skew_global_exit: int | float | None = None,
+        global_position_projector: GlobalPositionProjector | str | None = None,
+        global_position_projector_output_index: int | None = None,
     ) -> None:
+        (
+            global_position_projector,
+            max_global_position,
+            prop_skew_global_entry,
+            prop_skew_global_exit,
+            global_position_projector_output_index,
+        ) = _normalize_global_position_params(
+            instrument=instrument,
+            global_position_projector=global_position_projector,
+            max_global_position=max_global_position,
+            prop_skew_global_entry=prop_skew_global_entry,
+            prop_skew_global_exit=prop_skew_global_exit,
+            global_position_projector_output_index=global_position_projector_output_index,
+        )
         object.__setattr__(self, "type", "Aggressor")
         object.__setattr__(self, "valuation", valuation)
         object.__setattr__(self, "instrument", instrument)
@@ -120,3 +271,14 @@ class Aggressor(Actor):
         object.__setattr__(self, "baseline_edge_bps", baseline_edge_bps)
         object.__setattr__(self, "prop_skew_entry", prop_skew_entry)
         object.__setattr__(self, "prop_skew_exit", prop_skew_exit)
+        object.__setattr__(self, "max_global_position", max_global_position)
+        object.__setattr__(self, "prop_skew_global_entry", prop_skew_global_entry)
+        object.__setattr__(self, "prop_skew_global_exit", prop_skew_global_exit)
+        object.__setattr__(
+            self, "global_position_projector", global_position_projector
+        )
+        object.__setattr__(
+            self,
+            "global_position_projector_output_index",
+            global_position_projector_output_index,
+        )

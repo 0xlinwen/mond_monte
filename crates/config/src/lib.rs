@@ -1,15 +1,16 @@
 use algo_mm_core::{ActorId, InstrumentId, SignalId, StrategyId};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 mod validation;
 
 use validation::{
     AllowNegative, finish_validation, validate_actors, validate_capture_signals, validate_feeds,
-    validate_lookaheads, validate_optional_number, validate_output_format,
-    validate_pnl_monitor_params, validate_pnl_valuation, validate_positive_option,
-    validate_post_trade, validate_samplers, validate_signals, validate_strategy_id,
-    validate_strategy_venue_compatibility, validate_venue,
+    validate_global_position_projectors, validate_lookaheads, validate_optional_number,
+    validate_output_format, validate_pnl_monitor_params, validate_pnl_valuation,
+    validate_positive_option, validate_post_trade, validate_samplers, validate_signals,
+    validate_strategy_id, validate_strategy_venue_compatibility, validate_venue,
 };
 pub use validation::{ConfigError, ValidationError, ValidationRegistry};
 
@@ -20,7 +21,7 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub default_tick_size: Option<f64>,
     #[serde(default)]
-    pub pnl_valuation: Option<SignalId>,
+    pub pnl_valuation: Option<PnlValuationConfig>,
     pub venue: VenueConfig,
     pub strategy: StrategyConfig,
     #[serde(default)]
@@ -128,12 +129,57 @@ pub struct StrategyConfig {
     #[serde(default)]
     pub feeds: Vec<FeedConfig>,
     #[serde(default)]
+    pub global_position_projectors: Vec<GlobalPositionProjectorConfig>,
+    #[serde(default)]
     pub starting_position: Option<f64>,
+    #[serde(default)]
+    pub starting_positions: BTreeMap<InstrumentId, f64>,
     #[serde(default)]
     pub max_short_position: Option<f64>,
     #[serde(default)]
-    pub pnl_valuation: Option<SignalId>,
+    pub pnl_valuation: Option<PnlValuationConfig>,
     pub pnl_monitor_params: PnlMonitorParams,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PnlValuationConfig {
+    Single(SignalId),
+    ByInstrument(BTreeMap<InstrumentId, SignalId>),
+}
+
+impl PnlValuationConfig {
+    pub fn single(signal_id: impl Into<SignalId>) -> Self {
+        Self::Single(signal_id.into())
+    }
+
+    pub fn signal_ids(&self) -> Vec<(Option<&InstrumentId>, &SignalId)> {
+        match self {
+            Self::Single(signal_id) => vec![(None, signal_id)],
+            Self::ByInstrument(signals) => signals
+                .iter()
+                .map(|(instrument, signal_id)| (Some(instrument), signal_id))
+                .collect(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PnlValuationConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum RawPnlValuationConfig {
+            Single(SignalId),
+            ByInstrument(BTreeMap<InstrumentId, SignalId>),
+        }
+
+        match RawPnlValuationConfig::deserialize(deserializer)? {
+            RawPnlValuationConfig::Single(signal_id) => Ok(Self::Single(signal_id)),
+            RawPnlValuationConfig::ByInstrument(signals) => Ok(Self::ByInstrument(signals)),
+        }
+    }
 }
 
 impl StrategyConfig {
@@ -149,9 +195,12 @@ impl StrategyConfig {
     pub fn validate_with_registry(&self, registry: &ValidationRegistry) -> Result<(), ConfigError> {
         let mut errors = Vec::new();
         let signal_graph = validate_signals(&self.signals, registry, &mut errors);
+        let global_projectors =
+            validate_global_position_projectors(&self.global_position_projectors, &mut errors);
         validate_actors(
             &self.actors,
             &signal_graph.signal_ids,
+            &global_projectors,
             registry,
             &mut errors,
         );
@@ -162,6 +211,14 @@ impl StrategyConfig {
             AllowNegative::Yes,
             &mut errors,
         );
+        for (instrument, position) in &self.starting_positions {
+            validate_optional_number(
+                Some(*position),
+                &format!("starting_positions.{instrument}"),
+                AllowNegative::Yes,
+                &mut errors,
+            );
+        }
         validate_optional_number(
             self.max_short_position,
             "max_short_position",
@@ -301,6 +358,16 @@ pub struct ActorConfig {
     pub valuation: Option<SignalId>,
     #[serde(default)]
     pub instrument: Option<InstrumentId>,
+    #[serde(flatten)]
+    pub params: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct GlobalPositionProjectorConfig {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default, rename = "type")]
+    pub projector_type: Option<String>,
     #[serde(flatten)]
     pub params: Map<String, Value>,
 }

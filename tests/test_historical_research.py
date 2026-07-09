@@ -469,7 +469,8 @@ class HistoricalResearchTests(unittest.TestCase):
                                 "num_orders_sent": 1,
                                 "num_orders_cancelled": 0,
                                 "num_fills": 0,
-                                "ending_position": 0.0,
+                                "ending_position": {"KURU.MONUSDC": 0.0},
+                                "pnl_valuation": {"KURU.MONUSDC": 0.0},
                             }
                         ),
                     }.items():
@@ -514,7 +515,8 @@ class HistoricalResearchTests(unittest.TestCase):
                         "num_orders_sent": 1,
                         "num_orders_cancelled": 0,
                         "num_fills": 0,
-                        "ending_position": 0.0,
+                        "ending_position": {"KURU.MONUSDC": 0.0},
+                        "pnl_valuation": {"KURU.MONUSDC": 0.0},
                     }
                 ),
             )
@@ -657,14 +659,16 @@ class HistoricalResearchTests(unittest.TestCase):
                         "num_orders_sent": 1,
                         "num_orders_cancelled": 0,
                         "num_fills": 0,
-                        "ending_position": 0.0,
+                        "ending_position": {"KURU.MONUSDC": 0.0},
+                        "pnl_valuation": {"KURU.MONUSDC": 0.0},
                     },
                     "edge_2": {
                         "pnl": 1.0,
                         "num_orders_sent": 2,
                         "num_orders_cancelled": 1,
                         "num_fills": 1,
-                        "ending_position": 1000.0,
+                        "ending_position": {"KURU.MONUSDC": 1000.0},
+                        "pnl_valuation": {"KURU.MONUSDC": 0.0},
                     },
                 }
             }

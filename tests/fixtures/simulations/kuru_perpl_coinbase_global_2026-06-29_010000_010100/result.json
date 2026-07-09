@@ -1,0 +1,14 @@
+{
+  "ending_position": {
+    "KURU.MONUSDC": -5000.0,
+    "PERPL.MONAUSDP": 5841.0
+  },
+  "num_fills": 12,
+  "num_orders_cancelled": 29,
+  "num_orders_sent": 44,
+  "pnl": 0.5820209999999939,
+  "pnl_valuation": {
+    "KURU.MONUSDC": 0.018755,
+    "PERPL.MONAUSDP": 0.018755
+  }
+}

@@ -5,7 +5,10 @@ use algo_mm_actors::{
     Actor, ActorContext, ActorOrderEvent, ActorOrderStatus, OrderIntent, QuoterPriceChangeMode,
     RestingOrder, StrategyMode,
 };
-use algo_mm_config::{ActorConfig, PnlMonitorParams, StrategyConfig};
+use algo_mm_config::{
+    ActorConfig, GlobalPositionProjectorConfig, PnlMonitorParams, PnlValuationConfig,
+    StrategyConfig,
+};
 use algo_mm_core::{ActorId, BookEvent, InstrumentId, Side, SignalId, StrategyId};
 use algo_mm_execution::OrderManager;
 use algo_mm_valuation::{SignalNotification, SignalSnapshot};
@@ -19,6 +22,8 @@ pub struct ActorSlot {
     pub instrument: InstrumentId,
     pub tick_size: f64,
     pub resting_orders: Vec<RestingOrder>,
+    pub global_position_projector: Option<String>,
+    pub global_position_projector_output_index: Option<usize>,
 }
 
 impl ActorSlot {
@@ -35,6 +40,8 @@ impl ActorSlot {
             instrument: instrument.into(),
             tick_size,
             resting_orders: Vec::new(),
+            global_position_projector: None,
+            global_position_projector_output_index: None,
         }
     }
 
@@ -47,11 +54,88 @@ impl ActorSlot {
         self.resting_orders = resting_orders;
         self
     }
+
+    pub fn with_global_position_projector(
+        mut self,
+        projector: impl Into<String>,
+        output_index: usize,
+    ) -> Self {
+        self.global_position_projector = Some(projector.into());
+        self.global_position_projector_output_index = Some(output_index);
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinearProjector {
+    instruments: Vec<InstrumentId>,
+    weights: Vec<f64>,
+}
+
+impl LinearProjector {
+    pub fn new(instruments: Vec<InstrumentId>, weights: Vec<f64>) -> Result<Self, String> {
+        if instruments.is_empty() {
+            return Err("instruments must be non-empty".to_owned());
+        }
+        if instruments.len() != weights.len() {
+            return Err("instruments and weights must have the same length".to_owned());
+        }
+        if weights
+            .iter()
+            .any(|weight| !weight.is_finite() || *weight == 0.0)
+        {
+            return Err("weights must be finite and non-zero".to_owned());
+        }
+        Ok(Self {
+            instruments,
+            weights,
+        })
+    }
+
+    pub fn output_len(&self) -> usize {
+        self.instruments.len()
+    }
+
+    pub fn project(&self, positions: &BTreeMap<InstrumentId, f64>) -> Vec<f64> {
+        let weighted_position = self
+            .instruments
+            .iter()
+            .zip(&self.weights)
+            .map(|(instrument, weight)| positions.get(instrument).copied().unwrap_or(0.0) * weight)
+            .sum::<f64>();
+
+        self.weights
+            .iter()
+            .map(|weight| weighted_position / weight)
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum GlobalPositionProjector {
+    Linear(LinearProjector),
+}
+
+impl GlobalPositionProjector {
+    pub fn output_len(&self) -> usize {
+        match self {
+            Self::Linear(projector) => projector.output_len(),
+        }
+    }
+
+    pub fn project(&self, positions: &BTreeMap<InstrumentId, f64>) -> Vec<f64> {
+        match self {
+            Self::Linear(projector) => projector.project(positions),
+        }
+    }
 }
 
 pub struct StrategyRuntime {
     pub state: StrategyState,
     actors: Vec<ActorSlot>,
+    positions_by_instrument: BTreeMap<InstrumentId, f64>,
+    starting_positions_by_instrument: BTreeMap<InstrumentId, f64>,
+    global_position_projectors: BTreeMap<String, GlobalPositionProjector>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,7 +144,7 @@ pub struct RuntimeBuildOptions {
     pub prod_strategy_id: u64,
     pub default_tick_size: f64,
     pub tick_sizes: BTreeMap<InstrumentId, f64>,
-    pub pnl_valuation: Option<SignalId>,
+    pub pnl_valuation: Option<PnlValuationConfig>,
 }
 
 impl RuntimeBuildOptions {
@@ -90,7 +174,17 @@ impl RuntimeBuildOptions {
     }
 
     pub fn with_pnl_valuation(mut self, pnl_valuation: impl Into<SignalId>) -> Self {
-        self.pnl_valuation = Some(pnl_valuation.into());
+        self.pnl_valuation = Some(PnlValuationConfig::single(pnl_valuation.into()));
+        self
+    }
+
+    pub fn with_pnl_valuation_config(mut self, pnl_valuation: PnlValuationConfig) -> Self {
+        self.pnl_valuation = Some(pnl_valuation);
+        self
+    }
+
+    pub fn with_pnl_valuations(mut self, pnl_valuation: BTreeMap<InstrumentId, SignalId>) -> Self {
+        self.pnl_valuation = Some(PnlValuationConfig::ByInstrument(pnl_valuation));
         self
     }
 
@@ -115,6 +209,9 @@ impl StrategyRuntime {
         Self {
             state,
             actors: Vec::new(),
+            positions_by_instrument: BTreeMap::new(),
+            starting_positions_by_instrument: BTreeMap::new(),
+            global_position_projectors: BTreeMap::new(),
         }
     }
 
@@ -136,10 +233,21 @@ impl StrategyRuntime {
             .filter_map(|signal| signal.id.clone())
             .collect::<BTreeSet<_>>();
 
+        let global_position_projectors =
+            build_global_position_projectors(&config.global_position_projectors)?;
         let mut runtime = Self::new(state);
+        runtime.global_position_projectors = global_position_projectors;
         for (index, actor) in config.actors.iter().enumerate() {
-            runtime.add_actor(build_actor_slot(actor, index, &signal_ids, options)?);
+            runtime.add_actor(build_actor_slot(
+                actor,
+                index,
+                &signal_ids,
+                &runtime.global_position_projectors,
+                options,
+            )?);
         }
+        runtime.positions_by_instrument = initial_positions_by_instrument(config, &runtime.actors);
+        runtime.starting_positions_by_instrument = runtime.positions_by_instrument.clone();
         Ok(runtime)
     }
 
@@ -149,6 +257,69 @@ impl StrategyRuntime {
 
     pub fn actors(&self) -> &[ActorSlot] {
         &self.actors
+    }
+
+    pub fn positions_by_instrument(&self) -> &BTreeMap<InstrumentId, f64> {
+        &self.positions_by_instrument
+    }
+
+    pub fn starting_positions_by_instrument(&self) -> &BTreeMap<InstrumentId, f64> {
+        &self.starting_positions_by_instrument
+    }
+
+    pub fn traded_instruments(&self) -> BTreeSet<InstrumentId> {
+        self.actors
+            .iter()
+            .map(|slot| slot.instrument.clone())
+            .chain(self.positions_by_instrument.keys().cloned())
+            .chain(self.starting_positions_by_instrument.keys().cloned())
+            .collect()
+    }
+
+    pub fn position_value(&self, valuations: &BTreeMap<InstrumentId, f64>) -> Option<f64> {
+        self.value_for_positions(&self.positions_by_instrument, valuations)
+    }
+
+    pub fn starting_position_value(&self, valuations: &BTreeMap<InstrumentId, f64>) -> Option<f64> {
+        self.value_for_positions(&self.starting_positions_by_instrument, valuations)
+    }
+
+    pub fn position_for_instrument(&self, instrument: &InstrumentId) -> f64 {
+        self.positions_by_instrument
+            .get(instrument)
+            .copied()
+            .unwrap_or_else(|| {
+                if self.positions_by_instrument.is_empty() {
+                    self.state.position()
+                } else {
+                    0.0
+                }
+            })
+    }
+
+    pub fn apply_fill(&mut self, instrument: &InstrumentId, fill: crate::Fill) {
+        self.state.apply_fill(fill);
+        let signed_quantity = match fill.side {
+            Side::Buy => fill.quantity,
+            Side::Sell => -fill.quantity,
+        };
+        *self
+            .positions_by_instrument
+            .entry(instrument.clone())
+            .or_insert(0.0) += signed_quantity;
+    }
+
+    fn value_for_positions(
+        &self,
+        positions: &BTreeMap<InstrumentId, f64>,
+        valuations: &BTreeMap<InstrumentId, f64>,
+    ) -> Option<f64> {
+        let mut value = 0.0;
+        for (instrument, position) in positions {
+            let valuation = valuations.get(instrument)?;
+            value += position * valuation;
+        }
+        Some(value)
     }
 
     pub fn actor_slot(&self, actor_id: &ActorId, instrument: &InstrumentId) -> Option<&ActorSlot> {
@@ -206,12 +377,12 @@ impl StrategyRuntime {
             .map(|notification| notification.id.clone())
             .collect::<BTreeSet<_>>();
 
-        let mut projected_sell_quantity = self.working_sell_quantity();
+        let mut projected_sell_quantities = self.working_sell_quantities();
         let mut intents = Vec::new();
 
         self.collect_actor_intents_phase(
             books,
-            &mut projected_sell_quantity,
+            &mut projected_sell_quantities,
             &mut intents,
             |slot| fair_values.get(&slot.valuation).cloned(),
             |slot, ctx| {
@@ -260,12 +431,12 @@ impl StrategyRuntime {
             return Vec::new();
         }
 
-        let mut projected_sell_quantity = self.working_sell_quantity();
+        let mut projected_sell_quantities = self.working_sell_quantities();
         let mut intents = Vec::new();
 
         self.collect_actor_intents_phase(
             books,
-            &mut projected_sell_quantity,
+            &mut projected_sell_quantities,
             &mut intents,
             |slot| fair_values.get(&slot.valuation).cloned(),
             |slot, ctx| {
@@ -286,12 +457,12 @@ impl StrategyRuntime {
         books: &BTreeMap<InstrumentId, BookEvent>,
         event: &ActorOrderEvent,
     ) -> Vec<OrderIntent> {
-        let mut projected_sell_quantity = self.working_sell_quantity();
+        let mut projected_sell_quantities = self.working_sell_quantities();
         let mut intents = Vec::new();
 
         self.collect_actor_intents_phase(
             books,
-            &mut projected_sell_quantity,
+            &mut projected_sell_quantities,
             &mut intents,
             |slot| fair_values.get(&slot.valuation).cloned(),
             |slot, ctx| {
@@ -312,12 +483,12 @@ impl StrategyRuntime {
         fair_value_for_slot: impl FnMut(&ActorSlot) -> Option<SignalSnapshot>,
         actor_intents: impl FnMut(&ActorSlot, &ActorContext) -> Vec<OrderIntent>,
     ) -> Vec<OrderIntent> {
-        let mut projected_sell_quantity = self.working_sell_quantity();
+        let mut projected_sell_quantities = self.working_sell_quantities();
         let mut intents = Vec::new();
 
         self.collect_actor_intents_phase(
             books,
-            &mut projected_sell_quantity,
+            &mut projected_sell_quantities,
             &mut intents,
             fair_value_for_slot,
             actor_intents,
@@ -329,7 +500,7 @@ impl StrategyRuntime {
     fn collect_actor_intents_phase(
         &self,
         books: &BTreeMap<InstrumentId, BookEvent>,
-        projected_sell_quantity: &mut f64,
+        projected_sell_quantities: &mut BTreeMap<InstrumentId, f64>,
         intents: &mut Vec<OrderIntent>,
         mut fair_value_for_slot: impl FnMut(&ActorSlot) -> Option<SignalSnapshot>,
         mut actor_intents: impl FnMut(&ActorSlot, &ActorContext) -> Vec<OrderIntent>,
@@ -342,7 +513,8 @@ impl StrategyRuntime {
                 continue;
             };
             let ctx = ActorContext {
-                strategy_position: self.state.position(),
+                strategy_position: self.position_for_instrument(&slot.instrument),
+                global_position: self.global_position_for_slot(slot),
                 mode: self.state.mode,
                 fair_value,
                 book: book.clone(),
@@ -354,9 +526,9 @@ impl StrategyRuntime {
                 let Some(intent) = self.gate_intent(intent) else {
                     continue;
                 };
-                project_cancelled_sell_quantity(&intent, slot, projected_sell_quantity);
+                project_cancelled_sell_quantity(&intent, slot, projected_sell_quantities);
                 if let Some(intent) =
-                    self.gate_short_capacity(intent, slot, projected_sell_quantity)
+                    self.gate_short_capacity(intent, slot, projected_sell_quantities)
                 {
                     intents.push(intent);
                 }
@@ -365,17 +537,26 @@ impl StrategyRuntime {
     }
 
     pub fn working_sell_quantity(&self) -> f64 {
-        self.actors
-            .iter()
-            .flat_map(|slot| &slot.resting_orders)
-            .filter_map(|order| {
-                if order.side == Side::Sell {
-                    Some(order.quantity)
-                } else {
-                    None
-                }
-            })
-            .sum()
+        self.working_sell_quantities().values().sum()
+    }
+
+    pub fn working_sell_quantities(&self) -> BTreeMap<InstrumentId, f64> {
+        let mut quantities = BTreeMap::new();
+        for slot in &self.actors {
+            let quantity: f64 = slot
+                .resting_orders
+                .iter()
+                .filter_map(|order| {
+                    if order.side == Side::Sell {
+                        Some(order.quantity)
+                    } else {
+                        None
+                    }
+                })
+                .sum();
+            *quantities.entry(slot.instrument.clone()).or_insert(0.0) += quantity;
+        }
+        quantities
     }
 
     pub fn gate_intent(&self, intent: OrderIntent) -> Option<OrderIntent> {
@@ -390,10 +571,22 @@ impl StrategyRuntime {
                 | OrderIntent::ModifyLimit { .. } => None,
             },
             StrategyMode::ReducePosition => match intent {
-                OrderIntent::SubmitLimit { side, .. }
-                | OrderIntent::SubmitIoc { side, .. }
-                | OrderIntent::ModifyLimit { side, .. } => {
-                    if side_reduces_position(side, self.state.position()) {
+                OrderIntent::SubmitLimit {
+                    ref instrument,
+                    side,
+                    ..
+                }
+                | OrderIntent::SubmitIoc {
+                    ref instrument,
+                    side,
+                    ..
+                }
+                | OrderIntent::ModifyLimit {
+                    ref instrument,
+                    side,
+                    ..
+                } => {
+                    if side_reduces_position(side, self.position_for_instrument(instrument)) {
                         Some(intent)
                     } else {
                         None
@@ -408,7 +601,7 @@ impl StrategyRuntime {
         &self,
         intent: OrderIntent,
         slot: &ActorSlot,
-        projected_sell_quantity: &mut f64,
+        projected_sell_quantities: &mut BTreeMap<InstrumentId, f64>,
     ) -> Option<OrderIntent> {
         let Some(max_short_position) = self.state.max_short_position else {
             return Some(intent);
@@ -436,20 +629,34 @@ impl StrategyRuntime {
             _ => return Some(intent),
         };
 
+        let projected_sell_quantity = projected_sell_quantities
+            .entry(slot.instrument.clone())
+            .or_insert(0.0);
         let next_projected_sell_quantity = *projected_sell_quantity + sell_quantity;
-        if self.state.short_exposure(next_projected_sell_quantity) > max_short_position {
+        let position = self.position_for_instrument(&slot.instrument);
+        if short_exposure(position, next_projected_sell_quantity) > max_short_position {
             return None;
         }
 
         *projected_sell_quantity = next_projected_sell_quantity;
         Some(intent)
     }
+
+    fn global_position_for_slot(&self, slot: &ActorSlot) -> Option<f64> {
+        let projector_id = slot.global_position_projector.as_ref()?;
+        let output_index = slot.global_position_projector_output_index?;
+        let projected_positions = self
+            .global_position_projectors
+            .get(projector_id)?
+            .project(&self.positions_by_instrument);
+        projected_positions.get(output_index).copied()
+    }
 }
 
 fn project_cancelled_sell_quantity(
     intent: &OrderIntent,
     slot: &ActorSlot,
-    projected_sell_quantity: &mut f64,
+    projected_sell_quantities: &mut BTreeMap<InstrumentId, f64>,
 ) {
     let cancelled_quantity = match intent {
         OrderIntent::Cancel {
@@ -466,7 +673,14 @@ fn project_cancelled_sell_quantity(
         _ => 0.0,
     };
 
+    let projected_sell_quantity = projected_sell_quantities
+        .entry(slot.instrument.clone())
+        .or_insert(0.0);
     *projected_sell_quantity = (*projected_sell_quantity - cancelled_quantity).max(0.0);
+}
+
+fn short_exposure(position: f64, working_sell_quantity: f64) -> f64 {
+    (working_sell_quantity - position).max(0.0)
 }
 
 fn preferred_resting_quantity(slot: &ActorSlot, side: Side) -> Option<f64> {
@@ -503,10 +717,84 @@ fn drawdown_params_from_config(config: &PnlMonitorParams) -> DrawdownParams {
     )
 }
 
+fn build_global_position_projectors(
+    configs: &[GlobalPositionProjectorConfig],
+) -> Result<BTreeMap<String, GlobalPositionProjector>, StrategyBuildError> {
+    let mut projectors = BTreeMap::new();
+    for (index, config) in configs.iter().enumerate() {
+        let owner = projector_owner(config, index);
+        let id = config
+            .id
+            .clone()
+            .ok_or_else(|| StrategyBuildError::MissingField {
+                owner: format!("global_position_projectors[{index}]"),
+                field: "id",
+            })?;
+        let projector_type =
+            config
+                .projector_type
+                .clone()
+                .ok_or_else(|| StrategyBuildError::MissingField {
+                    owner: owner.clone(),
+                    field: "type",
+                })?;
+        let projector = match projector_type.as_str() {
+            "LinearProjector" => {
+                GlobalPositionProjector::Linear(build_linear_projector(&config.params, &owner)?)
+            }
+            _ => {
+                return Err(StrategyBuildError::InvalidField {
+                    owner,
+                    field: "type",
+                    message: format!("unknown global position projector type {projector_type}"),
+                });
+            }
+        };
+        projectors.insert(id, projector);
+    }
+    Ok(projectors)
+}
+
+fn build_linear_projector(
+    params: &Map<String, Value>,
+    owner: &str,
+) -> Result<LinearProjector, StrategyBuildError> {
+    let instruments = required_string_array_param(params, owner, "instruments")?
+        .into_iter()
+        .map(InstrumentId::from)
+        .collect::<Vec<_>>();
+    let weights = required_numeric_array_param(params, owner, "weights")?;
+    LinearProjector::new(instruments, weights).map_err(|message| StrategyBuildError::InvalidField {
+        owner: owner.to_owned(),
+        field: "weights",
+        message,
+    })
+}
+
+fn initial_positions_by_instrument(
+    config: &StrategyConfig,
+    actors: &[ActorSlot],
+) -> BTreeMap<InstrumentId, f64> {
+    let mut positions = config.starting_positions.clone();
+    if !positions.is_empty() {
+        return positions;
+    }
+
+    let starting_position = config.starting_position.unwrap_or(0.0);
+    if starting_position == 0.0 {
+        return positions;
+    }
+    if let Some(instrument) = single_actor_instrument(actors) {
+        positions.insert(instrument.clone(), starting_position);
+    }
+    positions
+}
+
 fn build_actor_slot(
     config: &ActorConfig,
     index: usize,
     signal_ids: &BTreeSet<SignalId>,
+    global_projectors: &BTreeMap<String, GlobalPositionProjector>,
     options: &RuntimeBuildOptions,
 ) -> Result<ActorSlot, StrategyBuildError> {
     let owner = actor_owner(config, index);
@@ -517,6 +805,8 @@ fn build_actor_slot(
         return Err(StrategyBuildError::UnknownValuationSignal { owner, valuation });
     }
     let instrument = required_instrument(config, index)?;
+    let global_projector_ref =
+        optional_actor_global_projector_ref(config, index, global_projectors)?;
     let params = actor_params(config, actor_id, instrument.clone(), index)?;
     let tick_size = options.tick_size_for(&instrument)?;
 
@@ -535,7 +825,12 @@ fn build_actor_slot(
         }
     };
 
-    Ok(ActorSlot::new(actor, valuation, instrument, tick_size).with_actor_type(actor_type))
+    let mut slot =
+        ActorSlot::new(actor, valuation, instrument, tick_size).with_actor_type(actor_type);
+    if let Some((projector, output_index)) = global_projector_ref {
+        slot = slot.with_global_position_projector(projector, output_index);
+    }
+    Ok(slot)
 }
 
 fn actor_params(
@@ -545,7 +840,7 @@ fn actor_params(
     index: usize,
 ) -> Result<algo_mm_actors::ActorParams, StrategyBuildError> {
     let owner = actor_owner(config, index);
-    Ok(algo_mm_actors::ActorParams::new(
+    let mut params = algo_mm_actors::ActorParams::new(
         actor_id,
         instrument,
         required_numeric_param(&config.params, &owner, "quantity")?,
@@ -553,7 +848,29 @@ fn actor_params(
         required_numeric_param(&config.params, &owner, "baseline_edge_bps")?,
         required_numeric_param(&config.params, &owner, "prop_skew_entry")?,
         required_numeric_param(&config.params, &owner, "prop_skew_exit")?,
-    ))
+    );
+    if config.params.contains_key("global_position_projector") {
+        params = params.with_global_skew(
+            required_numeric_param(&config.params, &owner, "max_global_position")?,
+            required_numeric_param(&config.params, &owner, "prop_skew_global_entry")?,
+            required_numeric_param(&config.params, &owner, "prop_skew_global_exit")?,
+        );
+    } else if [
+        "max_global_position",
+        "prop_skew_global_entry",
+        "prop_skew_global_exit",
+        "global_position_projector_output_index",
+    ]
+    .iter()
+    .any(|field| config.params.contains_key(*field))
+    {
+        return Err(StrategyBuildError::InvalidField {
+            owner,
+            field: "global_position_projector",
+            message: "required when global position params are set".to_owned(),
+        });
+    }
+    Ok(params)
 }
 
 fn actor_owner(config: &ActorConfig, index: usize) -> String {
@@ -562,6 +879,22 @@ fn actor_owner(config: &ActorConfig, index: usize) -> String {
         .as_ref()
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("actors[{index}]"))
+}
+
+fn projector_owner(config: &GlobalPositionProjectorConfig, index: usize) -> String {
+    config
+        .id
+        .as_ref()
+        .cloned()
+        .unwrap_or_else(|| format!("global_position_projectors[{index}]"))
+}
+
+fn single_actor_instrument(actors: &[ActorSlot]) -> Option<&InstrumentId> {
+    let mut instruments = actors.iter().map(|slot| &slot.instrument);
+    let first = instruments.next()?;
+    instruments
+        .all(|instrument| instrument == first)
+        .then_some(first)
 }
 
 fn required_actor_id(config: &ActorConfig, index: usize) -> Result<ActorId, StrategyBuildError> {
@@ -632,6 +965,140 @@ fn required_numeric_param(
     }
 
     Ok(value)
+}
+
+fn required_string_array_param(
+    params: &Map<String, Value>,
+    owner: &str,
+    field: &'static str,
+) -> Result<Vec<String>, StrategyBuildError> {
+    let value = params
+        .get(field)
+        .ok_or_else(|| StrategyBuildError::MissingField {
+            owner: owner.to_owned(),
+            field,
+        })?;
+    let values = value
+        .as_array()
+        .ok_or_else(|| StrategyBuildError::InvalidField {
+            owner: owner.to_owned(),
+            field,
+            message: "must be an array".to_owned(),
+        })?;
+    let mut strings = Vec::with_capacity(values.len());
+    for value in values {
+        let value = value
+            .as_str()
+            .ok_or_else(|| StrategyBuildError::InvalidField {
+                owner: owner.to_owned(),
+                field,
+                message: "must contain only strings".to_owned(),
+            })?;
+        if value.is_empty() {
+            return Err(StrategyBuildError::InvalidField {
+                owner: owner.to_owned(),
+                field,
+                message: "must contain only non-empty strings".to_owned(),
+            });
+        }
+        strings.push(value.to_owned());
+    }
+    Ok(strings)
+}
+
+fn required_numeric_array_param(
+    params: &Map<String, Value>,
+    owner: &str,
+    field: &'static str,
+) -> Result<Vec<f64>, StrategyBuildError> {
+    let value = params
+        .get(field)
+        .ok_or_else(|| StrategyBuildError::MissingField {
+            owner: owner.to_owned(),
+            field,
+        })?;
+    let values = value
+        .as_array()
+        .ok_or_else(|| StrategyBuildError::InvalidField {
+            owner: owner.to_owned(),
+            field,
+            message: "must be an array".to_owned(),
+        })?;
+    values
+        .iter()
+        .map(|value| {
+            value
+                .as_f64()
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| StrategyBuildError::InvalidNumericField {
+                    owner: owner.to_owned(),
+                    field,
+                })
+        })
+        .collect()
+}
+
+fn optional_actor_global_projector_ref(
+    config: &ActorConfig,
+    index: usize,
+    global_projectors: &BTreeMap<String, GlobalPositionProjector>,
+) -> Result<Option<(String, usize)>, StrategyBuildError> {
+    let owner = actor_owner(config, index);
+    let Some(projector) = config.params.get("global_position_projector") else {
+        return Ok(None);
+    };
+    let projector = projector
+        .as_str()
+        .ok_or_else(|| StrategyBuildError::InvalidField {
+            owner: owner.clone(),
+            field: "global_position_projector",
+            message: "must be a string".to_owned(),
+        })?
+        .to_owned();
+    let projector_config =
+        global_projectors
+            .get(&projector)
+            .ok_or_else(|| StrategyBuildError::InvalidField {
+                owner: owner.clone(),
+                field: "global_position_projector",
+                message: format!("unknown global position projector {projector}"),
+            })?;
+    let output_index = required_usize_param(
+        &config.params,
+        &owner,
+        "global_position_projector_output_index",
+    )?;
+    if output_index >= projector_config.output_len() {
+        return Err(StrategyBuildError::InvalidField {
+            owner,
+            field: "global_position_projector_output_index",
+            message: format!(
+                "must be less than projector output length {}",
+                projector_config.output_len()
+            ),
+        });
+    }
+    Ok(Some((projector, output_index)))
+}
+
+fn required_usize_param(
+    params: &Map<String, Value>,
+    owner: &str,
+    field: &'static str,
+) -> Result<usize, StrategyBuildError> {
+    let value = params
+        .get(field)
+        .ok_or_else(|| StrategyBuildError::MissingField {
+            owner: owner.to_owned(),
+            field,
+        })?
+        .as_u64()
+        .ok_or_else(|| StrategyBuildError::InvalidField {
+            owner: owner.to_owned(),
+            field,
+            message: "must be a non-negative integer".to_owned(),
+        })?;
+    Ok(value as usize)
 }
 
 fn optional_quoter_price_change_mode(

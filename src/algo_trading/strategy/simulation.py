@@ -10,6 +10,7 @@ from typing import Any, Mapping, Sequence
 from .strategies import Strategy
 
 JsonObject = dict[str, Any]
+PnlValuation = str | Mapping[str, str]
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,9 @@ class SimulatorConfig:
         if self.modify_latency_to_md_ms is not None:
             payload["modify_latency_to_md_ms"] = self.modify_latency_to_md_ms
         return payload
+
+
+SimulatorConfigInput = SimulatorConfig | Sequence[SimulatorConfig]
 
 
 @dataclass(frozen=True)
@@ -65,7 +69,7 @@ class SimulationCase:
     name: str
     strategy: Strategy
     output: SimulationOutput
-    pnl_valuation: str | None = None
+    pnl_valuation: PnlValuation | None = None
     strategy_json: Path | None = None
 
     @property
@@ -79,7 +83,7 @@ class SimulationCase:
             "output": self.output.to_dict(),
         }
         if self.pnl_valuation is not None:
-            payload["pnl_valuation"] = self.pnl_valuation
+            payload["pnl_valuation"] = _pnl_valuation_to_json(self.pnl_valuation)
         return payload
 
 
@@ -97,12 +101,12 @@ class StrategySimulationBatch:
     market_data_root: Path
     start_ns: int
     end_ns: int
-    simulator: SimulatorConfig
+    simulator: SimulatorConfigInput
     instruments: Sequence[str] | None = None
     init_ns: int | None = None
     default_tick_size: float = 0.000001
     tick_sizes: Mapping[str, int | float] = field(default_factory=dict)
-    pnl_valuation: str | None = None
+    pnl_valuation: PnlValuation | None = None
     market_data_config: Path | None = None
     config_json: Path | None = None
 
@@ -119,12 +123,12 @@ class StrategySimulationBatch:
             "end_ns": self.end_ns,
             "default_tick_size": self.default_tick_size,
             "tick_sizes": dict(self.tick_sizes),
-            "simulator": self.simulator.to_dict(),
         }
+        _add_simulator_payload(payload, self.simulator)
         if self.init_ns is not None:
             payload["init_ns"] = self.init_ns
         if self.pnl_valuation is not None:
-            payload["pnl_valuation"] = self.pnl_valuation
+            payload["pnl_valuation"] = _pnl_valuation_to_json(self.pnl_valuation)
         if self.market_data_config is not None:
             payload["market_data_config"] = str(self.market_data_config)
         return payload
@@ -214,12 +218,12 @@ class StrategySimulation:
     start_ns: int
     end_ns: int
     output: SimulationOutput
-    simulator: SimulatorConfig
+    simulator: SimulatorConfigInput
     instruments: Sequence[str] | None = None
     init_ns: int | None = None
     default_tick_size: float = 0.000001
     tick_sizes: Mapping[str, int | float] = field(default_factory=dict)
-    pnl_valuation: str | None = None
+    pnl_valuation: PnlValuation | None = None
     market_data_config: Path | None = None
     strategy_json: Path | None = None
 
@@ -227,18 +231,22 @@ class StrategySimulation:
         payload: JsonObject = {
             "strategy_path": self._strategy_path_for_spec(),
             "market_data_root": str(self.market_data_root),
-            "instruments": list(self.instruments) if self.instruments is not None else self._infer_instruments(),
+            "instruments": (
+                list(self.instruments)
+                if self.instruments is not None
+                else self._infer_instruments()
+            ),
             "start_ns": self.start_ns,
             "end_ns": self.end_ns,
             "default_tick_size": self.default_tick_size,
             "tick_sizes": dict(self.tick_sizes),
-            "simulator": self.simulator.to_dict(),
             "output": self.output.to_dict(),
         }
+        _add_simulator_payload(payload, self.simulator)
         if self.init_ns is not None:
             payload["init_ns"] = self.init_ns
         if self.pnl_valuation is not None:
-            payload["pnl_valuation"] = self.pnl_valuation
+            payload["pnl_valuation"] = _pnl_valuation_to_json(self.pnl_valuation)
         if self.market_data_config is not None:
             payload["market_data_config"] = str(self.market_data_config)
         return payload
@@ -317,3 +325,22 @@ class StrategySimulation:
 
     def _infer_instruments(self) -> list[str]:
         return [str(feed["instrument"]) for feed in self.strategy.to_dict()["feeds"]]
+
+
+def _add_simulator_payload(
+    payload: JsonObject,
+    simulator: SimulatorConfigInput,
+) -> None:
+    if isinstance(simulator, SimulatorConfig):
+        payload["simulator"] = simulator.to_dict()
+        return
+    simulators = list(simulator)
+    if not simulators:
+        raise ValueError("simulation requires at least one simulator")
+    payload["simulators"] = [item.to_dict() for item in simulators]
+
+
+def _pnl_valuation_to_json(pnl_valuation: PnlValuation) -> str | JsonObject:
+    if isinstance(pnl_valuation, Mapping):
+        return dict(pnl_valuation)
+    return pnl_valuation

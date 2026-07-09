@@ -43,6 +43,7 @@ pub struct StrategyState {
     pub quote_pnl: f64,
     pub starting_position: f64,
     pub starting_position_fair_value: f64,
+    pub starting_position_value: f64,
     pub launch_fair_value_initialized: bool,
     pub high_water_mark: f64,
     pub mode: StrategyMode,
@@ -62,6 +63,7 @@ impl StrategyState {
             quote_pnl: 0.0,
             starting_position,
             starting_position_fair_value: initial_fair_value,
+            starting_position_value: starting_position * initial_fair_value,
             launch_fair_value_initialized: true,
             high_water_mark: 0.0,
             mode: StrategyMode::Normal,
@@ -80,6 +82,7 @@ impl StrategyState {
             quote_pnl: 0.0,
             starting_position,
             starting_position_fair_value: 0.0,
+            starting_position_value: 0.0,
             launch_fair_value_initialized: false,
             high_water_mark: 0.0,
             mode: StrategyMode::Normal,
@@ -99,11 +102,14 @@ impl StrategyState {
     }
 
     pub fn pnl(&self, fair_value: f64) -> f64 {
+        self.pnl_from_position_value(self.position * fair_value)
+    }
+
+    pub fn pnl_from_position_value(&self, position_value: f64) -> f64 {
         if !self.launch_fair_value_initialized {
             return 0.0;
         }
-        self.quote_pnl + self.position * fair_value
-            - self.starting_position * self.starting_position_fair_value
+        self.quote_pnl + position_value - self.starting_position_value
     }
 
     pub fn short_exposure(&self, working_sell_quantity: f64) -> f64 {
@@ -124,8 +130,7 @@ impl StrategyState {
         timestamp: Timestamp,
     ) -> Option<StrategyMetrics> {
         if !fair_value.is_valid {
-            self.pause_for_invalid_fair_value();
-            self.pnl_valuation_valid_since = None;
+            self.mark_invalid_pnl_valuation();
             return None;
         }
 
@@ -138,6 +143,7 @@ impl StrategyState {
         }
         if !self.launch_fair_value_initialized {
             self.starting_position_fair_value = fair_value;
+            self.starting_position_value = self.starting_position * fair_value;
             self.launch_fair_value_initialized = true;
             self.high_water_mark = 0.0;
         }
@@ -166,6 +172,54 @@ impl StrategyState {
             drawdown,
             mode: self.mode,
         })
+    }
+
+    pub fn mark_to_position_value_at(
+        &mut self,
+        representative_fair_value: f64,
+        position_value: f64,
+        starting_position_value: f64,
+        timestamp: Timestamp,
+    ) -> Option<StrategyMetrics> {
+        if self.pnl_valuation_resume_delay_elapsed(timestamp) {
+            self.resume_after_valid_fair_value();
+        }
+        if !self.launch_fair_value_initialized {
+            self.starting_position_fair_value = representative_fair_value;
+            self.starting_position_value = starting_position_value;
+            self.launch_fair_value_initialized = true;
+            self.high_water_mark = 0.0;
+        }
+        let pnl = self.pnl_from_position_value(position_value);
+        if pnl > self.high_water_mark {
+            self.high_water_mark = pnl;
+        }
+
+        let drawdown = self.high_water_mark - pnl;
+        if threshold_enabled(self.drawdown_params.drawdown_shutdown)
+            && drawdown >= self.drawdown_params.drawdown_shutdown
+        {
+            self.mode = StrategyMode::Stopped;
+        } else if self.mode != StrategyMode::Stopped
+            && threshold_enabled(self.drawdown_params.drawdown_reduce)
+            && drawdown >= self.drawdown_params.drawdown_reduce
+        {
+            self.enter_reduce_position();
+        }
+
+        Some(StrategyMetrics {
+            fair_value: representative_fair_value,
+            position: self.position(),
+            pnl,
+            high_water_mark: self.high_water_mark,
+            drawdown,
+            mode: self.mode,
+        })
+    }
+
+    pub fn mark_invalid_pnl_valuation(&mut self) {
+        self.pause_for_invalid_fair_value();
+        self.pnl_valuation_valid_since = None;
     }
 
     pub fn apply_fill(&mut self, fill: Fill) {

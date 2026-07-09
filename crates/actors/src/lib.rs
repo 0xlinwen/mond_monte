@@ -51,6 +51,7 @@ pub struct RestingOrder {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActorContext {
     pub strategy_position: f64,
+    pub global_position: Option<f64>,
     pub mode: StrategyMode,
     pub fair_value: SignalSnapshot,
     pub book: BookEvent,
@@ -161,6 +162,14 @@ pub struct ActorParams {
     pub baseline_edge_bps: f64,
     pub prop_skew_entry: f64,
     pub prop_skew_exit: f64,
+    pub global_skew: Option<GlobalSkewParams>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlobalSkewParams {
+    pub max_global_position: f64,
+    pub prop_skew_global_entry: f64,
+    pub prop_skew_global_exit: f64,
 }
 
 impl ActorParams {
@@ -181,7 +190,22 @@ impl ActorParams {
             baseline_edge_bps,
             prop_skew_entry,
             prop_skew_exit,
+            global_skew: None,
         }
+    }
+
+    pub fn with_global_skew(
+        mut self,
+        max_global_position: f64,
+        prop_skew_global_entry: f64,
+        prop_skew_global_exit: f64,
+    ) -> Self {
+        self.global_skew = Some(GlobalSkewParams {
+            max_global_position,
+            prop_skew_global_entry,
+            prop_skew_global_exit,
+        });
+        self
     }
 }
 
@@ -237,6 +261,45 @@ mod tests {
                     instrument: InstrumentId::from("KURU.MONUSDC"),
                     side: Side::Sell,
                     price: 100.02,
+                    quantity: 1000.0,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn quoter_adds_global_position_skew() {
+        let quoter = Quoter::new(
+            ActorParams::new(
+                "Quoter:q1",
+                "KURU.MONUSDC",
+                1000.0,
+                100_000.0,
+                10.0,
+                0.0,
+                0.0,
+            )
+            .with_global_skew(100.0, 0.5, 0.25),
+            0.5,
+        );
+        let mut context = ctx(0.0, StrategyMode::Normal, true, vec![]);
+        context.global_position = Some(50.0);
+
+        assert_eq!(
+            quoter.on_signal_update(&context),
+            vec![
+                OrderIntent::SubmitLimit {
+                    actor_id: ActorId::from("Quoter:q1"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Buy,
+                    price: 99.87,
+                    quantity: 1000.0,
+                },
+                OrderIntent::SubmitLimit {
+                    actor_id: ActorId::from("Quoter:q1"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Sell,
+                    price: 100.09,
                     quantity: 1000.0,
                 },
             ]
@@ -618,6 +681,7 @@ mod tests {
     ) -> ActorContext {
         ActorContext {
             strategy_position,
+            global_position: None,
             mode,
             fair_value: SignalSnapshot {
                 value: SignalValue::Number(100.0),

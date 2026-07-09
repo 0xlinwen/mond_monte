@@ -1,1 +1,1 @@
-{"pnl":-105.09819970158424,"num_orders_sent":1992,"num_orders_cancelled":1705,"num_fills":365,"ending_position":-3062990.014487}
+{"pnl":-105.09819970158424,"pnl_valuation":{"KURU.MONUSDC":0.0188635},"num_orders_sent":1992,"num_orders_cancelled":1705,"num_fills":365,"ending_position":{"KURU.MONUSDC":-3062990.014487}}

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+from dataclasses import replace
 import json
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ from algo_trading.fit_signals import SpreadFilteredMidpointFitSignal
 from algo_trading.signals import Midpoint
 from algo_trading.strategy import (
     Aggressor,
+    LinearProjector,
     Quoter,
     SimulationCase,
     SimulationOutput,
@@ -64,12 +66,231 @@ class StrategySimulationTests(unittest.TestCase):
         )
         self.assertEqual(payload["tick_sizes"], {"KURU.MONUSDC": 0.000001})
         self.assertEqual(payload["pnl_valuation"], "Midpoint:28a51140ae0ab274")
+        mapped_payload = replace(
+            simulation,
+            pnl_valuation={"KURU.MONUSDC": "Midpoint:28a51140ae0ab274"},
+        ).to_dict()
+        self.assertEqual(
+            mapped_payload["pnl_valuation"],
+            {"KURU.MONUSDC": "Midpoint:28a51140ae0ab274"},
+        )
         self.assertEqual(
             SimulatorConfig("KURU.MONUSDC", modify_latency_to_md_ms=125).to_dict()[
                 "modify_latency_to_md_ms"
             ],
             125,
         )
+
+    def test_kuru_perpl_global_position_simulation_serializes(self) -> None:
+        valuation = Midpoint("COINBASE.MONUSD")
+        projector = LinearProjector(["KURU.MONUSDC", "PERPL.MONAUSDP"], [1, 1])
+        common_params = {
+            "valuation": valuation,
+            "quantity": 1000,
+            "max_position": 100_000,
+            "max_global_position": 10_000,
+            "prop_skew_global_entry": 0.2,
+            "prop_skew_global_exit": 0.1,
+            "global_position_projector": projector,
+            "prop_skew_entry": 0.1,
+            "prop_skew_exit": 0,
+            "prop_maintain": 0.1,
+            "price_change_mode": "cancel_and_submit",
+        }
+        strategy = Strategy(
+            actors=[
+                Quoter(
+                    instrument="KURU.MONUSDC",
+                    baseline_edge_bps=3,
+                    **common_params,
+                ),
+                Quoter(
+                    instrument="PERPL.MONAUSDP",
+                    baseline_edge_bps=5,
+                    **common_params,
+                ),
+            ],
+            pnl_valuation=valuation,
+            pnl_monitor_params={
+                "drawdown_reduce": 500,
+                "drawdown_shutdown": 1000,
+                "pnl_valuation_resume_delay_seconds": 0,
+            },
+        )
+        simulation = StrategySimulation(
+            strategy=strategy,
+            market_data_root=self.FIXTURES / "market_data",
+            start_ns=self.START_NS,
+            end_ns=self.END_NS,
+            output=SimulationOutput(
+                actions_csv=Path("/tmp/actions.csv"),
+                responses_csv=Path("/tmp/responses.csv"),
+            ),
+            simulator=[
+                SimulatorConfig("KURU.MONUSDC"),
+                SimulatorConfig("PERPL.MONAUSDP"),
+            ],
+            instruments=["COINBASE.MONUSD", "KURU.MONUSDC", "PERPL.MONAUSDP"],
+            tick_sizes={"KURU.MONUSDC": 0.000001, "PERPL.MONAUSDP": 0.000001},
+            pnl_valuation=valuation.id,
+        )
+
+        payload = simulation.to_dict()
+        strategy_payload = strategy.to_dict()
+
+        self.assertNotIn("simulator", payload)
+        self.assertEqual(
+            payload["simulators"],
+            [
+                {
+                    "instrument": "KURU.MONUSDC",
+                    "submit_latency_to_md_ms": 0,
+                    "cancel_latency_to_md_ms": 0,
+                    "fill_delta_vs_md_ms": 0,
+                },
+                {
+                    "instrument": "PERPL.MONAUSDP",
+                    "submit_latency_to_md_ms": 0,
+                    "cancel_latency_to_md_ms": 0,
+                    "fill_delta_vs_md_ms": 0,
+                },
+            ],
+        )
+        self.assertEqual(
+            strategy_payload["global_position_projectors"],
+            [
+                {
+                    "id": projector.id,
+                    "type": "LinearProjector",
+                    "instruments": ["KURU.MONUSDC", "PERPL.MONAUSDP"],
+                    "weights": [1, 1],
+                }
+            ],
+        )
+        self.assertEqual(strategy_payload["actors"][0]["baseline_edge_bps"], 3)
+        self.assertEqual(strategy_payload["actors"][1]["baseline_edge_bps"], 5)
+        self.assertEqual(
+            [
+                actor["global_position_projector_output_index"]
+                for actor in strategy_payload["actors"]
+            ],
+            [0, 1],
+        )
+
+    def test_kuru_perpl_global_position_simulation_matches_fixtures(self) -> None:
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+
+        expected_dir = (
+            self.FIXTURES
+            / "simulations/kuru_perpl_coinbase_global_2026-06-29_010000_010100"
+        )
+        expected_config = json.loads((expected_dir / "simulation.json").read_text())
+        expected_strategy = json.loads((expected_dir / "strategy.json").read_text())
+        self.assertEqual(expected_config["start_ns"], 1_782_694_800_000_000_000)
+        self.assertEqual(expected_config["end_ns"], 1_782_694_860_000_000_000)
+        self.assertEqual(
+            [simulator["instrument"] for simulator in expected_config["simulators"]],
+            ["KURU.MONUSDC", "PERPL.MONAUSDP"],
+        )
+        self.assertEqual(
+            expected_strategy["global_position_projectors"][0]["instruments"],
+            ["KURU.MONUSDC", "PERPL.MONAUSDP"],
+        )
+        self.assertEqual(
+            expected_strategy["global_position_projectors"][0]["weights"],
+            [1, 1],
+        )
+
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            config = json.loads(json.dumps(expected_config))
+            config["market_data_root"] = str(self.FIXTURES / "market_data")
+            config["strategy_path"] = str(expected_dir / "strategy.json")
+            config["output"] = {
+                "actions_csv": str(tmp_path / "actions.csv"),
+                "responses_csv": str(tmp_path / "responses.csv"),
+                "states_csv": str(tmp_path / "states.csv"),
+            }
+            config_path = tmp_path / "simulation.json"
+            config_path.write_text(
+                json.dumps(config, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+
+            completed = subprocess.run(
+                [
+                    cargo,
+                    "run",
+                    "-q",
+                    "-p",
+                    "algo-mm-runtime",
+                    "--bin",
+                    "strategy_simulation_replay",
+                    "--",
+                    "--config",
+                    str(config_path),
+                ],
+                cwd=self.REPO_ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+            self.assertEqual(
+                completed.returncode,
+                0,
+                "strategy simulation failed\n"
+                f"stdout:\n{completed.stdout}\n"
+                f"stderr:\n{completed.stderr}",
+            )
+
+            expected_result = json.loads((expected_dir / "result.json").read_text())
+            self.assertEqual(json.loads(completed.stdout), expected_result)
+            self.assertEqual(expected_result["num_orders_sent"], 44)
+            self.assertEqual(expected_result["num_orders_cancelled"], 29)
+            self.assertEqual(expected_result["num_fills"], 12)
+            self.assertEqual(
+                expected_result["ending_position"],
+                {"KURU.MONUSDC": -5000.0, "PERPL.MONAUSDP": 5841.0},
+            )
+            self.assertEqual(
+                expected_result["pnl_valuation"],
+                {"KURU.MONUSDC": 0.018755, "PERPL.MONAUSDP": 0.018755},
+            )
+            self.assertAlmostEqual(expected_result["pnl"], 0.5820209999999939)
+            self.assertEqual(
+                (tmp_path / "actions.csv").read_text(),
+                (expected_dir / "actions.csv").read_text(),
+            )
+            self.assertEqual(
+                (tmp_path / "responses.csv").read_text(),
+                (expected_dir / "responses.csv").read_text(),
+            )
+            self.assertEqual(
+                (tmp_path / "states.csv").read_text(),
+                (expected_dir / "states.csv").read_text(),
+            )
+
+            with (tmp_path / "actions.csv").open() as handle:
+                action_rows = list(csv.DictReader(handle))
+            self.assertEqual(
+                {row["instrument"] for row in action_rows},
+                {"KURU.MONUSDC", "PERPL.MONAUSDP"},
+            )
+            self.assertEqual(
+                {row["actor_type"] for row in action_rows},
+                {"Quoter"},
+            )
+            with (tmp_path / "responses.csv").open() as handle:
+                response_rows = list(csv.DictReader(handle))
+            fill_instruments = {
+                row["instrument"]
+                for row in response_rows
+                if row["response_type"] == "fill"
+            }
+            self.assertEqual(fill_instruments, {"KURU.MONUSDC", "PERPL.MONAUSDP"})
 
     def test_kuru_coinbase_quoter_simulation_matches_fixtures(self) -> None:
         cargo = shutil.which("cargo")
@@ -102,7 +323,8 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(result.summary["num_orders_sent"], 215)
             self.assertEqual(result.summary["num_orders_cancelled"], 182)
             self.assertEqual(result.summary["num_fills"], 32)
-            self.assertEqual(result.summary["ending_position"], -10_000.0)
+            self.assertEqual(result.summary["ending_position"], {"KURU.MONUSDC": -10_000.0})
+            self.assertEqual(result.summary["pnl_valuation"], {"KURU.MONUSDC": 0.018755})
             self.assertAlmostEqual(result.summary["pnl"], 0.14799999999999613)
             self.assertEqual(
                 output.actions_csv.read_text(),
@@ -276,7 +498,8 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(result.summary["num_orders_sent"], 30)
             self.assertEqual(result.summary["num_orders_cancelled"], 0)
             self.assertEqual(result.summary["num_fills"], 26)
-            self.assertEqual(result.summary["ending_position"], -10_000.0)
+            self.assertEqual(result.summary["ending_position"], {"KURU.MONUSDC": -10_000.0})
+            self.assertEqual(result.summary["pnl_valuation"], {"KURU.MONUSDC": 0.018755})
             self.assertAlmostEqual(result.summary["pnl"], 0.0880000000000507)
             self.assertEqual(
                 output.actions_csv.read_text(),
@@ -347,7 +570,11 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(result.summary["num_orders_sent"], 422)
             self.assertEqual(result.summary["num_orders_cancelled"], 408)
             self.assertEqual(result.summary["num_fills"], 12)
-            self.assertEqual(result.summary["ending_position"], 400.0)
+            self.assertEqual(result.summary["ending_position"], {"PERPL.MONAUSDP": 400.0})
+            self.assertEqual(
+                result.summary["pnl_valuation"],
+                {"PERPL.MONAUSDP": 0.018915500000000002},
+            )
             self.assertAlmostEqual(result.summary["pnl"], 0.006199999999999761)
             self.assertEqual(
                 output.actions_csv.read_text(),
@@ -475,7 +702,14 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(expected_result["num_orders_sent"], 1992)
             self.assertEqual(expected_result["num_orders_cancelled"], 1705)
             self.assertEqual(expected_result["num_fills"], 365)
-            self.assertAlmostEqual(expected_result["ending_position"], -3_062_990.014487)
+            self.assertEqual(
+                expected_result["ending_position"],
+                {"KURU.MONUSDC": -3_062_990.014487},
+            )
+            self.assertEqual(
+                expected_result["pnl_valuation"],
+                {"KURU.MONUSDC": 0.0188635},
+            )
             self.assertAlmostEqual(expected_result["pnl"], -105.09819970158424)
             self.assertEqual(
                 (tmp_path / "actions.csv").read_text(),

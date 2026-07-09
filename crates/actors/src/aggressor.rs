@@ -30,7 +30,7 @@ impl Actor for Aggressor {
             return Vec::new();
         };
 
-        let edges = skewed_edges(&self.params, ctx.strategy_position);
+        let edges = skewed_edges(&self.params, ctx.strategy_position, ctx.global_position);
         let buy_limit = fair_value * (1.0 - edges.buy_edge_bps / 10_000.0);
         let sell_limit = fair_value * (1.0 + edges.sell_edge_bps / 10_000.0);
         let mut intents = Vec::new();

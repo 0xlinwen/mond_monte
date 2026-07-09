@@ -2,12 +2,14 @@
 
 mod config;
 mod csv;
+mod multi;
 mod orders;
 mod records;
 mod simulator;
 mod util;
 
 pub use config::OrderBookExchangeSimulatorConfig;
+pub use multi::MultiInstrumentOrderBookExchangeSimulator;
 pub use orders::{
     SimulatedCancelRequest, SimulatedExchangeOrder, SimulatedModifyRequest, SimulatedOrder,
 };

@@ -1,5 +1,7 @@
-use algo_mm_config::{ConfigError, KuruVenueConfig, RuntimeConfig, VenueConfig};
-use algo_mm_core::{InstrumentId, SignalId};
+use algo_mm_config::{
+    ConfigError, KuruVenueConfig, PnlValuationConfig, RuntimeConfig, VenueConfig,
+};
+use algo_mm_core::InstrumentId;
 use algo_mm_engine::{
     ClockTick, EventLoopClockConfig, EventLoopConfigError, EventLoopHandler, MarketDataPacket,
     MarketDataUpdate, VenueEventLoop,
@@ -283,7 +285,7 @@ pub fn build_runtime_options_with_prod_strategy_id(
         .with_strategy_id(strategy_id)
         .with_prod_strategy_id(prod_strategy_id);
     if let Some(pnl_valuation) = &config.pnl_valuation {
-        options = options.with_pnl_valuation(pnl_valuation.clone());
+        options = options.with_pnl_valuation_config(pnl_valuation.clone());
     }
     Ok(options)
 }
@@ -401,7 +403,7 @@ fn ensure_kuru_venue(venue: &VenueConfig) -> Result<&KuruVenueConfig, RuntimeBui
     }
 }
 
-pub fn configured_pnl_valuation(config: &RuntimeConfig) -> Option<&SignalId> {
+pub fn configured_pnl_valuation(config: &RuntimeConfig) -> Option<&PnlValuationConfig> {
     config.pnl_valuation.as_ref()
 }
 
@@ -492,7 +494,7 @@ mod tests {
         assert_eq!(options.default_tick_size, 0.01);
         assert_eq!(
             options.pnl_valuation,
-            Some(SignalId::from("LinearCombination:fair"))
+            Some(PnlValuationConfig::single("LinearCombination:fair"))
         );
     }
 

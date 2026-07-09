@@ -17,19 +17,33 @@ pub(crate) struct PositionSkew {
 }
 
 pub(crate) fn position_skew(params: &ActorParams, position: f64) -> PositionSkew {
-    let prop = if params.max_position <= 0.0 {
+    skew_from_parts(
+        params.max_position,
+        params.prop_skew_entry,
+        params.prop_skew_exit,
+        position,
+    )
+}
+
+fn skew_from_parts(
+    max_position: f64,
+    prop_skew_entry: f64,
+    prop_skew_exit: f64,
+    position: f64,
+) -> PositionSkew {
+    let prop = if max_position <= 0.0 {
         0.0
     } else {
-        (position / params.max_position).clamp(-1.0, 1.0)
+        (position / max_position).clamp(-1.0, 1.0)
     };
     let abs_prop = prop.abs();
 
     let (prop_skew_buy, prop_skew_sell) = if position > 0.0 {
-        (params.prop_skew_entry, -params.prop_skew_exit)
+        (prop_skew_entry, -prop_skew_exit)
     } else if position < 0.0 {
-        (-params.prop_skew_exit, params.prop_skew_entry)
+        (-prop_skew_exit, prop_skew_entry)
     } else {
-        (params.prop_skew_entry, params.prop_skew_entry)
+        (prop_skew_entry, prop_skew_entry)
     };
 
     PositionSkew {
@@ -40,14 +54,34 @@ pub(crate) fn position_skew(params: &ActorParams, position: f64) -> PositionSkew
     }
 }
 
-pub(crate) fn skewed_edges(params: &ActorParams, position: f64) -> EdgePair {
+pub(crate) fn skewed_edges(
+    params: &ActorParams,
+    position: f64,
+    global_position: Option<f64>,
+) -> EdgePair {
     let skew = position_skew(params, position);
+    let global_skew = params.global_skew.map(|global_skew| {
+        skew_from_parts(
+            global_skew.max_global_position,
+            global_skew.prop_skew_global_entry,
+            global_skew.prop_skew_global_exit,
+            global_position.unwrap_or(0.0),
+        )
+    });
 
     EdgePair {
         buy_edge_bps: params.baseline_edge_bps
-            * (1.0 + skew.abs_prop_of_max_position * skew.prop_skew_buy),
+            * (1.0
+                + skew.abs_prop_of_max_position * skew.prop_skew_buy
+                + global_skew
+                    .map(|skew| skew.abs_prop_of_max_position * skew.prop_skew_buy)
+                    .unwrap_or(0.0)),
         sell_edge_bps: params.baseline_edge_bps
-            * (1.0 + skew.abs_prop_of_max_position * skew.prop_skew_sell),
+            * (1.0
+                + skew.abs_prop_of_max_position * skew.prop_skew_sell
+                + global_skew
+                    .map(|skew| skew.abs_prop_of_max_position * skew.prop_skew_sell)
+                    .unwrap_or(0.0)),
     }
 }
 

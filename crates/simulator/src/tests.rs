@@ -13,6 +13,63 @@ use algo_mm_feed::{BookOrder, BookUpdate, FeedBookLevel, OrderBookUpdate, TradeU
 use std::fs;
 
 #[test]
+fn multi_instrument_simulator_routes_requests_by_instrument() {
+    let mut simulator = MultiInstrumentOrderBookExchangeSimulator::new(vec![
+        (
+            InstrumentId::from("KURU.MONUSDC"),
+            OrderBookExchangeSimulatorConfig::new(1, 0),
+        ),
+        (
+            InstrumentId::from("PERPL.MONAUSDP"),
+            OrderBookExchangeSimulatorConfig::new(0, 0),
+        ),
+    ])
+    .unwrap();
+
+    simulator
+        .submit(submit_request("kuru-1", "KURU.MONUSDC", Side::Buy))
+        .unwrap();
+    simulator
+        .submit(submit_request("perpl-1", "PERPL.MONAUSDP", Side::Sell))
+        .unwrap();
+    simulator.advance_to(1_000_001);
+
+    let events = simulator.poll();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].timestamp(), 1);
+    assert_eq!(events[1].timestamp(), 1_000_001);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        OrderEvent::Accepted {
+            client_order_id,
+            ..
+        } if client_order_id == &ClientOrderId::from("kuru-1")
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        OrderEvent::Accepted {
+            client_order_id,
+            ..
+        } if client_order_id == &ClientOrderId::from("perpl-1")
+    )));
+    assert_eq!(
+        simulator
+            .order_log()
+            .iter()
+            .filter(|record| record.event == "submit_requested")
+            .count(),
+        2,
+    );
+    assert!(
+        simulator
+            .submit(submit_request("missing-1", "COINBASE.MONUSDC", Side::Buy))
+            .unwrap_err()
+            .message()
+            .contains("no simulator configured for instrument COINBASE.MONUSDC")
+    );
+}
+
+#[test]
 fn submit_accepts_when_market_data_reaches_submit_latency() {
     let mut simulator = simulator(5, 0);
     let local_order_id = ClientOrderId::from("local-1");
@@ -624,6 +681,24 @@ fn simulator(
         "KURU.MONUSDC",
         OrderBookExchangeSimulatorConfig::new(submit_latency_to_md_ms, cancel_latency_to_md_ms),
     )
+}
+
+fn submit_request(
+    client_order_id: impl Into<ClientOrderId>,
+    instrument: impl Into<InstrumentId>,
+    side: Side,
+) -> SubmitOrderRequest {
+    SubmitOrderRequest {
+        timestamp: 1,
+        client_order_id: client_order_id.into(),
+        actor_id: ActorId::from("Actor:test"),
+        instrument: instrument.into(),
+        side,
+        order_type: OrderType::Limit,
+        time_in_force: TimeInForce::Gtc,
+        price: 100.0,
+        quantity: 1.0,
+    }
 }
 
 fn add_real_order(
