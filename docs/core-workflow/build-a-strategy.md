@@ -32,6 +32,7 @@ Signals define fair value. Actors consume fair value.
 ## Configure Actors and Strategy
 
 ```python
+from algo_trading.fit_signals import SpreadFilteredMidpointFitSignal
 from algo_trading.signals import LinearCombination, Midpoint, PriceForSize
 from algo_trading.strategy import Quoter, Strategy
 
@@ -56,12 +57,19 @@ quoter = Quoter(
     prop_maintain=0.3,
 )
 
+pnl_valuation = SpreadFilteredMidpointFitSignal(
+    instrument,
+    max_relative_spread=0.01,
+).get_signal()
+
 strategy = Strategy(
     actors=[quoter],
     starting_position=0,
+    pnl_valuation=pnl_valuation,
     pnl_monitor_params={
         "drawdown_reduce": 500,
         "drawdown_shutdown": 1_500,
+        "pnl_valuation_resume_delay_seconds": 10,
     },
 )
 ```
