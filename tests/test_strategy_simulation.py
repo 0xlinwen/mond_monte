@@ -500,6 +500,99 @@ class StrategySimulationTests(unittest.TestCase):
                 {"true"},
             )
 
+    def test_kuru_monusdc_20260628_multi_strategy_simulation_matches_fixtures(
+        self,
+    ) -> None:
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+
+        expected_dir = self.FIXTURES / "simulations/kuru_monusdc_20260628_multi_strategy"
+        expected_config = json.loads((expected_dir / "simulation.json").read_text())
+        expected_summary = json.loads((expected_dir / "summary.json").read_text())
+        self.assertEqual(expected_config["start_ns"], 1_782_658_800_000_000_000)
+        self.assertEqual(expected_config["end_ns"], 1_782_659_100_000_000_000)
+        self.assertNotIn("strategy_path", expected_config)
+        self.assertNotIn("output", expected_config)
+        self.assertEqual(
+            [case["name"] for case in expected_config["strategy_cases"]],
+            ["edge_3", "edge_3_clone", "edge_5"],
+        )
+        self.assertEqual(
+            expected_summary["strategies"]["edge_3"],
+            expected_summary["strategies"]["edge_3_clone"],
+        )
+        self.assertNotEqual(
+            expected_summary["strategies"]["edge_3"],
+            expected_summary["strategies"]["edge_5"],
+        )
+        self.assertEqual(expected_summary["strategies"]["edge_3"]["num_orders_sent"], 250)
+        self.assertEqual(expected_summary["strategies"]["edge_5"]["num_orders_sent"], 233)
+
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            config = json.loads(json.dumps(expected_config))
+            config["market_data_root"] = str(self.FIXTURES / "market_data")
+            for case in config["strategy_cases"]:
+                case_name = case["name"]
+                case["strategy_path"] = str(expected_dir / case_name / "strategy.json")
+                case["output"] = {
+                    "actions_csv": str(tmp_path / case_name / "actions.csv"),
+                    "responses_csv": str(tmp_path / case_name / "responses.csv"),
+                    "states_csv": str(tmp_path / case_name / "states.csv"),
+                }
+            config_path = tmp_path / "simulation.json"
+            config_path.write_text(
+                json.dumps(config, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+
+            completed = subprocess.run(
+                [
+                    cargo,
+                    "run",
+                    "-q",
+                    "-p",
+                    "algo-mm-runtime",
+                    "--bin",
+                    "strategy_simulation_replay",
+                    "--",
+                    "--config",
+                    str(config_path),
+                ],
+                cwd=self.REPO_ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(
+                completed.returncode,
+                0,
+                "strategy simulation failed\n"
+                f"stdout:\n{completed.stdout}\n"
+                f"stderr:\n{completed.stderr}",
+            )
+
+            self.assertEqual(json.loads(completed.stdout), expected_summary)
+            for case_name in ["edge_3", "edge_3_clone", "edge_5"]:
+                for filename in ["actions.csv", "responses.csv", "states.csv"]:
+                    self.assertEqual(
+                        (tmp_path / case_name / filename).read_text(),
+                        (expected_dir / case_name / filename).read_text(),
+                    )
+            self.assertEqual(
+                (tmp_path / "edge_3" / "actions.csv").read_text(),
+                (tmp_path / "edge_3_clone" / "actions.csv").read_text(),
+            )
+            self.assertEqual(
+                (tmp_path / "edge_3" / "responses.csv").read_text(),
+                (tmp_path / "edge_3_clone" / "responses.csv").read_text(),
+            )
+            self.assertNotEqual(
+                (tmp_path / "edge_3" / "actions.csv").read_text(),
+                (tmp_path / "edge_5" / "actions.csv").read_text(),
+            )
+
     def test_kuru_monusdc_20260628_simulation_rejects_cutoff_tail(self) -> None:
         cargo = shutil.which("cargo")
         if cargo is None:
