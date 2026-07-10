@@ -475,6 +475,7 @@ td {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
   gap: 2px;
 }}
 .order-id-box,
+.order-submit-box,
 .order-cancel-box,
 .order-size-box,
 .order-fill-box {{
@@ -500,15 +501,23 @@ td {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
   min-width: 16px;
   padding-inline: 3px;
 }}
+.order-submit-box {{
+  background: color-mix(in srgb, var(--order-color) 8%, transparent);
+  min-width: 16px;
+  opacity: 0.5;
+  padding-inline: 3px;
+}}
 .order-fill-box {{
   background: color-mix(in srgb, var(--order-color) 12%, transparent);
 }}
 .order-entry.pending-submit .order-id-box,
+.order-entry.pending-submit .order-submit-box,
 .order-entry.pending-submit .order-size-box,
 .order-entry.pending-submit .order-fill-box {{
   opacity: 0.5;
 }}
 .order-entry.pending-cancel .order-id-box,
+.order-entry.pending-cancel .order-submit-box,
 .order-entry.pending-cancel .order-size-box,
 .order-entry.pending-cancel .order-fill-box {{
   opacity: 0.35;
@@ -983,7 +992,7 @@ pre {{
   <div>
     <div class="status frame-meta"><span class="frame-timestamp" id="frame-title"></span><span class="pill" id="frame-kind"></span></div>
     <div class="book-controls global-book-controls">
-      <label class="toggle"><input id="hide-empty-levels" type="checkbox">Hide empty levels</label>
+      <label class="toggle"><input id="hide-empty-levels" type="checkbox" checked>Compact view</label>
     </div>
   </div>
   <div class="header-actions">
@@ -1042,7 +1051,7 @@ let packetOrdinalByIndex = new Map();
 let traceUsesLazyFrames = false;
 const loadedPacketOrdinals = new Set();
 const packetLoadPromises = new Map();
-let hideEmptyLevels = false;
+let hideEmptyLevels = true;
 const expandedSignalIds = new Set();
 let timelineModels = new Map();
 let timelineViews = new Map();
@@ -1805,7 +1814,7 @@ function orderFromResponse(response, acknowledged = true) {{
     pending_cancel: false,
     side: response.side || null,
     status: acknowledged ? "live" : "pending_submit",
-    submitted_packet_index: response.packet_index,
+    submitted_packet_index: null,
     time_in_force: response.time_in_force || null,
   }};
 }}
@@ -1868,6 +1877,7 @@ function applyFillToOrder(order, fill) {{
 function simulationOrderState(frame) {{
   const activeOrders = new Map();
   const packetFills = [];
+  const packetSubmits = new Set();
   for (const event of simulationEventsThroughFrame(frame)) {{
     const record = event.record;
     const isCurrentPacket = record.packet_index === frame.packet_index;
@@ -1897,6 +1907,8 @@ function simulationOrderState(frame) {{
 
     const actionType = String(record.action_type || "");
     if (actionType === "submit" || actionType === "ioc_submit") {{
+      const clientOrderId = clientOrderText(record);
+      if (isCurrentPacket && clientOrderId) packetSubmits.add(clientOrderId);
       const order = orderFromAction(record);
       if (order && actionType !== "ioc_submit" && record.time_in_force !== "ioc") {{
         activeOrders.set(order.client_order_id, order);
@@ -1911,13 +1923,16 @@ function simulationOrderState(frame) {{
   return {{
     activeOrders: Array.from(activeOrders.values()),
     fills: packetFills,
+    submittedOrderIds: packetSubmits,
   }};
 }}
 
-function orderCellEntryFromOrder(order) {{
+function orderCellEntryFromOrder(order, frame = null) {{
   const price = finiteNumber(order.price);
   const remainingQuantity = finiteNumber(order.remaining_quantity ?? order.quantity);
   if (price === null || remainingQuantity === null) return null;
+  const submittedPacketIndex = finiteNumber(order.submitted_packet_index);
+  const framePacketIndex = frame ? finiteNumber(frame.packet_index) : null;
   return {{
     acknowledged: Boolean(order.acknowledged),
     client_order_id: clientOrderText(order),
@@ -1927,6 +1942,9 @@ function orderCellEntryFromOrder(order) {{
     remainingQuantity: Math.max(0, remainingQuantity),
     side: order.side || null,
     status: order.status || "",
+    submittedThisPacket: submittedPacketIndex !== null
+      && framePacketIndex !== null
+      && submittedPacketIndex === framePacketIndex,
   }};
 }}
 
@@ -1943,7 +1961,7 @@ function bookOrderCellsByPrice(frame, instrument) {{
   const entriesByOrder = new Map();
   for (const order of state.activeOrders) {{
     if (order.instrument !== instrument) continue;
-    const entry = orderCellEntryFromOrder(order);
+    const entry = orderCellEntryFromOrder(order, frame);
     if (!entry) continue;
     entriesByOrder.set(entry.client_order_id, entry);
   }}
@@ -1966,12 +1984,14 @@ function bookOrderCellsByPrice(frame, instrument) {{
         remainingQuantity: fillRemaining ?? 0,
         side: fill.side || null,
         status: "filled",
+        submittedThisPacket: state.submittedOrderIds.has(clientOrderId),
       }};
       entriesByOrder.set(clientOrderId, entry);
     }} else {{
       if (fillPrice !== null) entry.price = fillPrice;
       if (fillRemaining !== null) entry.remainingQuantity = Math.max(0, fillRemaining);
       if (!entry.side && fill.side) entry.side = fill.side;
+      entry.submittedThisPacket = entry.submittedThisPacket || state.submittedOrderIds.has(clientOrderId);
     }}
     entry.fillQuantity += Math.max(0, fillQuantity);
   }}
@@ -2003,10 +2023,11 @@ function renderBookOrderEntry(entry) {{
     entry.pendingCancel ? "pending-cancel" : "",
   ].filter(Boolean).join(" ");
   const orderIdHtml = entry.client_order_id ? `<span class="order-id-box">#${{escapeHtml(entry.client_order_id)}}</span>` : "";
+  const submitHtml = entry.submittedThisPacket ? `<span class="order-submit-box">S</span>` : "";
   const cancelHtml = entry.pendingCancel ? `<span class="order-cancel-box">C</span>` : "";
   const sizeHtml = sizeText ? `<span class="order-size-box">${{escapeHtml(sizeText)}}</span>` : "";
   const fillHtml = fillText ? `<span class="order-fill-box">F ${{escapeHtml(fillText)}}</span>` : "";
-  return `<span class="${{classes}}" style="--order-color:${{color}}" title="${{escapeHtml(title)}}">${{cancelHtml}}<span class="order-stack">${{sizeHtml}}${{fillHtml}}${{orderIdHtml}}</span></span>`;
+  return `<span class="${{classes}}" style="--order-color:${{color}}" title="${{escapeHtml(title)}}">${{cancelHtml}}<span class="order-stack">${{submitHtml}}${{sizeHtml}}${{fillHtml}}${{orderIdHtml}}</span></span>`;
 }}
 
 function orderBookCell(priceKey, orderCellsByPrice) {{

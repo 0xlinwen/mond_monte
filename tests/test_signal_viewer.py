@@ -816,18 +816,30 @@ class SignalViewerTests(unittest.TestCase):
                 },
               ],
             };
+            const pendingSubmitFrame = { timestamp_ns: 110, packet_index: 0 };
+            const pendingLaterPacketFrame = { timestamp_ns: 112, packet_index: 1 };
+            const ackedFrame = { timestamp_ns: 118, packet_index: 1 };
+            const pendingCancelFrame = { timestamp_ns: 136, packet_index: 2 };
             const pendingSubmit = orderCellEntryFromOrder(
-              simulationOrderState({ timestamp_ns: 110, packet_index: 0 }).activeOrders[0]
+              simulationOrderState(pendingSubmitFrame).activeOrders[0],
+              pendingSubmitFrame
+            );
+            const pendingLaterPacket = orderCellEntryFromOrder(
+              simulationOrderState(pendingLaterPacketFrame).activeOrders[0],
+              pendingLaterPacketFrame
             );
             const ackedThisPacket = orderCellEntryFromOrder(
-              simulationOrderState({ timestamp_ns: 118, packet_index: 1 }).activeOrders[0]
+              simulationOrderState(ackedFrame).activeOrders[0],
+              ackedFrame
             );
-            const pendingCancelOrders = simulationOrderState({ timestamp_ns: 136, packet_index: 2 }).activeOrders;
+            const pendingCancelOrders = simulationOrderState(pendingCancelFrame).activeOrders;
             const pendingCancelAcked = orderCellEntryFromOrder(
-              pendingCancelOrders.find(order => order.client_order_id === "1")
+              pendingCancelOrders.find(order => order.client_order_id === "1"),
+              pendingCancelFrame
             );
             const pendingCancelUnacked = orderCellEntryFromOrder(
-              pendingCancelOrders.find(order => order.client_order_id === "2")
+              pendingCancelOrders.find(order => order.client_order_id === "2"),
+              pendingCancelFrame
             );
             const fillEntries = Array.from(
               bookOrderCellsByPrice({ timestamp_ns: 118, packet_index: 1 }, "KURU.MONUSDC").values()
@@ -842,6 +854,8 @@ class SignalViewerTests(unittest.TestCase):
               ),
               pendingSubmit,
               pendingSubmitHtml: renderBookOrderEntry(pendingSubmit),
+              pendingLaterPacket,
+              pendingLaterPacketHtml: renderBookOrderEntry(pendingLaterPacket),
               ackedThisPacket,
               ackedThisPacketHtml: renderBookOrderEntry(ackedThisPacket),
               pendingCancelAcked,
@@ -858,16 +872,27 @@ class SignalViewerTests(unittest.TestCase):
         self.assertIn(">Cancel Ack<", result["cancelAckRow"])
         self.assertFalse(result["pendingSubmit"]["acknowledged"])
         self.assertFalse(result["pendingSubmit"]["pendingCancel"])
+        self.assertTrue(result["pendingSubmit"]["submittedThisPacket"])
         self.assertIn("pending-submit", result["pendingSubmitHtml"])
         self.assertIn('class="order-id-box">#1</span>', result["pendingSubmitHtml"])
+        self.assertIn(
+            '<span class="order-submit-box">S</span><span class="order-size-box">10</span>',
+            result["pendingSubmitHtml"],
+        )
         self.assertIn(
             '<span class="order-size-box">10</span><span class="order-id-box">#1</span>',
             result["pendingSubmitHtml"],
         )
         self.assertNotIn("order-cancel-box", result["pendingSubmitHtml"])
+        self.assertFalse(result["pendingLaterPacket"]["acknowledged"])
+        self.assertFalse(result["pendingLaterPacket"]["submittedThisPacket"])
+        self.assertIn("pending-submit", result["pendingLaterPacketHtml"])
+        self.assertNotIn("order-submit-box", result["pendingLaterPacketHtml"])
         self.assertTrue(result["ackedThisPacket"]["acknowledged"])
         self.assertFalse(result["ackedThisPacket"]["pendingCancel"])
+        self.assertFalse(result["ackedThisPacket"]["submittedThisPacket"])
         self.assertNotIn("pending-submit", result["ackedThisPacketHtml"])
+        self.assertNotIn("order-submit-box", result["ackedThisPacketHtml"])
         self.assertIn('class="order-id-box">#1</span>', result["ackedThisPacketHtml"])
         self.assertTrue(result["pendingCancelAcked"]["acknowledged"])
         self.assertTrue(result["pendingCancelAcked"]["pendingCancel"])
@@ -880,6 +905,7 @@ class SignalViewerTests(unittest.TestCase):
         self.assertIn("pending-cancel", result["pendingCancelUnackedHtml"])
         self.assertIn('class="order-id-box">#2</span>', result["pendingCancelUnackedHtml"])
         self.assertIn('class="order-cancel-box">C</span>', result["pendingCancelUnackedHtml"])
+        self.assertIn('class="order-submit-box">S</span>', result["pendingCancelUnackedHtml"])
         self.assertIn("order-fill-box", result["fillHtml"])
         self.assertIn('class="order-id-box">#3</span>', result["fillHtml"])
         self.assertIn(
@@ -1665,8 +1691,8 @@ def _assert_viewer_shell(
 
 
 def _assert_order_book_ladder_shell(case: unittest.TestCase, html: str) -> None:
-    case.assertIn('id="hide-empty-levels"', html)
-    case.assertIn("Hide empty levels", html)
+    case.assertIn('id="hide-empty-levels" type="checkbox" checked', html)
+    case.assertIn("Compact view", html)
     case.assertIn('id="order-books"', html)
     case.assertIn("order-book-panel", html)
     case.assertIn("<th>Qty</th>", html)
