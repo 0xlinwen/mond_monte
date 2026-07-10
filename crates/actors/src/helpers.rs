@@ -85,9 +85,14 @@ pub(crate) fn skewed_edges(
     }
 }
 
-pub(crate) fn side_allowed(side: Side, mode: StrategyMode, position: f64) -> bool {
+pub(crate) fn side_allowed(
+    side: Side,
+    params: &ActorParams,
+    mode: StrategyMode,
+    position: f64,
+) -> bool {
     match mode {
-        StrategyMode::Normal => true,
+        StrategyMode::Normal => side_within_position_limit(side, params.max_position, position),
         StrategyMode::NormalPaused | StrategyMode::ReducePositionPaused | StrategyMode::Stopped => {
             false
         }
@@ -95,6 +100,13 @@ pub(crate) fn side_allowed(side: Side, mode: StrategyMode, position: f64) -> boo
             Side::Buy => position < 0.0,
             Side::Sell => position > 0.0,
         },
+    }
+}
+
+fn side_within_position_limit(side: Side, max_position: f64, position: f64) -> bool {
+    match side {
+        Side::Buy => position < max_position,
+        Side::Sell => position > -max_position,
     }
 }
 

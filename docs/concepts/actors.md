@@ -112,7 +112,10 @@ Parameter meanings:
 - `quantity` is the passive order size in base units.
 - `baseline_edge_bps` is the edge the Quoter asks for when the Strategy is flat.
 - `max_position` is the inventory scale over which skew reaches its maximum
-  effect.
+  effect. It is also a hard side limit: once `strategy_position >= max_position`,
+  the Actor will not submit or maintain bids/buys; once
+  `strategy_position <= -max_position`, it will not submit or maintain
+  asks/sells.
 - `prop_skew_entry` controls how much the Quoter widens the side that would
   increase position.
 - `prop_skew_exit` controls how much the Quoter tightens the side that would
@@ -211,6 +214,19 @@ ask_price = round_up_to_tick(raw_ask_price)
 Outward rounding protects requested edge. A bid rounded upward pays more than
 intended. An ask rounded downward sells cheaper than intended.
 
+### Position limits
+
+`max_position` gates the side that would increase inventory. In `Normal` mode:
+
+- If `strategy_position >= max_position`, a Quoter cancels any existing bid and
+  will not submit a new bid. It may still submit or maintain an ask.
+- If `strategy_position <= -max_position`, a Quoter cancels any existing ask and
+  will not submit a new ask. It may still submit or maintain a bid.
+
+This limit applies before the maintenance-edge check. A passive order on the
+position-increasing side is canceled even if it still has enough edge to
+maintain.
+
 ### Submit vs maintenance edges
 
 Fair value can move slightly around tick boundaries. If the bot cancels and
@@ -251,7 +267,9 @@ An aggressor has the same parameters as the quoter, except it does not have
 - `quantity` is the maximum IOC size in base units.
 - `baseline_edge_bps` is the edge required when the Strategy is flat.
 - `max_position` is the inventory scale over which skew reaches its maximum
-  effect.
+  effect. It is also a hard side limit: once `strategy_position >= max_position`,
+  the Aggressor will not submit IOC buys; once
+  `strategy_position <= -max_position`, it will not submit IOC sells.
 - `prop_skew_entry` controls how much the Aggressor widens the requirement for
   trades that increase position.
 - `prop_skew_exit` controls how much the Aggressor tightens the requirement for
@@ -305,7 +323,8 @@ The Aggressor then compares those prices to executable book liquidity:
 
 Aggressors must respect Strategy state:
 
-- In `Normal`, an Aggressor may buy or sell if the edge requirement is met.
+- In `Normal`, an Aggressor may buy or sell if the edge requirement is met and
+  the side would not increase an already-at-limit position.
 - In `ReducePosition`, an Aggressor may only trade in the direction that reduces
   absolute `strategy_position`.
 - In `Stopped`, an Aggressor sends no orders unless a separate emergency policy

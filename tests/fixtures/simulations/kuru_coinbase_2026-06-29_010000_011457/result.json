@@ -1,15 +1,15 @@
 {
-  "closed_usd": 187.64099999999993,
+  "closed_usd": 56.29000000000001,
   "instr_stats": {
     "KURU.MONUSDC": {
       "ending_mark_price": 0.018755,
-      "ending_position": -10000.0,
+      "ending_position": -3000.0,
       "max_position": 0.0,
-      "min_position": -11000.0,
-      "num_fills": 39,
-      "num_orders_canceled": 190,
-      "num_orders_sent": 229
+      "min_position": -4000.0,
+      "num_fills": 32,
+      "num_orders_canceled": 189,
+      "num_orders_sent": 221
     }
   },
-  "pnl": 0.09099999999992292
+  "pnl": 0.02500000000001279
 }

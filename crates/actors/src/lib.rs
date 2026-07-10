@@ -268,6 +268,58 @@ mod tests {
     }
 
     #[test]
+    fn quoter_cancels_position_increasing_side_at_max_position() {
+        let quoter = sample_quoter();
+        let resting = vec![
+            resting_order(Side::Buy, 99.98, 1000.0),
+            resting_order(Side::Sell, 100.02, 1000.0),
+        ];
+
+        assert_eq!(
+            quoter.on_signal_update(&ctx(100_000.0, StrategyMode::Normal, true, resting.clone())),
+            vec![OrderIntent::Cancel {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+            }]
+        );
+        assert_eq!(
+            quoter.on_signal_update(&ctx(-100_000.0, StrategyMode::Normal, true, resting)),
+            vec![OrderIntent::Cancel {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+            }]
+        );
+    }
+
+    #[test]
+    fn quoter_only_submits_position_reducing_side_at_max_position() {
+        let quoter = sample_quoter();
+
+        assert_eq!(
+            quoter.on_signal_update(&ctx(100_000.0, StrategyMode::Normal, true, vec![])),
+            vec![OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+                price: 100.02,
+                quantity: 1000.0,
+            }]
+        );
+        assert_eq!(
+            quoter.on_signal_update(&ctx(-100_000.0, StrategyMode::Normal, true, vec![])),
+            vec![OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+                price: 99.98,
+                quantity: 1000.0,
+            }]
+        );
+    }
+
+    #[test]
     fn quoter_adds_global_position_skew() {
         let quoter = Quoter::new(
             ActorParams::new(
@@ -619,14 +671,40 @@ mod tests {
     }
 
     #[test]
+    fn aggressor_skips_position_increasing_side_at_max_position() {
+        let aggressor = sample_aggressor();
+        let mut context = ctx(100_000.0, StrategyMode::Normal, true, vec![]);
+        context.book = crossed_book();
+
+        assert_eq!(
+            aggressor.on_signal_update(&context),
+            vec![OrderIntent::SubmitIoc {
+                actor_id: ActorId::from("Aggressor:a1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+                limit_price: 100.00750000000001,
+                quantity: 700.0,
+            }]
+        );
+
+        context.strategy_position = -100_000.0;
+        assert_eq!(
+            aggressor.on_signal_update(&context),
+            vec![OrderIntent::SubmitIoc {
+                actor_id: ActorId::from("Aggressor:a1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+                limit_price: 99.99249999999999,
+                quantity: 600.0,
+            }]
+        );
+    }
+
+    #[test]
     fn aggressor_respects_reduce_only_and_invalid_fair_value() {
         let aggressor = sample_aggressor();
         let mut context = ctx(500.0, StrategyMode::ReducePosition, true, vec![]);
-        context.book = BookEvent::new(
-            "KURU.MONUSDC",
-            vec![BookLevel::new(100.02, 700.0)],
-            vec![BookLevel::new(99.98, 600.0)],
-        );
+        context.book = crossed_book();
 
         assert_eq!(
             aggressor.on_signal_update(&context),
@@ -671,6 +749,14 @@ mod tests {
             quantity,
             status: ActorOrderStatus::Live,
         }
+    }
+
+    fn crossed_book() -> BookEvent {
+        BookEvent::new(
+            "KURU.MONUSDC",
+            vec![BookLevel::new(100.02, 700.0)],
+            vec![BookLevel::new(99.98, 600.0)],
+        )
     }
 
     fn ctx(

@@ -354,12 +354,12 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(result.summary, expected_result)
             self.assert_summary_pnl_identity(result.summary)
             stats = result.summary["instr_stats"]["KURU.MONUSDC"]
-            self.assertEqual(stats["num_orders_sent"], 229)
-            self.assertEqual(stats["num_orders_canceled"], 190)
-            self.assertEqual(stats["num_fills"], 39)
-            self.assertEqual(stats["ending_position"], -10_000.0)
+            self.assertEqual(stats["num_orders_sent"], 221)
+            self.assertEqual(stats["num_orders_canceled"], 189)
+            self.assertEqual(stats["num_fills"], 32)
+            self.assertEqual(stats["ending_position"], -3_000.0)
             self.assertEqual(stats["ending_mark_price"], 0.018755)
-            self.assertAlmostEqual(result.summary["pnl"], 0.09099999999992292)
+            self.assertAlmostEqual(result.summary["pnl"], 0.02500000000001279)
             self.assertEqual(
                 output.actions_csv.read_text(),
                 (expected_dir / "actions.csv").read_text(),
@@ -396,9 +396,9 @@ class StrategySimulationTests(unittest.TestCase):
             with output.responses_csv.open() as handle:
                 response_rows = list(csv.DictReader(handle))
             response_types = [row["response_type"] for row in response_rows]
-            self.assertEqual(response_types.count("accepted"), 229)
-            self.assertEqual(response_types.count("cancel_accepted"), 190)
-            self.assertEqual(response_types.count("fill"), 39)
+            self.assertEqual(response_types.count("accepted"), 221)
+            self.assertEqual(response_types.count("cancel_accepted"), 189)
+            self.assertEqual(response_types.count("fill"), 32)
             accepted = next(
                 row for row in response_rows if row["response_type"] == "accepted"
             )
@@ -611,12 +611,12 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(result.summary, expected_result)
             self.assert_summary_pnl_identity(result.summary)
             stats = result.summary["instr_stats"]["PERPL.MONAUSDP"]
-            self.assertEqual(stats["num_orders_sent"], 432)
-            self.assertEqual(stats["num_orders_canceled"], 417)
-            self.assertEqual(stats["num_fills"], 13)
-            self.assertEqual(stats["ending_position"], 500.0)
+            self.assertEqual(stats["num_orders_sent"], 359)
+            self.assertEqual(stats["num_orders_canceled"], 347)
+            self.assertEqual(stats["num_fills"], 11)
+            self.assertEqual(stats["ending_position"], 300.0)
             self.assertEqual(stats["ending_mark_price"], 0.018915500000000002)
-            self.assertAlmostEqual(result.summary["pnl"], 0.008050000000000779)
+            self.assertAlmostEqual(result.summary["pnl"], 0.005950000000000344)
             self.assertEqual(
                 output.actions_csv.read_text(),
                 (expected_dir / "actions.csv").read_text(),
@@ -631,7 +631,7 @@ class StrategySimulationTests(unittest.TestCase):
             )
             with output.actions_csv.open() as handle:
                 action_rows = list(csv.DictReader(handle))
-            self.assertEqual(len(action_rows), 850)
+            self.assertEqual(len(action_rows), 706)
             self.assertEqual({row["actor_type"] for row in action_rows}, {"Quoter"})
             self.assertEqual({row["prod_strategy_id"] for row in action_rows}, {"0"})
             self.assertEqual({row["instrument"] for row in action_rows}, {"PERPL.MONAUSDP"})
@@ -664,9 +664,9 @@ class StrategySimulationTests(unittest.TestCase):
             with output.responses_csv.open() as handle:
                 response_rows = list(csv.DictReader(handle))
             response_types = [row["response_type"] for row in response_rows]
-            self.assertEqual(response_types.count("accepted"), 432)
-            self.assertEqual(response_types.count("cancel_accepted"), 417)
-            self.assertEqual(response_types.count("fill"), 13)
+            self.assertEqual(response_types.count("accepted"), 359)
+            self.assertEqual(response_types.count("cancel_accepted"), 347)
+            self.assertEqual(response_types.count("fill"), 11)
             self.assertEqual({row["prod_strategy_id"] for row in response_rows}, {"0"})
             accepted = next(
                 row for row in response_rows if row["response_type"] == "accepted"
@@ -754,12 +754,12 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(json.loads(completed.stdout), expected_result)
             self.assert_summary_pnl_identity(expected_result)
             stats = expected_result["instr_stats"]["KURU.MONUSDC"]
-            self.assertEqual(stats["num_orders_sent"], 1995)
-            self.assertEqual(stats["num_orders_canceled"], 1707)
-            self.assertEqual(stats["num_fills"], 366)
-            self.assertEqual(stats["ending_position"], -3_079_494.014487)
+            self.assertEqual(stats["num_orders_sent"], 1010)
+            self.assertEqual(stats["num_orders_canceled"], 990)
+            self.assertEqual(stats["num_fills"], 23)
+            self.assertEqual(stats["ending_position"], -110_375.85748)
             self.assertEqual(stats["ending_mark_price"], 0.0188635)
-            self.assertAlmostEqual(expected_result["pnl"], -105.79295570156683)
+            self.assertAlmostEqual(expected_result["pnl"], -6.892928085341737)
             self.assertEqual(
                 (tmp_path / "actions.csv").read_text(),
                 (expected_dir / "actions.csv").read_text(),
@@ -815,13 +815,13 @@ class StrategySimulationTests(unittest.TestCase):
             expected_summary["strategies"]["edge_3"]["instr_stats"]["KURU.MONUSDC"][
                 "num_orders_sent"
             ],
-            252,
+            146,
         )
         self.assertEqual(
             expected_summary["strategies"]["edge_5"]["instr_stats"]["KURU.MONUSDC"][
                 "num_orders_sent"
             ],
-            233,
+            223,
         )
 
         with TemporaryDirectory() as tmp:

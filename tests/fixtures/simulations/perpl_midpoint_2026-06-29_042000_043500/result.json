@@ -1,15 +1,15 @@
 {
-  "closed_usd": -9.4497,
+  "closed_usd": -5.6687,
   "instr_stats": {
     "PERPL.MONAUSDP": {
       "ending_mark_price": 0.018915500000000002,
-      "ending_position": 500.0,
-      "max_position": 500.0,
+      "ending_position": 300.0,
+      "max_position": 300.0,
       "min_position": 0.0,
-      "num_fills": 13,
-      "num_orders_canceled": 417,
-      "num_orders_sent": 432
+      "num_fills": 11,
+      "num_orders_canceled": 347,
+      "num_orders_sent": 359
     }
   },
-  "pnl": 0.008050000000000779
+  "pnl": 0.005950000000000344
 }

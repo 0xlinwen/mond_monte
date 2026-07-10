@@ -1,49 +1,49 @@
 {
   "strategies": {
     "edge_3": {
-      "closed_usd": 13359.127582191624,
+      "closed_usd": 2004.006376,
       "instr_stats": {
         "KURU.MONUSDC": {
           "ending_mark_price": 0.018821,
-          "ending_position": -710388.2131650001,
+          "ending_position": -106606.0,
           "max_position": 0.0,
-          "min_position": -710388.2131650001,
-          "num_fills": 84,
-          "num_orders_canceled": 182,
-          "num_orders_sent": 252
+          "min_position": -106606.0,
+          "num_fills": 11,
+          "num_orders_canceled": 134,
+          "num_orders_sent": 146
         }
       },
-      "pnl": -11.088977786843316
+      "pnl": -2.4251500000000306
     },
     "edge_3_clone": {
-      "closed_usd": 13359.127582191624,
+      "closed_usd": 2004.006376,
       "instr_stats": {
         "KURU.MONUSDC": {
           "ending_mark_price": 0.018821,
-          "ending_position": -710388.2131650001,
+          "ending_position": -106606.0,
           "max_position": 0.0,
-          "min_position": -710388.2131650001,
-          "num_fills": 84,
-          "num_orders_canceled": 182,
-          "num_orders_sent": 252
+          "min_position": -106606.0,
+          "num_fills": 11,
+          "num_orders_canceled": 134,
+          "num_orders_sent": 146
         }
       },
-      "pnl": -11.088977786843316
+      "pnl": -2.4251500000000306
     },
     "edge_5": {
-      "closed_usd": 2128.4109110000004,
+      "closed_usd": 1940.2309110000003,
       "instr_stats": {
         "KURU.MONUSDC": {
           "ending_mark_price": 0.018821,
-          "ending_position": -113152.0,
+          "ending_position": -103152.0,
           "max_position": 0.0,
-          "min_position": -113152.0,
-          "num_fills": 12,
-          "num_orders_canceled": 219,
-          "num_orders_sent": 233
+          "min_position": -103152.0,
+          "num_fills": 11,
+          "num_orders_canceled": 212,
+          "num_orders_sent": 223
         }
       },
-      "pnl": -1.2228809999996884
+      "pnl": -1.1928809999997156
     }
   }
 }
