@@ -1532,6 +1532,112 @@ fn engine_processes_book_events_through_valuation_and_strategy() {
 }
 
 #[test]
+fn engine_action_records_capture_instrument_position_separately_from_strategy_position() {
+    let config = StrategyConfig::from_json(
+        r#"
+        {
+          "actors": [
+            {
+              "id": "Quoter:engine",
+              "type": "Quoter",
+              "valuation": "Midpoint:fair",
+              "instrument": "KURU.MONUSDC",
+              "quantity": 1000,
+              "max_position": 100000,
+              "baseline_edge_bps": 2,
+              "prop_skew_entry": 0.5,
+              "prop_skew_exit": 0.25,
+              "prop_maintain": 0.3
+            }
+          ],
+          "signals": [
+            {
+              "id": "Midpoint:fair",
+              "type": "Midpoint",
+              "instrument": "REF.MONUSDC"
+            }
+          ],
+          "feeds": [
+            {
+              "instrument": "KURU.MONUSDC"
+            },
+            {
+              "instrument": "REF.MONUSDC"
+            }
+          ],
+          "pnl_monitor_params": {
+            "drawdown_reduce": 500,
+            "drawdown_shutdown": 1500,
+            "pnl_valuation_resume_delay_seconds": 0
+          }
+        }
+        "#,
+    )
+    .unwrap();
+    let mut engine = StrategyEngine::from_config(
+        &config,
+        &RuntimeBuildOptions::new(0.01),
+        &SignalRegistry::with_builtins(),
+    )
+    .unwrap();
+
+    engine
+        .on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(1, Side::Buy, 98.0, 0.0, 10_000.0),
+        )
+        .unwrap();
+    engine
+        .on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(2, Side::Sell, 100.0, 0.0, 10_000.0),
+        )
+        .unwrap();
+    engine
+        .on_book_update(
+            "KURU.MONUSDC",
+            BookUpdate::new(3, Side::Buy, 99.0, 0.0, 10_000.0),
+        )
+        .unwrap();
+    engine
+        .on_book_update(
+            "KURU.MONUSDC",
+            BookUpdate::new(4, Side::Sell, 101.0, 0.0, 10_000.0),
+        )
+        .unwrap();
+
+    engine.strategy.apply_fill(
+        &InstrumentId::from("KURU.MONUSDC"),
+        Fill::new(Side::Sell, 100.0, 1000.0, 0.0),
+    );
+    engine.strategy.apply_fill(
+        &InstrumentId::from("PERPL.MONAUSDP"),
+        Fill::new(Side::Buy, 100.0, 2000.0, 0.0),
+    );
+
+    let quote_cycle = engine
+        .on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(5, Side::Buy, 100.0, 0.0, 10_000.0),
+        )
+        .unwrap();
+
+    assert_eq!(engine.strategy.state.position(), 1000.0);
+    assert_eq!(
+        engine
+            .strategy
+            .position_for_instrument(&InstrumentId::from("KURU.MONUSDC")),
+        -1000.0
+    );
+    assert!(!quote_cycle.action_records.is_empty());
+    for record in &quote_cycle.action_records {
+        assert_eq!(record.instrument, InstrumentId::from("KURU.MONUSDC"));
+        assert_eq!(record.strategy_position, 1000.0);
+        assert_eq!(record.position_instr, -1000.0);
+    }
+}
+
+#[test]
 fn engine_routes_end_of_packet_actor_decisions_before_impulse_reset() {
     let packet_signal = SignalId::from("TradePacketAccumulatorImpulse:signed");
     let accumulator_signal = SignalId::from("Accumulator:signed");
