@@ -550,3 +550,17 @@ strategy = Strategy(
     },
 )
 ```
+
+Actors reevaluate their desired orders whenever their fair value changes or
+becomes invalid. Fills also wake Actors. When any instrument in the Strategy
+receives a fill, the Strategy first updates its instrument positions and global
+position projectors, then wakes every Actor through the same logic used for a
+fair-value update. The Actor that owns the filled order also receives its
+order-event callback.
+
+This matters because a fill can change local and global position skew even when
+fair value has not moved. A Quoter may cancel and resubmit at a new skewed price,
+cancel because a side is no longer allowed, or submit a replacement after one
+side has been fully filled. Partial fills also wake Actors; the resulting action
+depends on the current remaining order, target quantity, position limits, and
+maintenance edge.

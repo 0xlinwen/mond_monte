@@ -515,7 +515,7 @@ fn actor_end_of_packet_signal_changes_use_dedicated_callback() {
 fn runtime_routes_order_events_to_owner_actor() {
     let mut runtime = StrategyRuntime::new(flat_state(DrawdownParams::new(500.0, 1500.0)));
     runtime.add_actor(ActorSlot::new(
-        Box::new(ProbeActor::new("Actor:probe")),
+        Box::new(OrderEventProbeActor::new("Actor:probe")),
         "Midpoint:fair",
         "KURU.MONUSDC",
         0.01,
@@ -527,15 +527,10 @@ fn runtime_routes_order_events_to_owner_actor() {
         actor_id: ActorId::from("Actor:probe"),
         instrument: InstrumentId::from("KURU.MONUSDC"),
         side: Side::Buy,
-        status: ActorOrderStatus::PartiallyFilled,
-        remaining_quantity: 5.0,
-        filled_quantity: 5.0,
-        event: ActorOrderEventKind::Filled {
-            fill_id: "fill-1".to_owned(),
-            price: 99.0,
-            quantity: 5.0,
-            fee_quote: 0.01,
-        },
+        status: ActorOrderStatus::Live,
+        remaining_quantity: 10.0,
+        filled_quantity: 0.0,
+        event: ActorOrderEventKind::Accepted,
     };
 
     assert_eq!(
@@ -555,6 +550,139 @@ fn runtime_routes_order_events_to_owner_actor() {
         runtime
             .collect_actor_intents_from_order_event(&fair_values, &books(), &other_actor_event)
             .is_empty()
+    );
+}
+
+#[test]
+fn runtime_wakes_all_actors_after_fill_order_event() {
+    let mut runtime = StrategyRuntime::new(flat_state(DrawdownParams::new(500.0, 1500.0)));
+    runtime.add_actor(ActorSlot::new(
+        Box::new(StaticIntentActor::new(
+            "Actor:kuru",
+            vec![OrderIntent::Cancel {
+                actor_id: ActorId::from("Actor:kuru"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+            }],
+        )),
+        "Midpoint:fair",
+        "KURU.MONUSDC",
+        0.01,
+    ));
+    runtime.add_actor(ActorSlot::new(
+        Box::new(StaticIntentActor::new(
+            "Actor:perpl",
+            vec![OrderIntent::Cancel {
+                actor_id: ActorId::from("Actor:perpl"),
+                instrument: InstrumentId::from("PERPL.MONAUSDP"),
+                side: Side::Sell,
+            }],
+        )),
+        "Midpoint:fair",
+        "PERPL.MONAUSDP",
+        0.01,
+    ));
+    let fair_values = BTreeMap::from([(SignalId::from("Midpoint:fair"), fair_value(100.0, true))]);
+    let books = BTreeMap::from([
+        (
+            InstrumentId::from("KURU.MONUSDC"),
+            BookEvent::new(
+                "KURU.MONUSDC",
+                vec![BookLevel::new(99.0, 1000.0)],
+                vec![BookLevel::new(101.0, 1000.0)],
+            ),
+        ),
+        (
+            InstrumentId::from("PERPL.MONAUSDP"),
+            BookEvent::new(
+                "PERPL.MONAUSDP",
+                vec![BookLevel::new(99.0, 1000.0)],
+                vec![BookLevel::new(101.0, 1000.0)],
+            ),
+        ),
+    ]);
+    let event = ActorOrderEvent {
+        timestamp: 42,
+        client_order_id: ClientOrderId::from("Strategy:test|Actor:kuru|buy|1"),
+        actor_id: ActorId::from("Actor:kuru"),
+        instrument: InstrumentId::from("KURU.MONUSDC"),
+        side: Side::Buy,
+        status: ActorOrderStatus::Filled,
+        remaining_quantity: 0.0,
+        filled_quantity: 10.0,
+        event: ActorOrderEventKind::Filled {
+            fill_id: "fill-1".to_owned(),
+            price: 99.0,
+            quantity: 10.0,
+            fee_quote: 0.01,
+        },
+    };
+
+    assert_eq!(
+        runtime.collect_actor_intents_from_order_event(&fair_values, &books, &event),
+        vec![
+            OrderIntent::Cancel {
+                actor_id: ActorId::from("Actor:kuru"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+            },
+            OrderIntent::Cancel {
+                actor_id: ActorId::from("Actor:perpl"),
+                instrument: InstrumentId::from("PERPL.MONAUSDP"),
+                side: Side::Sell,
+            },
+        ]
+    );
+}
+
+#[test]
+fn quoter_replenishes_fully_filled_side_on_fill_wakeup() {
+    let mut runtime = StrategyRuntime::new(flat_state(DrawdownParams::new(500.0, 1500.0)));
+    runtime.apply_fill(
+        &InstrumentId::from("KURU.MONUSDC"),
+        Fill::new(Side::Buy, 99.98, 1000.0, 0.0),
+    );
+    runtime.add_actor(
+        ActorSlot::new(
+            Box::new(sample_quoter()),
+            "Midpoint:fair",
+            "KURU.MONUSDC",
+            0.01,
+        )
+        .with_resting_orders(vec![RestingOrder {
+            side: Side::Sell,
+            price: 100.02,
+            quantity: 1000.0,
+            status: ActorOrderStatus::Live,
+        }]),
+    );
+    let fair_values = BTreeMap::from([(SignalId::from("Midpoint:fair"), fair_value(100.0, true))]);
+    let event = ActorOrderEvent {
+        timestamp: 42,
+        client_order_id: ClientOrderId::from("Strategy:test|Quoter:q1|buy|1"),
+        actor_id: ActorId::from("Quoter:q1"),
+        instrument: InstrumentId::from("KURU.MONUSDC"),
+        side: Side::Buy,
+        status: ActorOrderStatus::Filled,
+        remaining_quantity: 0.0,
+        filled_quantity: 1000.0,
+        event: ActorOrderEventKind::Filled {
+            fill_id: "fill-1".to_owned(),
+            price: 99.98,
+            quantity: 1000.0,
+            fee_quote: 0.0,
+        },
+    };
+
+    assert_eq!(
+        runtime.collect_actor_intents_from_order_event(&fair_values, &books(), &event),
+        vec![OrderIntent::SubmitLimit {
+            actor_id: ActorId::from("Quoter:q1"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            side: Side::Buy,
+            price: 99.97,
+            quantity: 1000.0,
+        }]
     );
 }
 
@@ -2365,6 +2493,40 @@ impl Actor for ProbeActor {
         } else {
             Vec::new()
         }
+    }
+}
+
+struct OrderEventProbeActor {
+    id: ActorId,
+}
+
+impl OrderEventProbeActor {
+    fn new(id: impl Into<ActorId>) -> Self {
+        Self { id: id.into() }
+    }
+}
+
+impl Actor for OrderEventProbeActor {
+    fn id(&self) -> &ActorId {
+        &self.id
+    }
+
+    fn on_signal_update(&self, _ctx: &ActorContext) -> Vec<OrderIntent> {
+        Vec::new()
+    }
+
+    fn on_signal_valid_update(&self, _ctx: &ActorContext) -> Vec<OrderIntent> {
+        Vec::new()
+    }
+
+    fn on_order_event(&self, _ctx: &ActorContext, _event: &ActorOrderEvent) -> Vec<OrderIntent> {
+        vec![OrderIntent::SubmitIoc {
+            actor_id: self.id.clone(),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            side: Side::Sell,
+            limit_price: 100.0,
+            quantity: 1.0,
+        }]
     }
 }
 

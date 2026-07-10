@@ -248,18 +248,18 @@ class StrategySimulationTests(unittest.TestCase):
 
             expected_result = json.loads((expected_dir / "result.json").read_text())
             self.assertEqual(json.loads(completed.stdout), expected_result)
-            self.assertEqual(expected_result["num_orders_sent"], 44)
-            self.assertEqual(expected_result["num_orders_cancelled"], 29)
-            self.assertEqual(expected_result["num_fills"], 12)
+            self.assertEqual(expected_result["num_orders_sent"], 111)
+            self.assertEqual(expected_result["num_orders_cancelled"], 40)
+            self.assertEqual(expected_result["num_fills"], 68)
             self.assertEqual(
                 expected_result["ending_position"],
-                {"KURU.MONUSDC": -5000.0, "PERPL.MONAUSDP": 5841.0},
+                {"KURU.MONUSDC": -38000.0, "PERPL.MONAUSDP": 28841.0},
             )
             self.assertEqual(
                 expected_result["pnl_valuation"],
                 {"KURU.MONUSDC": 0.018755, "PERPL.MONAUSDP": 0.018755},
             )
-            self.assertAlmostEqual(expected_result["pnl"], 0.5820209999999939)
+            self.assertAlmostEqual(expected_result["pnl"], 3.1350209999997105)
             self.assertEqual(
                 (tmp_path / "actions.csv").read_text(),
                 (expected_dir / "actions.csv").read_text(),
@@ -320,12 +320,12 @@ class StrategySimulationTests(unittest.TestCase):
             expected_result = json.loads((expected_dir / "result.json").read_text())
 
             self.assertEqual(result.summary, expected_result)
-            self.assertEqual(result.summary["num_orders_sent"], 215)
-            self.assertEqual(result.summary["num_orders_cancelled"], 182)
-            self.assertEqual(result.summary["num_fills"], 32)
+            self.assertEqual(result.summary["num_orders_sent"], 229)
+            self.assertEqual(result.summary["num_orders_cancelled"], 190)
+            self.assertEqual(result.summary["num_fills"], 39)
             self.assertEqual(result.summary["ending_position"], {"KURU.MONUSDC": -10_000.0})
             self.assertEqual(result.summary["pnl_valuation"], {"KURU.MONUSDC": 0.018755})
-            self.assertAlmostEqual(result.summary["pnl"], 0.14799999999999613)
+            self.assertAlmostEqual(result.summary["pnl"], 0.09099999999992292)
             self.assertEqual(
                 output.actions_csv.read_text(),
                 (expected_dir / "actions.csv").read_text(),
@@ -340,7 +340,10 @@ class StrategySimulationTests(unittest.TestCase):
             )
             with output.actions_csv.open() as handle:
                 action_rows = list(csv.DictReader(handle))
-            self.assertEqual({row["trigger_type"] for row in action_rows}, {"market_data"})
+            self.assertEqual(
+                {row["trigger_type"] for row in action_rows},
+                {"market_data", "fill"},
+            )
             submit_ids = [
                 row["client_order_id"]
                 for row in action_rows
@@ -359,9 +362,9 @@ class StrategySimulationTests(unittest.TestCase):
             with output.responses_csv.open() as handle:
                 response_rows = list(csv.DictReader(handle))
             response_types = [row["response_type"] for row in response_rows]
-            self.assertEqual(response_types.count("accepted"), 215)
-            self.assertEqual(response_types.count("cancel_accepted"), 182)
-            self.assertEqual(response_types.count("fill"), 32)
+            self.assertEqual(response_types.count("accepted"), 229)
+            self.assertEqual(response_types.count("cancel_accepted"), 190)
+            self.assertEqual(response_types.count("fill"), 39)
             accepted = next(
                 row for row in response_rows if row["response_type"] == "accepted"
             )
@@ -495,12 +498,12 @@ class StrategySimulationTests(unittest.TestCase):
             expected_result = json.loads((expected_dir / "result.json").read_text())
 
             self.assertEqual(result.summary, expected_result)
-            self.assertEqual(result.summary["num_orders_sent"], 30)
+            self.assertEqual(result.summary["num_orders_sent"], 43)
             self.assertEqual(result.summary["num_orders_cancelled"], 0)
-            self.assertEqual(result.summary["num_fills"], 26)
+            self.assertEqual(result.summary["num_fills"], 36)
             self.assertEqual(result.summary["ending_position"], {"KURU.MONUSDC": -10_000.0})
             self.assertEqual(result.summary["pnl_valuation"], {"KURU.MONUSDC": 0.018755})
-            self.assertAlmostEqual(result.summary["pnl"], 0.0880000000000507)
+            self.assertAlmostEqual(result.summary["pnl"], 0.04300000000006321)
             self.assertEqual(
                 output.actions_csv.read_text(),
                 (expected_dir / "actions.csv").read_text(),
@@ -519,7 +522,10 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual({row["actor_type"] for row in action_rows}, {"Aggressor"})
             self.assertEqual({row["prod_strategy_id"] for row in action_rows}, {"0"})
             self.assertEqual({row["action_type"] for row in action_rows}, {"ioc_submit"})
-            self.assertEqual({row["trigger_type"] for row in action_rows}, {"market_data"})
+            self.assertEqual(
+                {row["trigger_type"] for row in action_rows},
+                {"market_data", "fill"},
+            )
             self.assertEqual({row["time_in_force"] for row in action_rows}, {"ioc"})
             self.assertEqual(
                 [row["client_order_id"] for row in action_rows],
@@ -532,9 +538,9 @@ class StrategySimulationTests(unittest.TestCase):
             with output.responses_csv.open() as handle:
                 response_rows = list(csv.DictReader(handle))
             response_types = [row["response_type"] for row in response_rows]
-            self.assertEqual(response_types.count("accepted"), 30)
-            self.assertEqual(response_types.count("fill"), 26)
-            self.assertEqual(response_types.count("expired"), 4)
+            self.assertEqual(response_types.count("accepted"), 43)
+            self.assertEqual(response_types.count("fill"), 36)
+            self.assertEqual(response_types.count("expired"), 7)
             self.assertEqual({row["prod_strategy_id"] for row in response_rows}, {"0"})
             response_deltas_ns = {
                 int(row["timestamp"]) - action_timestamps[row["client_order_id"]]
@@ -567,15 +573,15 @@ class StrategySimulationTests(unittest.TestCase):
             expected_result = json.loads((expected_dir / "result.json").read_text())
 
             self.assertEqual(result.summary, expected_result)
-            self.assertEqual(result.summary["num_orders_sent"], 422)
-            self.assertEqual(result.summary["num_orders_cancelled"], 408)
-            self.assertEqual(result.summary["num_fills"], 12)
-            self.assertEqual(result.summary["ending_position"], {"PERPL.MONAUSDP": 400.0})
+            self.assertEqual(result.summary["num_orders_sent"], 432)
+            self.assertEqual(result.summary["num_orders_cancelled"], 417)
+            self.assertEqual(result.summary["num_fills"], 13)
+            self.assertEqual(result.summary["ending_position"], {"PERPL.MONAUSDP": 500.0})
             self.assertEqual(
                 result.summary["pnl_valuation"],
                 {"PERPL.MONAUSDP": 0.018915500000000002},
             )
-            self.assertAlmostEqual(result.summary["pnl"], 0.006199999999999761)
+            self.assertAlmostEqual(result.summary["pnl"], 0.008050000000000779)
             self.assertEqual(
                 output.actions_csv.read_text(),
                 (expected_dir / "actions.csv").read_text(),
@@ -590,11 +596,14 @@ class StrategySimulationTests(unittest.TestCase):
             )
             with output.actions_csv.open() as handle:
                 action_rows = list(csv.DictReader(handle))
-            self.assertEqual(len(action_rows), 830)
+            self.assertEqual(len(action_rows), 850)
             self.assertEqual({row["actor_type"] for row in action_rows}, {"Quoter"})
             self.assertEqual({row["prod_strategy_id"] for row in action_rows}, {"0"})
             self.assertEqual({row["instrument"] for row in action_rows}, {"PERPL.MONAUSDP"})
-            self.assertEqual({row["trigger_type"] for row in action_rows}, {"market_data"})
+            self.assertEqual(
+                {row["trigger_type"] for row in action_rows},
+                {"market_data", "fill"},
+            )
             self.assertEqual(
                 [
                     row["client_order_id"]
@@ -611,9 +620,9 @@ class StrategySimulationTests(unittest.TestCase):
             with output.responses_csv.open() as handle:
                 response_rows = list(csv.DictReader(handle))
             response_types = [row["response_type"] for row in response_rows]
-            self.assertEqual(response_types.count("accepted"), 422)
-            self.assertEqual(response_types.count("cancel_accepted"), 408)
-            self.assertEqual(response_types.count("fill"), 12)
+            self.assertEqual(response_types.count("accepted"), 432)
+            self.assertEqual(response_types.count("cancel_accepted"), 417)
+            self.assertEqual(response_types.count("fill"), 13)
             self.assertEqual({row["prod_strategy_id"] for row in response_rows}, {"0"})
             accepted = next(
                 row for row in response_rows if row["response_type"] == "accepted"
@@ -699,18 +708,18 @@ class StrategySimulationTests(unittest.TestCase):
 
             expected_result = json.loads((expected_dir / "result.json").read_text())
             self.assertEqual(json.loads(completed.stdout), expected_result)
-            self.assertEqual(expected_result["num_orders_sent"], 1992)
-            self.assertEqual(expected_result["num_orders_cancelled"], 1705)
-            self.assertEqual(expected_result["num_fills"], 365)
+            self.assertEqual(expected_result["num_orders_sent"], 1995)
+            self.assertEqual(expected_result["num_orders_cancelled"], 1707)
+            self.assertEqual(expected_result["num_fills"], 366)
             self.assertEqual(
                 expected_result["ending_position"],
-                {"KURU.MONUSDC": -3_062_990.014487},
+                {"KURU.MONUSDC": -3_079_494.014487},
             )
             self.assertEqual(
                 expected_result["pnl_valuation"],
                 {"KURU.MONUSDC": 0.0188635},
             )
-            self.assertAlmostEqual(expected_result["pnl"], -105.09819970158424)
+            self.assertAlmostEqual(expected_result["pnl"], -105.79295570156683)
             self.assertEqual(
                 (tmp_path / "actions.csv").read_text(),
                 (expected_dir / "actions.csv").read_text(),
@@ -760,7 +769,7 @@ class StrategySimulationTests(unittest.TestCase):
             expected_summary["strategies"]["edge_3"],
             expected_summary["strategies"]["edge_5"],
         )
-        self.assertEqual(expected_summary["strategies"]["edge_3"]["num_orders_sent"], 250)
+        self.assertEqual(expected_summary["strategies"]["edge_3"]["num_orders_sent"], 252)
         self.assertEqual(expected_summary["strategies"]["edge_5"]["num_orders_sent"], 233)
 
         with TemporaryDirectory() as tmp:

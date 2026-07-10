@@ -2,8 +2,8 @@ use crate::{
     DEFAULT_PNL_VALUATION_RESUME_DELAY_SECONDS, DrawdownParams, StrategyBuildError, StrategyState,
 };
 use algo_mm_actors::{
-    Actor, ActorContext, ActorOrderEvent, ActorOrderStatus, OrderIntent, QuoterPriceChangeMode,
-    RestingOrder, StrategyMode,
+    Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, OrderIntent,
+    QuoterPriceChangeMode, RestingOrder, StrategyMode,
 };
 use algo_mm_config::{
     ActorConfig, GlobalPositionProjectorConfig, PnlMonitorParams, PnlValuationConfig,
@@ -459,6 +459,7 @@ impl StrategyRuntime {
     ) -> Vec<OrderIntent> {
         let mut projected_sell_quantities = self.working_sell_quantities();
         let mut intents = Vec::new();
+        let is_fill = matches!(event.event, ActorOrderEventKind::Filled { .. });
 
         self.collect_actor_intents_phase(
             books,
@@ -466,11 +467,16 @@ impl StrategyRuntime {
             &mut intents,
             |slot| fair_values.get(&slot.valuation).cloned(),
             |slot, ctx| {
-                if slot.actor.id() == &event.actor_id && slot.instrument == event.instrument {
-                    slot.actor.on_order_event(ctx, event)
-                } else {
-                    Vec::new()
+                let mut intents = Vec::new();
+                let is_owner =
+                    slot.actor.id() == &event.actor_id && slot.instrument == event.instrument;
+                if is_owner {
+                    intents.extend(slot.actor.on_order_event(ctx, event));
                 }
+                if is_fill {
+                    intents.extend(slot.actor.on_signal_update(ctx));
+                }
+                intents
             },
         );
 

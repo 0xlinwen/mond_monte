@@ -2,24 +2,24 @@
   "strategies": {
     "edge_3": {
       "ending_position": {
-        "KURU.MONUSDC": -700388.2131650001
+        "KURU.MONUSDC": -710388.2131650001
       },
-      "num_fills": 83,
-      "num_orders_cancelled": 181,
-      "num_orders_sent": 250,
-      "pnl": -10.828977786841278,
+      "num_fills": 84,
+      "num_orders_cancelled": 182,
+      "num_orders_sent": 252,
+      "pnl": -11.088977786843316,
       "pnl_valuation": {
         "KURU.MONUSDC": 0.018821
       }
     },
     "edge_3_clone": {
       "ending_position": {
-        "KURU.MONUSDC": -700388.2131650001
+        "KURU.MONUSDC": -710388.2131650001
       },
-      "num_fills": 83,
-      "num_orders_cancelled": 181,
-      "num_orders_sent": 250,
-      "pnl": -10.828977786841278,
+      "num_fills": 84,
+      "num_orders_cancelled": 182,
+      "num_orders_sent": 252,
+      "pnl": -11.088977786843316,
       "pnl_valuation": {
         "KURU.MONUSDC": 0.018821
       }
