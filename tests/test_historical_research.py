@@ -247,7 +247,7 @@ class HistoricalResearchTests(unittest.TestCase):
             prefetch_run = next(
                 command
                 for command in ssh_commands
-                if "scripts/historical_research.py prefetch" in command
+                if "scripts/capture/historical_research.py prefetch" in command
             )
             self.assertIn("--market-data-root /data/market_data", prefetch_run)
             self.assertIn("--catalog-root /data/algo-mm-catalog", prefetch_run)
@@ -255,7 +255,7 @@ class HistoricalResearchTests(unittest.TestCase):
             self.assertIn("RCLONE_CONFIG=/etc/algo-mm/rclone.conf", prefetch_run)
             self.assertIn("--instrument COINBASE.MONUSD", prefetch_run)
             remote_run = next(command for command in ssh_commands if "signal_dump" in command)
-            self.assertNotIn("scripts/historical_research.py prefetch", remote_run)
+            self.assertNotIn("scripts/capture/historical_research.py prefetch", remote_run)
             self.assertIn(
                 "MARKET_DATA_ROOT=/data/market_data target/release/signal_dump --spec /data/historical_outputs/coinbase_demo/spec.json",
                 remote_run,
@@ -309,7 +309,7 @@ class HistoricalResearchTests(unittest.TestCase):
             self.assertIn("remote capture copied back to ", stdout.getvalue())
             ssh_commands = [command[-1] for command in commands if command[0] == "ssh"]
             remote_run = next(command for command in ssh_commands if "signal_dump" in command)
-            self.assertNotIn("scripts/historical_research.py prefetch", remote_run)
+            self.assertNotIn("scripts/capture/historical_research.py prefetch", remote_run)
             self.assertIn(
                 "MARKET_DATA_ROOT=/data/market_data target/release/signal_dump --spec /data/historical_outputs/coinbase_demo/spec.json",
                 remote_run,
@@ -563,7 +563,7 @@ class HistoricalResearchTests(unittest.TestCase):
             prefetch_run = next(
                 command
                 for command in ssh_commands
-                if "scripts/historical_research.py prefetch" in command
+                if "scripts/capture/historical_research.py prefetch" in command
             )
             self.assertIn("--instrument KURU.MONUSDC", prefetch_run)
             self.assertIn("--instrument COINBASE.MONUSD", prefetch_run)

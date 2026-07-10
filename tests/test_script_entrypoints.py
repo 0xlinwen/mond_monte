@@ -7,11 +7,11 @@ import sys
 import unittest
 
 
-class ScriptWrapperTests(unittest.TestCase):
-    def test_deployment_services_wrapper_prefers_src_module(self) -> None:
+class ScriptEntrypointTests(unittest.TestCase):
+    def test_deployment_services_entrypoint_prefers_src_module(self) -> None:
         result = self._run(
             [
-                "scripts/deployment_services.py",
+                "scripts/deployment/services.py",
                 "validate",
                 "--config",
                 "deploy/production-services.json.example",
@@ -23,10 +23,10 @@ class ScriptWrapperTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(json.loads(result.stdout)["ok"])
 
-    def test_historical_research_wrapper_prefers_src_module(self) -> None:
+    def test_historical_research_entrypoint_prefers_src_module(self) -> None:
         result = self._run(
             [
-                "scripts/historical_research.py",
+                "scripts/capture/historical_research.py",
                 "partitions",
                 "--instrument",
                 "COINBASE.MONUSD",
@@ -43,34 +43,34 @@ class ScriptWrapperTests(unittest.TestCase):
             ["COINBASE/MONUSD/default/2026-06-20"],
         )
 
-    def test_hourly_volume_wrapper_prefers_src_module(self) -> None:
-        result = self._run(["scripts/hourly_volume.py", "--help"])
+    def test_hourly_volume_entrypoint_prefers_src_module(self) -> None:
+        result = self._run(["scripts/market_data/hourly_volume.py", "--help"])
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Compute hourly trade volume", result.stdout)
 
-    def test_hourly_spread_wrapper_prefers_src_module(self) -> None:
-        result = self._run(["scripts/hourly_spread.py", "--help"])
+    def test_hourly_spread_entrypoint_prefers_src_module(self) -> None:
+        result = self._run(["scripts/market_data/hourly_spread.py", "--help"])
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Compute hourly average lot-size spread", result.stdout)
 
-    def test_hourly_market_stats_wrapper_prefers_src_module(self) -> None:
-        result = self._run(["scripts/hourly_market_stats.py", "--help"])
+    def test_hourly_market_stats_entrypoint_prefers_src_module(self) -> None:
+        result = self._run(["scripts/market_data/hourly_market_stats.py", "--help"])
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Compute hourly market statistics", result.stdout)
 
-    def test_hourly_market_stats_db_wrapper_prefers_src_module(self) -> None:
-        result = self._run(["scripts/hourly_market_stats_db.py", "--help"])
+    def test_hourly_market_stats_db_entrypoint_prefers_src_module(self) -> None:
+        result = self._run(["scripts/market_data/hourly_market_stats_db.py", "--help"])
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Load hourly market stats CSVs", result.stdout)
 
-    def test_market_data_backfill_wrapper_prefers_src_module(self) -> None:
+    def test_market_data_backfill_entrypoint_prefers_src_module(self) -> None:
         result = self._run(
             [
-                "scripts/market_data_backfill.py",
+                "scripts/market_data/backfill.py",
                 "plan",
                 "--exchange",
                 "kuru",
@@ -90,10 +90,10 @@ class ScriptWrapperTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["exchange"], "kuru")
 
-    def test_market_data_fixture_wrapper_prefers_src_module(self) -> None:
+    def test_market_data_fixture_entrypoint_prefers_src_module(self) -> None:
         result = self._run(
             [
-                "scripts/market_data_fixture.py",
+                "scripts/market_data/fixture.py",
                 "plan",
                 "--exchange",
                 "kuru",
@@ -116,8 +116,8 @@ class ScriptWrapperTests(unittest.TestCase):
         self.assertEqual(payload["exchange"], "kuru")
         self.assertLess(payload["write_start_ns"], payload["requested_start_ns"])
 
-    def test_signal_viewer_sim_wrapper_prefers_src_module(self) -> None:
-        result = self._run(["scripts/signal_viewer_sim.py", "--help"])
+    def test_signal_viewer_sim_entrypoint_prefers_src_module(self) -> None:
+        result = self._run(["scripts/capture/signal_viewer_sim.py", "--help"])
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Serve signal_viewer for a strategy simulation run", result.stdout)

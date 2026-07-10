@@ -64,8 +64,8 @@ class DeploymentServicesTests(unittest.TestCase):
             upload_script = (root / "bin" / "algo-mm-catalog-upload.sh").read_text(
                 encoding="utf-8"
             )
-            self.assertIn("scripts/market_data_catalog.py build", upload_script)
-            self.assertIn("scripts/market_data_sync.py upload", upload_script)
+            self.assertIn("scripts/market_data/catalog.py build", upload_script)
+            self.assertIn("scripts/market_data/sync.py upload", upload_script)
             self.assertIn("REMOTE=hetzner:team-market-data", upload_script)
             self.assertIn("--closed-only", upload_script)
 
@@ -80,13 +80,13 @@ class DeploymentServicesTests(unittest.TestCase):
             self.assertIn("DATE=\"${ALGO_MM_STATS_DATE:-$(date -u -d yesterday +%F)}\"", stats_script)
             self.assertIn("OUTPUT_ROOT=/data/hourly-stats", stats_script)
             self.assertIn("REMOTE=hetzner:team-market-data", stats_script)
-            self.assertIn("scripts/hourly_market_stats.py", stats_script)
+            self.assertIn("scripts/market_data/hourly_market_stats.py", stats_script)
             self.assertIn("--remote \"$REMOTE\"", stats_script)
             self.assertIn("--fetch", stats_script)
             self.assertIn("--refresh-manifest", stats_script)
             self.assertIn("--instrument KURU.MONUSDC", stats_script)
             self.assertIn("--instrument PERPL.MONAUSDP", stats_script)
-            self.assertIn("scripts/hourly_market_stats_db.py upsert", stats_script)
+            self.assertIn("scripts/market_data/hourly_market_stats_db.py upsert", stats_script)
             self.assertIn("--database-url-env MARKET_STATS_DATABASE_URL", stats_script)
             self.assertIn("--table-name analytics.hourly_market_stats", stats_script)
             self.assertIn("--psql-bin /usr/bin/psql", stats_script)

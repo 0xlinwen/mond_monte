@@ -447,7 +447,7 @@ def remote_hourly_volume_command(args: argparse.Namespace, day: date) -> list[st
         target = f"{args.remote_user}@{target}"
     remote_args = [
         str(args.remote_python_bin),
-        "scripts/hourly_volume.py",
+        "scripts/market_data/hourly_volume.py",
         "--date",
         day.isoformat(),
         "--market-data-root",

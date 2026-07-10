@@ -102,7 +102,7 @@ class DeploymentHostsTests(unittest.TestCase):
 
         install = plan.actions[7].argv[-1]
         self.assertIn("cd /srv/algo-mm &&", install)
-        self.assertIn("scripts/deployment_services.py generate", install)
+        self.assertIn("scripts/deployment/services.py generate", install)
         self.assertIn(
             "install -m 0755 /tmp/algo-mm-production-services/bin/algo-mm-hourly-market-stats.sh /opt/algo-mm/bin/algo-mm-hourly-market-stats.sh",
             install,

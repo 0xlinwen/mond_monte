@@ -15,7 +15,7 @@ Status: describes current generated-service workflow and links to planned deploy
 Production service scaffolding is generated from a JSON config:
 
 ```sh
-PYTHONPATH=src python3 scripts/deployment_services.py generate \
+PYTHONPATH=src python3 scripts/deployment/services.py generate \
   --config deploy/production-services.json \
   --output-dir /tmp/algo-mm-production-services
 ```
@@ -25,7 +25,7 @@ PYTHONPATH=src python3 scripts/deployment_services.py generate \
 Validate before deploying:
 
 ```sh
-PYTHONPATH=src python3 scripts/deployment_services.py validate \
+PYTHONPATH=src python3 scripts/deployment/services.py validate \
   --config deploy/production-services.json \
   --repo-root .
 ```

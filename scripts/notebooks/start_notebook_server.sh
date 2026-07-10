@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 NOTEBOOK_HOST="${NOTEBOOK_HOST:-127.0.0.1}"
 NOTEBOOK_PORT="${NOTEBOOK_PORT:-8888}"
 NOTEBOOK_DIR="${NOTEBOOK_DIR:-$ROOT}"
@@ -11,7 +11,7 @@ NOTEBOOK_PID_FILE="${NOTEBOOK_PID_FILE:-$NOTEBOOK_LOG_DIR/jupyter-${NOTEBOOK_POR
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/start_notebook_server.sh [--daemon|--foreground] [jupyter args...]
+Usage: scripts/notebooks/start_notebook_server.sh [--daemon|--foreground] [jupyter args...]
 
 Starts JupyterLab with numpy, pandas, matplotlib, and scipy available.
 

@@ -445,7 +445,7 @@ counts, checksums, and writer metadata. A database catalog can be added later if
 query planning or scheduling outgrows object manifests.
 
 The v1 local implementation is the Python `market_data_catalog` module, with a
-script wrapper at `scripts/market_data_catalog.py`. It scans a `MARKET_DATA_ROOT`
+script entrypoint at `scripts/market_data/catalog.py`. It scans a `MARKET_DATA_ROOT`
 and writes manifests under the positional catalog hierarchy:
 
 ```text
@@ -460,7 +460,7 @@ catalog/
 Example:
 
 ```sh
-PYTHONPATH=src python scripts/market_data_catalog.py build \
+PYTHONPATH=src python scripts/market_data/catalog.py build \
   --market-data-root /data/market_data \
   --catalog-root /srv/algo-mm-catalog
 ```
@@ -476,14 +476,14 @@ The builder includes active `STARTNS.avro` files by default and marks them
 should include only finalized `STARTNS_STOPNS.avro` files.
 
 The v1 object-storage sync implementation is the Python `market_data_sync`
-module, with a script wrapper at `scripts/market_data_sync.py`. It uses `rclone`
+module, with a script entrypoint at `scripts/market_data/sync.py`. It uses `rclone`
 as the first provider-neutral object-storage adapter. For Hetzner, configure an
 S3-compatible rclone remote and pass the remote bucket explicitly.
 
 Upload closed segments and filtered manifests:
 
 ```sh
-PYTHONPATH=src python scripts/market_data_sync.py upload \
+PYTHONPATH=src python scripts/market_data/sync.py upload \
   --market-data-root /data/market_data \
   --catalog-root /srv/algo-mm-catalog \
   --remote hetzner:team-market-data \
@@ -507,7 +507,7 @@ state file elsewhere, or `--no-upload-state` for a full reconciliation pass.
 Fetch a partition onto a historical server:
 
 ```sh
-PYTHONPATH=src python scripts/market_data_sync.py fetch-partition \
+PYTHONPATH=src python scripts/market_data/sync.py fetch-partition \
   --market-data-root /data/market_data \
   --catalog-root /srv/algo-mm-catalog \
   --remote hetzner:team-market-data \
@@ -523,8 +523,8 @@ segments are verified against manifest sha256 values.
 ### Historical Backpopulation for On-Chain Feeds
 
 Kuru and Perpl can be backpopulated from Monad RPC logs. The v1 supervisor is
-the Python `market_data_backfill` module, with a script wrapper at
-`scripts/market_data_backfill.py`. It shares the staging, finalization,
+the Python `market_data_backfill` module, with a script entrypoint at
+`scripts/market_data/backfill.py`. It shares the staging, finalization,
 promotion, catalog, and upload logic across both exchanges, while keeping only
 the writer binary and config environment exchange-specific.
 
@@ -547,7 +547,7 @@ acceptable.
 Example Kuru backfill:
 
 ```sh
-PYTHONPATH=/srv/algo-mm/src python3 /srv/algo-mm/scripts/market_data_backfill.py run \
+PYTHONPATH=/srv/algo-mm/src python3 /srv/algo-mm/scripts/market_data/backfill.py run \
   --exchange kuru \
   --start 2026-06-20T00:00:00Z \
   --end 2026-06-20T03:00:00Z \
@@ -563,7 +563,7 @@ PYTHONPATH=/srv/algo-mm/src python3 /srv/algo-mm/scripts/market_data_backfill.py
 Example Perpl backfill:
 
 ```sh
-PYTHONPATH=/srv/algo-mm/src python3 /srv/algo-mm/scripts/market_data_backfill.py run \
+PYTHONPATH=/srv/algo-mm/src python3 /srv/algo-mm/scripts/market_data/backfill.py run \
   --exchange perpl \
   --start 2026-06-20T00:00:00Z \
   --end 2026-06-20T03:00:00Z \
@@ -628,7 +628,7 @@ The job description format should still be explicit and durable enough to reuse
 later if pull-based workers or a central assignment service are added.
 
 The v1 implementation is the Python `historical_dispatch` module, with a script
-wrapper at `scripts/historical_dispatch.py`. It is dry-run by default and only
+entrypoint at `scripts/capture/historical_dispatch.py`. It is dry-run by default and only
 launches jobs when `--execute` is supplied. A starter config is checked in at
 `deploy/historical-dispatch.json.example`.
 
@@ -660,7 +660,7 @@ Example config:
 Dry-run:
 
 ```sh
-PYTHONPATH=src python scripts/historical_dispatch.py signal-dump \
+PYTHONPATH=src python scripts/capture/historical_dispatch.py signal-dump \
   --config deploy/historical-dispatch.json \
   --spec research/specs/kuru-signal-dump.json \
   --instrument KURU.MONUSDC \
@@ -672,7 +672,7 @@ PYTHONPATH=src python scripts/historical_dispatch.py signal-dump \
 Execute the generated plan:
 
 ```sh
-PYTHONPATH=src python scripts/historical_dispatch.py signal-dump \
+PYTHONPATH=src python scripts/capture/historical_dispatch.py signal-dump \
   --config deploy/historical-dispatch.json \
   --spec research/specs/kuru-signal-dump.json \
   --instrument KURU.MONUSDC \
@@ -690,7 +690,7 @@ split across several days, each shard gets its own `init_ts`, `start_ts`, and
 model supports persisted cross-shard state.
 
 For notebook-driven research, the v1 implementation also includes the Python
-`historical_research` helper and `scripts/historical_research.py` wrapper. This
+`historical_research` helper and `scripts/capture/historical_research.py` entrypoint. This
 is intended for the common flow where data has been captured and uploaded, and a
 researcher wants to run a signal dump over that captured interval from Jupyter.
 The helper can:
@@ -736,7 +736,7 @@ The helper fetches the required partitions by default before running the signal
 dump. For dry-run inspection, use `client.prefetch(..., execute=False)` or:
 
 ```sh
-PYTHONPATH=src python scripts/historical_research.py partitions \
+PYTHONPATH=src python scripts/capture/historical_research.py partitions \
   --instrument COINBASE.MONUSD \
   --start 2026-06-20T00:00:00Z \
   --end 2026-06-20T00:05:00Z
@@ -795,7 +795,7 @@ deployment expectations. Hetzner is usually better for simple and inexpensive
 VM-heavy deployments. The core service design should work on either.
 
 The v1 host-service scaffolding is generated by the Python `deployment_services`
-module, with a script wrapper at `scripts/deployment_services.py`. It writes a
+module, with a script entrypoint at `scripts/deployment/services.py`. It writes a
 deployment bundle containing:
 
 - systemd capture units, one per configured exchange writer.
@@ -808,7 +808,7 @@ deployment bundle containing:
 Example:
 
 ```sh
-PYTHONPATH=src python scripts/deployment_services.py generate \
+PYTHONPATH=src python scripts/deployment/services.py generate \
   --config deploy/production-services.json.example \
   --output-dir /tmp/algo-mm-production-services
 ```
@@ -816,7 +816,7 @@ PYTHONPATH=src python scripts/deployment_services.py generate \
 Validate a production service config against a local checkout before deploying:
 
 ```sh
-PYTHONPATH=src python scripts/deployment_services.py validate \
+PYTHONPATH=src python scripts/deployment/services.py validate \
   --config deploy/production-services.json \
   --repo-root .
 ```
@@ -839,11 +839,11 @@ into Postgres/Neon after writing it locally. Store the connection URI in
 `/etc/algo-mm/algo-mm.env`; the generated loader passes that secret to `psql`
 through the environment rather than as a command-line argument. The CSV remains
 the replayable intermediate if a database upload needs to be retried. For
-intentional schema resets, run `scripts/hourly_market_stats_db.py upsert` once
+intentional schema resets, run `scripts/market_data/hourly_market_stats_db.py upsert` once
 with `--replace-table`; the generated daily job does non-destructive upserts.
 
 The v1 host installer is generated by the Python `deployment_hosts` module, with
-a script wrapper at `scripts/deployment_hosts.py`. It assumes an SSH-reachable
+a script entrypoint at `scripts/deployment/hosts.py`. It assumes an SSH-reachable
 Debian/Ubuntu-style host, which is the normal Hetzner Cloud starting point, and
 performs the host-level steps around the service bundle:
 
@@ -874,7 +874,7 @@ Example host config:
 Dry-run the SSH/SCP plan first:
 
 ```sh
-PYTHONPATH=src python scripts/deployment_hosts.py \
+PYTHONPATH=src python scripts/deployment/hosts.py \
   --host-config deploy/production-host.json \
   --services-config deploy/production-services.json
 ```
@@ -882,7 +882,7 @@ PYTHONPATH=src python scripts/deployment_hosts.py \
 Execute it after reviewing the generated commands:
 
 ```sh
-PYTHONPATH=src python scripts/deployment_hosts.py \
+PYTHONPATH=src python scripts/deployment/hosts.py \
   --host-config deploy/production-host.json \
   --services-config deploy/production-services.json \
   --execute

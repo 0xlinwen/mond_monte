@@ -172,7 +172,7 @@ class HourlyVolumeTests(unittest.TestCase):
         self.assertEqual(command[:2], ["ssh", "hetzner"])
         remote = command[-1]
         self.assertIn("cd /srv/algo-mm", remote)
-        self.assertIn("PYTHONPATH=src python3 scripts/hourly_volume.py", remote)
+        self.assertIn("PYTHONPATH=src python3 scripts/market_data/hourly_volume.py", remote)
         self.assertIn("--market-data-root /data/market_data", remote)
         self.assertIn("--catalog-root /data/algo-mm-catalog", remote)
         self.assertIn("--signal-dump-binary target/release/signal_dump", remote)

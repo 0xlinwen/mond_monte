@@ -1,0 +1,35 @@
+# Scripts
+
+Keep Python and shell entrypoints organized under topic folders. Do not add
+Python scripts directly under `scripts/`; choose the folder that matches the
+operator workflow.
+
+## Layout
+
+- `market_data/` - market-data maintenance workflows that do more than delegate
+  to `src/algo_trading`, such as Kuru partition backpopulation.
+- `capture/` - historical replay, capture research, and signal-viewer helpers.
+- `deployment/` - host and service deployment helpers.
+- `notebooks/` - notebook server helpers.
+- `presentations/` - one-off presentation/document generation helpers.
+
+## Entrypoints
+
+Keep these direct entrypoints working:
+
+- `scripts/deployment/hosts.py`
+- `scripts/deployment/services.py`
+- `scripts/capture/historical_dispatch.py`
+- `scripts/capture/historical_research.py`
+- `scripts/market_data/backfill.py`
+- `scripts/market_data/catalog.py`
+- `scripts/market_data/fixture.py`
+- `scripts/market_data/sync.py`
+- `scripts/market_data/backpopulate_missing_kuru_data.py`
+- `scripts/market_data/hourly_market_stats.py`
+- `scripts/market_data/hourly_market_stats_db.py`
+- `scripts/market_data/hourly_spread.py`
+- `scripts/market_data/hourly_volume.py`
+- `scripts/notebooks/start_notebook_server.sh`
+- `scripts/presentations/build_demo_presentation.py`
+- `scripts/capture/signal_viewer_sim.py`

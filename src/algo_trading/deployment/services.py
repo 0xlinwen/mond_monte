@@ -277,12 +277,12 @@ def catalog_upload_script(config: DeploymentConfig) -> str:
             f"CATALOG_ROOT={shlex.quote(config.catalog_root)}",
             remote_note,
             "",
-            f"{shlex.quote(config.python_bin)} scripts/market_data_catalog.py build \\",
+            f"{shlex.quote(config.python_bin)} scripts/market_data/catalog.py build \\",
             '  --market-data-root "$MARKET_DATA_ROOT" \\',
             '  --catalog-root "$CATALOG_ROOT" \\',
             "  --closed-only",
             "",
-            f"{shlex.quote(config.python_bin)} scripts/market_data_sync.py upload \\",
+            f"{shlex.quote(config.python_bin)} scripts/market_data/sync.py upload \\",
             '  --market-data-root "$MARKET_DATA_ROOT" \\',
             '  --catalog-root "$CATALOG_ROOT" \\',
             '  --remote "$REMOTE" \\',
@@ -358,7 +358,7 @@ def hourly_market_stats_script(config: DeploymentConfig) -> str:
     ]
 
     command_lines = [
-        f"{shlex.quote(config.python_bin)} scripts/hourly_market_stats.py \\",
+        f"{shlex.quote(config.python_bin)} scripts/market_data/hourly_market_stats.py \\",
         '  --date "$DATE" \\',
         '  --market-data-root "$MARKET_DATA_ROOT" \\',
         '  --catalog-root "$CATALOG_ROOT" \\',
@@ -372,7 +372,7 @@ def hourly_market_stats_script(config: DeploymentConfig) -> str:
     if job.database_upload:
         database_lines = [
             "",
-            f"{shlex.quote(config.python_bin)} scripts/hourly_market_stats_db.py upsert \\",
+            f"{shlex.quote(config.python_bin)} scripts/market_data/hourly_market_stats_db.py upsert \\",
             '  --csv "$OUTPUT_PATH" \\',
             f"  --database-url-env {shlex.quote(job.database_url_env)} \\",
             f"  --table-name {shlex.quote(job.database_table)} \\",

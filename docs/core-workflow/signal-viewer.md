@@ -153,7 +153,7 @@ infer the strategy, time window, traded instrument, market-data root, and
 simulation CSV overlays:
 
 ```sh
-PYTHONPATH=src python3 scripts/signal_viewer_sim.py kuru_monusdc_20260628 --port 8765
+PYTHONPATH=src python3 scripts/capture/signal_viewer_sim.py kuru_monusdc_20260628 --port 8765
 ```
 
 The script accepts either a fixture name under `tests/fixtures/simulations` or
@@ -168,10 +168,10 @@ Before opening a focused trace, list the simulation events to find the relevant
 IDs:
 
 ```sh
-PYTHONPATH=src python3 scripts/signal_viewer_sim.py kuru_monusdc_20260628 \
+PYTHONPATH=src python3 scripts/capture/signal_viewer_sim.py kuru_monusdc_20260628 \
   --list-actions --list-limit 20
 
-PYTHONPATH=src python3 scripts/signal_viewer_sim.py kuru_monusdc_20260628 \
+PYTHONPATH=src python3 scripts/capture/signal_viewer_sim.py kuru_monusdc_20260628 \
   --list-fills --list-limit 20
 ```
 
@@ -184,7 +184,7 @@ timestamp. The script keeps the original simulation start as `init` so stateful
 signals warm up before the focused window:
 
 ```sh
-PYTHONPATH=src python3 scripts/signal_viewer_sim.py kuru_monusdc_20260628 \
+PYTHONPATH=src python3 scripts/capture/signal_viewer_sim.py kuru_monusdc_20260628 \
   --around-fill 50 --before 1s --after 250ms --port 8765
 ```
 

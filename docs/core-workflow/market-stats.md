@@ -19,8 +19,8 @@ stats view.
 
 The main entry points are:
 
-- `scripts/hourly_market_stats.py`: compute hourly stats from market-data files.
-- `scripts/hourly_market_stats_db.py`: load the generated CSV into Postgres or
+- `scripts/market_data/hourly_market_stats.py`: compute hourly stats from market-data files.
+- `scripts/market_data/hourly_market_stats_db.py`: load the generated CSV into Postgres or
   Neon.
 - `market_stats_job` in `deploy/production-services.json.example`: configure the
   generated systemd job and timer.
@@ -75,7 +75,7 @@ The default spread sampling interval is 60 seconds. Change it with
 Compute one UTC date for one or more instruments:
 
 ```sh
-PYTHONPATH=src python3 scripts/hourly_market_stats.py \
+PYTHONPATH=src python3 scripts/market_data/hourly_market_stats.py \
   --date 2026-06-22 \
   --instrument KURU.MONUSDC \
   --instrument BINANCE.MONUSDTP \
@@ -90,7 +90,7 @@ manifests under `--catalog-root`.
 To prefetch required files from object storage before computing stats:
 
 ```sh
-PYTHONPATH=src python3 scripts/hourly_market_stats.py \
+PYTHONPATH=src python3 scripts/market_data/hourly_market_stats.py \
   --date 2026-06-22 \
   --remote hetzner:team-market-data \
   --market-data-root /data/market_data \
@@ -107,7 +107,7 @@ The command can also SSH to a host and run the stats job there. This is useful
 when the host has local market data on disk.
 
 ```sh
-PYTHONPATH=src python3 scripts/hourly_market_stats.py \
+PYTHONPATH=src python3 scripts/market_data/hourly_market_stats.py \
   --date 2026-06-22 \
   --instrument KURU.MONUSDC \
   --remote-host hetzner \
@@ -125,7 +125,7 @@ Load a generated CSV into Postgres or Neon:
 
 ```sh
 MARKET_STATS_DATABASE_URL=postgresql://... \
-PYTHONPATH=src python3 scripts/hourly_market_stats_db.py upsert \
+PYTHONPATH=src python3 scripts/market_data/hourly_market_stats_db.py upsert \
   --csv /tmp/hourly-market-stats-2026-06-22.csv \
   --table-name hourly_market_stats
 ```
@@ -138,7 +138,7 @@ For intentional schema resets:
 
 ```sh
 MARKET_STATS_DATABASE_URL=postgresql://... \
-PYTHONPATH=src python3 scripts/hourly_market_stats_db.py upsert \
+PYTHONPATH=src python3 scripts/market_data/hourly_market_stats_db.py upsert \
   --csv /tmp/hourly-market-stats-2026-06-22.csv \
   --table-name hourly_market_stats \
   --replace-table
@@ -170,7 +170,7 @@ Configure `market_stats_job` in `deploy/production-services.json`:
 Generate service files:
 
 ```sh
-PYTHONPATH=src python3 scripts/deployment_services.py generate \
+PYTHONPATH=src python3 scripts/deployment/services.py generate \
   --config deploy/production-services.json \
   --output-dir /tmp/algo-mm-production-services
 ```

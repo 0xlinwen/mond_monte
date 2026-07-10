@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SECOND_NS = 1_000_000_000
 WINDOW_NS = 3 * 60 * 60 * SECOND_NS
 DEFAULT_MARKET_SYMBOL = "MON/USDC"
@@ -731,7 +731,7 @@ def sql_string(value: str) -> str:
 
 def print_usage() -> None:
     print(
-        "usage: scripts/backpopulate_missing_kuru_data.py "
+        "usage: scripts/market_data/backpopulate_missing_kuru_data.py "
         "start_date start_time"
     )
     print()

@@ -498,7 +498,7 @@ def remote_hourly_spread_command(args: argparse.Namespace, day: date) -> list[st
         target = f"{args.remote_user}@{target}"
     remote_args = [
         str(args.remote_python_bin),
-        "scripts/hourly_spread.py",
+        "scripts/market_data/hourly_spread.py",
         "--date",
         day.isoformat(),
         "--market-data-root",

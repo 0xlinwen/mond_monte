@@ -16,10 +16,10 @@ strategy simulation can consume the same format as live capture.
 
 Useful entry points:
 
-- `scripts/market_data_backfill.py`
-- `scripts/market_data_fixture.py`
-- `scripts/market_data_sync.py`
-- `scripts/market_data_catalog.py`
+- `scripts/market_data/backfill.py`
+- `scripts/market_data/fixture.py`
+- `scripts/market_data/sync.py`
+- `scripts/market_data/catalog.py`
 - exchange-specific Rust writer binaries under `crates/market_data/src/bin`
 
 ## Common Flow
@@ -34,7 +34,7 @@ Common flow:
 
 ## Fixture Data
 
-Use `scripts/market_data_fixture.py` when creating checked-in Kuru or Perpl
+Use `scripts/market_data/fixture.py` when creating checked-in Kuru or Perpl
 market-data fixtures for replay, Signal Viewer, or strategy-simulation tests.
 The fixture command takes the requested test window, writes the last minute
 snapshot strictly before the requested start, then writes all incremental events
@@ -52,7 +52,7 @@ By default, the fixture recipe:
 Example:
 
 ```bash
-PYTHONPATH=src python3 scripts/market_data_fixture.py plan \
+PYTHONPATH=src python3 scripts/market_data/fixture.py plan \
   --exchange kuru \
   --start 2026-06-29T01:00:00Z \
   --end 2026-06-29T01:14:57.083282205Z \

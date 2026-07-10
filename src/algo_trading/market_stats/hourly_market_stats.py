@@ -802,7 +802,7 @@ def remote_hourly_market_stats_command(args: argparse.Namespace, day: date) -> l
         target = f"{args.remote_user}@{target}"
     remote_args = [
         str(args.remote_python_bin),
-        "scripts/hourly_market_stats.py",
+        "scripts/market_data/hourly_market_stats.py",
         "--date",
         day.isoformat(),
         "--market-data-root",

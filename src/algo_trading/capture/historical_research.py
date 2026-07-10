@@ -729,7 +729,7 @@ class RemoteHistoricalResearchClient:
     ) -> str:
         args = [
             self.config.python_bin,
-            "scripts/historical_research.py",
+            "scripts/capture/historical_research.py",
             "prefetch",
             "--market-data-root",
             str(self.config.market_data_root),

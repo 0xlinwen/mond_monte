@@ -9,7 +9,10 @@ from tempfile import TemporaryDirectory
 import unittest
 
 
-SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts/backpopulate_missing_kuru_data.py"
+SCRIPT_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "scripts/market_data/backpopulate_missing_kuru_data.py"
+)
 SPEC = importlib.util.spec_from_file_location("backpopulate_missing_kuru_data", SCRIPT_PATH)
 assert SPEC is not None
 backpopulate = importlib.util.module_from_spec(SPEC)
