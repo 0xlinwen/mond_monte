@@ -58,7 +58,7 @@ pub(crate) fn apply_cancel_accepted(
             order.updated_timestamp = timestamp;
             Ok(true)
         }
-        OrderStatus::Canceled => Ok(false),
+        OrderStatus::Canceled | OrderStatus::Filled => Ok(false),
         _ => Err(invalid_transition(order, "cancel_accepted")),
     }
 }
@@ -78,7 +78,7 @@ pub(crate) fn apply_cancel_rejected(
             order.updated_timestamp = timestamp;
             Ok(true)
         }
-        OrderStatus::Live | OrderStatus::PartiallyFilled => Ok(false),
+        OrderStatus::Live | OrderStatus::PartiallyFilled | OrderStatus::Filled => Ok(false),
         _ => Err(invalid_transition(order, "cancel_rejected")),
     }
 }

@@ -351,6 +351,16 @@ Actors support these optional global-position parameters:
 - `global_position_projector`
 - `global_position_projector_output_index`
 
+`max_global_position` is also a hard side limit on the Actor's projected global
+position. In `Normal` mode, once `global_position >= max_global_position`, the
+Actor will not submit or maintain bids/buys; once
+`global_position <= -max_global_position`, it will not submit or maintain
+asks/sells. This applies in addition to the local `max_position` limit. For
+Quoters, the global cap is checked before the maintenance-edge check, so passive
+orders on the global-position-increasing side are canceled even if they still
+have enough edge to maintain. Aggressors skip IOC orders on the
+global-position-increasing side.
+
 GlobalPositionProjectors have keys, similar to Signals. Python helpers compute
 the key deterministically based on the inputs, similar to how Signal keys are
 computed.

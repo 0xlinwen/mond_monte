@@ -264,25 +264,25 @@ class StrategySimulationTests(unittest.TestCase):
                     stats["num_orders_sent"]
                     for stats in expected_result["instr_stats"].values()
                 ),
-                111,
+                77,
             )
             self.assertEqual(
                 sum(
                     stats["num_orders_canceled"]
                     for stats in expected_result["instr_stats"].values()
                 ),
-                40,
+                35,
             )
             self.assertEqual(
                 sum(stats["num_fills"] for stats in expected_result["instr_stats"].values()),
-                68,
+                40,
             )
             self.assertEqual(
                 {
                     instrument: stats["ending_position"]
                     for instrument, stats in expected_result["instr_stats"].items()
                 },
-                {"KURU.MONUSDC": -38000.0, "PERPL.MONAUSDP": 28841.0},
+                {"KURU.MONUSDC": -25000.0, "PERPL.MONAUSDP": 15000.0},
             )
             self.assertEqual(
                 {
@@ -291,7 +291,7 @@ class StrategySimulationTests(unittest.TestCase):
                 },
                 {"KURU.MONUSDC": 0.018755, "PERPL.MONAUSDP": 0.018755},
             )
-            self.assertAlmostEqual(expected_result["pnl"], 3.1350209999997105)
+            self.assertAlmostEqual(expected_result["pnl"], 1.6899999999999693)
             self.assertEqual(
                 (tmp_path / "actions.csv").read_text(),
                 (expected_dir / "actions.csv").read_text(),

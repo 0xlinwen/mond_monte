@@ -320,6 +320,73 @@ mod tests {
     }
 
     #[test]
+    fn quoter_cancels_global_position_increasing_side_at_max_global_position() {
+        let quoter = Quoter::new(
+            sample_actor_params("Quoter:q1").with_global_skew(100.0, 0.0, 0.0),
+            0.5,
+        );
+        let resting = vec![
+            resting_order(Side::Buy, 99.98, 1000.0),
+            resting_order(Side::Sell, 100.02, 1000.0),
+        ];
+        let mut context = ctx(0.0, StrategyMode::Normal, true, resting.clone());
+        context.global_position = Some(100.0);
+
+        assert_eq!(
+            quoter.on_signal_update(&context),
+            vec![OrderIntent::Cancel {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+            }]
+        );
+
+        context.global_position = Some(-100.0);
+        context.resting_orders = resting;
+        assert_eq!(
+            quoter.on_signal_update(&context),
+            vec![OrderIntent::Cancel {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+            }]
+        );
+    }
+
+    #[test]
+    fn quoter_only_submits_global_position_reducing_side_at_max_global_position() {
+        let quoter = Quoter::new(
+            sample_actor_params("Quoter:q1").with_global_skew(100.0, 0.0, 0.0),
+            0.5,
+        );
+        let mut context = ctx(0.0, StrategyMode::Normal, true, vec![]);
+        context.global_position = Some(100.0);
+
+        assert_eq!(
+            quoter.on_signal_update(&context),
+            vec![OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+                price: 100.02,
+                quantity: 1000.0,
+            }]
+        );
+
+        context.global_position = Some(-100.0);
+        assert_eq!(
+            quoter.on_signal_update(&context),
+            vec![OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+                price: 99.98,
+                quantity: 1000.0,
+            }]
+        );
+    }
+
+    #[test]
     fn quoter_adds_global_position_skew() {
         let quoter = Quoter::new(
             ActorParams::new(
@@ -695,6 +762,48 @@ mod tests {
                 instrument: InstrumentId::from("KURU.MONUSDC"),
                 side: Side::Buy,
                 limit_price: 99.99249999999999,
+                quantity: 600.0,
+            }]
+        );
+    }
+
+    #[test]
+    fn aggressor_skips_global_position_increasing_side_at_max_global_position() {
+        let aggressor = Aggressor::new(
+            ActorParams::new(
+                "Aggressor:a1",
+                "KURU.MONUSDC",
+                1000.0,
+                100_000.0,
+                1.0,
+                0.5,
+                0.25,
+            )
+            .with_global_skew(100.0, 0.0, 0.0),
+        );
+        let mut context = ctx(0.0, StrategyMode::Normal, true, vec![]);
+        context.book = crossed_book();
+        context.global_position = Some(100.0);
+
+        assert_eq!(
+            aggressor.on_signal_update(&context),
+            vec![OrderIntent::SubmitIoc {
+                actor_id: ActorId::from("Aggressor:a1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+                limit_price: 100.01,
+                quantity: 700.0,
+            }]
+        );
+
+        context.global_position = Some(-100.0);
+        assert_eq!(
+            aggressor.on_signal_update(&context),
+            vec![OrderIntent::SubmitIoc {
+                actor_id: ActorId::from("Aggressor:a1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+                limit_price: 99.99,
                 quantity: 600.0,
             }]
         );

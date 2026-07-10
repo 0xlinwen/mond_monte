@@ -35,9 +35,14 @@ impl Actor for Aggressor {
         let sell_limit = fair_value * (1.0 + edges.sell_edge_bps / 10_000.0);
         let mut intents = Vec::new();
 
-        if side_allowed(Side::Buy, &self.params, ctx.mode, ctx.strategy_position)
-            && let Some((price, quantity)) =
-                executable_buy(&ctx.book.asks, buy_limit, self.params.quantity)
+        if side_allowed(
+            Side::Buy,
+            &self.params,
+            ctx.mode,
+            ctx.strategy_position,
+            ctx.global_position,
+        ) && let Some((price, quantity)) =
+            executable_buy(&ctx.book.asks, buy_limit, self.params.quantity)
         {
             intents.push(OrderIntent::SubmitIoc {
                 actor_id: self.params.id.clone(),
@@ -48,9 +53,14 @@ impl Actor for Aggressor {
             });
         }
 
-        if side_allowed(Side::Sell, &self.params, ctx.mode, ctx.strategy_position)
-            && let Some((price, quantity)) =
-                executable_sell(&ctx.book.bids, sell_limit, self.params.quantity)
+        if side_allowed(
+            Side::Sell,
+            &self.params,
+            ctx.mode,
+            ctx.strategy_position,
+            ctx.global_position,
+        ) && let Some((price, quantity)) =
+            executable_sell(&ctx.book.bids, sell_limit, self.params.quantity)
         {
             intents.push(OrderIntent::SubmitIoc {
                 actor_id: self.params.id.clone(),

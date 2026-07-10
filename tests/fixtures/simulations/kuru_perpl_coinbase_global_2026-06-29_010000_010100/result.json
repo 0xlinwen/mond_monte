@@ -1,24 +1,24 @@
 {
-  "closed_usd": 174.91206599999975,
+  "closed_usd": 189.23999999999998,
   "instr_stats": {
     "KURU.MONUSDC": {
       "ending_mark_price": 0.018755,
-      "ending_position": -38000.0,
-      "max_position": 23000.0,
-      "min_position": -38000.0,
-      "num_fills": 38,
-      "num_orders_canceled": 20,
-      "num_orders_sent": 60
+      "ending_position": -25000.0,
+      "max_position": 10000.0,
+      "min_position": -25000.0,
+      "num_fills": 25,
+      "num_orders_canceled": 17,
+      "num_orders_sent": 43
     },
     "PERPL.MONAUSDP": {
       "ending_mark_price": 0.018755,
-      "ending_position": 28841.0,
-      "max_position": 28841.0,
-      "min_position": -9159.0,
-      "num_fills": 30,
-      "num_orders_canceled": 20,
-      "num_orders_sent": 51
+      "ending_position": 15000.0,
+      "max_position": 15000.0,
+      "min_position": 0.0,
+      "num_fills": 15,
+      "num_orders_canceled": 18,
+      "num_orders_sent": 34
     }
   },
-  "pnl": 3.1350209999997105
+  "pnl": 1.6899999999999693
 }

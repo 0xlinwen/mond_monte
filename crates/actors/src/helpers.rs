@@ -90,9 +90,13 @@ pub(crate) fn side_allowed(
     params: &ActorParams,
     mode: StrategyMode,
     position: f64,
+    global_position: Option<f64>,
 ) -> bool {
     match mode {
-        StrategyMode::Normal => side_within_position_limit(side, params.max_position, position),
+        StrategyMode::Normal => {
+            side_within_position_limit(side, params.max_position, position)
+                && side_within_global_position_limit(side, params, global_position)
+        }
         StrategyMode::NormalPaused | StrategyMode::ReducePositionPaused | StrategyMode::Stopped => {
             false
         }
@@ -101,6 +105,22 @@ pub(crate) fn side_allowed(
             Side::Sell => position > 0.0,
         },
     }
+}
+
+fn side_within_global_position_limit(
+    side: Side,
+    params: &ActorParams,
+    global_position: Option<f64>,
+) -> bool {
+    let Some(global_skew) = params.global_skew else {
+        return true;
+    };
+
+    side_within_position_limit(
+        side,
+        global_skew.max_global_position,
+        global_position.unwrap_or(0.0),
+    )
 }
 
 fn side_within_position_limit(side: Side, max_position: f64, position: f64) -> bool {

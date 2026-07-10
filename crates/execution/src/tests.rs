@@ -275,6 +275,79 @@ fn pending_cancel_remains_cancelable_after_partial_fill() {
 }
 
 #[test]
+fn late_cancel_responses_after_full_fill_are_idempotent() {
+    for cancel_response_accepted in [true, false] {
+        let mut manager = OrderManager::new("Strategy:test");
+        let submit_requests = manager
+            .apply_intents(
+                [OrderIntent::SubmitLimit {
+                    actor_id: ActorId::from("Quoter:q1"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Sell,
+                    price: 101.0,
+                    quantity: 7.0,
+                }],
+                100,
+            )
+            .unwrap();
+        let client_order_id = submit_requests[0].client_order_id().clone();
+
+        manager
+            .apply_order_event(OrderEvent::Accepted {
+                timestamp: 101,
+                client_order_id: client_order_id.clone(),
+                venue_order_id: VenueOrderId::from("venue-1"),
+            })
+            .unwrap();
+        manager
+            .apply_intents(
+                [OrderIntent::Cancel {
+                    actor_id: ActorId::from("Quoter:q1"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Sell,
+                }],
+                102,
+            )
+            .unwrap();
+        manager
+            .apply_order_event(OrderEvent::Filled {
+                timestamp: 103,
+                client_order_id: client_order_id.clone(),
+                fill_id: "fill-1".to_owned(),
+                side: Side::Sell,
+                price: 101.0,
+                quantity: 7.0,
+                fee_quote: 0.0,
+            })
+            .unwrap();
+        assert_eq!(
+            manager.live_order(&client_order_id).unwrap().status,
+            OrderStatus::Filled,
+        );
+
+        let applied = if cancel_response_accepted {
+            manager.apply_order_event(OrderEvent::CancelAccepted {
+                timestamp: 104,
+                client_order_id: client_order_id.clone(),
+            })
+        } else {
+            manager.apply_order_event(OrderEvent::CancelRejected {
+                timestamp: 104,
+                client_order_id: client_order_id.clone(),
+                reason: "already filled".to_owned(),
+            })
+        }
+        .unwrap();
+
+        assert!(applied.is_none());
+        let order = manager.live_order(&client_order_id).unwrap();
+        assert_eq!(order.status, OrderStatus::Filled);
+        assert_eq!(order.remaining_quantity, 0.0);
+        assert_eq!(order.filled_quantity, 7.0);
+    }
+}
+
+#[test]
 fn cancel_all_for_actor_only_cancels_matching_open_resting_orders() {
     let mut manager = OrderManager::new("Strategy:test");
     let requests = manager
