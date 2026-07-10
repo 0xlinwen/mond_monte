@@ -103,6 +103,7 @@ _FILL_ROW_FIELDS = (
     "quantity",
     "remaining_quantity",
     "fee_quote",
+    "position_instr_after_fill",
     "strategy_position_after_fill",
     "fair_value_signal_id",
     "fair_value",

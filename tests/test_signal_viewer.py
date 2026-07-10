@@ -950,6 +950,55 @@ class SignalViewerTests(unittest.TestCase):
         self.assertEqual(result["early"], [])
         self.assertEqual(result["late"], ["future-low-packet"])
 
+    def test_simulation_positions_prefer_instrument_positions(self) -> None:
+        result = _run_viewer_js(
+            """
+            trace = {
+              simulation_actions: [
+                {
+                  timestamp_ns: 100,
+                  frame_index: 10,
+                  record_index: 0,
+                  action_type: "cancel",
+                  instrument: "KURU.MONUSDC",
+                  position_instr: -1000,
+                  strategy_position: 3000,
+                },
+              ],
+              simulation_responses: [],
+              simulation_fills: [
+                {
+                  timestamp_ns: 200,
+                  frame_index: 20,
+                  record_index: 0,
+                  instrument: "KURU.MONUSDC",
+                  position_instr_after_fill: -2000,
+                  strategy_position_after_fill: 10000,
+                },
+                {
+                  timestamp_ns: 201,
+                  frame_index: 20,
+                  record_index: 1,
+                  instrument: "PERPL.MONAUSDP",
+                  position_instr_after_fill: 12000,
+                  strategy_position_after_fill: 10000,
+                },
+              ],
+            };
+            const beforeFill = simulationPositionsThroughFrame({ index: 15, timestamp_ns: 150 });
+            const afterFill = simulationPositionsThroughFrame({ index: 25, timestamp_ns: 250 });
+            this.__result = {
+              beforeKuru: beforeFill.get("KURU.MONUSDC"),
+              afterKuru: afterFill.get("KURU.MONUSDC"),
+              afterPerpl: afterFill.get("PERPL.MONAUSDP"),
+            };
+            """
+        )
+
+        self.assertEqual(result["beforeKuru"], -1000)
+        self.assertEqual(result["afterKuru"], -2000)
+        self.assertEqual(result["afterPerpl"], 12000)
+
     def test_signal_tree_starts_collapsed_and_state_survives_packet_rerender(self) -> None:
         result = _run_viewer_js(
             """
@@ -1244,6 +1293,7 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertIn("order-cancel-box", html)
                 self.assertIn("Cancel Ack", html)
                 self.assertIn("No simulation events for this packet", html)
+                self.assertIn("position_instr_after_fill", html)
                 self.assertIn("strategy_position_after_fill", html)
                 self.assertNotIn("Orders/cancels</span>", html)
                 self.assertNotIn("Fills</span>", html)

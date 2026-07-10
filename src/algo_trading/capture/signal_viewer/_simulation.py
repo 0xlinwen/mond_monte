@@ -43,6 +43,7 @@ _SIMULATION_FILL_NUMERIC_COLUMNS = {
     "fee_quote",
     "fill_edge_bps",
     "price",
+    "position_instr_after_fill",
     "quantity",
     "remaining_quantity",
     "strategy_position_after_fill",

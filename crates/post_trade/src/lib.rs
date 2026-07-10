@@ -316,6 +316,7 @@ pub struct FillRecord {
     pub quantity: f64,
     pub remaining_quantity: f64,
     pub fee_quote: f64,
+    pub position_instr_after_fill: f64,
     pub strategy_position_after_fill: f64,
     pub fair_value_signal_id: SignalId,
     pub fair_value: f64,
@@ -358,6 +359,7 @@ impl FillRecord {
             quantity: *quantity,
             remaining_quantity: order.remaining_quantity,
             fee_quote: *fee_quote,
+            position_instr_after_fill: context.position_instr,
             strategy_position_after_fill: context.strategy_position,
             fair_value_signal_id: context.fair_value_signal_id,
             fair_value: context.fair_value,
@@ -517,6 +519,7 @@ mod tests {
         assert_eq!(record.transaction_hash, "tx-1");
         assert_eq!(record.prod_strategy_id, 42);
         assert_eq!(record.remaining_quantity, 900.0);
+        assert_eq!(record.position_instr_after_fill, 50.0);
         assert_eq!(record.strategy_position_after_fill, 50.0);
         assert_close(
             record.fill_edge_bps.unwrap(),
