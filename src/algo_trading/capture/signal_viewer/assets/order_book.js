@@ -175,6 +175,10 @@ function hasQuantity(value) {
   return value !== undefined && value !== null && Number.isFinite(value);
 }
 
+function hasDisplayQuantity(value) {
+  return hasQuantity(value) && value > 0;
+}
+
 function bothSidesTitle(price, bidQuantity, askQuantity, meta) {
   return `Bid and ask both have quantity at ${formatBookNumber(price, meta.priceDecimals)}; bid ${formatBookQuantity(bidQuantity, meta.quantityDecimals)}; ask ${formatBookQuantity(askQuantity, meta.quantityDecimals)}`;
 }
@@ -184,15 +188,17 @@ function bookQuantityCell(bidQuantity, askQuantity, meta, impliedSide) {
 }
 
 function bookQuantityCellWithTitle(bidQuantity, askQuantity, meta, impliedSide = "", bothTitle = "") {
-  if (hasQuantity(bidQuantity) && hasQuantity(askQuantity)) {
+  const hasBidQuantity = hasDisplayQuantity(bidQuantity);
+  const hasAskQuantity = hasDisplayQuantity(askQuantity);
+  if (hasBidQuantity && hasAskQuantity) {
     const side = impliedSide === "ask" ? "ask" : "bid";
     const shownQuantity = side === "ask" ? askQuantity : bidQuantity;
     return quantityCellWithTitle(shownQuantity, `${side} book-both-quantity`, meta, bothTitle);
   }
-  if (hasQuantity(askQuantity)) {
+  if (hasAskQuantity) {
     return quantityCell(askQuantity, "ask", meta);
   }
-  if (hasQuantity(bidQuantity)) {
+  if (hasBidQuantity) {
     return quantityCell(bidQuantity, "bid", meta);
   }
   return `<td class="${impliedSide} quantity"></td>`;
@@ -204,14 +210,16 @@ function cell(value, cls = "", decimals = 0) {
 }
 
 function priceCellClass(bidQuantity, askQuantity, impliedSide = "") {
-  if (bidQuantity !== null && bidQuantity !== undefined && askQuantity !== null && askQuantity !== undefined) return "";
-  if (askQuantity !== null && askQuantity !== undefined) return "ask";
-  if (bidQuantity !== null && bidQuantity !== undefined) return "bid";
+  const hasBidQuantity = hasDisplayQuantity(bidQuantity);
+  const hasAskQuantity = hasDisplayQuantity(askQuantity);
+  if (hasBidQuantity && hasAskQuantity) return "";
+  if (hasAskQuantity) return "ask";
+  if (hasBidQuantity) return "bid";
   return impliedSide;
 }
 
 function bookRow(bidQuantity, price, askQuantity, meta, rowClass = "", priceKey = null, impliedSide = "", orderCellsByPrice = null) {
-  const hasBothSides = hasQuantity(bidQuantity) && hasQuantity(askQuantity);
+  const hasBothSides = hasDisplayQuantity(bidQuantity) && hasDisplayQuantity(askQuantity);
   const classes = [rowClass, hasBothSides ? "book-both-sided" : ""].filter(Boolean).join(" ");
   const priceAttr = priceKey === null ? "" : ` data-price-int="${priceKey}"`;
   const bothTitle = hasBothSides ? bothSidesTitle(price, bidQuantity, askQuantity, meta) : "";
@@ -225,9 +233,16 @@ function sideMap(levels) {
   const levelsByPrice = new Map();
   for (const level of levels) {
     const key = priceInt(level.price);
-    if (key !== null) levelsByPrice.set(key, level);
+    if (key !== null && hasDisplayQuantity(level.quantity)) levelsByPrice.set(key, level);
   }
   return levelsByPrice;
+}
+
+function marketLevelPriceKeys(book) {
+  return new Set([
+    ...sideMap(book.bids || []).keys(),
+    ...sideMap(book.asks || []).keys(),
+  ]);
 }
 
 function minMapKey(map) {
@@ -254,7 +269,8 @@ function orderPriceKeys(orderCellsByPrice) {
 }
 
 function bookMarketPriceKeys(book) {
-  return [...book.bids, ...book.asks]
+  return [...(book.bids || []), ...(book.asks || [])]
+    .filter(level => hasDisplayQuantity(level.quantity))
     .map(level => priceInt(level.price))
     .filter(value => value !== null);
 }
@@ -384,28 +400,26 @@ function denseBookWindow(prices, step, bestBid, bestAsk, forcePrices = []) {
 function renderCompactBook(book, meta, orderCellsByPrice = null) {
   const depth = Math.max(book.bids.length, book.asks.length, viewerInstrumentDepth(book.instrument));
   const asks = compactSideRows(book, "ask", depth, meta, orderCellsByPrice);
-  const bids = compactSideRows(book, "bid", depth, meta, orderCellsByPrice, asks.length ? "book-bid-start" : "");
-  return [...asks, ...bids];
+  const middle = compactMiddleRows(book, meta, orderCellsByPrice);
+  const bids = compactSideRows(book, "bid", depth, meta, orderCellsByPrice, asks.length || middle.length ? "book-bid-start" : "");
+  return [...asks, ...middle, ...bids];
 }
 
-function orderSideForCompactRow(entries, priceKey, bestBid, bestAsk) {
-  if (entries.some(entry => String(entry.side || "").toLowerCase() === "sell")) return "ask";
-  if (entries.some(entry => String(entry.side || "").toLowerCase() === "ask")) return "ask";
-  if (entries.some(entry => String(entry.side || "").toLowerCase() === "buy")) return "bid";
-  if (entries.some(entry => String(entry.side || "").toLowerCase() === "bid")) return "bid";
+function compactOrderOnlyLevelSide(priceKey, bestBid, bestAsk) {
   if (bestAsk !== null && priceKey >= bestAsk) return "ask";
   if (bestBid !== null && priceKey <= bestBid) return "bid";
-  return "bid";
+  return "";
 }
 
 function compactSideRows(book, side, depth, meta, orderCellsByPrice = null, firstRowClass = "") {
   const levels = sideMap((side === "ask" ? book.asks : book.bids).slice(0, depth));
   const bestBid = book.best_bid ? priceInt(book.best_bid.price) : maxMapKey(sideMap(book.bids));
   const bestAsk = book.best_ask ? priceInt(book.best_ask.price) : minMapKey(sideMap(book.asks));
+  const marketPrices = marketLevelPriceKeys(book);
   if (orderCellsByPrice) {
-    for (const [priceKey, entries] of orderCellsByPrice.entries()) {
-      if (levels.has(priceKey)) continue;
-      if (orderSideForCompactRow(entries, priceKey, bestBid, bestAsk) === side) {
+    for (const priceKey of orderCellsByPrice.keys()) {
+      if (marketPrices.has(priceKey)) continue;
+      if (compactOrderOnlyLevelSide(priceKey, bestBid, bestAsk) === side) {
         levels.set(priceKey, null);
       }
     }
@@ -420,6 +434,18 @@ function compactSideRows(book, side, depth, meta, orderCellsByPrice = null, firs
         ? bookRow(null, priceFromInt(priceKey), quantity, meta, rowClass, priceKey, "ask", orderCellsByPrice)
         : bookRow(quantity, priceFromInt(priceKey), null, meta, rowClass, priceKey, "bid", orderCellsByPrice);
     });
+}
+
+function compactMiddleRows(book, meta, orderCellsByPrice = null) {
+  if (!orderCellsByPrice) return [];
+  const bestBid = book.best_bid ? priceInt(book.best_bid.price) : maxMapKey(sideMap(book.bids));
+  const bestAsk = book.best_ask ? priceInt(book.best_ask.price) : minMapKey(sideMap(book.asks));
+  const marketPrices = marketLevelPriceKeys(book);
+  return Array.from(orderCellsByPrice.keys())
+    .filter(priceKey => !marketPrices.has(priceKey))
+    .filter(priceKey => compactOrderOnlyLevelSide(priceKey, bestBid, bestAsk) === "")
+    .sort((a, b) => b - a)
+    .map(priceKey => bookRow(null, priceFromInt(priceKey), null, meta, "", priceKey, "", orderCellsByPrice));
 }
 
 function renderDenseBook(book, meta, layout = null, orderCellsByPrice = null) {

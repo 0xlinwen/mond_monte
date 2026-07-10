@@ -472,9 +472,9 @@ td {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
 .order-stack {{
   align-items: center;
   display: inline-flex;
-  flex-direction: column;
   gap: 2px;
 }}
+.order-id-box,
 .order-cancel-box,
 .order-size-box,
 .order-fill-box {{
@@ -489,6 +489,12 @@ td {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
   padding: 1px 4px;
   text-align: center;
 }}
+.order-id-box {{
+  background: color-mix(in srgb, var(--order-color) 6%, transparent);
+  font-size: 9px;
+  min-width: 18px;
+  padding-inline: 3px;
+}}
 .order-cancel-box {{
   background: color-mix(in srgb, var(--order-color) 8%, transparent);
   min-width: 16px;
@@ -497,10 +503,12 @@ td {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
 .order-fill-box {{
   background: color-mix(in srgb, var(--order-color) 12%, transparent);
 }}
+.order-entry.pending-submit .order-id-box,
 .order-entry.pending-submit .order-size-box,
 .order-entry.pending-submit .order-fill-box {{
   opacity: 0.5;
 }}
+.order-entry.pending-cancel .order-id-box,
 .order-entry.pending-cancel .order-size-box,
 .order-entry.pending-cancel .order-fill-box {{
   opacity: 0.35;
@@ -1067,6 +1075,7 @@ const TIMELINE_ACTION_SUBMIT_COLOR = "#7c3aed";
 const TIMELINE_ACTION_CANCEL_COLOR = "#b45309";
 const TIMELINE_ACTION_IOC_SUBMIT_COLOR = "#0e7490";
 const TIMELINE_FILL_COLOR = "#9333ea";
+const TIMELINE_BUY_FILL_COLOR = "#16a34a";
 const signalPalette = ["#315c96", "#b42318", "#0f766e", "#7c3aed", "#b45309", "#0e7490", "#be185d", "#4d7c0f"];
 
 const $ = (id) => document.getElementById(id);
@@ -1468,6 +1477,10 @@ function actionColor(action) {{
 
 function sideColor(side) {{
   return String(side || "").toLowerCase() === "sell" ? TIMELINE_ASK_COLOR : TIMELINE_BID_COLOR;
+}}
+
+function fillColor(fill) {{
+  return String(fill?.side || "").toLowerCase() === "buy" ? TIMELINE_BUY_FILL_COLOR : TIMELINE_FILL_COLOR;
 }}
 
 function actionsForPacketIndex(packetIndex) {{
@@ -1971,8 +1984,10 @@ function bookOrderCellsByPrice(frame, instrument) {{
 
 function renderBookOrderEntry(entry) {{
   const color = sideColor(entry.side);
-  const sizeText = formatActionNumber(entry.remainingQuantity);
+  const remainingQuantity = finiteNumber(entry.remainingQuantity) ?? 0;
   const fillQuantity = finiteNumber(entry.fillQuantity) ?? 0;
+  const showSize = remainingQuantity > 0 || fillQuantity <= 0;
+  const sizeText = showSize ? formatActionNumber(remainingQuantity) : "";
   const fillText = fillQuantity > 0 ? formatActionNumber(fillQuantity) : "";
   const stateText = entry.pendingCancel
     ? "pending cancel"
@@ -1985,9 +2000,11 @@ function renderBookOrderEntry(entry) {{
     entry.acknowledged ? "" : "pending-submit",
     entry.pendingCancel ? "pending-cancel" : "",
   ].filter(Boolean).join(" ");
+  const orderIdHtml = entry.client_order_id ? `<span class="order-id-box">#${{escapeHtml(entry.client_order_id)}}</span>` : "";
   const cancelHtml = entry.pendingCancel ? `<span class="order-cancel-box">C</span>` : "";
+  const sizeHtml = sizeText ? `<span class="order-size-box">${{escapeHtml(sizeText)}}</span>` : "";
   const fillHtml = fillText ? `<span class="order-fill-box">F ${{escapeHtml(fillText)}}</span>` : "";
-  return `<span class="${{classes}}" style="--order-color:${{color}}" title="${{escapeHtml(title)}}">${{cancelHtml}}<span class="order-stack"><span class="order-size-box">${{escapeHtml(sizeText)}}</span>${{fillHtml}}</span></span>`;
+  return `<span class="${{classes}}" style="--order-color:${{color}}" title="${{escapeHtml(title)}}">${{cancelHtml}}<span class="order-stack">${{sizeHtml}}${{fillHtml}}${{orderIdHtml}}</span></span>`;
 }}
 
 function orderBookCell(priceKey, orderCellsByPrice) {{
@@ -2181,6 +2198,11 @@ function timelineVisibleValueRange() {{
   for (const item of timelineModel.fillSamples || []) {{
     if (item.sampleIndex < firstSample || item.sampleIndex > lastSample) continue;
     const price = finiteNumber(item.fill.price);
+    if (price !== null) values.push(price);
+  }}
+  for (const item of timelineModel.actionSamples || []) {{
+    if (item.sampleIndex < firstSample || item.sampleIndex > lastSample) continue;
+    const price = finiteNumber(item.action.price);
     if (price !== null) values.push(price);
   }}
   const finiteValues = values.filter(value => Number.isFinite(value));
@@ -2454,21 +2476,23 @@ function timelineOrderLane(action) {{
     : {{ y: timelinePlotBottom() - 9, direction: "up" }};
 }}
 
-function timelineActionMarkers() {{
+function timelineActionMarkers(range) {{
   const items = (timelineModel?.actionSamples || []).filter(item => timelineIndexInView(item.sampleIndex));
   if (!items.length) return "";
   return items.map((item, visibleIndex) => {{
     const action = item.action;
     const lane = timelineOrderLane(action);
+    const price = finiteNumber(action.price);
+    const y = price === null ? lane.y : timelineY(price, range.minValue, range.maxValue);
     const offset = ((visibleIndex % 3) - 1) * 4;
     const x = timelineX(item.sampleIndex) + offset;
     const color = sideColor(action.side);
     const title = escapeHtml(actionSummary(action));
     if (String(action.action_type || "") === "cancel") {{
       const size = 8;
-      return `<g><title>${{title}}</title><rect x="${{(x - size / 2).toFixed(2)}}" y="${{(lane.y - size / 2).toFixed(2)}}" width="${{size}}" height="${{size}}" fill="${{color}}" stroke="var(--chart-bg)" stroke-width="1.2" opacity="0.82"></rect></g>`;
+      return `<g><title>${{title}}</title><rect x="${{(x - size / 2).toFixed(2)}}" y="${{(y - size / 2).toFixed(2)}}" width="${{size}}" height="${{size}}" fill="${{color}}" stroke="var(--chart-bg)" stroke-width="1.2" opacity="0.82"></rect></g>`;
     }}
-    const path = timelineTrianglePath(x, lane.y, lane.direction, 6);
+    const path = timelineTrianglePath(x, y, lane.direction, 6);
     return `<g><title>${{title}}</title><path d="${{path}}" fill="${{color}}" stroke="var(--chart-bg)" stroke-width="1.2"></path></g>`;
   }}).join("");
 }}
@@ -2485,7 +2509,7 @@ function timelineFillMarkers(range) {{
     const direction = String(fill.side || "").toLowerCase() === "sell" ? "down" : "up";
     const title = escapeHtml(fillSummary(fill));
     const path = timelineTrianglePath(x, y, direction, 6);
-    return `<g><title>${{title}}</title><path d="${{path}}" fill="${{TIMELINE_FILL_COLOR}}" stroke="var(--chart-bg)" stroke-width="1.2"></path></g>`;
+    return `<g><title>${{title}}</title><path d="${{path}}" fill="${{fillColor(fill)}}" stroke="var(--chart-bg)" stroke-width="1.2"></path></g>`;
   }}).join("");
 }}
 
@@ -2584,7 +2608,7 @@ function renderTimelineChart(frame, instrument) {{
       <path d="${{timelinePath(timelineModel.samples, "bid", yRange.minValue, yRange.maxValue)}}" fill="none" stroke="${{TIMELINE_BID_COLOR}}" stroke-width="1.8"></path>
       <path d="${{timelinePath(timelineModel.samples, "ask", yRange.minValue, yRange.maxValue)}}" fill="none" stroke="${{TIMELINE_ASK_COLOR}}" stroke-width="1.8"></path>
       <path d="${{timelinePath(timelineModel.samples, "valuation", yRange.minValue, yRange.maxValue)}}" fill="none" stroke="${{TIMELINE_VALUATION_COLOR}}" stroke-width="1.8"></path>
-      ${{timelineActionMarkers()}}
+      ${{timelineActionMarkers(yRange)}}
       ${{timelineFillMarkers(yRange)}}
       ${{timelineCurrentPacketMarker(selectedSample, selectedIndex)}}
       ${{timelineIndicator(targetSample, targetIndex, "var(--text)", yRange)}}

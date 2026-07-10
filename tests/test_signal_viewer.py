@@ -522,6 +522,126 @@ class SignalViewerTests(unittest.TestCase):
         self.assertIn('class="ask book-both-quantity quantity"', two_sided)
         self.assertNotIn("B/A", two_sided)
 
+    def test_order_book_ladder_ignores_zero_quantity_for_two_sided_levels(self) -> None:
+        result = _run_order_book_js(
+            """
+            function frameBooks(frame) { return frame.books || []; }
+            const book = {
+              instrument: "KURU.MONUSDC",
+              bids: [
+                { price: 0.018766, quantity: 26630.0 },
+              ],
+              asks: [
+                { price: 0.018766, quantity: 0 },
+                { price: 0.018772, quantity: 26642.0 },
+              ],
+              best_bid: { price: 0.018766, quantity: 26630.0 },
+              best_ask: { price: 0.018772, quantity: 26642.0 },
+            };
+            bookDisplayMeta = inferBookDisplayMeta([{ books: [book] }]);
+            const meta = bookMeta(book);
+            const rows = renderDenseBook(book, meta, null, null);
+            this.__result = {
+              row: rows.find(row => row.includes("0.018766")),
+            };
+            """
+        )
+
+        row = result["row"]
+        self.assertIsInstance(row, str)
+        self.assertIn('class="bid">0.018766</td>', row)
+        self.assertIn('class="bid quantity"', row)
+        self.assertNotIn("book-both-sided", row)
+        self.assertNotIn("book-both-price", row)
+
+    def test_compact_order_book_keeps_fill_on_existing_market_bid(self) -> None:
+        result = _run_order_book_js(
+            """
+            function frameBooks(frame) { return frame.books || []; }
+            trace = { book_depth: 2, book_depths: {} };
+            orderBookCell = (priceKey, orderCellsByPrice) => {
+              const entries = orderCellsByPrice?.get(priceKey) || [];
+              return '<td class="orders-cell">'
+                + entries.map(() => '<span class="order-fill-box">F 1000</span>').join("")
+                + '</td>';
+            };
+            const book = {
+              instrument: "KURU.MONUSDC",
+              bids: [
+                { price: 0.018766, quantity: 26630.0 },
+                { price: 0.018763, quantity: 26642.0 },
+              ],
+              asks: [
+                { price: 0.018772, quantity: 26642.0 },
+                { price: 0.018776, quantity: 26630.0 },
+              ],
+              best_bid: { price: 0.018766, quantity: 26630.0 },
+              best_ask: { price: 0.018772, quantity: 26642.0 },
+            };
+            const orderCellsByPrice = new Map([
+              [priceInt(0.018766), [{ side: "sell", fillQuantity: 1000 }]],
+            ]);
+            bookDisplayMeta = inferBookDisplayMeta([{ books: [book] }]);
+            const meta = bookMeta(book);
+            const rows = renderCompactBook(book, meta, orderCellsByPrice);
+            const matchingRows = rows.filter(row => row.includes("0.018766"));
+            this.__result = {
+              matchingRows,
+              fillCount: rows.join("").split("order-fill-box").length - 1,
+            };
+            """
+        )
+
+        self.assertEqual(len(result["matchingRows"]), 1)
+        self.assertIn('class="book-bid-start"', result["matchingRows"][0])
+        self.assertIn('class="bid">0.018766</td>', result["matchingRows"][0])
+        self.assertEqual(result["fillCount"], 1)
+
+    def test_compact_order_only_levels_are_colored_by_price_not_order_side(self) -> None:
+        result = _run_order_book_js(
+            """
+            function frameBooks(frame) { return frame.books || []; }
+            trace = { book_depth: 1, book_depths: {} };
+            orderBookCell = (priceKey, orderCellsByPrice) => {
+              const entries = orderCellsByPrice?.get(priceKey) || [];
+              return '<td class="orders-cell">' + entries.map(entry => entry.side).join(",") + '</td>';
+            };
+            const book = {
+              instrument: "KURU.MONUSDC",
+              bids: [
+                { price: 0.018765, quantity: 26640.0 },
+              ],
+              asks: [
+                { price: 0.018772, quantity: 26630.0 },
+              ],
+              best_bid: { price: 0.018765, quantity: 26640.0 },
+              best_ask: { price: 0.018772, quantity: 26630.0 },
+            };
+            const orderCellsByPrice = new Map([
+              [priceInt(0.018761), [{ side: "sell" }]],
+              [priceInt(0.018775), [{ side: "buy" }]],
+              [priceInt(0.018768), [{ side: "sell" }]],
+            ]);
+            bookDisplayMeta = inferBookDisplayMeta([{ books: [book] }]);
+            const meta = bookMeta(book);
+            const rows = renderCompactBook(book, meta, orderCellsByPrice);
+            const rowFor = price => rows.find(row => row.includes(price));
+            this.__result = {
+              belowBid: rowFor("0.018761"),
+              aboveAsk: rowFor("0.018775"),
+              insideSpread: rowFor("0.018768"),
+            };
+            """
+        )
+
+        self.assertIn('class="bid">0.018761</td>', result["belowBid"])
+        self.assertIn("sell", result["belowBid"])
+        self.assertIn('class="ask">0.018775</td>', result["aboveAsk"])
+        self.assertIn("buy", result["aboveAsk"])
+        self.assertIn('class="">0.018768</td>', result["insideSpread"])
+        self.assertNotIn('class="bid">0.018768</td>', result["insideSpread"])
+        self.assertNotIn('class="ask">0.018768</td>', result["insideSpread"])
+
     def test_order_book_ladder_aligns_quantities_to_decimal_point(self) -> None:
         result = _run_order_book_js(
             """
@@ -739,22 +859,63 @@ class SignalViewerTests(unittest.TestCase):
         self.assertFalse(result["pendingSubmit"]["acknowledged"])
         self.assertFalse(result["pendingSubmit"]["pendingCancel"])
         self.assertIn("pending-submit", result["pendingSubmitHtml"])
+        self.assertIn('class="order-id-box">#1</span>', result["pendingSubmitHtml"])
+        self.assertIn(
+            '<span class="order-size-box">10</span><span class="order-id-box">#1</span>',
+            result["pendingSubmitHtml"],
+        )
         self.assertNotIn("order-cancel-box", result["pendingSubmitHtml"])
         self.assertTrue(result["ackedThisPacket"]["acknowledged"])
         self.assertFalse(result["ackedThisPacket"]["pendingCancel"])
         self.assertNotIn("pending-submit", result["ackedThisPacketHtml"])
+        self.assertIn('class="order-id-box">#1</span>', result["ackedThisPacketHtml"])
         self.assertTrue(result["pendingCancelAcked"]["acknowledged"])
         self.assertTrue(result["pendingCancelAcked"]["pendingCancel"])
         self.assertIn("pending-cancel", result["pendingCancelAckedHtml"])
+        self.assertIn('class="order-id-box">#1</span>', result["pendingCancelAckedHtml"])
         self.assertIn('class="order-cancel-box">C</span>', result["pendingCancelAckedHtml"])
         self.assertFalse(result["pendingCancelUnacked"]["acknowledged"])
         self.assertTrue(result["pendingCancelUnacked"]["pendingCancel"])
         self.assertIn("pending-submit", result["pendingCancelUnackedHtml"])
         self.assertIn("pending-cancel", result["pendingCancelUnackedHtml"])
+        self.assertIn('class="order-id-box">#2</span>', result["pendingCancelUnackedHtml"])
         self.assertIn('class="order-cancel-box">C</span>', result["pendingCancelUnackedHtml"])
         self.assertIn("order-fill-box", result["fillHtml"])
+        self.assertIn('class="order-id-box">#3</span>', result["fillHtml"])
+        self.assertIn(
+            '<span class="order-fill-box">F 5</span><span class="order-id-box">#3</span>',
+            result["fillHtml"],
+        )
         self.assertIn("F 5", result["fillHtml"])
         self.assertNotIn("1", result["afterCancelAckIds"])
+
+    def test_filled_only_ladder_order_entry_renders_single_fill_chip(self) -> None:
+        result = _run_viewer_js(
+            """
+            const filledOnly = {
+              acknowledged: true,
+              client_order_id: "2",
+              fillQuantity: 1000,
+              pendingCancel: false,
+              price: 0.018766,
+              remainingQuantity: 0,
+              side: "sell",
+              status: "filled",
+            };
+            this.__result = {
+              html: renderBookOrderEntry(filledOnly),
+            };
+            """
+        )
+
+        self.assertIn("order-fill-box", result["html"])
+        self.assertIn('class="order-id-box">#2</span>', result["html"])
+        self.assertIn(
+            '<span class="order-fill-box">F 1000</span><span class="order-id-box">#2</span>',
+            result["html"],
+        )
+        self.assertIn("F 1000", result["html"])
+        self.assertNotIn("order-size-box", result["html"])
 
     def test_simulation_order_state_uses_frame_order_not_raw_packet_ids(self) -> None:
         result = _run_viewer_js(
