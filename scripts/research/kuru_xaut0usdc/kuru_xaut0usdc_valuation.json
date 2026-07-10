@@ -1,0 +1,273 @@
+{
+  "metadata": {
+    "feature_columns": [
+      "okx-p_midpoint_minus_kuru_midpoint",
+      "okx-p_pfn_10000_minus_kuru_midpoint",
+      "okx-p_pfn_25000_minus_kuru_midpoint",
+      "okx-p_pfn_50000_minus_kuru_midpoint",
+      "okx-p_pfn_100000_minus_kuru_midpoint",
+      "okx-p_pfn_250000_minus_kuru_midpoint",
+      "okx-p_trade_ew_vwap_l5_minus_kuru_midpoint",
+      "okx-p_trade_ew_vwap_l10_minus_kuru_midpoint",
+      "okx-p_trade_ew_vwap_l20_minus_kuru_midpoint",
+      "okx-p_trade_ew_vwap_l40_minus_kuru_midpoint",
+      "okx-p_trade_ew_vwap_l100_minus_kuru_midpoint",
+      "okx-p_rel_px_fixed_KURU.XAUT0USDC_10000_vs_OKX.XAUUSDTP_10000_ema2_ratio1_minus_kuru_midpoint",
+      "okx-p_rel_px_fixed_KURU.XAUT0USDC_10000_vs_OKX.XAUUSDTP_10000_ema20_ratio1_minus_kuru_midpoint",
+      "okx-p_rel_px_fixed_KURU.XAUT0USDC_10000_vs_OKX.XAUUSDTP_10000_ema100_ratio1_minus_kuru_midpoint",
+      "bin-p_midpoint_minus_kuru_midpoint",
+      "bin-p_pfn_10000_minus_kuru_midpoint",
+      "bin-p_pfn_25000_minus_kuru_midpoint",
+      "bin-p_pfn_50000_minus_kuru_midpoint",
+      "bin-p_pfn_100000_minus_kuru_midpoint",
+      "bin-p_pfn_250000_minus_kuru_midpoint",
+      "bin-p_pfrq_mean_l1_minus_kuru_midpoint",
+      "bin-p_pfrq_mean_l2_minus_kuru_midpoint",
+      "bin-p_trade_ew_vwap_l5_minus_kuru_midpoint",
+      "bin-p_trade_ew_vwap_l10_minus_kuru_midpoint",
+      "bin-p_trade_ew_vwap_l20_minus_kuru_midpoint",
+      "bin-p_trade_ew_vwap_l40_minus_kuru_midpoint",
+      "bin-p_trade_ew_vwap_l100_minus_kuru_midpoint",
+      "bin-p_rel_px_fixed_KURU.XAUT0USDC_10000_vs_BINANCE.XAUTUSDTP_10000_ema2_ratio1_minus_kuru_midpoint",
+      "bin-p_rel_px_fixed_KURU.XAUT0USDC_10000_vs_BINANCE.XAUTUSDTP_10000_ema20_ratio1_minus_kuru_midpoint",
+      "bin-p_rel_px_fixed_KURU.XAUT0USDC_10000_vs_BINANCE.XAUTUSDTP_10000_ema100_ratio1_minus_kuru_midpoint"
+    ],
+    "fit_end": "2026-06-30T00:00:00+00:00",
+    "fit_rows": 623897,
+    "fit_start": "2026-06-20T00:00:00+00:00",
+    "raw_rows": 651404,
+    "reference_instruments": {
+      "bin-p": "BINANCE.XAUTUSDTP",
+      "okx-p": "OKX.XAUUSDTP"
+    },
+    "script": "scripts/research/kuru_xaut0usdc/fit_kuru_xaut0usdc_valuation.py",
+    "strategy_fit_index": 0,
+    "strategy_fit_lookahead_label": "1s",
+    "strategy_fit_lookahead_seconds": 1.0,
+    "t_utc_day": "2026-07-10T00:00:00+00:00",
+    "target_instrument": "KURU.XAUT0USDC"
+  },
+  "signals": [
+    {
+      "field": "price",
+      "id": "BookField:ca54916aa04b2046",
+      "instrument": "KURU.XAUT0USDC",
+      "level": 0,
+      "side": "bid",
+      "type": "BookField"
+    },
+    {
+      "field": "price",
+      "id": "BookField:4e2a6f9801dc487d",
+      "instrument": "KURU.XAUT0USDC",
+      "level": 0,
+      "side": "ask",
+      "type": "BookField"
+    },
+    {
+      "expression": "(s1 - s0) * 2 / (s1 + s0) <= 0.01",
+      "id": "Expression:4974d814104951f6",
+      "signals": [
+        "BookField:ca54916aa04b2046",
+        "BookField:4e2a6f9801dc487d"
+      ],
+      "type": "Expression"
+    },
+    {
+      "id": "Midpoint:ead0f11b4856c85e",
+      "instrument": "KURU.XAUT0USDC",
+      "type": "Midpoint"
+    },
+    {
+      "id": "Invalid:44136fa355b3678a",
+      "type": "Invalid"
+    },
+    {
+      "condition": "Expression:4974d814104951f6",
+      "id": "Cond:b60d1b39d183fb63",
+      "signal_if_false": "Invalid:44136fa355b3678a",
+      "signal_if_true": "Midpoint:ead0f11b4856c85e",
+      "type": "Cond"
+    },
+    {
+      "id": "PriceForNotional:17a52c37bcab8c0c",
+      "instrument": "OKX.XAUUSDTP",
+      "invalid_if_out_of_size": false,
+      "metric": "mean",
+      "target_notional": 250000,
+      "type": "PriceForNotional"
+    },
+    {
+      "id": "PriceForNotional:3206c6d8c365d791",
+      "instrument": "KURU.XAUT0USDC",
+      "invalid_if_out_of_size": false,
+      "metric": "mean",
+      "target_notional": 10000,
+      "type": "PriceForNotional"
+    },
+    {
+      "id": "TimeClock:b6b9bfeea7537735",
+      "interval_seconds": 0.5,
+      "type": "TimeClock"
+    },
+    {
+      "id": "Constant:49c987621f206f09",
+      "type": "Constant",
+      "value": 2
+    },
+    {
+      "clock": "TimeClock:b6b9bfeea7537735",
+      "id": "EMA:76d5286601210967",
+      "input": "PriceForNotional:3206c6d8c365d791",
+      "length": "Constant:49c987621f206f09",
+      "type": "EMA"
+    },
+    {
+      "id": "Constant:48208f9428d64634",
+      "type": "Constant",
+      "value": 1
+    },
+    {
+      "id": "PriceForNotional:c04634ec8502b15a",
+      "instrument": "OKX.XAUUSDTP",
+      "invalid_if_out_of_size": false,
+      "metric": "mean",
+      "target_notional": 10000,
+      "type": "PriceForNotional"
+    },
+    {
+      "clock": "TimeClock:b6b9bfeea7537735",
+      "id": "EMA:b8a1760712edc154",
+      "input": "PriceForNotional:c04634ec8502b15a",
+      "length": "Constant:49c987621f206f09",
+      "type": "EMA"
+    },
+    {
+      "expression": "s0 + s1 * (s2 - s3)",
+      "id": "Expression:545af80d6724f5de",
+      "signals": [
+        "EMA:76d5286601210967",
+        "Constant:48208f9428d64634",
+        "PriceForNotional:c04634ec8502b15a",
+        "EMA:b8a1760712edc154"
+      ],
+      "type": "Expression"
+    },
+    {
+      "id": "PriceForRestingQuantity:83bfaa70a275a5de",
+      "instrument": "BINANCE.XAUTUSDTP",
+      "levels": 2,
+      "metric": "mean",
+      "type": "PriceForRestingQuantity"
+    },
+    {
+      "id": "PriceForNotional:ffa9bd20e5199ec8",
+      "instrument": "BINANCE.XAUTUSDTP",
+      "invalid_if_out_of_size": false,
+      "metric": "mean",
+      "target_notional": 10000,
+      "type": "PriceForNotional"
+    },
+    {
+      "clock": "TimeClock:b6b9bfeea7537735",
+      "id": "EMA:9ba76250bf8c3821",
+      "input": "PriceForNotional:ffa9bd20e5199ec8",
+      "length": "Constant:49c987621f206f09",
+      "type": "EMA"
+    },
+    {
+      "expression": "s0 + s1 * (s2 - s3)",
+      "id": "Expression:98950892325e02bd",
+      "signals": [
+        "EMA:76d5286601210967",
+        "Constant:48208f9428d64634",
+        "PriceForNotional:ffa9bd20e5199ec8",
+        "EMA:9ba76250bf8c3821"
+      ],
+      "type": "Expression"
+    },
+    {
+      "id": "Constant:e6c58fba679eee5e",
+      "type": "Constant",
+      "value": 20
+    },
+    {
+      "clock": "TimeClock:b6b9bfeea7537735",
+      "id": "EMA:cc0616d89541e1e7",
+      "input": "PriceForNotional:3206c6d8c365d791",
+      "length": "Constant:e6c58fba679eee5e",
+      "type": "EMA"
+    },
+    {
+      "clock": "TimeClock:b6b9bfeea7537735",
+      "id": "EMA:3dcac5bb1dfab719",
+      "input": "PriceForNotional:ffa9bd20e5199ec8",
+      "length": "Constant:e6c58fba679eee5e",
+      "type": "EMA"
+    },
+    {
+      "expression": "s0 + s1 * (s2 - s3)",
+      "id": "Expression:df66d1e0d1256a71",
+      "signals": [
+        "EMA:cc0616d89541e1e7",
+        "Constant:48208f9428d64634",
+        "PriceForNotional:ffa9bd20e5199ec8",
+        "EMA:3dcac5bb1dfab719"
+      ],
+      "type": "Expression"
+    },
+    {
+      "id": "Constant:fbcaff38b7b98a39",
+      "type": "Constant",
+      "value": 100
+    },
+    {
+      "clock": "TimeClock:b6b9bfeea7537735",
+      "id": "EMA:171744ed3408e090",
+      "input": "PriceForNotional:3206c6d8c365d791",
+      "length": "Constant:fbcaff38b7b98a39",
+      "type": "EMA"
+    },
+    {
+      "clock": "TimeClock:b6b9bfeea7537735",
+      "id": "EMA:f7dfdfb7bcc5bc23",
+      "input": "PriceForNotional:ffa9bd20e5199ec8",
+      "length": "Constant:fbcaff38b7b98a39",
+      "type": "EMA"
+    },
+    {
+      "expression": "s0 + s1 * (s2 - s3)",
+      "id": "Expression:5ed1f236095538e3",
+      "signals": [
+        "EMA:171744ed3408e090",
+        "Constant:48208f9428d64634",
+        "PriceForNotional:ffa9bd20e5199ec8",
+        "EMA:f7dfdfb7bcc5bc23"
+      ],
+      "type": "Expression"
+    },
+    {
+      "id": "LinearCombination:a2a1b7a5e5496514",
+      "signals": [
+        "Cond:b60d1b39d183fb63",
+        "PriceForNotional:17a52c37bcab8c0c",
+        "Expression:545af80d6724f5de",
+        "PriceForRestingQuantity:83bfaa70a275a5de",
+        "Expression:98950892325e02bd",
+        "Expression:df66d1e0d1256a71",
+        "Expression:5ed1f236095538e3"
+      ],
+      "type": "LinearCombination",
+      "weights": [
+        0.6955716009328619,
+        0.0029324711987768416,
+        0.051433489157503294,
+        0.001652916873791469,
+        0.16471236413262982,
+        0.017889157209611966,
+        0.06580800049482484
+      ]
+    }
+  ],
+  "valuation_id": "LinearCombination:a2a1b7a5e5496514"
+}

@@ -1,0 +1,448 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+
+def find_repo_root(start: Path) -> Path:
+    current = start.resolve()
+    for candidate in [current, *current.parents]:
+        if (candidate / "src" / "algo_trading" / "capture" / "data_capture.py").exists():
+            return candidate
+    raise RuntimeError("Run this script from inside the algo-mm repo.")
+
+
+REPO_ROOT = find_repo_root(Path.cwd())
+SRC_DIR = REPO_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+import pandas as pd
+
+from algo_trading.capture import BookSampler, Capturer, DataCaptureSpec, TimeLookahead, TradeSampler
+from algo_trading.capture.historical_research import (
+    RemoteHistoricalResearchClient,
+    RemoteHistoricalResearchConfig,
+)
+from algo_trading.fit_signals import FitSignal, SpreadFilteredMidpointFitSignal
+from algo_trading.fitting import (
+    add_price_change_targets,
+    build_regression_features,
+    build_target_columns,
+    fit_feature_summary_frame,
+    fit_results_summary_frame,
+    fit_target_horizons,
+    fitted_delta_signal,
+    read_labeled_capture,
+    save_signal,
+    short_family_label,
+    signal_dump_timestamp,
+)
+from algo_trading.signal_families.book import get_midpoint_signal, get_pfn_signals, get_pfrq_signals
+from algo_trading.signal_families.relative_price import get_relative_price_signals_static_ratio
+from algo_trading.signal_families.trade_price import get_event_weighted_ema_trade_price_signals
+from algo_trading.signals import LinearCombination, Signal
+
+
+TARGET_INSTRUMENT = "KURU.XAUT0USDC"
+FIT_INSTRUMENT_NAME = "kuru"
+REFERENCE_INSTRUMENTS = {
+    "okx-p": "OKX.XAUUSDTP",
+    "bin-p": "BINANCE.XAUTUSDTP",
+}
+
+FIT_LOOKAHEAD_SECONDS = [1.0, 2.0, 4.0, 8.0, 16.0]
+STRATEGY_FIT_INDEX = 0
+MAX_SIGNAL_INVALID_FRACTION = 0.05
+
+PFN_NOTIONALS = [10_000, 25_000, 50_000, 100_000, 250_000]
+PFRQ_MAX_LEVELS = 2
+TRADE_EMA_LENGTHS = [5, 10, 20, 40, 100]
+RELATIVE_NOTIONALS = [10_000]
+RELATIVE_EMA_LENGTHS = [2, 20, 100]
+
+
+def find_deploy_dir(repo_root: Path) -> Path:
+    candidates = []
+    if os.environ.get("ALGO_DEPLOY_DIR"):
+        candidates.append(Path(os.environ["ALGO_DEPLOY_DIR"]))
+    candidates.extend(
+        [
+            repo_root / "deploy",
+            repo_root.parent / "algo-trading" / "deploy",
+        ]
+    )
+    for candidate in candidates:
+        if (
+            (candidate / "production-host.json").exists()
+            and (candidate / "production-services.json").exists()
+        ):
+            return candidate
+    checked = ", ".join(str(candidate) for candidate in candidates)
+    raise FileNotFoundError(f"Could not find production deploy files; checked: {checked}")
+
+
+def utc_midnight(value: str | None) -> pd.Timestamp:
+    if value is None:
+        timestamp = pd.Timestamp.now(tz="UTC")
+    else:
+        timestamp = pd.Timestamp(value)
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.tz_localize("UTC")
+        else:
+            timestamp = timestamp.tz_convert("UTC")
+    return timestamp.normalize()
+
+
+def fit_window(today: str | None) -> tuple[pd.Timestamp, pd.Timestamp, pd.Timestamp]:
+    t_day = utc_midnight(today)
+    return t_day, t_day - pd.Timedelta(days=20), t_day - pd.Timedelta(days=10)
+
+
+def lookahead_labels() -> dict[float, str]:
+    return {
+        seconds: f"{seconds:g}".replace(".", "p") + "s"
+        for seconds in FIT_LOOKAHEAD_SECONDS
+    }
+
+
+def build_reference_signals(
+    name: str,
+    traded: str,
+    instrument: str,
+    *,
+    include_midpoint: bool,
+) -> tuple[list[Signal], list[Signal], dict[str, str], dict[str, FitSignal]]:
+    signal_families = []
+    if include_midpoint:
+        signal_families.append(get_midpoint_signal(instrument))
+    signal_families.extend(
+        [
+            get_pfn_signals(instrument, notionals=PFN_NOTIONALS),
+            get_pfrq_signals(instrument, max_levels=PFRQ_MAX_LEVELS),
+            get_event_weighted_ema_trade_price_signals(instrument, lengths=TRADE_EMA_LENGTHS),
+            get_relative_price_signals_static_ratio(
+                traded,
+                instrument,
+                traded_size=RELATIVE_NOTIONALS,
+                ref_size=RELATIVE_NOTIONALS,
+                ema_length=RELATIVE_EMA_LENGTHS,
+            ),
+        ]
+    )
+
+    fit_signals = [fit_signal for family in signal_families for fit_signal in family]
+    capture_signals = [fit_signal.get_signal() for fit_signal in fit_signals]
+    labels = {
+        signal.id: short_family_label(name, fit_signal.name, instrument)
+        for fit_signal, signal in zip(fit_signals, capture_signals, strict=True)
+    }
+    if include_midpoint:
+        labels[capture_signals[0].id] = f"{name}_midpoint"
+    fit_signals_by_label = {
+        labels[signal.id]: fit_signal
+        for fit_signal, signal in zip(fit_signals, capture_signals, strict=True)
+    }
+    return capture_signals, capture_signals, labels, fit_signals_by_label
+
+
+def build_capture_spec(
+    *,
+    fit_start: pd.Timestamp,
+    fit_end: pd.Timestamp,
+    output_path: Path,
+) -> tuple[DataCaptureSpec, dict[str, str], dict[str, Signal], dict[str, FitSignal]]:
+    baseline_fit_signal = SpreadFilteredMidpointFitSignal(TARGET_INSTRUMENT)
+    baseline_signal = baseline_fit_signal.get_signal()
+    baseline_label = f"{FIT_INSTRUMENT_NAME}_midpoint"
+
+    labels_by_seconds = lookahead_labels()
+    lookaheads = []
+    lookahead_column_labels = {}
+    for seconds, label in labels_by_seconds.items():
+        lookahead = TimeLookahead(baseline_signal, seconds=seconds)
+        lookaheads.append(lookahead)
+        lookahead_column_labels[lookahead.id] = f"{baseline_label}_lookahead_{label}"
+
+    signals = [baseline_signal]
+    capture_signals = [baseline_signal]
+    labels = {baseline_signal.id: baseline_label, **lookahead_column_labels}
+    signals_by_label = {baseline_label: baseline_signal}
+    fit_signals_by_label = {baseline_label: baseline_fit_signal}
+
+    for ref_name, instrument in REFERENCE_INSTRUMENTS.items():
+        (
+            instrument_signals,
+            instrument_capture_signals,
+            instrument_labels,
+            instrument_fit_signals_by_label,
+        ) = build_reference_signals(
+            ref_name,
+            TARGET_INSTRUMENT,
+            instrument,
+            include_midpoint=True,
+        )
+        signals.extend(instrument_signals)
+        capture_signals.extend(instrument_capture_signals)
+        labels.update(instrument_labels)
+        fit_signals_by_label.update(instrument_fit_signals_by_label)
+        signals_by_label.update(
+            {instrument_labels[signal.id]: signal for signal in instrument_capture_signals}
+        )
+
+    samplers = [BookSampler(instrument=TARGET_INSTRUMENT, bbo_price_only=True)]
+    for instrument in REFERENCE_INSTRUMENTS.values():
+        samplers.extend(
+            [
+                BookSampler(instrument=instrument, bbo_price_only=True),
+                TradeSampler(instrument=instrument),
+            ]
+        )
+
+    spec = DataCaptureSpec(
+        name="kuru_xaut0usdc_valuation_fit",
+        signals=signals,
+        capture_signals=capture_signals,
+        lookaheads=lookaheads,
+        samplers=samplers,
+        start_ts=signal_dump_timestamp(fit_start),
+        end_ts=signal_dump_timestamp(fit_end),
+        output_path=output_path,
+        output_format="csv",
+    )
+    return spec, labels, signals_by_label, fit_signals_by_label
+
+
+def build_fitted_valuation(
+    fit_result: Mapping[str, object],
+    *,
+    feature_columns: Sequence[str],
+    feature_specs: Mapping[str, object],
+    signals_by_label: Mapping[str, Signal],
+    target_source_col: str,
+) -> LinearCombination:
+    predicted_change = fitted_delta_signal(
+        fit_result,
+        feature_columns=feature_columns,
+        feature_specs=feature_specs,
+        signals_by_label=signals_by_label,
+    )
+    valuation_base = signals_by_label[target_source_col]
+    valuation_terms: dict[str, list[object]] = {valuation_base.id: [1.0, valuation_base]}
+
+    if isinstance(predicted_change, LinearCombination):
+        predicted_terms = zip(predicted_change.weights, predicted_change.signals, strict=True)
+    elif predicted_change.name == "Constant" and predicted_change.params.get("value") == 0.0:
+        predicted_terms = []
+    else:
+        predicted_terms = [(1.0, predicted_change)]
+
+    for weight, signal in predicted_terms:
+        current_weight, _signal = valuation_terms.get(signal.id, [0.0, signal])
+        valuation_terms[signal.id] = [float(current_weight) + float(weight), signal]
+
+    valuation_weights = []
+    valuation_signals = []
+    for weight, signal in valuation_terms.values():
+        if float(weight) == 0.0:
+            continue
+        valuation_weights.append(float(weight))
+        valuation_signals.append(signal)
+    if not valuation_weights:
+        valuation_weights = [0.0]
+        valuation_signals = [valuation_base]
+    return LinearCombination(weights=valuation_weights, signals=valuation_signals)
+
+
+def run_capture(
+    args: argparse.Namespace,
+    spec: DataCaptureSpec,
+    *,
+    output_path: Path,
+) -> None:
+    if args.skip_capture:
+        if not output_path.exists():
+            raise FileNotFoundError(f"--skip-capture requested but {output_path} does not exist")
+        print(f"using_existing_capture={output_path}")
+        return
+    if output_path.exists() and not args.refresh_capture:
+        print(f"using_existing_capture={output_path}")
+        return
+
+    if args.local_market_data_root:
+        print(f"local_market_data_root={args.local_market_data_root}")
+        Capturer.capture_data(
+            spec,
+            env={"MARKET_DATA_ROOT": args.local_market_data_root},
+        )
+        return
+
+    deploy_dir = find_deploy_dir(REPO_ROOT)
+    remote_capture = RemoteHistoricalResearchClient(
+        RemoteHistoricalResearchConfig.from_deployment_files(
+            deploy_dir / "production-host.json",
+            deploy_dir / "production-services.json",
+        )
+    )
+    print(f"remote_host={remote_capture.config.ssh_target}")
+    print(f"remote_market_data_root={remote_capture.config.market_data_root}")
+    remote_capture.capture_data(
+        spec,
+        output_path=output_path,
+        prefetch=not args.no_prefetch,
+        refresh_manifest=not args.no_refresh_manifest,
+    )
+
+
+def write_json(path: Path, payload: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{json.dumps(payload, indent=2, sort_keys=True)}\n", encoding="utf-8")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Fit a KURU.XAUT0USDC valuation from OKX and Binance XAU/XAUT references."
+    )
+    parser.add_argument(
+        "--today",
+        help="UTC date to use as T, in YYYY-MM-DD form. Defaults to the current UTC day.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=REPO_ROOT / "target" / "valuations" / "kuru_xaut0usdc",
+    )
+    parser.add_argument("--capture-path", type=Path)
+    parser.add_argument("--valuation-path", type=Path)
+    parser.add_argument("--refresh-capture", action="store_true")
+    parser.add_argument("--skip-capture", action="store_true")
+    parser.add_argument(
+        "--local-market-data-root",
+        type=Path,
+        help="Run signal_dump locally against this market-data root instead of remote capture.",
+    )
+    parser.add_argument("--no-prefetch", action="store_true")
+    parser.add_argument("--no-refresh-manifest", action="store_true")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    output_dir = args.output_dir.expanduser()
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    t_day, fit_start, fit_end = fit_window(args.today)
+    capture_path = (args.capture_path or output_dir / "fit_capture.csv").expanduser()
+    valuation_path = (
+        args.valuation_path or output_dir / "kuru_xaut0usdc_valuation.json"
+    ).expanduser()
+    spec_path = output_dir / "capture_spec.json"
+    labels_path = output_dir / "column_labels.json"
+
+    spec, column_labels, signals_by_label, fit_signals_by_label = build_capture_spec(
+        fit_start=fit_start,
+        fit_end=fit_end,
+        output_path=capture_path,
+    )
+    write_json(spec_path, spec.to_dict())
+    write_json(labels_path, column_labels)
+
+    print(f"T_utc_day={t_day.isoformat()}")
+    print(f"fit_start={fit_start.isoformat()}")
+    print(f"fit_end={fit_end.isoformat()}")
+    print(f"target_instrument={TARGET_INSTRUMENT}")
+    print(f"reference_instruments={REFERENCE_INSTRUMENTS}")
+    print(f"capture_path={capture_path}")
+    print(f"valuation_path={valuation_path}")
+    print(f"spec_path={spec_path}")
+
+    before = time.perf_counter()
+    run_capture(args, spec, output_path=capture_path)
+    print(f"capture_elapsed_seconds={time.perf_counter() - before:.3f}")
+
+    raw_df = read_labeled_capture(capture_path, column_labels)
+    signal_columns = [col for col in signals_by_label if col in raw_df.columns]
+    signal_quality = (
+        raw_df[signal_columns]
+        .isna()
+        .agg(["sum", "mean"])
+        .T.rename(columns={"sum": "invalid_rows", "mean": "invalid_fraction"})
+    )
+    signal_quality["dropped_for_fit"] = (
+        signal_quality["invalid_fraction"] > MAX_SIGNAL_INVALID_FRACTION
+    )
+    fit_signal_columns = signal_quality.index[~signal_quality["dropped_for_fit"]].tolist()
+    df = raw_df.dropna(subset=fit_signal_columns).copy()
+
+    labels_by_seconds = lookahead_labels()
+    selected_seconds = FIT_LOOKAHEAD_SECONDS[STRATEGY_FIT_INDEX]
+    target_columns = build_target_columns(
+        FIT_INSTRUMENT_NAME,
+        labels_by_seconds,
+        selected_seconds=selected_seconds,
+    )
+    model_df, target_row_counts = add_price_change_targets(df, target_columns)
+    regression_data = build_regression_features(
+        model_df,
+        signal_columns=fit_signal_columns,
+        target_cols=target_columns.target_cols,
+        target_source_col=target_columns.source_col,
+        signals_by_label=signals_by_label,
+        fit_signals_by_label=fit_signals_by_label,
+    )
+    fit_results = fit_target_horizons(
+        regression_data.dataframe,
+        feature_columns=regression_data.feature_columns,
+        target_cols_by_horizon=target_columns.target_cols_by_horizon,
+        fit_lookahead_labels=labels_by_seconds,
+        fit_lookahead_seconds=FIT_LOOKAHEAD_SECONDS,
+    )
+
+    selected_result = fit_results[selected_seconds]
+    valuation = build_fitted_valuation(
+        selected_result,
+        feature_columns=regression_data.feature_columns,
+        feature_specs=regression_data.feature_specs,
+        signals_by_label=signals_by_label,
+        target_source_col=target_columns.source_col,
+    )
+    metadata = {
+        "target_instrument": TARGET_INSTRUMENT,
+        "reference_instruments": REFERENCE_INSTRUMENTS,
+        "t_utc_day": t_day.isoformat(),
+        "fit_start": fit_start.isoformat(),
+        "fit_end": fit_end.isoformat(),
+        "strategy_fit_index": STRATEGY_FIT_INDEX,
+        "strategy_fit_lookahead_seconds": selected_seconds,
+        "strategy_fit_lookahead_label": labels_by_seconds[selected_seconds],
+        "raw_rows": int(len(raw_df)),
+        "fit_rows": int(len(df)),
+        "feature_columns": list(regression_data.feature_columns),
+        "script": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
+    }
+    save_signal(valuation_path, valuation, metadata=metadata)
+
+    signal_quality.to_csv(output_dir / "signal_quality.csv")
+    target_row_counts.to_csv(output_dir / "target_row_counts.csv", index=False)
+    fit_results_summary_frame(fit_results).to_csv(output_dir / "fit_results.csv", index=False)
+    fit_feature_summary_frame(selected_result, regression_data.feature_columns).to_csv(
+        output_dir / "selected_fit_features.csv",
+        index=False,
+    )
+    print(f"raw_rows={len(raw_df)}")
+    print(f"fit_rows={len(df)}")
+    print(f"features_used={len(regression_data.feature_columns)}")
+    print(f"selected_horizon={labels_by_seconds[selected_seconds]}")
+    print(f"selected_r2={selected_result['r2']:.6f}")
+    print(f"saved_valuation={valuation_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

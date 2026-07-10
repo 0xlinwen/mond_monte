@@ -12,6 +12,8 @@ operator workflow.
 - `deployment/` - host and service deployment helpers.
 - `notebooks/` - notebook server helpers.
 - `presentations/` - one-off presentation/document generation helpers.
+- `research/` - checked-in research workflows and small artifacts that are
+  useful for reproducing strategy construction.
 
 ## Entrypoints
 
@@ -32,4 +34,7 @@ Keep these direct entrypoints working:
 - `scripts/market_data/hourly_volume.py`
 - `scripts/notebooks/start_notebook_server.sh`
 - `scripts/presentations/build_demo_presentation.py`
+- `scripts/research/kuru_xaut0usdc/fit_kuru_xaut0usdc_valuation.py`
+- `scripts/research/kuru_xaut0usdc/kuru_xaut0usdc_valuation.json`
+- `scripts/research/kuru_xaut0usdc/run_kuru_xaut0usdc_sims.py`
 - `scripts/capture/signal_viewer_sim.py`
