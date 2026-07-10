@@ -24,6 +24,11 @@ from algo_trading.capture.signal_viewer._simulation import (
     _annotate_viewer_trace,
     _enrich_viewer_trace_signal_tree_from_strategy,
 )
+from algo_trading.capture.signal_viewer_sim import (
+    build_simulation_viewer_request,
+    request_summary,
+    serve_simulation_viewer,
+)
 from algo_trading.signals import Constant, Expression, PriceForSize
 
 
@@ -1240,6 +1245,98 @@ class SignalViewerTests(unittest.TestCase):
                 self.assertEqual(len(first_books["KURU.MONUSDC"]["asks"]), 20)
                 self.assertEqual(len(first_books["BINANCE.MONUSDTP"]["bids"]), 8)
                 self.assertEqual(len(first_books["BINANCE.MONUSDTP"]["asks"]), 8)
+            finally:
+                server.shutdown()
+
+    def test_simulation_viewer_infers_multi_instrument_simulators(self) -> None:
+        fixture = (
+            self.FIXTURES
+            / "simulations"
+            / "kuru_perpl_coinbase_global_2026-06-29_010000_010100"
+        )
+        request = build_simulation_viewer_request(
+            fixture,
+            repo_root=self.FIXTURES.parent.parent,
+            prefer_prebuilt_binary=False,
+        )
+
+        self.assertEqual(
+            request.viewer_instruments,
+            ("KURU.MONUSDC", "PERPL.MONAUSDP", "COINBASE.MONUSD"),
+        )
+        self.assertEqual(
+            request.traded_instruments,
+            ("KURU.MONUSDC", "PERPL.MONAUSDP"),
+        )
+        self.assertEqual(request.traded_instrument, "KURU.MONUSDC")
+        summary = request_summary(request)
+        self.assertEqual(
+            summary["traded_instruments"],
+            ["KURU.MONUSDC", "PERPL.MONAUSDP"],
+        )
+
+    def test_simulation_viewer_marks_multi_instrument_books_as_traded(self) -> None:
+        fixture = (
+            self.FIXTURES
+            / "simulations"
+            / "kuru_perpl_coinbase_global_2026-06-29_010000_010100"
+        )
+        with TemporaryDirectory() as root:
+            root_path = Path(root)
+            fake_signal_dump = root_path / "fake_signal_dump.py"
+            fake_signal_dump.write_text(_FAKE_SIGNAL_DUMP, encoding="utf-8")
+            fake_signal_dump.chmod(0o755)
+
+            request = build_simulation_viewer_request(
+                fixture,
+                repo_root=self.FIXTURES.parent.parent,
+                binary_path=[sys.executable, fake_signal_dump],
+                prefer_prebuilt_binary=False,
+            )
+            server = serve_simulation_viewer(
+                request,
+                port=0,
+                open_browser=False,
+                use_cache=False,
+                block=False,
+            )
+            try:
+                trace = json.loads(server.trace_path.read_text())
+                self.assertEqual(
+                    trace["viewer_instruments"],
+                    ["KURU.MONUSDC", "PERPL.MONAUSDP", "COINBASE.MONUSD"],
+                )
+                self.assertEqual(
+                    trace["traded_instruments"],
+                    ["KURU.MONUSDC", "PERPL.MONAUSDP"],
+                )
+                self.assertEqual(
+                    trace["book_depths"],
+                    {
+                        "KURU.MONUSDC": 20,
+                        "PERPL.MONAUSDP": 20,
+                        "COINBASE.MONUSD": 8,
+                    },
+                )
+                first_books = {
+                    book["instrument"]: book for book in trace["frames"][0]["books"]
+                }
+                self.assertEqual(len(first_books["KURU.MONUSDC"]["bids"]), 20)
+                self.assertEqual(len(first_books["PERPL.MONAUSDP"]["bids"]), 20)
+                self.assertEqual(len(first_books["COINBASE.MONUSD"]["bids"]), 8)
+                self.assertTrue(
+                    {"KURU.MONUSDC", "PERPL.MONAUSDP"}.issubset(
+                        {
+                            action["instrument"]
+                            for action in trace["simulation_actions"]
+                        }
+                    )
+                )
+                self.assertTrue(
+                    {"KURU.MONUSDC", "PERPL.MONAUSDP"}.issubset(
+                        {fill["instrument"] for fill in trace["simulation_fills"]}
+                    )
+                )
             finally:
                 server.shutdown()
 

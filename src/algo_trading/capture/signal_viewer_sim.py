@@ -134,14 +134,19 @@ class SimulationViewerRequest:
     reference_book_depth: int
     traded_book_depth: int
     binary_path: Path | str | Sequence[Path | str] | None
+    additional_traded_instruments: tuple[str, ...] = ()
 
     @property
     def traded_instruments(self) -> tuple[str, ...]:
-        if self.traded_instrument is None:
-            return ()
-        if self.traded_instrument not in self.viewer_instruments:
-            return ()
-        return (self.traded_instrument,)
+        instruments = [
+            instrument
+            for instrument in (
+                self.traded_instrument,
+                *self.additional_traded_instruments,
+            )
+            if instrument is not None and instrument in self.viewer_instruments
+        ]
+        return tuple(dict.fromkeys(instruments))
 
 
 def build_simulation_viewer_request(
@@ -150,6 +155,7 @@ def build_simulation_viewer_request(
     repo_root: str | Path | None = None,
     viewer_instruments: Sequence[str] | None = None,
     traded_instrument: str | None = None,
+    traded_instruments: Sequence[str] | None = None,
     start: int | str | None = None,
     end: int | str | None = None,
     init: int | str | None = None,
@@ -181,14 +187,18 @@ def build_simulation_viewer_request(
     )
     signal = load_signal(strategy_path, actor_index=actor_index)
 
-    simulator = payload.get("simulator")
-    if simulator is not None and not isinstance(simulator, dict):
-        raise ValueError(f"{simulation_path} simulator must be a JSON object")
-    simulator = simulator or {}
-    inferred_traded = traded_instrument or _optional_str(simulator.get("instrument"))
+    if traded_instrument is not None and traded_instruments is not None:
+        raise ValueError("pass only one of traded_instrument or traded_instruments")
+    inferred_traded = (
+        _normalize_instruments(traded_instruments)
+        if traded_instruments is not None
+        else _normalize_instruments([traded_instrument])
+        if traded_instrument is not None
+        else _simulator_instruments(payload, simulation_path)
+    )
     inferred_viewer_instruments = _viewer_instruments(
         payload.get("instruments"),
-        traded_instrument=inferred_traded,
+        traded_instruments=inferred_traded,
         override=viewer_instruments,
     )
 
@@ -240,7 +250,8 @@ def build_simulation_viewer_request(
         strategy_path=strategy_path,
         signal=signal,
         viewer_instruments=tuple(inferred_viewer_instruments),
-        traded_instrument=inferred_traded,
+        traded_instrument=inferred_traded[0] if inferred_traded else None,
+        additional_traded_instruments=tuple(inferred_traded[1:]),
         start=request_start,
         end=request_end,
         init=request_init,
@@ -424,6 +435,7 @@ def simulation_trace_cache_path(
         "signal_id": request.signal.id,
         "viewer_instruments": list(request.viewer_instruments),
         "traded_instrument": request.traded_instrument,
+        "traded_instruments": list(request.traded_instruments),
         "start": request.start,
         "end": request.end,
         "init": request.init,
@@ -451,6 +463,7 @@ def request_summary(request: SimulationViewerRequest) -> JsonObject:
         "signal_id": request.signal.id,
         "viewer_instruments": list(request.viewer_instruments),
         "traded_instrument": request.traded_instrument,
+        "traded_instruments": list(request.traded_instruments),
         "start": request.start,
         "end": request.end,
         "init": request.init,
@@ -576,7 +589,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     request = build_simulation_viewer_request(
         args.simulation,
         viewer_instruments=_csv_values(args.instrument),
-        traded_instrument=args.traded_instrument,
+        traded_instruments=_csv_values(args.traded_instrument),
         start=_timestamp_arg(args.start),
         end=_timestamp_arg(args.end),
         init=_timestamp_arg(args.init),
@@ -644,10 +657,17 @@ def _arg_parser() -> argparse.ArgumentParser:
         action="append",
         help=(
             "viewer instrument; may be repeated or comma-separated. Defaults to the "
-            "simulator instrument first, followed by simulation instruments."
+            "traded simulator instruments first, followed by simulation instruments."
         ),
     )
-    parser.add_argument("--traded-instrument", help="override simulator.instrument")
+    parser.add_argument(
+        "--traded-instrument",
+        action="append",
+        help=(
+            "traded simulator instrument; may be repeated or comma-separated. "
+            "Defaults to simulator.instrument or simulators[].instrument."
+        ),
+    )
     parser.add_argument("--start", help="override simulation start timestamp or ns")
     parser.add_argument("--end", help="override simulation end timestamp or ns")
     parser.add_argument("--init", help="override warmup timestamp or ns")
@@ -947,7 +967,7 @@ def _timestamp_ns_to_iso(timestamp_ns: int) -> str:
 def _viewer_instruments(
     raw: Any,
     *,
-    traded_instrument: str | None,
+    traded_instruments: Sequence[str],
     override: Sequence[str] | None,
 ) -> list[str]:
     if override:
@@ -959,12 +979,49 @@ def _viewer_instruments(
             instruments = [str(item) for item in raw]
         else:
             raise ValueError("simulation instruments must be a list")
-        if traded_instrument:
-            instruments = [traded_instrument, *instruments]
+        if traded_instruments:
+            instruments = [*traded_instruments, *instruments]
     instruments = [item for item in dict.fromkeys(instruments) if item]
     if not instruments:
         raise ValueError("no viewer instruments inferred; pass --instrument")
     return instruments
+
+
+def _simulator_instruments(payload: JsonObject, path: Path) -> list[str]:
+    instruments: list[str] = []
+    simulator = payload.get("simulator")
+    if simulator is not None:
+        if not isinstance(simulator, dict):
+            raise ValueError(f"{path} simulator must be a JSON object")
+        instruments.extend(_normalize_instruments([simulator.get("instrument")]))
+
+    simulators = payload.get("simulators")
+    if simulators is not None:
+        if not isinstance(simulators, Sequence) or isinstance(
+            simulators, str | bytes | bytearray
+        ):
+            raise ValueError(f"{path} simulators must be a JSON array")
+        for item in simulators:
+            if not isinstance(item, dict):
+                raise ValueError(f"{path} simulators entries must be JSON objects")
+            instruments.extend(_normalize_instruments([item.get("instrument")]))
+
+    return _normalize_instruments(instruments)
+
+
+def _normalize_instruments(values: Sequence[Any] | None) -> list[str]:
+    if values is None:
+        return []
+    if isinstance(values, str):
+        values = [values]
+    instruments: list[str] = []
+    for value in values:
+        if value is None:
+            continue
+        instrument = str(value).strip()
+        if instrument:
+            instruments.append(instrument)
+    return list(dict.fromkeys(instruments))
 
 
 def _viewer_binary_path(
@@ -1067,10 +1124,6 @@ def _csv_values(values: Sequence[str] | None) -> list[str] | None:
     for value in values:
         result.extend(item.strip() for item in value.split(",") if item.strip())
     return result
-
-
-def _optional_str(value: Any) -> str | None:
-    return value if isinstance(value, str) and value else None
 
 
 def _file_hash(path: Path | None) -> str | None:
