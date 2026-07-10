@@ -48,6 +48,12 @@ DEFAULT_END = "2026-06-30T02:00:00Z"
 DEFAULT_VALUATION_PATH = Path(__file__).with_name("kuru_xaut0usdc_valuation.json")
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "target" / "simulations" / "kuru_xaut0usdc"
 NS_PER_SECOND = 1_000_000_000
+QUANTITIES = [0.05, 0.10]
+BASELINE_EDGE_BPS = [2, 4, 6, 8, 10]
+MAX_POSITION = 0.40
+PROP_SKEW_ENTRY = 0.30
+PROP_SKEW_EXIT = 0.15
+PROP_MAINTAIN = 0.10
 
 
 @dataclass(frozen=True)
@@ -61,43 +67,24 @@ class StrategyCaseConfig:
     prop_maintain: float
 
 
+def case_name(quantity: float, edge_bps: int | float) -> str:
+    quantity_text = f"{quantity:g}".replace(".", "p")
+    edge_text = f"{edge_bps:g}".replace(".", "p")
+    return f"qty_{quantity_text}_edge_{edge_text}bps"
+
+
 CASE_CONFIGS = [
     StrategyCaseConfig(
-        name="tight_small",
-        quantity=0.01,
-        max_position=0.05,
-        baseline_edge_bps=2.0,
-        prop_skew_entry=0.20,
-        prop_skew_exit=0.10,
-        prop_maintain=0.30,
-    ),
-    StrategyCaseConfig(
-        name="base",
-        quantity=0.02,
-        max_position=0.10,
-        baseline_edge_bps=4.0,
-        prop_skew_entry=0.30,
-        prop_skew_exit=0.15,
-        prop_maintain=0.50,
-    ),
-    StrategyCaseConfig(
-        name="wide",
-        quantity=0.02,
-        max_position=0.10,
-        baseline_edge_bps=8.0,
-        prop_skew_entry=0.30,
-        prop_skew_exit=0.15,
-        prop_maintain=0.50,
-    ),
-    StrategyCaseConfig(
-        name="larger_base",
-        quantity=0.05,
-        max_position=0.25,
-        baseline_edge_bps=5.0,
-        prop_skew_entry=0.35,
-        prop_skew_exit=0.20,
-        prop_maintain=0.60,
-    ),
+        name=case_name(quantity, edge_bps),
+        quantity=quantity,
+        max_position=MAX_POSITION,
+        baseline_edge_bps=edge_bps,
+        prop_skew_entry=PROP_SKEW_ENTRY,
+        prop_skew_exit=PROP_SKEW_EXIT,
+        prop_maintain=PROP_MAINTAIN,
+    )
+    for quantity in QUANTITIES
+    for edge_bps in BASELINE_EDGE_BPS
 ]
 
 
@@ -233,12 +220,27 @@ def print_result(output_dir: Path, result: SimulationBatchResult) -> None:
         for name, summary in strategies.items():
             if isinstance(summary, Mapping):
                 pnl = summary.get("pnl")
-                orders = summary.get("num_orders_sent")
-                fills = summary.get("num_fills")
-                ending_position = summary.get("ending_position")
+                instr_stats = summary.get("instr_stats", {})
+                if not isinstance(instr_stats, Mapping):
+                    instr_stats = {}
+                orders = sum(
+                    stats.get("num_orders_sent", 0)
+                    for stats in instr_stats.values()
+                    if isinstance(stats, Mapping)
+                )
+                fills = sum(
+                    stats.get("num_fills", 0)
+                    for stats in instr_stats.values()
+                    if isinstance(stats, Mapping)
+                )
+                ending_positions = {
+                    instrument: stats.get("ending_position")
+                    for instrument, stats in instr_stats.items()
+                    if isinstance(stats, Mapping)
+                }
                 print(
                     f"{name}: pnl={pnl} orders={orders} fills={fills} "
-                    f"ending_position={ending_position}"
+                    f"ending_positions={ending_positions}"
                 )
 
 

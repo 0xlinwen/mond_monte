@@ -5,8 +5,8 @@ use crate::{
     handler::{MultiSimulationReplayHandler, SimulationReplayHandler, SimulationStrategyCase},
     spec::{SimulationSpec, SimulationStrategyCaseSpec},
     summary::{
-        SimulationRunSummary, SimulationSummary, ending_positions, final_pnl,
-        final_pnl_from_snapshots, final_pnl_valuations, final_pnl_valuations_from_snapshots,
+        SimulationRunSummary, SimulationSummary, final_pnl_valuations,
+        final_pnl_valuations_from_snapshots, simulation_summary,
     },
 };
 use algo_mm_config::SignalConfig;
@@ -299,25 +299,18 @@ fn summarize_single_case(
         response_fills,
     )?;
 
-    let ending_position = ending_positions(&handler.runner.engine);
-    let pnl_valuation = final_pnl_valuations(
+    let ending_mark_prices = final_pnl_valuations(
         &handler.runner.engine,
         handler.last_pnl_valuations.as_ref(),
         handler.last_metrics,
     )?;
 
-    Ok(SimulationSummary {
-        pnl: final_pnl(
-            &handler.runner.engine,
-            handler.last_pnl_valuations.as_ref(),
-            handler.last_metrics,
-        )?,
-        pnl_valuation,
-        num_orders_sent: handler.submitted_orders,
-        num_orders_cancelled: handler.cancelled_orders,
-        num_fills: handler.filled_orders,
-        ending_position,
-    })
+    simulation_summary(
+        &handler.runner.engine,
+        handler.runner.post_trade_sink.records(),
+        &handler.responses,
+        &ending_mark_prices,
+    )
 }
 
 fn summarize_multi_case(
@@ -355,27 +348,19 @@ fn summarize_multi_case(
         response_fills,
     )?;
 
-    let ending_position = ending_positions(&case.runner.engine);
-    let pnl_valuation = final_pnl_valuations_from_snapshots(
+    let ending_mark_prices = final_pnl_valuations_from_snapshots(
         &case.runner.engine,
         final_fair_values,
         case.last_pnl_valuations.as_ref(),
         case.last_metrics,
     )?;
 
-    Ok(SimulationSummary {
-        pnl: final_pnl_from_snapshots(
-            &case.runner.engine,
-            final_fair_values,
-            case.last_pnl_valuations.as_ref(),
-            case.last_metrics,
-        )?,
-        pnl_valuation,
-        num_orders_sent: case.submitted_orders,
-        num_orders_cancelled: case.cancelled_orders,
-        num_fills: case.filled_orders,
-        ending_position,
-    })
+    simulation_summary(
+        &case.runner.engine,
+        case.runner.post_trade_sink.records(),
+        &case.responses,
+        &ending_mark_prices,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

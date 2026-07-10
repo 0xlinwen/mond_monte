@@ -1,9 +1,12 @@
 use algo_mm_core::{InstrumentId, SignalId};
+use algo_mm_post_trade::{ActionType, PostTradeRecord};
 use algo_mm_strategy::{StrategyEngine, StrategyMetrics, StrategyRuntime};
 use algo_mm_valuation::SignalSnapshot;
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 use std::collections::BTreeMap;
+
+use crate::records::SimulationResponseRecord;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -17,35 +20,132 @@ pub(crate) enum SimulationRunSummary {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct SimulationSummary {
     pub(crate) pnl: f64,
-    pub(crate) pnl_valuation: BTreeMap<InstrumentId, f64>,
-    pub(crate) num_orders_sent: usize,
-    pub(crate) num_orders_cancelled: usize,
+    pub(crate) closed_usd: f64,
+    pub(crate) instr_stats: BTreeMap<InstrumentId, InstrumentStats>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct InstrumentStats {
+    pub(crate) ending_position: f64,
     pub(crate) num_fills: usize,
-    pub(crate) ending_position: BTreeMap<InstrumentId, f64>,
+    pub(crate) num_orders_canceled: usize,
+    pub(crate) num_orders_sent: usize,
+    pub(crate) min_position: f64,
+    pub(crate) max_position: f64,
+    pub(crate) ending_mark_price: f64,
 }
 
-pub(crate) fn final_pnl(
-    engine: &StrategyEngine,
-    last_pnl_valuations: Option<&BTreeMap<InstrumentId, f64>>,
-    last_metrics: Option<StrategyMetrics>,
-) -> Result<f64> {
-    let valuations = final_pnl_valuations(engine, last_pnl_valuations, last_metrics)?;
-    pnl_from_valuations(&engine.strategy, &valuations)
+#[derive(Clone, Debug, PartialEq)]
+struct InstrumentStatsBuilder {
+    num_fills: usize,
+    num_orders_canceled: usize,
+    num_orders_sent: usize,
+    min_position: f64,
+    max_position: f64,
 }
 
-pub(crate) fn final_pnl_from_snapshots(
+impl InstrumentStatsBuilder {
+    fn new(starting_position: f64) -> Self {
+        Self {
+            num_fills: 0,
+            num_orders_canceled: 0,
+            num_orders_sent: 0,
+            min_position: starting_position,
+            max_position: starting_position,
+        }
+    }
+
+    fn observe_position(&mut self, position: f64) {
+        self.min_position = self.min_position.min(position);
+        self.max_position = self.max_position.max(position);
+    }
+}
+
+pub(crate) fn simulation_summary(
     engine: &StrategyEngine,
-    fair_values: &BTreeMap<SignalId, SignalSnapshot>,
-    last_pnl_valuations: Option<&BTreeMap<InstrumentId, f64>>,
-    last_metrics: Option<StrategyMetrics>,
-) -> Result<f64> {
-    let valuations = final_pnl_valuations_from_snapshots(
-        engine,
-        fair_values,
-        last_pnl_valuations,
-        last_metrics,
-    )?;
-    pnl_from_valuations(&engine.strategy, &valuations)
+    records: &[PostTradeRecord],
+    responses: &[SimulationResponseRecord],
+    ending_mark_prices: &BTreeMap<InstrumentId, f64>,
+) -> Result<SimulationSummary> {
+    let pnl = pnl_from_valuations(&engine.strategy, ending_mark_prices)?;
+    let ending_positions = ending_positions(engine);
+    let mut stats = initial_instrument_stats(engine, &ending_positions);
+    let mut instruments_by_client_order_id = BTreeMap::new();
+
+    for record in records {
+        match record {
+            PostTradeRecord::Action(record) => {
+                if let Some(client_order_id) = record.client_order_id.as_ref() {
+                    instruments_by_client_order_id
+                        .insert(client_order_id.to_string(), record.instrument.clone());
+                }
+                if matches!(
+                    record.action_type,
+                    ActionType::Submit | ActionType::IocSubmit
+                ) {
+                    stats
+                        .entry(record.instrument.clone())
+                        .or_insert_with(|| InstrumentStatsBuilder::new(0.0))
+                        .num_orders_sent += 1;
+                }
+            }
+            PostTradeRecord::Fill(record) => {
+                let builder = stats
+                    .entry(record.instrument.clone())
+                    .or_insert_with(|| InstrumentStatsBuilder::new(0.0));
+                builder.num_fills += 1;
+                builder.observe_position(record.strategy_position_after_fill);
+            }
+        }
+    }
+
+    for response in responses {
+        let SimulationResponseRecord::CancelAccepted {
+            client_order_id, ..
+        } = response
+        else {
+            continue;
+        };
+        let instrument = instruments_by_client_order_id
+            .get(client_order_id)
+            .with_context(|| {
+                format!("cancel accepted for unknown client order id {client_order_id}")
+            })?;
+        stats
+            .entry(instrument.clone())
+            .or_insert_with(|| InstrumentStatsBuilder::new(0.0))
+            .num_orders_canceled += 1;
+    }
+
+    let mut instr_stats = BTreeMap::new();
+    let mut ending_mark_value = 0.0;
+    for (instrument, mut builder) in stats {
+        let ending_position = ending_positions.get(&instrument).copied().unwrap_or(0.0);
+        builder.observe_position(ending_position);
+        let ending_mark_price = ending_mark_prices
+            .get(&instrument)
+            .copied()
+            .with_context(|| format!("missing ending mark price for {instrument}"))?;
+        ending_mark_value += ending_position * ending_mark_price;
+        instr_stats.insert(
+            instrument,
+            InstrumentStats {
+                ending_position,
+                num_fills: builder.num_fills,
+                num_orders_canceled: builder.num_orders_canceled,
+                num_orders_sent: builder.num_orders_sent,
+                min_position: builder.min_position,
+                max_position: builder.max_position,
+                ending_mark_price,
+            },
+        );
+    }
+
+    Ok(SimulationSummary {
+        pnl,
+        closed_usd: pnl - ending_mark_value,
+        instr_stats,
+    })
 }
 
 pub(crate) fn final_pnl_valuations(
@@ -92,6 +192,36 @@ fn pnl_from_valuations(
         .position_value(valuations)
         .ok_or_else(|| anyhow!("strategy has no PnL valuation for an open position"))?;
     Ok(strategy.state.pnl_from_position_value(position_value))
+}
+
+fn initial_instrument_stats(
+    engine: &StrategyEngine,
+    ending_positions: &BTreeMap<InstrumentId, f64>,
+) -> BTreeMap<InstrumentId, InstrumentStatsBuilder> {
+    let mut stats = BTreeMap::new();
+    for slot in engine.strategy.actors() {
+        let starting_position = engine
+            .strategy
+            .starting_positions_by_instrument()
+            .get(&slot.instrument)
+            .copied()
+            .unwrap_or(0.0);
+        stats.insert(
+            slot.instrument.clone(),
+            InstrumentStatsBuilder::new(starting_position),
+        );
+    }
+    for (instrument, starting_position) in engine.strategy.starting_positions_by_instrument() {
+        stats
+            .entry(instrument.clone())
+            .or_insert_with(|| InstrumentStatsBuilder::new(*starting_position));
+    }
+    for instrument in ending_positions.keys() {
+        stats
+            .entry(instrument.clone())
+            .or_insert_with(|| InstrumentStatsBuilder::new(0.0));
+    }
+    stats
 }
 
 fn fallback_valuations(engine: &StrategyEngine, fair_value: f64) -> BTreeMap<InstrumentId, f64> {

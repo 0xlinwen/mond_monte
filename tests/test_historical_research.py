@@ -466,11 +466,18 @@ class HistoricalResearchTests(unittest.TestCase):
                         "summary.json": json.dumps(
                             {
                                 "pnl": 0.0,
-                                "num_orders_sent": 1,
-                                "num_orders_cancelled": 0,
-                                "num_fills": 0,
-                                "ending_position": {"KURU.MONUSDC": 0.0},
-                                "pnl_valuation": {"KURU.MONUSDC": 0.0},
+                                "closed_usd": 0.0,
+                                "instr_stats": {
+                                    "KURU.MONUSDC": {
+                                        "ending_position": 0.0,
+                                        "num_fills": 0,
+                                        "num_orders_canceled": 0,
+                                        "num_orders_sent": 1,
+                                        "min_position": 0.0,
+                                        "max_position": 0.0,
+                                        "ending_mark_price": 0.0,
+                                    }
+                                },
                             }
                         ),
                     }.items():
@@ -494,7 +501,10 @@ class HistoricalResearchTests(unittest.TestCase):
             with contextlib.redirect_stdout(stdout):
                 result = client.run_simulation(simulation, runner=fake_runner)
 
-            self.assertEqual(result.summary["num_orders_sent"], 1)
+            self.assertEqual(
+                result.summary["instr_stats"]["KURU.MONUSDC"]["num_orders_sent"],
+                1,
+            )
             self.assertEqual(
                 output.actions_csv.read_text(),
                 "timestamp,action_type\n1,submit\n",
@@ -512,11 +522,18 @@ class HistoricalResearchTests(unittest.TestCase):
                 json.dumps(
                     {
                         "pnl": 0.0,
-                        "num_orders_sent": 1,
-                        "num_orders_cancelled": 0,
-                        "num_fills": 0,
-                        "ending_position": {"KURU.MONUSDC": 0.0},
-                        "pnl_valuation": {"KURU.MONUSDC": 0.0},
+                        "closed_usd": 0.0,
+                        "instr_stats": {
+                            "KURU.MONUSDC": {
+                                "ending_position": 0.0,
+                                "num_fills": 0,
+                                "num_orders_canceled": 0,
+                                "num_orders_sent": 1,
+                                "min_position": 0.0,
+                                "max_position": 0.0,
+                                "ending_mark_price": 0.0,
+                            }
+                        },
                     }
                 ),
             )
@@ -656,19 +673,33 @@ class HistoricalResearchTests(unittest.TestCase):
                 "strategies": {
                     "edge_1": {
                         "pnl": 0.0,
-                        "num_orders_sent": 1,
-                        "num_orders_cancelled": 0,
-                        "num_fills": 0,
-                        "ending_position": {"KURU.MONUSDC": 0.0},
-                        "pnl_valuation": {"KURU.MONUSDC": 0.0},
+                        "closed_usd": 0.0,
+                        "instr_stats": {
+                            "KURU.MONUSDC": {
+                                "ending_position": 0.0,
+                                "num_fills": 0,
+                                "num_orders_canceled": 0,
+                                "num_orders_sent": 1,
+                                "min_position": 0.0,
+                                "max_position": 0.0,
+                                "ending_mark_price": 0.0,
+                            }
+                        },
                     },
                     "edge_2": {
                         "pnl": 1.0,
-                        "num_orders_sent": 2,
-                        "num_orders_cancelled": 1,
-                        "num_fills": 1,
-                        "ending_position": {"KURU.MONUSDC": 1000.0},
-                        "pnl_valuation": {"KURU.MONUSDC": 0.0},
+                        "closed_usd": 1.0,
+                        "instr_stats": {
+                            "KURU.MONUSDC": {
+                                "ending_position": 1000.0,
+                                "num_fills": 1,
+                                "num_orders_canceled": 1,
+                                "num_orders_sent": 2,
+                                "min_position": 0.0,
+                                "max_position": 1000.0,
+                                "ending_mark_price": 0.0,
+                            }
+                        },
                     },
                 }
             }

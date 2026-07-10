@@ -32,6 +32,16 @@ class StrategySimulationTests(unittest.TestCase):
     PERPL_START_NS = 1_782_706_800_000_000_000
     PERPL_END_NS = 1_782_707_700_000_000_000
 
+    def assert_summary_pnl_identity(self, summary: dict[str, object]) -> None:
+        self.assertEqual(set(summary), {"pnl", "closed_usd", "instr_stats"})
+        instr_stats = summary["instr_stats"]
+        self.assertIsInstance(instr_stats, dict)
+        mark_value = sum(
+            stats["ending_position"] * stats["ending_mark_price"]
+            for stats in instr_stats.values()
+        )
+        self.assertAlmostEqual(summary["closed_usd"] + mark_value, summary["pnl"])
+
     def test_strategy_simulation_serializes_runtime_spec(self) -> None:
         simulation = self._simulation(
             SimulationOutput(
@@ -248,15 +258,37 @@ class StrategySimulationTests(unittest.TestCase):
 
             expected_result = json.loads((expected_dir / "result.json").read_text())
             self.assertEqual(json.loads(completed.stdout), expected_result)
-            self.assertEqual(expected_result["num_orders_sent"], 111)
-            self.assertEqual(expected_result["num_orders_cancelled"], 40)
-            self.assertEqual(expected_result["num_fills"], 68)
+            self.assert_summary_pnl_identity(expected_result)
             self.assertEqual(
-                expected_result["ending_position"],
+                sum(
+                    stats["num_orders_sent"]
+                    for stats in expected_result["instr_stats"].values()
+                ),
+                111,
+            )
+            self.assertEqual(
+                sum(
+                    stats["num_orders_canceled"]
+                    for stats in expected_result["instr_stats"].values()
+                ),
+                40,
+            )
+            self.assertEqual(
+                sum(stats["num_fills"] for stats in expected_result["instr_stats"].values()),
+                68,
+            )
+            self.assertEqual(
+                {
+                    instrument: stats["ending_position"]
+                    for instrument, stats in expected_result["instr_stats"].items()
+                },
                 {"KURU.MONUSDC": -38000.0, "PERPL.MONAUSDP": 28841.0},
             )
             self.assertEqual(
-                expected_result["pnl_valuation"],
+                {
+                    instrument: stats["ending_mark_price"]
+                    for instrument, stats in expected_result["instr_stats"].items()
+                },
                 {"KURU.MONUSDC": 0.018755, "PERPL.MONAUSDP": 0.018755},
             )
             self.assertAlmostEqual(expected_result["pnl"], 3.1350209999997105)
@@ -320,11 +352,13 @@ class StrategySimulationTests(unittest.TestCase):
             expected_result = json.loads((expected_dir / "result.json").read_text())
 
             self.assertEqual(result.summary, expected_result)
-            self.assertEqual(result.summary["num_orders_sent"], 229)
-            self.assertEqual(result.summary["num_orders_cancelled"], 190)
-            self.assertEqual(result.summary["num_fills"], 39)
-            self.assertEqual(result.summary["ending_position"], {"KURU.MONUSDC": -10_000.0})
-            self.assertEqual(result.summary["pnl_valuation"], {"KURU.MONUSDC": 0.018755})
+            self.assert_summary_pnl_identity(result.summary)
+            stats = result.summary["instr_stats"]["KURU.MONUSDC"]
+            self.assertEqual(stats["num_orders_sent"], 229)
+            self.assertEqual(stats["num_orders_canceled"], 190)
+            self.assertEqual(stats["num_fills"], 39)
+            self.assertEqual(stats["ending_position"], -10_000.0)
+            self.assertEqual(stats["ending_mark_price"], 0.018755)
             self.assertAlmostEqual(result.summary["pnl"], 0.09099999999992292)
             self.assertEqual(
                 output.actions_csv.read_text(),
@@ -498,11 +532,13 @@ class StrategySimulationTests(unittest.TestCase):
             expected_result = json.loads((expected_dir / "result.json").read_text())
 
             self.assertEqual(result.summary, expected_result)
-            self.assertEqual(result.summary["num_orders_sent"], 43)
-            self.assertEqual(result.summary["num_orders_cancelled"], 0)
-            self.assertEqual(result.summary["num_fills"], 36)
-            self.assertEqual(result.summary["ending_position"], {"KURU.MONUSDC": -10_000.0})
-            self.assertEqual(result.summary["pnl_valuation"], {"KURU.MONUSDC": 0.018755})
+            self.assert_summary_pnl_identity(result.summary)
+            stats = result.summary["instr_stats"]["KURU.MONUSDC"]
+            self.assertEqual(stats["num_orders_sent"], 43)
+            self.assertEqual(stats["num_orders_canceled"], 0)
+            self.assertEqual(stats["num_fills"], 36)
+            self.assertEqual(stats["ending_position"], -10_000.0)
+            self.assertEqual(stats["ending_mark_price"], 0.018755)
             self.assertAlmostEqual(result.summary["pnl"], 0.04300000000006321)
             self.assertEqual(
                 output.actions_csv.read_text(),
@@ -573,14 +609,13 @@ class StrategySimulationTests(unittest.TestCase):
             expected_result = json.loads((expected_dir / "result.json").read_text())
 
             self.assertEqual(result.summary, expected_result)
-            self.assertEqual(result.summary["num_orders_sent"], 432)
-            self.assertEqual(result.summary["num_orders_cancelled"], 417)
-            self.assertEqual(result.summary["num_fills"], 13)
-            self.assertEqual(result.summary["ending_position"], {"PERPL.MONAUSDP": 500.0})
-            self.assertEqual(
-                result.summary["pnl_valuation"],
-                {"PERPL.MONAUSDP": 0.018915500000000002},
-            )
+            self.assert_summary_pnl_identity(result.summary)
+            stats = result.summary["instr_stats"]["PERPL.MONAUSDP"]
+            self.assertEqual(stats["num_orders_sent"], 432)
+            self.assertEqual(stats["num_orders_canceled"], 417)
+            self.assertEqual(stats["num_fills"], 13)
+            self.assertEqual(stats["ending_position"], 500.0)
+            self.assertEqual(stats["ending_mark_price"], 0.018915500000000002)
             self.assertAlmostEqual(result.summary["pnl"], 0.008050000000000779)
             self.assertEqual(
                 output.actions_csv.read_text(),
@@ -610,7 +645,16 @@ class StrategySimulationTests(unittest.TestCase):
                     for row in action_rows
                     if row["action_type"] == "submit"
                 ],
-                [str(index) for index in range(1, result.summary["num_orders_sent"] + 1)],
+                [
+                    str(index)
+                    for index in range(
+                        1,
+                        result.summary["instr_stats"]["PERPL.MONAUSDP"][
+                            "num_orders_sent"
+                        ]
+                        + 1,
+                    )
+                ],
             )
             self.assertEqual(
                 {row["strategy_mode"] for row in action_rows},
@@ -708,17 +752,13 @@ class StrategySimulationTests(unittest.TestCase):
 
             expected_result = json.loads((expected_dir / "result.json").read_text())
             self.assertEqual(json.loads(completed.stdout), expected_result)
-            self.assertEqual(expected_result["num_orders_sent"], 1995)
-            self.assertEqual(expected_result["num_orders_cancelled"], 1707)
-            self.assertEqual(expected_result["num_fills"], 366)
-            self.assertEqual(
-                expected_result["ending_position"],
-                {"KURU.MONUSDC": -3_079_494.014487},
-            )
-            self.assertEqual(
-                expected_result["pnl_valuation"],
-                {"KURU.MONUSDC": 0.0188635},
-            )
+            self.assert_summary_pnl_identity(expected_result)
+            stats = expected_result["instr_stats"]["KURU.MONUSDC"]
+            self.assertEqual(stats["num_orders_sent"], 1995)
+            self.assertEqual(stats["num_orders_canceled"], 1707)
+            self.assertEqual(stats["num_fills"], 366)
+            self.assertEqual(stats["ending_position"], -3_079_494.014487)
+            self.assertEqual(stats["ending_mark_price"], 0.0188635)
             self.assertAlmostEqual(expected_result["pnl"], -105.79295570156683)
             self.assertEqual(
                 (tmp_path / "actions.csv").read_text(),
@@ -769,8 +809,20 @@ class StrategySimulationTests(unittest.TestCase):
             expected_summary["strategies"]["edge_3"],
             expected_summary["strategies"]["edge_5"],
         )
-        self.assertEqual(expected_summary["strategies"]["edge_3"]["num_orders_sent"], 252)
-        self.assertEqual(expected_summary["strategies"]["edge_5"]["num_orders_sent"], 233)
+        for strategy_summary in expected_summary["strategies"].values():
+            self.assert_summary_pnl_identity(strategy_summary)
+        self.assertEqual(
+            expected_summary["strategies"]["edge_3"]["instr_stats"]["KURU.MONUSDC"][
+                "num_orders_sent"
+            ],
+            252,
+        )
+        self.assertEqual(
+            expected_summary["strategies"]["edge_5"]["instr_stats"]["KURU.MONUSDC"][
+                "num_orders_sent"
+            ],
+            233,
+        )
 
         with TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
