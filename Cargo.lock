@@ -114,6 +114,7 @@ dependencies = [
  "algo-mm-core",
  "algo-mm-engine",
  "algo-mm-feed",
+ "algo-mm-market-data",
  "algo-mm-valuation",
  "anyhow",
  "serde",

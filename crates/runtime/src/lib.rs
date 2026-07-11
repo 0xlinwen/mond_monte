@@ -94,12 +94,36 @@ where
         signal_registry: &SignalRegistry,
         trade_side_mode: KuruTradeSideMode,
     ) -> Result<Self, RuntimeBuildError> {
+        Self::from_config_with_prod_strategy_id(
+            config,
+            client,
+            sink,
+            signal_registry,
+            trade_side_mode,
+            0,
+        )
+    }
+
+    pub fn from_config_with_prod_strategy_id(
+        config: &RuntimeConfig,
+        client: C,
+        sink: S,
+        signal_registry: &SignalRegistry,
+        trade_side_mode: KuruTradeSideMode,
+        prod_strategy_id: u64,
+    ) -> Result<Self, RuntimeBuildError> {
         let instrument = config
             .venue
             .instrument()
             .cloned()
             .ok_or(RuntimeBuildError::MissingField("venue.instrument"))?;
-        let runner = build_kuru_runner(config, client, sink, signal_registry)?;
+        let runner = build_kuru_runner_with_prod_strategy_id(
+            config,
+            client,
+            sink,
+            signal_registry,
+            prod_strategy_id,
+        )?;
         let event_loop = VenueEventLoop::live(EventLoopClockConfig::from_signal_configs(
             &config.strategy.signals,
         )?);
@@ -150,7 +174,7 @@ where
     ) -> Result<Vec<StrategyEngineCycle>, KuruRuntimeError<S::Error>> {
         let instrument = self.market().instrument.clone();
         let update = event.to_trade_update(self.trade_side_mode)?;
-        self.process_market_data_packet(MarketDataPacket::trade_update(instrument, update))
+        self.on_market_data_packet(MarketDataPacket::trade_update(instrument, update))
     }
 
     pub fn on_trade_stream_update(
@@ -159,7 +183,7 @@ where
     ) -> Result<Vec<StrategyEngineCycle>, KuruRuntimeError<S::Error>> {
         let market = self.market().clone();
         let update = update.to_trade_update_for_market(&market, self.trade_side_mode)?;
-        self.process_market_data_packet(MarketDataPacket::trade_update(market.instrument, update))
+        self.on_market_data_packet(MarketDataPacket::trade_update(market.instrument, update))
     }
 
     pub fn poll_venue(
@@ -182,10 +206,10 @@ where
                 .map(|update| MarketDataUpdate::book_update(instrument.clone(), update))
                 .collect(),
         );
-        self.process_market_data_packet(packet)
+        self.on_market_data_packet(packet)
     }
 
-    fn process_market_data_packet(
+    pub fn on_market_data_packet(
         &mut self,
         packet: MarketDataPacket,
     ) -> Result<Vec<StrategyEngineCycle>, KuruRuntimeError<S::Error>> {

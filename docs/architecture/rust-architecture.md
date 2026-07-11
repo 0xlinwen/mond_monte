@@ -275,7 +275,7 @@ Responsibilities:
 
 The target system has separate live strategy, market-data publisher, historical writer, and SignalDump processes. The current workspace exposes these binaries:
 
-- `algo_mm_bot` validates bot configs and assembles the live Kuru runner in dry-run mode.
+- `algo_mm_bot` validates bot configs, assembles the live Kuru runner in dry-run mode, and can run shadow live against feed-publisher NATS subjects with no real execution.
 - `kuru_historical_market_data_writer` backpopulates Kuru normalized files from Monad logs.
 - `coinbase_market_data_writer`, `hyperliquid_market_data_writer`, and `lighter_market_data_writer` capture live websocket market data into normalized files.
 - `signal_dump` runs DataCapture JSON over normalized files and writes CSV output.
@@ -314,7 +314,12 @@ Update balances, position, PnL
 Persist fill records
 ```
 
-The current CLI supports config validation and dry-run assembly. Continuous live trading is the target runtime path for the assembled `StrategyRunner`.
+The current CLI supports config validation, dry-run assembly, and shadow live
+mode. Shadow live consumes normalized live NATS envelopes, passes packets through
+`VenueEventLoop::process_live_packet`, and uses a local Kuru execution client
+that accepts/cancels/modifies orders without sending them to the venue.
+Continuous real live trading is the target runtime path for the assembled
+`StrategyRunner`.
 
 ### `signal_dump`
 

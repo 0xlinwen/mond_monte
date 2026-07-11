@@ -1,7 +1,7 @@
-use crate::parser::{EnvelopeMeta, ParsedEnvelope};
 use crate::state::{AppliedEnvelope, ViewerBook, ViewerFeed, ViewerLevel};
 use algo_mm_core::{BookEvent, BookLevel};
 use algo_mm_engine::MarketDataEngine;
+use algo_mm_market_data::live_consume::{EnvelopeMeta, ParsedEnvelope};
 use anyhow::Result;
 use std::collections::BTreeSet;
 

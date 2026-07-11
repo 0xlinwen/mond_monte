@@ -1,9 +1,9 @@
 use crate::apply::apply_envelope;
 use crate::config::ViewerConfig;
 use crate::http::cors_headers;
-use crate::parser::parse_market_data_envelope;
 use algo_mm_core::InstrumentId;
 use algo_mm_engine::MarketDataEngine;
+use algo_mm_market_data::live_consume::parse_market_data_envelope;
 use algo_mm_valuation::{SignalRegistry, ValuationRuntime};
 use serde_json::json;
 

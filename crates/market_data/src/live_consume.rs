@@ -1,4 +1,4 @@
-use crate::state::unix_time_ms;
+use crate::live_publish::market_data_subject;
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_engine::{
     BookSnapshot, ChangeOrderUpdate, GenericSourceEventType, MarketDataPacket, MarketDataUpdate,
@@ -7,28 +7,158 @@ use algo_mm_engine::{
 use algo_mm_feed::{BookUpdate, FeedBookLevel, MultiLevelBookUpdate, OrderBookUpdate, TradeUpdate};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value as JsonValue;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug)]
-pub(crate) struct ParsedEnvelope {
-    pub(crate) meta: EnvelopeMeta,
-    pub(crate) packet: Option<MarketDataPacket>,
+pub struct ParsedEnvelope {
+    pub meta: EnvelopeMeta,
+    pub packet: Option<MarketDataPacket>,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct EnvelopeMeta {
-    pub(crate) feed_id: String,
-    pub(crate) exchange: String,
-    pub(crate) instrument: InstrumentId,
-    pub(crate) channel: String,
-    pub(crate) publisher_sequence: Option<u64>,
-    pub(crate) publisher_session_id: Option<String>,
-    pub(crate) event_ts_ns: Option<u64>,
-    pub(crate) received_ts_ns: Option<u64>,
-    pub(crate) normalized_ts_ns: Option<u64>,
-    pub(crate) published_ts_ns: Option<u64>,
+pub struct EnvelopeMeta {
+    pub feed_id: String,
+    pub exchange: String,
+    pub instrument: InstrumentId,
+    pub channel: String,
+    pub publisher_sequence: Option<u64>,
+    pub publisher_session_id: Option<String>,
+    pub event_ts_ns: Option<u64>,
+    pub received_ts_ns: Option<u64>,
+    pub normalized_ts_ns: Option<u64>,
+    pub published_ts_ns: Option<u64>,
 }
 
-pub(crate) fn parse_market_data_envelope(payload: &[u8]) -> Result<Option<ParsedEnvelope>> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NatsMessage {
+    pub subject: String,
+    pub payload: Vec<u8>,
+}
+
+pub struct NatsClient {
+    reader: BufReader<TcpStream>,
+    writer: TcpStream,
+}
+
+impl NatsClient {
+    pub fn connect(addr: &str, client_name: &str, subjects: &[String]) -> Result<Self> {
+        let stream =
+            TcpStream::connect(addr).with_context(|| format!("failed to connect {addr}"))?;
+        stream
+            .set_nodelay(true)
+            .context("failed to set TCP_NODELAY")?;
+        let writer = stream
+            .try_clone()
+            .context("failed to clone NATS TCP stream")?;
+        let mut client = Self {
+            reader: BufReader::new(stream),
+            writer,
+        };
+        client.read_info_line()?;
+        client.write_line(&format!(
+            r#"CONNECT {{"verbose":false,"pedantic":false,"name":"{}"}}"#,
+            escape_nats_json(client_name)
+        ))?;
+        for (index, subject) in subjects.iter().enumerate() {
+            client.write_line(&format!("SUB {subject} {}", index + 1))?;
+        }
+        client.write_line("PING")?;
+        client.flush()?;
+        Ok(client)
+    }
+
+    pub fn next_message(&mut self) -> Result<NatsMessage> {
+        loop {
+            let mut line = String::new();
+            let bytes = self
+                .reader
+                .read_line(&mut line)
+                .context("failed to read NATS protocol line")?;
+            if bytes == 0 {
+                bail!("NATS connection closed");
+            }
+            let line = line.trim_end_matches(['\r', '\n']);
+            if line == "PING" {
+                self.write_line("PONG")?;
+                self.flush()?;
+                continue;
+            }
+            if line == "PONG" || line == "+OK" || line.starts_with("INFO ") {
+                continue;
+            }
+            if let Some(message) = self.read_message(line)? {
+                return Ok(message);
+            }
+            if line.starts_with("-ERR") {
+                bail!("NATS server error: {line}");
+            }
+        }
+    }
+
+    fn read_info_line(&mut self) -> Result<()> {
+        let mut line = String::new();
+        self.reader
+            .read_line(&mut line)
+            .context("failed to read NATS INFO line")?;
+        if !line.starts_with("INFO ") {
+            bail!("expected NATS INFO line, received {}", line.trim_end());
+        }
+        Ok(())
+    }
+
+    fn write_line(&mut self, line: &str) -> Result<()> {
+        self.writer
+            .write_all(line.as_bytes())
+            .context("failed to write NATS command")?;
+        self.writer
+            .write_all(b"\r\n")
+            .context("failed to write NATS command terminator")?;
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.writer.flush().context("failed to flush NATS client")
+    }
+
+    fn read_message(&mut self, line: &str) -> Result<Option<NatsMessage>> {
+        let parts = line.split_whitespace().collect::<Vec<_>>();
+        if parts.first().copied() != Some("MSG") {
+            return Ok(None);
+        }
+        if parts.len() != 4 && parts.len() != 5 {
+            bail!("invalid NATS MSG line: {line}");
+        }
+        let subject = parts[1].to_owned();
+        let size_index = parts.len() - 1;
+        let size = parts[size_index]
+            .parse::<usize>()
+            .with_context(|| format!("invalid NATS message size in {line}"))?;
+        let mut payload = vec![0_u8; size];
+        self.reader
+            .read_exact(&mut payload)
+            .context("failed to read NATS payload")?;
+        let mut terminator = [0_u8; 2];
+        self.reader
+            .read_exact(&mut terminator)
+            .context("failed to read NATS payload terminator")?;
+        if terminator != *b"\r\n" {
+            bail!("invalid NATS payload terminator");
+        }
+        Ok(Some(NatsMessage { subject, payload }))
+    }
+}
+
+pub fn market_data_subject_for_instrument(instrument: &InstrumentId, channel: &str) -> String {
+    let raw = instrument.as_str();
+    match raw.split_once('.') {
+        Some((exchange, symbol)) => market_data_subject(exchange, symbol, channel),
+        None => market_data_subject("unknown", raw, channel),
+    }
+}
+
+pub fn parse_market_data_envelope(payload: &[u8]) -> Result<Option<ParsedEnvelope>> {
     let value: JsonValue =
         serde_json::from_slice(payload).context("market data envelope is not valid JSON")?;
     if value
@@ -54,7 +184,7 @@ pub(crate) fn parse_market_data_envelope(payload: &[u8]) -> Result<Option<Parsed
         .or(normalized_ts_ns)
         .or(received_ts_ns)
         .or(published_ts_ns)
-        .unwrap_or_else(|| unix_time_ms().saturating_mul(1_000_000) as u64);
+        .unwrap_or_else(|| unix_time_ms().saturating_mul(1_000_000));
     let updates = value
         .get("updates")
         .and_then(JsonValue::as_array)
@@ -322,4 +452,62 @@ fn optional_side(value: &JsonValue, keys: &[&str]) -> Result<Option<Side>> {
 
 fn field<'a>(value: &'a JsonValue, keys: &[&str]) -> Option<&'a JsonValue> {
     keys.iter().find_map(|key| value.get(*key))
+}
+
+fn unix_time_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0)
+}
+
+fn escape_nats_json(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_book_snapshot_envelope() {
+        let payload = json!({
+            "schema_version": 1,
+            "feed_id": "KURU.MONUSDC.default",
+            "exchange": "KURU",
+            "instrument": "MONUSDC",
+            "channel": "default",
+            "publisher_sequence": 7,
+            "publisher_session_id": "session-1",
+            "packet_type": "Data",
+            "event_ts_ns": 1780000000000000000_u64,
+            "received_ts_ns": 1780000000000000100_u64,
+            "updates": [{
+                "type": "BookSnapshot",
+                "bids": [{"price": 1.01, "quantity": 10.0}],
+                "asks": [{"price": 1.02, "quantity": 11.0}]
+            }]
+        });
+
+        let parsed = parse_market_data_envelope(payload.to_string().as_bytes())
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.meta.instrument.as_str(), "KURU.MONUSDC");
+        assert_eq!(parsed.meta.publisher_sequence, Some(7));
+        let packet = parsed.packet.unwrap();
+        assert_eq!(packet.len(), 1);
+        assert_eq!(packet.instrument().as_str(), "KURU.MONUSDC");
+        let snapshot = packet.updates()[0].as_book_snapshot().unwrap();
+        assert_eq!(snapshot.bids[0].price, 1.01);
+        assert_eq!(snapshot.asks[0].quantity(), 11.0);
+    }
+
+    #[test]
+    fn builds_subject_from_strategy_instrument() {
+        assert_eq!(
+            market_data_subject_for_instrument(&InstrumentId::from("OKX.XAUUSDTP"), "default"),
+            "md.okx.xauusdtp.default"
+        );
+    }
 }

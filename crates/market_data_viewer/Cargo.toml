@@ -13,6 +13,7 @@ path = "src/main.rs"
 algo-mm-core.workspace = true
 algo-mm-engine.workspace = true
 algo-mm-feed.workspace = true
+algo-mm-market-data.workspace = true
 algo-mm-valuation.workspace = true
 anyhow.workspace = true
 serde.workspace = true

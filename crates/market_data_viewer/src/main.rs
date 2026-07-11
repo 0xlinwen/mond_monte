@@ -2,7 +2,6 @@ mod apply;
 mod config;
 mod http;
 mod nats;
-mod parser;
 mod state;
 mod ui;
 

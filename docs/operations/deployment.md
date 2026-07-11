@@ -6,6 +6,7 @@ Status: describes current generated-service workflow and links to planned deploy
 
 - [Generate Services](#generate-services)
 - [Validate Config](#validate-config)
+- [Shadow Live](#shadow-live)
 - [Generated Bundle](#generated-bundle)
 - [Host Deployment](#host-deployment)
 - [Architecture Reference](#architecture-reference)
@@ -29,6 +30,12 @@ PYTHONPATH=src python3 scripts/deployment/services.py validate \
   --config deploy/production-services.json \
   --repo-root .
 ```
+
+## Shadow Live
+
+Before enabling real execution, run strategy configs in shadow mode on the same
+host as NATS and the feed publishers. See
+[Shadow Live Strategies](shadow-live.md).
 
 ## Generated Bundle
 

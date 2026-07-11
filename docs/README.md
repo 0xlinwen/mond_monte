@@ -67,6 +67,7 @@ Start with the full research workflow in
 - [Market Stats](core-workflow/market-stats.md)
 - [Data Backfill](operations/data-backfill.md)
 - [Deployment](operations/deployment.md)
+- [Shadow Live Strategies](operations/shadow-live.md)
 
 ## Tools
 
