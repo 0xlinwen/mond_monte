@@ -255,6 +255,80 @@ fn parses_valid_runtime_json() {
 }
 
 #[test]
+fn parses_kuru_order_limits() {
+    let json = valid_runtime_json().replace(
+        r#"  "venue": {
+    "type": "Kuru",
+    "instrument": "KURU.MONUSDC",
+    "market_address": "0xmarket",
+    "symbol": "MON_USDC",
+    "limit_post_only": true,
+    "ioc_fill_or_kill": false,
+    "ioc_use_margin": false
+  },"#,
+        r#"  "venue": {
+    "type": "Kuru",
+    "instrument": "KURU.MONUSDC",
+    "market_address": "0xmarket",
+    "symbol": "MON_USDC",
+    "limit_post_only": true,
+    "ioc_fill_or_kill": false,
+    "ioc_use_margin": false,
+    "max_order_quantity": 0.05,
+    "max_order_quote_notional": 250
+  },"#,
+    );
+
+    let config = RuntimeConfig::from_json(&json).unwrap();
+    let venue = config.venue.as_kuru().unwrap();
+
+    assert_eq!(
+        venue
+            .params
+            .get("max_order_quantity")
+            .and_then(Value::as_f64),
+        Some(0.05)
+    );
+    assert_eq!(
+        venue
+            .params
+            .get("max_order_quote_notional")
+            .and_then(Value::as_f64),
+        Some(250.0)
+    );
+}
+
+#[test]
+fn rejects_non_positive_kuru_order_limit() {
+    let json = valid_runtime_json().replace(
+        r#"  "venue": {
+    "type": "Kuru",
+    "instrument": "KURU.MONUSDC",
+    "market_address": "0xmarket",
+    "symbol": "MON_USDC",
+    "limit_post_only": true,
+    "ioc_fill_or_kill": false,
+    "ioc_use_margin": false
+  },"#,
+        r#"  "venue": {
+    "type": "Kuru",
+    "instrument": "KURU.MONUSDC",
+    "market_address": "0xmarket",
+    "symbol": "MON_USDC",
+    "limit_post_only": true,
+    "ioc_fill_or_kill": false,
+    "ioc_use_margin": false,
+    "max_order_quantity": 0
+  },"#,
+    );
+
+    assert_validation_message_contains(
+        RuntimeConfig::from_json(&json),
+        "venue.max_order_quantity: must be positive",
+    );
+}
+
+#[test]
 fn rejects_runtime_without_strategy_id() {
     let json = valid_runtime_json().replace("  \"strategy_id\": \"Strategy:test\",\n", "");
 

@@ -31,6 +31,8 @@ KURU_XAUT0USDC_MARKET_ADDRESS = "0x851145eaefdc37956b08da829fa31722199f3f07"
 KURU_XAUT0USDC_SYMBOL = "XAUT0_USDC"
 POST_TRADE_PATH_TEMPLATE = "/data/post_trade/kuru_xaut0usdc/{case_name}.jsonl"
 DEFAULT_POST_TRADE_ASYNC_QUEUE_CAPACITY = 65_536
+DEFAULT_MAX_ORDER_QUANTITY = 0.05
+DEFAULT_MAX_ORDER_QUOTE_NOTIONAL = 250.0
 
 JsonObject = dict[str, Any]
 
@@ -69,6 +71,8 @@ def build_runtime_config_payload(
     limit_post_only: bool = True,
     ioc_fill_or_kill: bool = False,
     ioc_use_margin: bool = False,
+    max_order_quantity: float | None = DEFAULT_MAX_ORDER_QUANTITY,
+    max_order_quote_notional: float | None = DEFAULT_MAX_ORDER_QUOTE_NOTIONAL,
 ) -> JsonObject:
     """Build a Rust RuntimeConfig JSON payload for one XAUT Kuru strategy case."""
     strategy = build_strategy(case_config_by_name(case_name), Path(valuation_path))
@@ -90,19 +94,25 @@ def build_runtime_config_payload(
     else:
         post_trade_responses_csv = str(post_trade_responses_csv).format(case_name=case_name)
 
+    venue = {
+        "type": "Kuru",
+        "instrument": TARGET_INSTRUMENT,
+        "market_address": market_address,
+        "symbol": symbol,
+        "limit_post_only": limit_post_only,
+        "ioc_fill_or_kill": ioc_fill_or_kill,
+        "ioc_use_margin": ioc_use_margin,
+    }
+    if max_order_quantity is not None:
+        venue["max_order_quantity"] = max_order_quantity
+    if max_order_quote_notional is not None:
+        venue["max_order_quote_notional"] = max_order_quote_notional
+
     return {
         "strategy_id": strategy_id or f"Strategy:kuru_xaut0usdc_{case_name}",
         "default_tick_size": default_tick_size,
         "pnl_valuation": pnl_valuation,
-        "venue": {
-            "type": "Kuru",
-            "instrument": TARGET_INSTRUMENT,
-            "market_address": market_address,
-            "symbol": symbol,
-            "limit_post_only": limit_post_only,
-            "ioc_fill_or_kill": ioc_fill_or_kill,
-            "ioc_use_margin": ioc_use_margin,
-        },
+        "venue": venue,
         "strategy": strategy_payload,
         "post_trade": {
             "jsonl_path": str(post_trade_jsonl),
@@ -198,6 +208,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--market-address", default=KURU_XAUT0USDC_MARKET_ADDRESS)
     parser.add_argument("--symbol", default=KURU_XAUT0USDC_SYMBOL)
     parser.add_argument(
+        "--max-order-quantity",
+        type=float,
+        default=DEFAULT_MAX_ORDER_QUANTITY,
+        help="maximum base quantity allowed for any live Kuru order",
+    )
+    parser.add_argument(
+        "--max-order-quote-notional",
+        type=float,
+        default=DEFAULT_MAX_ORDER_QUOTE_NOTIONAL,
+        help="maximum quote notional allowed for any live Kuru order",
+    )
+    parser.add_argument(
         "--prod-strategy-id",
         type=int,
         default=DEFAULT_PROD_STRATEGY_ID,
@@ -233,6 +255,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         default_tick_size=args.default_tick_size,
         market_address=args.market_address,
         symbol=args.symbol,
+        max_order_quantity=args.max_order_quantity,
+        max_order_quote_notional=args.max_order_quote_notional,
     )
     output = write_runtime_config(output.expanduser(), payload)
 

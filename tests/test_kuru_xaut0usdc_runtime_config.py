@@ -53,6 +53,8 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
                 "limit_post_only": True,
                 "ioc_fill_or_kill": False,
                 "ioc_use_margin": False,
+                "max_order_quantity": 0.05,
+                "max_order_quote_notional": 250.0,
             },
         )
 

@@ -17,10 +17,10 @@ use algo_mm_strategy::{
 };
 use algo_mm_valuation::SignalRegistry;
 use algo_mm_venues::kuru::{
-    KuruBookState, KuruDepthSnapshot, KuruDepthSnapshotRequest, KuruDepthUpdate,
-    KuruExecutionClient, KuruExecutionVenue, KuruMarket, KuruMarketDataClient,
-    KuruMarketDataClientError, KuruMarketDataError, KuruOrderBookTradeEvent, KuruTradeSideMode,
-    KuruTradeStreamUpdate, KuruVenueOptions,
+    GuardedKuruExecutionClient, KuruBookState, KuruDepthSnapshot, KuruDepthSnapshotRequest,
+    KuruDepthUpdate, KuruExecutionClient, KuruExecutionLimits, KuruExecutionVenue, KuruMarket,
+    KuruMarketDataClient, KuruMarketDataClientError, KuruMarketDataError, KuruOrderBookTradeEvent,
+    KuruTradeSideMode, KuruTradeStreamUpdate, KuruVenueOptions,
 };
 use std::fmt;
 use std::fs::{File, OpenOptions};
@@ -40,6 +40,10 @@ pub enum RuntimeBuildError {
     Strategy(StrategyEngineBuildError),
     Io(io::Error),
     MissingField(&'static str),
+    InvalidField {
+        field: &'static str,
+        message: String,
+    },
     UnsupportedVenue(String),
 }
 
@@ -263,6 +267,9 @@ impl fmt::Display for RuntimeBuildError {
             Self::Strategy(error) => write!(f, "{error:?}"),
             Self::Io(error) => error.fmt(f),
             Self::MissingField(field) => write!(f, "missing runtime config field {field}"),
+            Self::InvalidField { field, message } => {
+                write!(f, "invalid runtime config field {field}: {message}")
+            }
             Self::UnsupportedVenue(venue_type) => write!(f, "unsupported venue type {venue_type}"),
         }
     }
@@ -349,6 +356,47 @@ pub fn build_kuru_options(venue: &VenueConfig) -> Result<KuruVenueOptions, Runti
     })
 }
 
+pub fn build_kuru_execution_limits(
+    venue: &VenueConfig,
+) -> Result<KuruExecutionLimits, RuntimeBuildError> {
+    let venue = ensure_kuru_venue(venue)?;
+    Ok(KuruExecutionLimits {
+        max_base_quantity: optional_venue_positive_numeric_param(venue, "max_order_quantity")?,
+        max_quote_notional: optional_venue_positive_numeric_param(
+            venue,
+            "max_order_quote_notional",
+        )?,
+    })
+}
+
+fn optional_venue_positive_numeric_param(
+    venue: &KuruVenueConfig,
+    field: &'static str,
+) -> Result<Option<f64>, RuntimeBuildError> {
+    let Some(value) = venue.params.get(field) else {
+        return Ok(None);
+    };
+    let Some(value) = value.as_f64() else {
+        return Err(RuntimeBuildError::InvalidField {
+            field,
+            message: "must be a number".to_owned(),
+        });
+    };
+    if !value.is_finite() {
+        return Err(RuntimeBuildError::InvalidField {
+            field,
+            message: "must be finite".to_owned(),
+        });
+    }
+    if value <= 0.0 {
+        return Err(RuntimeBuildError::InvalidField {
+            field,
+            message: "must be positive".to_owned(),
+        });
+    }
+    Ok(Some(value))
+}
+
 pub fn build_strategy_engine(
     config: &RuntimeConfig,
     signal_registry: &SignalRegistry,
@@ -398,6 +446,40 @@ where
         build_strategy_engine_with_prod_strategy_id(config, signal_registry, prod_strategy_id)?;
     let market = build_kuru_market(&config.venue)?;
     let options = build_kuru_options(&config.venue)?;
+    let venue = KuruExecutionVenue::with_options(client, market, options);
+    Ok(StrategyRunner::new(engine, venue, sink))
+}
+
+pub fn build_guarded_kuru_runner<C, S>(
+    config: &RuntimeConfig,
+    client: C,
+    sink: S,
+    signal_registry: &SignalRegistry,
+) -> Result<StrategyRunner<KuruExecutionVenue<GuardedKuruExecutionClient<C>>, S>, RuntimeBuildError>
+where
+    C: KuruExecutionClient,
+    S: PostTradeSink,
+{
+    build_guarded_kuru_runner_with_prod_strategy_id(config, client, sink, signal_registry, 0)
+}
+
+pub fn build_guarded_kuru_runner_with_prod_strategy_id<C, S>(
+    config: &RuntimeConfig,
+    client: C,
+    sink: S,
+    signal_registry: &SignalRegistry,
+    prod_strategy_id: u64,
+) -> Result<StrategyRunner<KuruExecutionVenue<GuardedKuruExecutionClient<C>>, S>, RuntimeBuildError>
+where
+    C: KuruExecutionClient,
+    S: PostTradeSink,
+{
+    let engine =
+        build_strategy_engine_with_prod_strategy_id(config, signal_registry, prod_strategy_id)?;
+    let market = build_kuru_market(&config.venue)?;
+    let options = build_kuru_options(&config.venue)?;
+    let limits = build_kuru_execution_limits(&config.venue)?;
+    let client = GuardedKuruExecutionClient::new(client, limits);
     let venue = KuruExecutionVenue::with_options(client, market, options);
     Ok(StrategyRunner::new(engine, venue, sink))
 }
@@ -611,6 +693,29 @@ mod tests {
     }
 
     #[test]
+    fn builds_kuru_execution_limits_from_venue_config() {
+        let mut config = valid_config();
+        let VenueConfig::Kuru(venue) = &mut config.venue;
+        venue
+            .params
+            .insert("max_order_quantity".to_owned(), serde_json::json!(0.05));
+        venue.params.insert(
+            "max_order_quote_notional".to_owned(),
+            serde_json::json!(250.0),
+        );
+
+        let limits = build_kuru_execution_limits(&config.venue).unwrap();
+
+        assert_eq!(
+            limits,
+            KuruExecutionLimits {
+                max_base_quantity: Some(0.05),
+                max_quote_notional: Some(250.0),
+            }
+        );
+    }
+
+    #[test]
     fn builds_runner_with_kuru_venue_and_strategy_engine() {
         let config = valid_config();
 
@@ -644,6 +749,37 @@ mod tests {
         .unwrap();
 
         assert_eq!(runner.engine.prod_strategy_id, 42);
+    }
+
+    #[test]
+    fn builds_guarded_runner_with_external_prod_strategy_id_and_limits() {
+        let mut config = valid_config();
+        let VenueConfig::Kuru(venue) = &mut config.venue;
+        venue
+            .params
+            .insert("max_order_quantity".to_owned(), serde_json::json!(0.05));
+        venue.params.insert(
+            "max_order_quote_notional".to_owned(),
+            serde_json::json!(250.0),
+        );
+
+        let runner = build_guarded_kuru_runner_with_prod_strategy_id(
+            &config,
+            FakeKuruClient::default(),
+            InMemoryPostTradeSink::new(),
+            &SignalRegistry::with_builtins(),
+            42,
+        )
+        .unwrap();
+
+        assert_eq!(runner.engine.prod_strategy_id, 42);
+        assert_eq!(
+            runner.venue.client().limits(),
+            KuruExecutionLimits {
+                max_base_quantity: Some(0.05),
+                max_quote_notional: Some(250.0),
+            }
+        );
     }
 
     #[test]

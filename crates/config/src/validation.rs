@@ -853,6 +853,12 @@ fn validate_kuru_venue(venue: &KuruVenueConfig, errors: &mut Vec<ValidationError
         errors,
     );
     validate_required_string_option(venue.symbol.as_deref(), "venue.symbol", errors);
+    if venue.params.contains_key("max_order_quantity") {
+        validate_positive_param(&venue.params, "venue", "max_order_quantity", errors);
+    }
+    if venue.params.contains_key("max_order_quote_notional") {
+        validate_positive_param(&venue.params, "venue", "max_order_quote_notional", errors);
+    }
 }
 
 pub(crate) fn validate_post_trade(

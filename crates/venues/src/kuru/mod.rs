@@ -790,6 +790,132 @@ pub trait KuruExecutionClient {
     fn poll_events(&mut self) -> Vec<KuruOrderEvent>;
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct KuruExecutionLimits {
+    pub max_base_quantity: Option<f64>,
+    pub max_quote_notional: Option<f64>,
+}
+
+pub struct GuardedKuruExecutionClient<C> {
+    inner: C,
+    limits: KuruExecutionLimits,
+}
+
+impl<C> GuardedKuruExecutionClient<C> {
+    pub fn new(inner: C, limits: KuruExecutionLimits) -> Self {
+        Self { inner, limits }
+    }
+
+    pub fn limits(&self) -> KuruExecutionLimits {
+        self.limits
+    }
+
+    pub fn inner(&self) -> &C {
+        &self.inner
+    }
+
+    pub fn inner_mut(&mut self) -> &mut C {
+        &mut self.inner
+    }
+
+    pub fn into_inner(self) -> C {
+        self.inner
+    }
+
+    fn check_order(
+        &self,
+        action: &str,
+        client_order_id: &ClientOrderId,
+        price: f64,
+        base_quantity: f64,
+    ) -> Result<(), KuruClientError> {
+        if !price.is_finite() || price <= 0.0 {
+            return Err(KuruClientError::new(format!(
+                "Kuru {action} for {client_order_id} has invalid price {price}"
+            )));
+        }
+        if !base_quantity.is_finite() || base_quantity <= 0.0 {
+            return Err(KuruClientError::new(format!(
+                "Kuru {action} for {client_order_id} has invalid base quantity {base_quantity}"
+            )));
+        }
+
+        if let Some(max_base_quantity) = self.limits.max_base_quantity {
+            if !max_base_quantity.is_finite() || max_base_quantity <= 0.0 {
+                return Err(KuruClientError::new(format!(
+                    "Kuru execution limit max_base_quantity must be positive and finite; got {max_base_quantity}"
+                )));
+            }
+            if base_quantity > max_base_quantity {
+                return Err(KuruClientError::new(format!(
+                    "Kuru {action} for {client_order_id} exceeds max_base_quantity: {base_quantity} > {max_base_quantity}"
+                )));
+            }
+        }
+
+        let quote_notional = price * base_quantity;
+        if !quote_notional.is_finite() || quote_notional <= 0.0 {
+            return Err(KuruClientError::new(format!(
+                "Kuru {action} for {client_order_id} has invalid quote notional {quote_notional}"
+            )));
+        }
+        if let Some(max_quote_notional) = self.limits.max_quote_notional {
+            if !max_quote_notional.is_finite() || max_quote_notional <= 0.0 {
+                return Err(KuruClientError::new(format!(
+                    "Kuru execution limit max_quote_notional must be positive and finite; got {max_quote_notional}"
+                )));
+            }
+            if quote_notional > max_quote_notional {
+                return Err(KuruClientError::new(format!(
+                    "Kuru {action} for {client_order_id} exceeds max_quote_notional: {quote_notional} > {max_quote_notional}"
+                )));
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl<C: KuruExecutionClient> KuruExecutionClient for GuardedKuruExecutionClient<C> {
+    fn submit_limit(&mut self, request: KuruLimitOrderRequest) -> Result<(), KuruClientError> {
+        self.check_order(
+            "limit submit",
+            &request.client_order_id,
+            request.price,
+            request.size,
+        )?;
+        self.inner.submit_limit(request)
+    }
+
+    fn submit_ioc(&mut self, request: KuruIocOrderRequest) -> Result<(), KuruClientError> {
+        self.check_order(
+            "IOC submit",
+            &request.client_order_id,
+            request.limit_price,
+            request.base_quantity,
+        )?;
+        self.inner.submit_ioc(request)
+    }
+
+    fn modify_order(&mut self, request: KuruModifyOrderRequest) -> Result<(), KuruClientError> {
+        self.check_order(
+            "modify",
+            &request.client_order_id,
+            request.price,
+            request.size,
+        )?;
+        self.inner.modify_order(request)
+    }
+
+    fn cancel_order(&mut self, request: KuruCancelOrderRequest) -> Result<(), KuruClientError> {
+        self.inner.cancel_order(request)
+    }
+
+    fn poll_events(&mut self) -> Vec<KuruOrderEvent> {
+        self.inner.poll_events()
+    }
+}
+
 pub trait KuruMarketDataClient {
     fn depth_snapshot(
         &self,
@@ -1548,6 +1674,131 @@ mod tests {
 
         assert!(error.message().contains("does not match Kuru market"));
         assert!(venue.client().calls.is_empty());
+    }
+
+    #[test]
+    fn guarded_client_delegates_order_within_limits() {
+        let market = market();
+        let request = to_kuru_limit_order(
+            &limit_submit(Side::Buy),
+            &market,
+            KuruVenueOptions::default(),
+        )
+        .unwrap();
+        let mut client = GuardedKuruExecutionClient::new(
+            FakeKuruClient::default(),
+            KuruExecutionLimits {
+                max_base_quantity: Some(10.0),
+                max_quote_notional: Some(1_000.0),
+            },
+        );
+
+        client.submit_limit(request.clone()).unwrap();
+
+        assert_eq!(client.inner().calls, vec![KuruCall::SubmitLimit(request)]);
+    }
+
+    #[test]
+    fn guarded_client_rejects_limit_order_over_quantity_before_inner_call() {
+        let market = market();
+        let request = to_kuru_limit_order(
+            &limit_submit(Side::Buy),
+            &market,
+            KuruVenueOptions::default(),
+        )
+        .unwrap();
+        let mut client = GuardedKuruExecutionClient::new(
+            FakeKuruClient::default(),
+            KuruExecutionLimits {
+                max_base_quantity: Some(9.0),
+                max_quote_notional: Some(1_000.0),
+            },
+        );
+
+        let error = client.submit_limit(request).unwrap_err();
+
+        assert!(error.message().contains("exceeds max_base_quantity"));
+        assert!(client.inner().calls.is_empty());
+    }
+
+    #[test]
+    fn guarded_client_rejects_ioc_order_over_quote_notional_before_inner_call() {
+        let market = market();
+        let request = SubmitOrderRequest {
+            timestamp: 100,
+            client_order_id: ClientOrderId::from("Strategy:s|Aggressor:a|buy|1"),
+            actor_id: algo_mm_core::ActorId::from("Aggressor:a"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            side: Side::Buy,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price: 500.0,
+            quantity: 3.0,
+        };
+        let request = to_kuru_ioc_order(&request, &market, KuruVenueOptions::default()).unwrap();
+        let mut client = GuardedKuruExecutionClient::new(
+            FakeKuruClient::default(),
+            KuruExecutionLimits {
+                max_base_quantity: Some(10.0),
+                max_quote_notional: Some(1_000.0),
+            },
+        );
+
+        let error = client.submit_ioc(request).unwrap_err();
+
+        assert!(error.message().contains("exceeds max_quote_notional"));
+        assert!(client.inner().calls.is_empty());
+    }
+
+    #[test]
+    fn guarded_client_rejects_modify_order_over_quantity_before_inner_call() {
+        let request = KuruModifyOrderRequest {
+            timestamp: 250,
+            client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|sell|1"),
+            venue_order_id: VenueOrderId::from("11560335"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            market_address: "0xmarket".to_owned(),
+            side: Side::Sell,
+            is_buy: false,
+            price: 101.25,
+            size: 11.0,
+        };
+        let mut client = GuardedKuruExecutionClient::new(
+            FakeKuruClient::default(),
+            KuruExecutionLimits {
+                max_base_quantity: Some(10.0),
+                max_quote_notional: Some(2_000.0),
+            },
+        );
+
+        let error = client.modify_order(request).unwrap_err();
+
+        assert!(error.message().contains("exceeds max_base_quantity"));
+        assert!(client.inner().calls.is_empty());
+    }
+
+    #[test]
+    fn guarded_client_delegates_cancels() {
+        let request = KuruCancelOrderRequest {
+            timestamp: 200,
+            client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|sell|1"),
+            venue_order_id: VenueOrderId::from("11560335"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            market_address: "0xmarket".to_owned(),
+            side: Side::Sell,
+            is_buy: false,
+        };
+        let mut client = GuardedKuruExecutionClient::new(
+            FakeKuruClient::default(),
+            KuruExecutionLimits {
+                max_base_quantity: Some(1.0),
+                max_quote_notional: Some(1.0),
+            },
+        );
+
+        client.cancel_order(request.clone()).unwrap();
+
+        assert_eq!(client.inner().calls, vec![KuruCall::Cancel(request)]);
     }
 
     #[test]

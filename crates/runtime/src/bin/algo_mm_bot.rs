@@ -12,7 +12,7 @@ use algo_mm_market_data::live_consume::{
 };
 use algo_mm_market_data::live_publish::nats_addr_from_url;
 use algo_mm_runtime::{
-    RuntimeBuildError, RuntimePostTradeSink, build_kuru_runner_with_prod_strategy_id,
+    RuntimeBuildError, RuntimePostTradeSink, build_guarded_kuru_runner_with_prod_strategy_id,
     build_strategy_engine_with_prod_strategy_id, open_post_trade_sink,
 };
 use algo_mm_strategy::{
@@ -55,7 +55,7 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<String, CliError> {
         )),
         CliMode::DryRun => {
             let sink = open_post_trade_sink(&config)?;
-            let _runner = build_kuru_runner_with_prod_strategy_id(
+            let _runner = build_guarded_kuru_runner_with_prod_strategy_id(
                 &config,
                 NoopKuruClient,
                 sink,
