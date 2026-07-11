@@ -91,7 +91,7 @@ where
         &mut self,
         timestamp: Timestamp,
         start_ns: Timestamp,
-        signal_notifications: Vec<SignalNotification>,
+        signal_notifications: &[SignalNotification],
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,
     ) -> Result<StrategyEngineCycle, StrategyRunnerError<S::Error>> {
@@ -131,7 +131,7 @@ where
         &mut self,
         timestamp: Timestamp,
         start_ns: Timestamp,
-        signal_notifications: Vec<SignalNotification>,
+        signal_notifications: &[SignalNotification],
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,
     ) -> Result<StrategyEngineCycle, StrategyRunnerError<S::Error>> {
@@ -151,7 +151,7 @@ where
         timestamp: Timestamp,
         start_ns: Timestamp,
         cycle: &mut StrategyEngineCycle,
-        signal_notifications: Vec<SignalNotification>,
+        signal_notifications: &[SignalNotification],
         trigger_type: ActionTriggerType,
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,

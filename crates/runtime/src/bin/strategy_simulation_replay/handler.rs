@@ -512,7 +512,7 @@ impl EventLoopHandler for MultiSimulationReplayHandler {
                 .on_shared_time_clock_cycle(
                     tick.timestamp_ns,
                     self.start_ns,
-                    signal_notifications.clone(),
+                    &signal_notifications,
                     &fair_values,
                     &books,
                 )
@@ -541,7 +541,7 @@ impl EventLoopHandler for MultiSimulationReplayHandler {
                         tick.timestamp_ns,
                         self.start_ns,
                         cycle,
-                        tail_notifications.clone(),
+                        &tail_notifications,
                         ActionTriggerType::TimeClock,
                         &tail_fair_values,
                         &tail_books,
@@ -602,7 +602,7 @@ impl EventLoopHandler for MultiSimulationReplayHandler {
                 .on_shared_market_data_cycle(
                     timestamp,
                     self.start_ns,
-                    signal_notifications.clone(),
+                    &signal_notifications,
                     &fair_values,
                     &books,
                 )
@@ -631,7 +631,7 @@ impl EventLoopHandler for MultiSimulationReplayHandler {
                         timestamp,
                         self.start_ns,
                         cycle,
-                        tail_notifications.clone(),
+                        &tail_notifications,
                         ActionTriggerType::EndOfPacket,
                         &tail_fair_values,
                         &tail_books,
@@ -666,7 +666,20 @@ impl EventLoopHandler for MultiSimulationReplayHandler {
 fn flatten_signal_notifications(cycles: Vec<MarketDataEngineCycle>) -> Vec<SignalNotification> {
     let mut notifications = Vec::new();
     for cycle in cycles {
-        notifications.extend(cycle.signal_notifications().iter().cloned());
+        match cycle {
+            MarketDataEngineCycle::Book {
+                signal_notifications,
+                ..
+            }
+            | MarketDataEngineCycle::MultiLevelBook {
+                signal_notifications,
+                ..
+            }
+            | MarketDataEngineCycle::Trade {
+                signal_notifications,
+                ..
+            } => notifications.extend(signal_notifications),
+        }
     }
     notifications
 }

@@ -52,6 +52,27 @@ pub struct StrategyEngineOrderEventCycle {
     pub fill_record: Option<FillRecord>,
 }
 
+enum CycleNotifications<'a> {
+    Store(Vec<SignalNotification>),
+    Omit(&'a [SignalNotification]),
+}
+
+impl<'a> CycleNotifications<'a> {
+    fn as_slice(&self) -> &[SignalNotification] {
+        match self {
+            Self::Store(notifications) => notifications,
+            Self::Omit(notifications) => notifications,
+        }
+    }
+
+    fn into_stored(self) -> Vec<SignalNotification> {
+        match self {
+            Self::Store(notifications) => notifications,
+            Self::Omit(_) => Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum StrategyEngineBuildError {
     Strategy(StrategyBuildError),
@@ -260,13 +281,13 @@ impl StrategyEngine {
         &mut self,
         timestamp: Timestamp,
         start_ns: Timestamp,
-        signal_notifications: Vec<SignalNotification>,
+        signal_notifications: &[SignalNotification],
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
         if timestamp < start_ns {
             return Ok(StrategyEngineCycle {
-                signal_notifications,
+                signal_notifications: Vec::new(),
                 end_of_packet_signal_notifications: Vec::new(),
                 metrics: None,
                 order_intents: Vec::new(),
@@ -277,7 +298,7 @@ impl StrategyEngine {
 
         let force_actor_evaluation = !self.strategy.state.launch_fair_value_initialized;
         self.collect_cycle_from(
-            signal_notifications,
+            CycleNotifications::Omit(signal_notifications),
             timestamp,
             force_actor_evaluation,
             ActionTriggerType::MarketData,
@@ -290,13 +311,13 @@ impl StrategyEngine {
         &mut self,
         timestamp: Timestamp,
         start_ns: Timestamp,
-        signal_notifications: Vec<SignalNotification>,
+        signal_notifications: &[SignalNotification],
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
         if timestamp < start_ns {
             return Ok(StrategyEngineCycle {
-                signal_notifications,
+                signal_notifications: Vec::new(),
                 end_of_packet_signal_notifications: Vec::new(),
                 metrics: None,
                 order_intents: Vec::new(),
@@ -307,7 +328,7 @@ impl StrategyEngine {
 
         let force_actor_evaluation = !self.strategy.state.launch_fair_value_initialized;
         self.collect_cycle_from(
-            signal_notifications,
+            CycleNotifications::Omit(signal_notifications),
             timestamp,
             force_actor_evaluation,
             ActionTriggerType::TimeClock,
@@ -321,19 +342,19 @@ impl StrategyEngine {
         timestamp: Timestamp,
         start_ns: Timestamp,
         cycle: &mut StrategyEngineCycle,
-        signal_notifications: Vec<SignalNotification>,
+        signal_notifications: &[SignalNotification],
         trigger_type: ActionTriggerType,
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,
     ) -> Result<(), OrderManagerError> {
         if timestamp < start_ns {
-            cycle.end_of_packet_signal_notifications = signal_notifications;
+            cycle.end_of_packet_signal_notifications = Vec::new();
             return Ok(());
         }
         self.collect_signal_tail_from(
             timestamp,
             cycle,
-            signal_notifications,
+            CycleNotifications::Omit(signal_notifications),
             trigger_type,
             fair_values,
             books,
@@ -435,7 +456,7 @@ impl StrategyEngine {
         let fair_values = self.signal_snapshots();
         let books = self.aggregate_books();
         self.collect_cycle_from(
-            signal_notifications,
+            CycleNotifications::Store(signal_notifications),
             timestamp,
             force_actor_evaluation,
             trigger_type,
@@ -446,7 +467,7 @@ impl StrategyEngine {
 
     fn collect_cycle_from(
         &mut self,
-        signal_notifications: Vec<SignalNotification>,
+        signal_notifications: CycleNotifications<'_>,
         timestamp: Timestamp,
         force_actor_evaluation: bool,
         trigger_type: ActionTriggerType,
@@ -458,13 +479,14 @@ impl StrategyEngine {
         let prior_mode = self.strategy.state.mode;
         let metrics = self.mark_to_fair_value_from(fair_values, timestamp);
         let force_all = force_actor_evaluation || self.strategy.state.mode != prior_mode;
+        let notifications = signal_notifications.as_slice();
         if !force_all
             && !self
                 .strategy
-                .actor_valuation_notifications_changed(&signal_notifications)
+                .actor_valuation_notifications_changed(notifications)
         {
             let cycle = StrategyEngineCycle {
-                signal_notifications,
+                signal_notifications: signal_notifications.into_stored(),
                 end_of_packet_signal_notifications: Vec::new(),
                 metrics,
                 order_intents: Vec::new(),
@@ -481,7 +503,7 @@ impl StrategyEngine {
         let order_intents = self.strategy.collect_actor_intents_from_updates(
             fair_values,
             books,
-            &signal_notifications,
+            notifications,
             force_all,
         );
         #[cfg(feature = "profiling")]
@@ -503,7 +525,7 @@ impl StrategyEngine {
         self.sync_resting_orders_if_dirty();
 
         let cycle = StrategyEngineCycle {
-            signal_notifications,
+            signal_notifications: signal_notifications.into_stored(),
             end_of_packet_signal_notifications: Vec::new(),
             metrics,
             order_intents,
@@ -526,7 +548,7 @@ impl StrategyEngine {
         self.collect_signal_tail_from(
             timestamp,
             cycle,
-            signal_notifications,
+            CycleNotifications::Store(signal_notifications),
             ActionTriggerType::EndOfPacket,
             &fair_values,
             &books,
@@ -546,7 +568,7 @@ impl StrategyEngine {
         self.collect_signal_tail_from(
             timestamp,
             cycle,
-            signal_notifications,
+            CycleNotifications::Store(signal_notifications),
             ActionTriggerType::TimeClock,
             &fair_values,
             &books,
@@ -560,14 +582,15 @@ impl StrategyEngine {
         &mut self,
         timestamp: Timestamp,
         cycle: &mut StrategyEngineCycle,
-        signal_notifications: Vec<SignalNotification>,
+        signal_notifications: CycleNotifications<'_>,
         trigger_type: ActionTriggerType,
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,
     ) -> Result<(), OrderManagerError> {
         #[cfg(feature = "profiling")]
         let cycle_start = profile_start(self.profile.enabled());
-        if !signal_notifications.is_empty() {
+        let notifications = signal_notifications.as_slice();
+        if !notifications.is_empty() {
             self.sync_resting_orders_if_dirty();
             #[cfg(feature = "profiling")]
             let actor_start = profile_start(self.profile.enabled());
@@ -576,7 +599,7 @@ impl StrategyEngine {
                 .collect_actor_intents_from_end_of_packet_updates(
                     fair_values,
                     books,
-                    &signal_notifications,
+                    notifications,
                 );
             #[cfg(feature = "profiling")]
             record_profile_counter(&mut self.profile.actor_intents, actor_start);
@@ -601,7 +624,7 @@ impl StrategyEngine {
             cycle.action_records.extend(action_records);
         }
 
-        cycle.end_of_packet_signal_notifications = signal_notifications;
+        cycle.end_of_packet_signal_notifications = signal_notifications.into_stored();
         #[cfg(feature = "profiling")]
         match trigger_type {
             ActionTriggerType::TimeClock => {
