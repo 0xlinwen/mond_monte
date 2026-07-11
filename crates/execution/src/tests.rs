@@ -523,6 +523,57 @@ fn resting_orders_exclude_iocs_and_completed_orders() {
     );
 }
 
+#[test]
+fn terminal_gtc_orders_are_removed_from_resting_lookups() {
+    let mut manager = manager_with_live_bid();
+    let filled_order_id = ClientOrderId::from("Strategy:test|Quoter:q1|buy|1");
+    manager
+        .apply_order_event(OrderEvent::Filled {
+            timestamp: 120,
+            client_order_id: filled_order_id.clone(),
+            fill_id: "fill-1".to_owned(),
+            side: Side::Buy,
+            price: 99.5,
+            quantity: 10.0,
+            fee_quote: 0.0,
+        })
+        .unwrap();
+
+    assert_eq!(
+        manager.resting_orders_for(
+            &ActorId::from("Quoter:q1"),
+            &InstrumentId::from("KURU.MONUSDC")
+        ),
+        Vec::<RestingOrder>::new()
+    );
+
+    manager
+        .apply_intents(
+            [OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+                price: 99.0,
+                quantity: 4.0,
+            }],
+            130,
+        )
+        .unwrap();
+
+    assert_eq!(
+        manager.resting_orders_for(
+            &ActorId::from("Quoter:q1"),
+            &InstrumentId::from("KURU.MONUSDC")
+        ),
+        vec![RestingOrder {
+            side: Side::Buy,
+            price: 99.0,
+            quantity: 4.0,
+            status: ActorOrderStatus::PendingSubmit,
+        }]
+    );
+}
+
 fn manager_with_live_bid() -> OrderManager {
     let mut manager = OrderManager::new("Strategy:test");
     let requests = manager

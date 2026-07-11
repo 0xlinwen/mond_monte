@@ -16,6 +16,13 @@ pub struct OrderManager {
     strategy_id: StrategyId,
     next_nonce: u64,
     orders: BTreeMap<ClientOrderId, LiveOrder>,
+    resting_order_ids_by_actor_instrument: BTreeMap<RestingOrderIndexKey, BTreeSet<ClientOrderId>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct RestingOrderIndexKey {
+    actor_id: ActorId,
+    instrument: InstrumentId,
 }
 
 struct OrderDraft {
@@ -34,6 +41,7 @@ impl OrderManager {
             strategy_id: strategy_id.into(),
             next_nonce: 1,
             orders: BTreeMap::new(),
+            resting_order_ids_by_actor_instrument: BTreeMap::new(),
         }
     }
 
@@ -54,17 +62,9 @@ impl OrderManager {
         actor_id: &ActorId,
         instrument: &InstrumentId,
     ) -> Vec<RestingOrder> {
-        self.orders
-            .values()
-            .filter(|order| {
-                &order.actor_id == actor_id && &order.instrument == instrument && order.is_resting()
-            })
-            .map(|order| RestingOrder {
-                side: order.side,
-                price: order.pending_price.unwrap_or(order.price),
-                quantity: order.pending_quantity.unwrap_or(order.remaining_quantity),
-                status: actor_order_status(order.status),
-            })
+        self.resting_order_ids(actor_id, instrument)
+            .filter_map(|client_order_id| self.orders.get(client_order_id))
+            .map(resting_order_from_live_order)
             .collect()
     }
 
@@ -160,49 +160,63 @@ impl OrderManager {
         event: OrderEvent,
     ) -> Result<Option<OrderEvent>, OrderManagerError> {
         let client_order_id = event.client_order_id().clone();
-        let order = self
-            .orders
-            .get_mut(&client_order_id)
-            .ok_or_else(|| OrderManagerError::UnknownOrder(client_order_id.clone()))?;
+        let index_update = {
+            let order = self
+                .orders
+                .get_mut(&client_order_id)
+                .ok_or_else(|| OrderManagerError::UnknownOrder(client_order_id.clone()))?;
+            let key = RestingOrderIndexKey::from_order(order);
+            let was_resting = order.is_resting();
 
-        let changed = match &event {
-            OrderEvent::Accepted {
-                timestamp,
-                venue_order_id,
-                ..
-            } => apply_accepted(order, *timestamp, venue_order_id.clone())?,
-            OrderEvent::Rejected {
-                timestamp, reason, ..
-            } => apply_rejected(order, *timestamp, reason)?,
-            OrderEvent::CancelAccepted { timestamp, .. } => {
-                apply_cancel_accepted(order, *timestamp)?
+            let changed = match &event {
+                OrderEvent::Accepted {
+                    timestamp,
+                    venue_order_id,
+                    ..
+                } => apply_accepted(order, *timestamp, venue_order_id.clone())?,
+                OrderEvent::Rejected {
+                    timestamp, reason, ..
+                } => apply_rejected(order, *timestamp, reason)?,
+                OrderEvent::CancelAccepted { timestamp, .. } => {
+                    apply_cancel_accepted(order, *timestamp)?
+                }
+                OrderEvent::CancelRejected {
+                    timestamp, reason, ..
+                } => apply_cancel_rejected(order, *timestamp, reason)?,
+                OrderEvent::ModifyAccepted {
+                    timestamp,
+                    price,
+                    quantity,
+                    ..
+                } => apply_modify_accepted(order, *timestamp, *price, *quantity)?,
+                OrderEvent::ModifyRejected {
+                    timestamp, reason, ..
+                } => apply_modify_rejected(order, *timestamp, reason)?,
+                OrderEvent::Filled {
+                    timestamp,
+                    fill_id,
+                    side,
+                    price,
+                    quantity,
+                    fee_quote,
+                    ..
+                } => apply_fill(
+                    order, *timestamp, fill_id, *side, *price, *quantity, *fee_quote,
+                )?,
+                OrderEvent::Expired { timestamp, .. } => apply_expired(order, *timestamp)?,
+            };
+
+            RestingIndexUpdate {
+                key,
+                client_order_id: client_order_id.clone(),
+                was_resting,
+                is_resting: order.is_resting(),
+                changed,
             }
-            OrderEvent::CancelRejected {
-                timestamp, reason, ..
-            } => apply_cancel_rejected(order, *timestamp, reason)?,
-            OrderEvent::ModifyAccepted {
-                timestamp,
-                price,
-                quantity,
-                ..
-            } => apply_modify_accepted(order, *timestamp, *price, *quantity)?,
-            OrderEvent::ModifyRejected {
-                timestamp, reason, ..
-            } => apply_modify_rejected(order, *timestamp, reason)?,
-            OrderEvent::Filled {
-                timestamp,
-                fill_id,
-                side,
-                price,
-                quantity,
-                fee_quote,
-                ..
-            } => apply_fill(
-                order, *timestamp, fill_id, *side, *price, *quantity, *fee_quote,
-            )?,
-            OrderEvent::Expired { timestamp, .. } => apply_expired(order, *timestamp)?,
         };
 
+        let changed = index_update.changed;
+        self.apply_resting_index_update(index_update);
         Ok(changed.then_some(event))
     }
 
@@ -236,6 +250,7 @@ impl OrderManager {
             pending_quantity: None,
             fill_ids: BTreeSet::new(),
         };
+        self.index_resting_order(&order);
         self.orders.insert(client_order_id.clone(), order);
 
         Ok(OrderRequest::Submit(SubmitOrderRequest {
@@ -259,15 +274,13 @@ impl OrderManager {
         timestamp: Timestamp,
     ) -> Result<Option<OrderRequest>, OrderManagerError> {
         let Some(client_order_id) = self
-            .orders
-            .iter()
-            .find(|(_, order)| {
-                &order.actor_id == actor_id
-                    && &order.instrument == instrument
-                    && order.side == side
-                    && order.is_cancelable()
+            .resting_order_ids(actor_id, instrument)
+            .find(|client_order_id| {
+                self.orders
+                    .get(*client_order_id)
+                    .is_some_and(|order| order.side == side && order.is_cancelable())
             })
-            .map(|(client_order_id, _)| client_order_id.clone())
+            .cloned()
         else {
             return Ok(None);
         };
@@ -288,15 +301,13 @@ impl OrderManager {
         validate_positive_finite("quantity", quantity)?;
 
         let Some(client_order_id) = self
-            .orders
-            .iter()
-            .find(|(_, order)| {
-                &order.actor_id == actor_id
-                    && &order.instrument == instrument
-                    && order.side == side
-                    && order.is_modifiable()
+            .resting_order_ids(actor_id, instrument)
+            .find(|client_order_id| {
+                self.orders
+                    .get(*client_order_id)
+                    .is_some_and(|order| order.side == side && order.is_modifiable())
             })
-            .map(|(client_order_id, _)| client_order_id.clone())
+            .cloned()
         else {
             return Ok(None);
         };
@@ -312,14 +323,13 @@ impl OrderManager {
         timestamp: Timestamp,
     ) -> Result<Vec<OrderRequest>, OrderManagerError> {
         let client_order_ids = self
-            .orders
-            .iter()
-            .filter(|(_, order)| {
-                &order.actor_id == actor_id
-                    && &order.instrument == instrument
-                    && order.is_cancelable()
+            .resting_order_ids(actor_id, instrument)
+            .filter(|client_order_id| {
+                self.orders
+                    .get(*client_order_id)
+                    .is_some_and(LiveOrder::is_cancelable)
             })
-            .map(|(client_order_id, _)| client_order_id.clone())
+            .cloned()
             .collect::<Vec<_>>();
 
         client_order_ids
@@ -409,12 +419,91 @@ impl OrderManager {
             nonce
         ))
     }
+
+    fn resting_order_ids(
+        &self,
+        actor_id: &ActorId,
+        instrument: &InstrumentId,
+    ) -> impl Iterator<Item = &ClientOrderId> {
+        let key = RestingOrderIndexKey {
+            actor_id: actor_id.clone(),
+            instrument: instrument.clone(),
+        };
+        self.resting_order_ids_by_actor_instrument
+            .get(&key)
+            .into_iter()
+            .flatten()
+    }
+
+    fn index_resting_order(&mut self, order: &LiveOrder) {
+        if !order.is_resting() {
+            return;
+        }
+        self.add_resting_order_id(
+            RestingOrderIndexKey::from_order(order),
+            order.client_order_id.clone(),
+        );
+    }
+
+    fn add_resting_order_id(&mut self, key: RestingOrderIndexKey, client_order_id: ClientOrderId) {
+        self.resting_order_ids_by_actor_instrument
+            .entry(key)
+            .or_default()
+            .insert(client_order_id);
+    }
+
+    fn remove_resting_order_id(
+        &mut self,
+        key: &RestingOrderIndexKey,
+        client_order_id: &ClientOrderId,
+    ) {
+        if let Some(client_order_ids) = self.resting_order_ids_by_actor_instrument.get_mut(key) {
+            client_order_ids.remove(client_order_id);
+            if client_order_ids.is_empty() {
+                self.resting_order_ids_by_actor_instrument.remove(key);
+            }
+        }
+    }
+
+    fn apply_resting_index_update(&mut self, update: RestingIndexUpdate) {
+        match (update.was_resting, update.is_resting) {
+            (false, true) => self.add_resting_order_id(update.key, update.client_order_id),
+            (true, false) => self.remove_resting_order_id(&update.key, &update.client_order_id),
+            _ => {}
+        }
+    }
+}
+
+impl RestingOrderIndexKey {
+    fn from_order(order: &LiveOrder) -> Self {
+        Self {
+            actor_id: order.actor_id.clone(),
+            instrument: order.instrument.clone(),
+        }
+    }
+}
+
+struct RestingIndexUpdate {
+    key: RestingOrderIndexKey,
+    client_order_id: ClientOrderId,
+    was_resting: bool,
+    is_resting: bool,
+    changed: bool,
 }
 
 fn side_label(side: Side) -> &'static str {
     match side {
         Side::Buy => "buy",
         Side::Sell => "sell",
+    }
+}
+
+fn resting_order_from_live_order(order: &LiveOrder) -> RestingOrder {
+    RestingOrder {
+        side: order.side,
+        price: order.pending_price.unwrap_or(order.price),
+        quantity: order.pending_quantity.unwrap_or(order.remaining_quantity),
+        status: actor_order_status(order.status),
     }
 }
 
