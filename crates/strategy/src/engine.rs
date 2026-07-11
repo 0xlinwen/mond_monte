@@ -58,6 +58,11 @@ enum CycleNotifications<'a> {
     Omit(&'a [SignalNotification]),
 }
 
+enum CycleBooks<'a> {
+    Borrowed(&'a BTreeMap<InstrumentId, BookEvent>),
+    Deferred,
+}
+
 impl<'a> CycleNotifications<'a> {
     fn as_slice(&self) -> &[SignalNotification] {
         match self {
@@ -307,7 +312,7 @@ impl StrategyEngine {
             force_actor_evaluation,
             ActionTriggerType::MarketData,
             fair_values,
-            books,
+            CycleBooks::Borrowed(books),
         )
     }
 
@@ -338,7 +343,7 @@ impl StrategyEngine {
             force_actor_evaluation,
             ActionTriggerType::TimeClock,
             fair_values,
-            books,
+            CycleBooks::Borrowed(books),
         )
     }
 
@@ -459,14 +464,13 @@ impl StrategyEngine {
         trigger_type: ActionTriggerType,
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
         let fair_values = self.signal_snapshots();
-        let books = self.aggregate_books();
         self.collect_cycle_from(
             CycleNotifications::Store(signal_notifications),
             timestamp,
             force_actor_evaluation,
             trigger_type,
             &fair_values,
-            &books,
+            CycleBooks::Deferred,
         )
     }
 
@@ -477,7 +481,7 @@ impl StrategyEngine {
         force_actor_evaluation: bool,
         trigger_type: ActionTriggerType,
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
-        books: &BTreeMap<InstrumentId, BookEvent>,
+        books: CycleBooks<'_>,
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
         #[cfg(feature = "profiling")]
         let cycle_start = profile_start(self.profile.enabled());
@@ -504,6 +508,14 @@ impl StrategyEngine {
             record_profile_counter(&mut self.profile.collect_cycle, cycle_start);
             return Ok(cycle);
         }
+        let owned_books;
+        let books = match books {
+            CycleBooks::Borrowed(books) => books,
+            CycleBooks::Deferred => {
+                owned_books = self.aggregate_books();
+                &owned_books
+            }
+        };
         self.sync_resting_orders_if_dirty();
         #[cfg(feature = "profiling")]
         let actor_start = profile_start(self.profile.enabled());
