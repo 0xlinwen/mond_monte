@@ -808,29 +808,24 @@ impl DataCaptureProcess {
         {
             return;
         }
-        let dirty_clock_signals = self
-            .packet_dirty_signals
-            .iter()
-            .filter(|signal| {
-                self.signal_lookahead_instances_by_clock_signal
-                    .contains_key(*signal)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        for clock_signal in dirty_clock_signals {
-            let mut instances = self
+        let dirty_signals = std::mem::take(&mut self.packet_dirty_signals);
+        for clock_signal in &dirty_signals {
+            let Some(mut instances) = self
                 .signal_lookahead_instances_by_clock_signal
-                .remove(&clock_signal)
-                .expect("dirty clock signal has pending signal lookaheads");
+                .remove(clock_signal)
+            else {
+                continue;
+            };
             let fulfilled = Self::take_matching_lookaheads(&mut instances, |instance| {
                 instance.on_end_of_packet(engine)
             });
             if !instances.is_empty() {
                 self.signal_lookahead_instances_by_clock_signal
-                    .insert(clock_signal, instances);
+                    .insert(clock_signal.clone(), instances);
             }
             self.fulfill_lookaheads(fulfilled, engine);
         }
+        self.packet_dirty_signals = dirty_signals;
     }
 
     pub(crate) fn take_matching_lookaheads(
