@@ -1,27 +1,57 @@
 # Profiling
 
-Status: describes current profiling behavior.
+Profiling answers a narrower question than "why is this command slow?": where
+inside replay, market-data application, Signal evaluation, capture, simulation,
+or strategy processing did this run spend time?
 
-## Table of Contents
+The built-in profiler is compile-time gated. Binaries built without the
+`profiling` feature do not include the timing counters.
 
-- [Enable Profiling](#enable-profiling)
-- [What It Measures](#what-it-measures)
-- [Use It For](#use-it-for)
+## Quick Start
 
-The market-data and signal profiler is compile-time gated. Production builds
-without the `profiling` feature do not compile the timing code.
-
-## Enable Profiling
-
-Build with the feature and set `ALGO_MM_PROFILE=1`:
+Run SignalDump with profiling:
 
 ```sh
-ALGO_MM_PROFILE=1 cargo run \
-  -p algo-mm-market-data \
+ALGO_MM_PROFILE=1 cargo run -q \
+  -p algo-mm-signal-dump \
   --features profiling \
   --bin signal_dump -- \
   --spec /path/to/spec.json \
-  --output-path /tmp/capture.csv
+  --output-path target/captures/profiled.csv
+```
+
+Run strategy simulation with profiling:
+
+```sh
+cargo run -q \
+  -p algo-mm-runtime \
+  --features profiling \
+  --bin strategy_simulation_replay -- \
+  --config tests/fixtures/simulations/kuru_monusdc_20260628/simulation.json \
+  --profile
+```
+
+The summary prints to stderr. SignalDump CSV output and simulation result JSON
+are unchanged.
+
+For repeated timing work, build the profiling binary once and call it directly:
+
+```sh
+cargo build --release -p algo-mm-signal-dump --features profiling --bin signal_dump
+cargo build --release -p algo-mm-runtime --features profiling --bin strategy_simulation_replay
+```
+
+Then run the release binary with the same flags. This avoids measuring Cargo
+startup or incremental compilation.
+
+## Enabling Profiling
+
+SignalDump enables runtime profiling from `ALGO_MM_PROFILE`:
+
+```text
+ALGO_MM_PROFILE=1
+ALGO_MM_PROFILE=true
+ALGO_MM_PROFILE=yes
 ```
 
 False-ish values disable runtime profiling even in a profiling build:
@@ -33,23 +63,149 @@ ALGO_MM_PROFILE=off
 ALGO_MM_PROFILE=no
 ```
 
-## What It Measures
+`strategy_simulation_replay` uses a CLI flag instead:
 
-The profiler starts after historical files have been parsed into normalized
-packets. It measures:
+```sh
+target/release/strategy_simulation_replay \
+  --config /path/to/simulation.json \
+  --profile
+```
 
-- packet handling.
-- feed book/order/trade application.
-- valuation book/trade callbacks.
-- after-packet cleanup processing.
-- per-signal callback totals.
+If the binary was not built with `--features profiling`, `--profile` exits with
+an error.
 
-The summary is printed to stderr. Capture CSV output is unchanged.
+## Reading The Summary
 
-## Use It For
+Counter lines have this shape:
 
-- finding expensive signal graphs.
-- separating feed book maintenance from signal computation.
-- confirming that a slow SignalDump is not dominated by valuation logic.
+```text
+  label: count=123 total=45.678ms avg=371.366us
+```
 
-For whole-process CPU analysis, use external profilers as a complement.
+- `count` is the number of times that region was measured.
+- `total` is cumulative time spent in that region.
+- `avg` is `total / count`.
+
+Counters are often nested. Do not add every line together and expect wall-clock
+time. Use the profile to find where time concentrates, and use external wall
+timing to measure end-to-end impact.
+
+## SignalDump Sections
+
+SignalDump profiling emits these high-level blocks:
+
+- `signal_dump`: capture-specific work, including packet application,
+  sampler/lookahead processing, row construction, and CSV writing.
+- `historical_replay`: loading normalized historical data into packet streams.
+- `profile`: shared `MarketDataEngine` work, including feed mutation and
+  valuation dispatch.
+- `valuation`: Signal callback and dependency propagation totals.
+- `valuation_book_phases` and `valuation_trade_phases`: lower-level callback
+  dispatch costs inside book and trade event processing.
+- `signals`: per-Signal totals sorted by cumulative time.
+
+Start with the large top-level totals:
+
+- `replay_load_total`, `historical_replay.avro_read`, or
+  `historical_replay.packet_normalize`: data loading or normalization is
+  dominating.
+- `market_data_update`, `feed_apply`, `feed_mutate`, or `feed_clone`: book
+  maintenance or feed copying is dominating.
+- `valuation_book`, `valuation_trade`, `feed_callbacks`, `signal_updates`, or
+  `signal_valid_updates`: Signal graph computation is dominating.
+- `capture_update`, `sampler_cycle`, `sampler_end_of_packet`,
+  `event_clock_lookaheads`, `signal_lookaheads`, or `lookahead_instantiate`:
+  capture sampling or lookahead work is dominating.
+- `append_rows`, `row_signal_snapshots`, `csv_total`, or `csv_rows`: row
+  materialization or output writing is dominating.
+
+The `signals:` block is usually the fastest way to find an expensive valuation.
+It attributes callback time by Signal id and breaks that time into feed
+callbacks, dependency updates, validity updates, and after-packet callbacks.
+
+## Simulation Sections
+
+Simulation profiling emits the shared replay and market-data/valuation blocks,
+plus simulation-specific blocks:
+
+- `simulation`: whole-run totals, replay load, event-loop time, final venue
+  polling, CSV writing, validation, and summary generation.
+- `simulation_handler`: per-packet and clock-tick handling around the exchange
+  simulator and `StrategyRunner`.
+- `strategy_engine`: strategy-side work, including signal snapshots, shared
+  book aggregation, PnL marking, resting-order sync, actor callbacks, order
+  manager updates, and post-trade records.
+- `profile`, `valuation`, `valuation_*_phases`, and `signals`: the same shared
+  market-data and Signal counters used by SignalDump.
+
+Good first reads:
+
+- If `replay_load_total` is large, the run is mostly loading historical data.
+- If `event_loop` is large but `replay_load_total` is small, focus on runtime
+  packet, clock, simulator, strategy, or Signal work.
+- If `time_clock_ticks` is high, the strategy has timer-driven Signals. Those
+  ticks can affect valuation and order decisions, but they should not require
+  book maintenance.
+- If `venue_on_market_data`, `venue_advance`, or `venue_poll` is large, inspect
+  simulator order-book or response processing.
+- If `strategy_market_data` or `strategy_time_clock` is large, inspect
+  `strategy_engine` and shared `signals` counters.
+- If `actor_intents`, `order_manager_apply_intents`, `action_records`, or
+  `fill_records` is large, focus on actor/order state rather than Signal
+  evaluation.
+
+## Benchmarking Workflow
+
+Use the built-in profiler and wall-clock timing together.
+
+1. Choose one fixed command, time window, data root, market-data config, and
+   build mode. Do not compare a 15-minute debug run to a 2-hour release run.
+2. Build the profiling binary before measuring.
+3. Run the command once to warm filesystem and OS caches if you care about
+   steady-state CPU time.
+4. Capture stdout and stderr separately. The useful profile text is on stderr;
+   simulation result JSON is on stdout.
+5. Record wall time and the profile totals before changing code.
+6. Make one optimization at a time.
+7. Rerun the exact same command and compare both wall time and profile totals.
+8. If the optimization is positive, run fixture tests that cover the affected
+   behavior before committing.
+
+For SignalDump or capture changes, run the relevant capture fixtures, and when
+in doubt run all capture fixtures:
+
+```sh
+PYTHONPATH=src python3 -m unittest tests.test_data_capture
+```
+
+For simulation, actor, strategy, or simulator changes, run all simulation
+fixtures:
+
+```sh
+PYTHONPATH=src python3 -m unittest tests.test_strategy_simulation
+```
+
+For changes shared by SignalDump and simulation, run both fixture suites.
+
+## What It Does Not Measure
+
+The built-in profiler is not a sampling CPU profiler. It does not tell you
+which source lines consumed CPU inside a measured region, and it does not
+attribute time spent before the binary starts.
+
+Use external profilers when you need whole-process CPU stacks, allocation
+profiles, cache behavior, or OS-level I/O detail. Use the built-in profile first
+when you need to decide which repo subsystem deserves that deeper inspection.
+
+## Common Pitfalls
+
+- Comparing different windows. Market data can have dense bursts, sparse
+  periods, and very different clock/update ratios.
+- Comparing different builds. Debug, release, profiling-release, and
+  non-profiling-release timings are not interchangeable.
+- Measuring Cargo. `cargo run` is convenient, but release binaries are better
+  for repeated timing.
+- Ignoring output equality. A faster run that changes capture rows, actions,
+  responses, or PnL is not an optimization.
+- Treating nested counters as additive. Use the large totals to locate a
+  bottleneck, then drill down into the relevant section.
