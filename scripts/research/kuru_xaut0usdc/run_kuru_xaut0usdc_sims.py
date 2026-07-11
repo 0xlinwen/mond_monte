@@ -30,7 +30,7 @@ from algo_trading.strategy import (  # noqa: E402
 
 
 DEFAULT_START = "2026-06-29T22:00:00Z"
-DEFAULT_END = "2026-07-01T22:00:00Z"
+DEFAULT_END = "2026-07-09T22:00:00Z"
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "target" / "simulations" / "kuru_xaut0usdc"
 NS_PER_SECOND = 1_000_000_000
 

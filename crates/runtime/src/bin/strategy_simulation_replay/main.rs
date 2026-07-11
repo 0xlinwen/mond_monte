@@ -2,6 +2,7 @@ mod cli;
 mod csv;
 mod handler;
 mod lookahead;
+mod output;
 mod profile;
 mod records;
 mod run;

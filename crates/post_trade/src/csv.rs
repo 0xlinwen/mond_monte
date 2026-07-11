@@ -218,6 +218,7 @@ pub struct CsvPostTradeWriter<A, R> {
     actions_csv: CsvFile<A>,
     responses_csv: CsvFile<R>,
     context: PostTradeCsvContext,
+    flush_on_write: bool,
 }
 
 impl CsvPostTradeWriter<BufWriter<File>, BufWriter<File>> {
@@ -226,6 +227,7 @@ impl CsvPostTradeWriter<BufWriter<File>, BufWriter<File>> {
             actions_csv: CsvFile::create(actions_path, ACTIONS_CSV_HEADER)?,
             responses_csv: CsvFile::create(responses_path, RESPONSES_CSV_HEADER)?,
             context: PostTradeCsvContext::default(),
+            flush_on_write: true,
         })
     }
 
@@ -234,6 +236,16 @@ impl CsvPostTradeWriter<BufWriter<File>, BufWriter<File>> {
             actions_csv: CsvFile::append(actions_path, ACTIONS_CSV_HEADER)?,
             responses_csv: CsvFile::append(responses_path, RESPONSES_CSV_HEADER)?,
             context: PostTradeCsvContext::default(),
+            flush_on_write: true,
+        })
+    }
+
+    pub fn create_buffered(actions_path: &Path, responses_path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            actions_csv: CsvFile::create(actions_path, ACTIONS_CSV_HEADER)?,
+            responses_csv: CsvFile::create(responses_path, RESPONSES_CSV_HEADER)?,
+            context: PostTradeCsvContext::default(),
+            flush_on_write: false,
         })
     }
 }
@@ -243,13 +255,20 @@ impl<A: Write, R: Write> CsvPostTradeWriter<A, R> {
         self.context.record_action(record);
         self.actions_csv
             .write_row(|row| write_action_csv_row(row, record, &self.context))?;
-        self.actions_csv.flush()
+        if self.flush_on_write {
+            self.actions_csv.flush()?;
+        }
+        Ok(())
     }
 
     pub fn write_response(&mut self, record: &PostTradeResponseRecord) -> io::Result<()> {
         self.responses_csv
             .write_row(|row| write_response_csv_row(row, record, &self.context))?;
-        self.responses_csv.flush()
+        self.context.finish_response(record);
+        if self.flush_on_write {
+            self.responses_csv.flush()?;
+        }
+        Ok(())
     }
 
     pub fn flush(&mut self) -> io::Result<()> {
@@ -262,8 +281,13 @@ impl<A: Write, R: Write> PostTradeSink for CsvPostTradeWriter<A, R> {
     type Error = io::Error;
 
     fn write_record(&mut self, record: PostTradeRecord) -> Result<(), Self::Error> {
-        if let PostTradeRecord::Action(record) = record {
-            self.write_action(&record)?;
+        match record {
+            PostTradeRecord::Action(record) => {
+                self.write_action(&record)?;
+            }
+            PostTradeRecord::Fill(_) => {
+                self.context.fills += 1;
+            }
         }
         Ok(())
     }
@@ -355,6 +379,7 @@ pub fn derived_csv_paths_from_jsonl(jsonl_path: &Path) -> (PathBuf, PathBuf) {
 #[derive(Default)]
 struct PostTradeCsvContext {
     display_client_order_ids: BTreeMap<String, usize>,
+    next_display_client_order_id: usize,
     submit_actions: BTreeMap<String, ActionRecord>,
     cancel_actions: BTreeMap<String, ActionRecord>,
     modify_actions: BTreeMap<String, ActionRecord>,
@@ -387,10 +412,11 @@ impl PostTradeCsvContext {
         let raw_id = client_order_id.to_string();
         match action.action_type {
             ActionType::Submit | ActionType::IocSubmit => {
-                let next_id = self.display_client_order_ids.len() + 1;
-                self.display_client_order_ids
-                    .entry(raw_id.clone())
-                    .or_insert(next_id);
+                if !self.display_client_order_ids.contains_key(&raw_id) {
+                    self.next_display_client_order_id += 1;
+                    self.display_client_order_ids
+                        .insert(raw_id.clone(), self.next_display_client_order_id);
+                }
                 self.submit_actions.entry(raw_id).or_insert(action.clone());
             }
             ActionType::Cancel => {
@@ -424,6 +450,46 @@ impl PostTradeCsvContext {
 
     fn modify_action(&self, client_order_id: &str) -> Option<&ActionRecord> {
         self.modify_actions.get(client_order_id)
+    }
+
+    fn finish_response(&mut self, record: &PostTradeResponseRecord) {
+        match record {
+            PostTradeResponseRecord::Accepted {
+                client_order_id: _, ..
+            } => {}
+            PostTradeResponseRecord::Rejected {
+                client_order_id, ..
+            }
+            | PostTradeResponseRecord::Expired {
+                client_order_id, ..
+            } => {
+                self.submit_actions.remove(client_order_id);
+            }
+            PostTradeResponseRecord::CancelAccepted {
+                client_order_id, ..
+            } => {
+                self.cancel_actions.remove(client_order_id);
+                self.submit_actions.remove(client_order_id);
+            }
+            PostTradeResponseRecord::CancelRejected {
+                client_order_id, ..
+            } => {
+                self.cancel_actions.remove(client_order_id);
+            }
+            PostTradeResponseRecord::ModifyAccepted {
+                client_order_id, ..
+            }
+            | PostTradeResponseRecord::ModifyRejected {
+                client_order_id, ..
+            } => {
+                self.modify_actions.remove(client_order_id);
+            }
+            PostTradeResponseRecord::Fill(record) => {
+                if record.remaining_quantity <= 0.0 {
+                    self.submit_actions.remove(record.client_order_id.as_str());
+                }
+            }
+        }
     }
 
     fn flush_counts(&mut self, response_fills: usize) -> io::Result<(usize, usize, usize, usize)> {
@@ -1085,6 +1151,7 @@ mod tests {
                 actions_csv,
                 responses_csv,
                 context: PostTradeCsvContext::default(),
+                flush_on_write: true,
             })
         }
 

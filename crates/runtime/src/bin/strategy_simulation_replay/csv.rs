@@ -1,5 +1,4 @@
-use crate::records::{SimulationResponseRecord, SimulationStateRecord};
-use algo_mm_post_trade::{PostTradeRecord, write_post_trade_csv_logs};
+use crate::records::SimulationStateRecord;
 use std::{
     fmt::Display,
     fs::{self, File},
@@ -9,17 +8,10 @@ use std::{
 
 const CSV_BUFFER_CAPACITY: usize = 1024 * 1024;
 
-pub(crate) fn write_simulation_csv_logs(
-    records: &[PostTradeRecord],
-    responses: &[SimulationResponseRecord],
+pub(crate) fn write_state_csv_log(
     states: &[SimulationStateRecord],
-    action_log_path: &Path,
-    response_log_path: &Path,
     state_log_path: &Path,
-) -> io::Result<(usize, usize, usize, usize)> {
-    let (action_submits, action_cancels, post_trade_fills, response_fills) =
-        write_post_trade_csv_logs(records, responses, action_log_path, response_log_path)?;
-
+) -> io::Result<()> {
     let mut states_csv = CsvFile::create(
         state_log_path,
         &[
@@ -36,14 +28,7 @@ pub(crate) fn write_simulation_csv_logs(
     for record in states {
         states_csv.write_row(|row| write_state_csv_row(row, record))?;
     }
-    states_csv.flush()?;
-
-    Ok((
-        action_submits,
-        action_cancels,
-        post_trade_fills,
-        response_fills,
-    ))
+    states_csv.flush()
 }
 
 fn write_state_csv_row(

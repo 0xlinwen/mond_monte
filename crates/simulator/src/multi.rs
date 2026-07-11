@@ -103,6 +103,26 @@ impl MultiInstrumentOrderBookExchangeSimulator {
             .collect()
     }
 
+    pub fn set_log_retention(&mut self, retain_logs: bool) {
+        for simulator in self.simulators.values_mut() {
+            simulator.set_log_retention(retain_logs);
+        }
+    }
+
+    pub fn submitted_order_count(&self) -> usize {
+        self.simulators
+            .values()
+            .map(OrderBookExchangeSimulator::submitted_order_count)
+            .sum()
+    }
+
+    pub fn fill_count(&self) -> usize {
+        self.simulators
+            .values()
+            .map(OrderBookExchangeSimulator::fill_count)
+            .sum()
+    }
+
     pub fn poll_until(&mut self, timestamp: Timestamp) -> Vec<OrderEvent> {
         let mut events = self
             .simulators

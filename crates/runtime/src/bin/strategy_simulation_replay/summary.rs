@@ -1,6 +1,6 @@
 use algo_mm_core::{InstrumentId, SignalId};
 use algo_mm_execution::FillLiquidity;
-use algo_mm_post_trade::{ActionType, PostTradeRecord};
+use algo_mm_post_trade::{ActionRecord, ActionType, FillRecord};
 use algo_mm_strategy::{StrategyEngine, StrategyMetrics, StrategyRuntime};
 use algo_mm_valuation::SignalSnapshot;
 use anyhow::{Context, Result, anyhow};
@@ -44,7 +44,7 @@ pub(crate) struct InstrumentStats {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct InstrumentStatsBuilder {
+pub(crate) struct InstrumentStatsBuilder {
     num_fills: usize,
     volume: f64,
     pass_volume: f64,
@@ -94,62 +94,84 @@ impl InstrumentStatsBuilder {
     }
 }
 
-pub(crate) fn simulation_summary(
-    engine: &StrategyEngine,
-    records: &[PostTradeRecord],
-    responses: &[SimulationResponseRecord],
-    ending_mark_prices: &BTreeMap<InstrumentId, f64>,
-) -> Result<SimulationSummary> {
-    let pnl = pnl_from_valuations(&engine.strategy, ending_mark_prices)?;
-    let ending_positions = ending_positions(engine);
-    let mut stats = initial_instrument_stats(engine, &ending_positions);
-    let mut instruments_by_client_order_id = BTreeMap::new();
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SimulationSummaryBuilder {
+    stats: BTreeMap<InstrumentId, InstrumentStatsBuilder>,
+    instruments_by_client_order_id: BTreeMap<String, InstrumentId>,
+}
 
-    for record in records {
-        match record {
-            PostTradeRecord::Action(record) => {
-                if let Some(client_order_id) = record.client_order_id.as_ref() {
-                    instruments_by_client_order_id
-                        .insert(client_order_id.to_string(), record.instrument.clone());
-                }
-                if matches!(
-                    record.action_type,
-                    ActionType::Submit | ActionType::IocSubmit
-                ) {
-                    stats
-                        .entry(record.instrument.clone())
-                        .or_insert_with(|| InstrumentStatsBuilder::new(0.0))
-                        .num_submit_attempts += 1;
-                } else if matches!(record.action_type, ActionType::Cancel) {
-                    stats
-                        .entry(record.instrument.clone())
-                        .or_insert_with(|| InstrumentStatsBuilder::new(0.0))
-                        .num_cancel_attempts += 1;
-                }
-            }
-            PostTradeRecord::Fill(record) => {
-                let builder = stats
-                    .entry(record.instrument.clone())
-                    .or_insert_with(|| InstrumentStatsBuilder::new(0.0));
-                builder.observe_fill(&record.actor_type, record.liquidity, record.quantity);
-                builder.observe_position(record.strategy_position_after_fill);
-            }
+impl SimulationSummaryBuilder {
+    pub(crate) fn from_engine(engine: &StrategyEngine) -> Self {
+        let ending_positions = ending_positions(engine);
+        Self {
+            stats: initial_instrument_stats(engine, &ending_positions),
+            instruments_by_client_order_id: BTreeMap::new(),
         }
     }
 
-    for response in responses {
+    pub(crate) fn record_action(&mut self, record: &ActionRecord) {
+        if let Some(client_order_id) = record.client_order_id.as_ref() {
+            self.instruments_by_client_order_id
+                .insert(client_order_id.to_string(), record.instrument.clone());
+        }
+        if matches!(
+            record.action_type,
+            ActionType::Submit | ActionType::IocSubmit
+        ) {
+            self.stats
+                .entry(record.instrument.clone())
+                .or_insert_with(|| InstrumentStatsBuilder::new(0.0))
+                .num_submit_attempts += 1;
+        } else if matches!(record.action_type, ActionType::Cancel) {
+            self.stats
+                .entry(record.instrument.clone())
+                .or_insert_with(|| InstrumentStatsBuilder::new(0.0))
+                .num_cancel_attempts += 1;
+        }
+    }
+
+    pub(crate) fn record_fill(&mut self, record: &FillRecord) {
+        let builder = self
+            .stats
+            .entry(record.instrument.clone())
+            .or_insert_with(|| InstrumentStatsBuilder::new(0.0));
+        builder.observe_fill(&record.actor_type, record.liquidity, record.quantity);
+        builder.observe_position(record.strategy_position_after_fill);
+    }
+
+    pub(crate) fn record_response(&mut self, response: &SimulationResponseRecord) -> Result<()> {
         let Some((client_order_id, update)) = response_stats_update(response) else {
-            continue;
+            return Ok(());
         };
-        let instrument = instruments_by_client_order_id
+        let instrument = self
+            .instruments_by_client_order_id
             .get(client_order_id)
             .with_context(|| format!("response for unknown client order id {client_order_id}"))?;
-        let builder = stats
+        let builder = self
+            .stats
             .entry(instrument.clone())
             .or_insert_with(|| InstrumentStatsBuilder::new(0.0));
         update(builder);
+        Ok(())
     }
 
+    pub(crate) fn finish(
+        self,
+        engine: &StrategyEngine,
+        ending_mark_prices: &BTreeMap<InstrumentId, f64>,
+    ) -> Result<SimulationSummary> {
+        let pnl = pnl_from_valuations(&engine.strategy, ending_mark_prices)?;
+        let ending_positions = ending_positions(engine);
+        finish_summary(pnl, self.stats, ending_positions, ending_mark_prices)
+    }
+}
+
+fn finish_summary(
+    pnl: f64,
+    stats: BTreeMap<InstrumentId, InstrumentStatsBuilder>,
+    ending_positions: BTreeMap<InstrumentId, f64>,
+    ending_mark_prices: &BTreeMap<InstrumentId, f64>,
+) -> Result<SimulationSummary> {
     let mut instr_stats = BTreeMap::new();
     let mut ending_mark_value = 0.0;
     for (instrument, mut builder) in stats {

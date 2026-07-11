@@ -128,6 +128,9 @@ pub struct OrderBookExchangeSimulator {
     real_order_aggressed_sizes: BTreeMap<OrderId, f64>,
     simulated_only_real_orders: BTreeSet<OrderId>,
     events: VecDeque<OrderEvent>,
+    retain_logs: bool,
+    submitted_order_count: usize,
+    fill_count: usize,
     order_log: Vec<SimulatedOrderLogRecord>,
     fill_log: Vec<SimulatedFillLogRecord>,
 }
@@ -155,6 +158,9 @@ impl OrderBookExchangeSimulator {
             real_order_aggressed_sizes: BTreeMap::new(),
             simulated_only_real_orders: BTreeSet::new(),
             events: VecDeque::new(),
+            retain_logs: true,
+            submitted_order_count: 0,
+            fill_count: 0,
             order_log: Vec::new(),
             fill_log: Vec::new(),
         }
@@ -185,6 +191,22 @@ impl OrderBookExchangeSimulator {
 
     pub fn fill_log(&self) -> &[SimulatedFillLogRecord] {
         &self.fill_log
+    }
+
+    pub fn set_log_retention(&mut self, retain_logs: bool) {
+        self.retain_logs = retain_logs;
+        if !retain_logs {
+            self.order_log.clear();
+            self.fill_log.clear();
+        }
+    }
+
+    pub fn submitted_order_count(&self) -> usize {
+        self.submitted_order_count
+    }
+
+    pub fn fill_count(&self) -> usize {
+        self.fill_count
     }
 
     pub fn write_order_log_csv(&self, path: impl AsRef<Path>) -> io::Result<()> {
@@ -271,12 +293,15 @@ impl OrderBookExchangeSimulator {
             price: order.price,
             size: order.size,
         };
-        self.order_log
-            .push(SimulatedOrderLogRecord::submit_requested(
-                timestamp,
-                visible_timestamp,
-                &order,
-            ));
+        self.submitted_order_count += 1;
+        if self.retain_logs {
+            self.order_log
+                .push(SimulatedOrderLogRecord::submit_requested(
+                    timestamp,
+                    visible_timestamp,
+                    &order,
+                ));
+        }
         let sequence = self.next_sequence();
         self.pending_submissions.push(PendingSubmission {
             visible_timestamp,
@@ -300,12 +325,14 @@ impl OrderBookExchangeSimulator {
             local_order_id: cancel.local_order_id.clone(),
             exchange_order_id: cancel.exchange_order_id.clone(),
         };
-        self.order_log
-            .push(SimulatedOrderLogRecord::cancel_requested(
-                timestamp,
-                visible_timestamp,
-                &cancel,
-            ));
+        if self.retain_logs {
+            self.order_log
+                .push(SimulatedOrderLogRecord::cancel_requested(
+                    timestamp,
+                    visible_timestamp,
+                    &cancel,
+                ));
+        }
         if self.can_cancel(&cancel.local_order_id) {
             let sequence = self.next_sequence();
             self.pending_cancels.push(PendingCancel {
@@ -315,13 +342,15 @@ impl OrderBookExchangeSimulator {
             });
         } else {
             let reject_reason = RejectReason::UnknownSimulatedOrder;
-            self.order_log
-                .push(SimulatedOrderLogRecord::cancel_rejected(
-                    timestamp,
-                    cancel.local_order_id.clone(),
-                    cancel.exchange_order_id.clone(),
-                    reject_reason,
-                ));
+            if self.retain_logs {
+                self.order_log
+                    .push(SimulatedOrderLogRecord::cancel_rejected(
+                        timestamp,
+                        cancel.local_order_id.clone(),
+                        cancel.exchange_order_id.clone(),
+                        reject_reason,
+                    ));
+            }
             self.events.push_back(OrderEvent::CancelRejected {
                 timestamp,
                 client_order_id: cancel.local_order_id,
@@ -348,12 +377,14 @@ impl OrderBookExchangeSimulator {
             price: modify.price,
             size: modify.size,
         };
-        self.order_log
-            .push(SimulatedOrderLogRecord::modify_requested(
-                timestamp,
-                visible_timestamp,
-                &modify,
-            ));
+        if self.retain_logs {
+            self.order_log
+                .push(SimulatedOrderLogRecord::modify_requested(
+                    timestamp,
+                    visible_timestamp,
+                    &modify,
+                ));
+        }
         if self.live_orders.contains_key(&modify.local_order_id) {
             let sequence = self.next_sequence();
             self.pending_modifies.push(PendingModify {
@@ -363,13 +394,15 @@ impl OrderBookExchangeSimulator {
             });
         } else {
             let reject_reason = RejectReason::UnknownSimulatedOrder;
-            self.order_log
-                .push(SimulatedOrderLogRecord::modify_rejected(
-                    timestamp,
-                    modify.local_order_id.clone(),
-                    modify.exchange_order_id.clone(),
-                    reject_reason,
-                ));
+            if self.retain_logs {
+                self.order_log
+                    .push(SimulatedOrderLogRecord::modify_rejected(
+                        timestamp,
+                        modify.local_order_id.clone(),
+                        modify.exchange_order_id.clone(),
+                        reject_reason,
+                    ));
+            }
             self.events.push_back(OrderEvent::ModifyRejected {
                 timestamp,
                 client_order_id: modify.local_order_id,
@@ -855,25 +888,28 @@ impl OrderBookExchangeSimulator {
             return 0.0;
         };
         let fill_id = self.next_fill_id();
-        self.order_log.push(SimulatedOrderLogRecord::filled(
-            timestamp,
-            local_order_id.clone(),
-            side,
-            price,
-            fill_quantity,
-            remaining_size,
-        ));
-        self.fill_log.push(SimulatedFillLogRecord {
-            timestamp,
-            fill_id: fill_id.clone(),
-            local_order_id: local_order_id.clone(),
-            side,
-            price,
-            quantity: fill_quantity,
-            fee_quote: 0.0,
-            remaining_size,
-            fully_filled,
-        });
+        self.fill_count += 1;
+        if self.retain_logs {
+            self.order_log.push(SimulatedOrderLogRecord::filled(
+                timestamp,
+                local_order_id.clone(),
+                side,
+                price,
+                fill_quantity,
+                remaining_size,
+            ));
+            self.fill_log.push(SimulatedFillLogRecord {
+                timestamp,
+                fill_id: fill_id.clone(),
+                local_order_id: local_order_id.clone(),
+                side,
+                price,
+                quantity: fill_quantity,
+                fee_quote: 0.0,
+                remaining_size,
+                fully_filled,
+            });
+        }
         let visible_timestamp = self
             .config
             .fill_visible_timestamp(timestamp)
@@ -1003,11 +1039,13 @@ impl OrderBookExchangeSimulator {
     fn activate_submission(&mut self, pending: PendingSubmission) {
         if self.live_orders.contains_key(&pending.order.local_order_id) {
             let reject_reason = RejectReason::DuplicateSimulatedOrder;
-            self.order_log.push(SimulatedOrderLogRecord::rejected(
-                pending.visible_timestamp,
-                &pending.order,
-                reject_reason,
-            ));
+            if self.retain_logs {
+                self.order_log.push(SimulatedOrderLogRecord::rejected(
+                    pending.visible_timestamp,
+                    &pending.order,
+                    reject_reason,
+                ));
+            }
             self.events.push_back(OrderEvent::Rejected {
                 timestamp: pending.visible_timestamp,
                 client_order_id: pending.order.local_order_id,
@@ -1028,11 +1066,13 @@ impl OrderBookExchangeSimulator {
                 }
             };
             let local_order_id = pending.order.local_order_id.clone();
-            self.order_log.push(SimulatedOrderLogRecord::rejected(
-                pending.visible_timestamp,
-                &pending.order,
-                reject_reason,
-            ));
+            if self.retain_logs {
+                self.order_log.push(SimulatedOrderLogRecord::rejected(
+                    pending.visible_timestamp,
+                    &pending.order,
+                    reject_reason,
+                ));
+            }
             self.events.push_back(OrderEvent::Rejected {
                 timestamp: pending.visible_timestamp,
                 client_order_id: local_order_id.clone(),
@@ -1059,10 +1099,12 @@ impl OrderBookExchangeSimulator {
             accepted_timestamp: pending.visible_timestamp,
             sequence: self.next_exchange_order_sequence - 1,
         };
-        self.order_log.push(SimulatedOrderLogRecord::accepted(
-            pending.visible_timestamp,
-            &order,
-        ));
+        if self.retain_logs {
+            self.order_log.push(SimulatedOrderLogRecord::accepted(
+                pending.visible_timestamp,
+                &order,
+            ));
+        }
         let local_order_id = pending.order.local_order_id.clone();
         self.live_orders
             .insert(pending.order.local_order_id.clone(), order);
@@ -1118,11 +1160,13 @@ impl OrderBookExchangeSimulator {
             return;
         }
 
-        self.order_log.push(SimulatedOrderLogRecord::expired(
-            timestamp,
-            &order,
-            "ioc_unfilled",
-        ));
+        if self.retain_logs {
+            self.order_log.push(SimulatedOrderLogRecord::expired(
+                timestamp,
+                &order,
+                "ioc_unfilled",
+            ));
+        }
         let has_fill = order.remaining_size < order.size - QTY_EPSILON;
         let visible_timestamp = if has_fill {
             self.config.fill_visible_timestamp(timestamp).max(timestamp)
@@ -1241,11 +1285,13 @@ impl OrderBookExchangeSimulator {
         if let Some(pending_submission) =
             self.remove_pending_submission(&pending.cancel.local_order_id)
         {
-            self.order_log
-                .push(SimulatedOrderLogRecord::pending_cancel_accepted(
-                    pending.visible_timestamp,
-                    &pending_submission.order,
-                ));
+            if self.retain_logs {
+                self.order_log
+                    .push(SimulatedOrderLogRecord::pending_cancel_accepted(
+                        pending.visible_timestamp,
+                        &pending_submission.order,
+                    ));
+            }
             self.events.push_back(OrderEvent::CancelAccepted {
                 timestamp: pending.visible_timestamp,
                 client_order_id: pending.cancel.local_order_id,
@@ -1255,25 +1301,29 @@ impl OrderBookExchangeSimulator {
 
         if let Some(order) = self.live_orders.remove(&pending.cancel.local_order_id) {
             self.remove_pending_modifies_for(&pending.cancel.local_order_id);
-            self.order_log
-                .push(SimulatedOrderLogRecord::cancel_accepted(
-                    pending.visible_timestamp,
-                    pending.cancel.local_order_id.clone(),
-                    Some(&order),
-                ));
+            if self.retain_logs {
+                self.order_log
+                    .push(SimulatedOrderLogRecord::cancel_accepted(
+                        pending.visible_timestamp,
+                        pending.cancel.local_order_id.clone(),
+                        Some(&order),
+                    ));
+            }
             self.events.push_back(OrderEvent::CancelAccepted {
                 timestamp: pending.visible_timestamp,
                 client_order_id: pending.cancel.local_order_id,
             });
         } else {
             let reject_reason = RejectReason::UnknownSimulatedOrder;
-            self.order_log
-                .push(SimulatedOrderLogRecord::cancel_rejected(
-                    pending.visible_timestamp,
-                    pending.cancel.local_order_id.clone(),
-                    pending.cancel.exchange_order_id.clone(),
-                    reject_reason,
-                ));
+            if self.retain_logs {
+                self.order_log
+                    .push(SimulatedOrderLogRecord::cancel_rejected(
+                        pending.visible_timestamp,
+                        pending.cancel.local_order_id.clone(),
+                        pending.cancel.exchange_order_id.clone(),
+                        reject_reason,
+                    ));
+            }
             self.events.push_back(OrderEvent::CancelRejected {
                 timestamp: pending.visible_timestamp,
                 client_order_id: pending.cancel.local_order_id,
@@ -1285,13 +1335,15 @@ impl OrderBookExchangeSimulator {
     fn activate_modify(&mut self, pending: PendingModify) {
         let Some(order) = self.live_orders.get_mut(&pending.modify.local_order_id) else {
             let reject_reason = RejectReason::UnknownSimulatedOrder;
-            self.order_log
-                .push(SimulatedOrderLogRecord::modify_rejected(
-                    pending.visible_timestamp,
-                    pending.modify.local_order_id.clone(),
-                    pending.modify.exchange_order_id.clone(),
-                    reject_reason,
-                ));
+            if self.retain_logs {
+                self.order_log
+                    .push(SimulatedOrderLogRecord::modify_rejected(
+                        pending.visible_timestamp,
+                        pending.modify.local_order_id.clone(),
+                        pending.modify.exchange_order_id.clone(),
+                        reject_reason,
+                    ));
+            }
             self.events.push_back(OrderEvent::ModifyRejected {
                 timestamp: pending.visible_timestamp,
                 client_order_id: pending.modify.local_order_id,
@@ -1313,11 +1365,13 @@ impl OrderBookExchangeSimulator {
         let local_order_id = order.local_order_id.clone();
         let price = order.price;
         let size = order.remaining_size;
-        self.order_log
-            .push(SimulatedOrderLogRecord::modify_accepted(
-                pending.visible_timestamp,
-                order,
-            ));
+        if self.retain_logs {
+            self.order_log
+                .push(SimulatedOrderLogRecord::modify_accepted(
+                    pending.visible_timestamp,
+                    order,
+                ));
+        }
         self.events.push_back(OrderEvent::ModifyAccepted {
             timestamp: pending.visible_timestamp,
             client_order_id: local_order_id.clone(),

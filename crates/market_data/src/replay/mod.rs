@@ -300,6 +300,111 @@ impl Iterator for HistoricalReplayPacketStream {
     }
 }
 
+pub struct HistoricalReplayChunkedPacketStream<'a> {
+    replay: &'a HistoricalReplayRun,
+    chunk_ns: Timestamp,
+    next_start_ns: Timestamp,
+    end_ns: Timestamp,
+    first_chunk: bool,
+    current_chunk: std::vec::IntoIter<MarketDataPacket>,
+    packet_count: usize,
+    update_count: usize,
+    error: Option<anyhow::Error>,
+}
+
+impl<'a> HistoricalReplayChunkedPacketStream<'a> {
+    fn new(replay: &'a HistoricalReplayRun, chunk_ns: Timestamp) -> Result<Self> {
+        if chunk_ns == 0 {
+            bail!("historical replay chunk_ns must be positive");
+        }
+        Ok(Self {
+            replay,
+            chunk_ns,
+            next_start_ns: replay.init_ns,
+            end_ns: replay.end_ns,
+            first_chunk: true,
+            current_chunk: Vec::new().into_iter(),
+            packet_count: 0,
+            update_count: 0,
+            error: None,
+        })
+    }
+
+    pub fn packet_count(&self) -> usize {
+        self.packet_count
+    }
+
+    pub fn update_count(&self) -> usize {
+        self.update_count
+    }
+
+    pub fn take_error(&mut self) -> Result<()> {
+        if let Some(error) = self.error.take() {
+            Err(error)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn load_next_chunk(&mut self) -> Result<bool> {
+        while self.next_start_ns < self.end_ns {
+            let chunk_start_ns = self.next_start_ns;
+            let chunk_end_ns = chunk_start_ns
+                .saturating_add(self.chunk_ns)
+                .min(self.end_ns);
+            if chunk_end_ns <= chunk_start_ns {
+                self.next_start_ns = self.end_ns;
+                return Ok(false);
+            }
+            self.next_start_ns = chunk_end_ns;
+            let first_chunk = self.first_chunk;
+            self.first_chunk = false;
+            let require_end_coverage =
+                self.replay.require_end_coverage && chunk_end_ns == self.end_ns;
+
+            let stream = self.replay.load_packet_stream_for_range(
+                chunk_start_ns,
+                chunk_end_ns,
+                require_end_coverage,
+            )?;
+            let packets = stream
+                .filter(|packet| {
+                    let timestamp = packet.timestamp();
+                    (first_chunk || timestamp >= chunk_start_ns) && timestamp < chunk_end_ns
+                })
+                .collect::<Vec<_>>();
+            if packets.is_empty() {
+                continue;
+            }
+            self.packet_count += packets.len();
+            self.update_count += packets.iter().map(MarketDataPacket::len).sum::<usize>();
+            self.current_chunk = packets.into_iter();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+impl Iterator for HistoricalReplayChunkedPacketStream<'_> {
+    type Item = MarketDataPacket;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(packet) = self.current_chunk.next() {
+                return Some(packet);
+            }
+            match self.load_next_chunk() {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(error) => {
+                    self.error = Some(error);
+                    return None;
+                }
+            }
+        }
+    }
+}
+
 fn load_instrument_replay_stream(
     reader: HistoricalMarketDataReader,
     instrument: InstrumentId,
@@ -530,12 +635,28 @@ impl HistoricalReplayRun {
         self.profile.borrow().summary()
     }
 
+    pub fn load_packet_stream(&self) -> Result<HistoricalReplayPacketStream> {
+        self.load_packet_stream_for_range(self.init_ns, self.end_ns, self.require_end_coverage)
+    }
+
+    pub fn load_chunked_packet_stream(
+        &self,
+        chunk_ns: Timestamp,
+    ) -> Result<HistoricalReplayChunkedPacketStream<'_>> {
+        HistoricalReplayChunkedPacketStream::new(self, chunk_ns)
+    }
+
     /// Load per-feed packet streams and return a lazy k-way timestamp merge iterator.
     ///
     /// Exchange readers preserve Avro order within a feed. The returned iterator picks the
     /// lowest-timestamp stream head each time, using the configured feed order for ties, while
     /// never reordering packets within one feed.
-    pub fn load_packet_stream(&self) -> Result<HistoricalReplayPacketStream> {
+    fn load_packet_stream_for_range(
+        &self,
+        init_ns: Timestamp,
+        end_ns: Timestamp,
+        require_end_coverage: bool,
+    ) -> Result<HistoricalReplayPacketStream> {
         #[cfg(feature = "profiling")]
         let profiling_enabled = self.profile.borrow().enabled();
 
@@ -544,9 +665,6 @@ impl HistoricalReplayRun {
             for instrument in &self.instruments {
                 let reader = self.reader.clone();
                 let instrument = instrument.clone();
-                let init_ns = self.init_ns;
-                let end_ns = self.end_ns;
-                let require_end_coverage = self.require_end_coverage;
                 handles.push(scope.spawn(move || {
                     load_instrument_replay_stream(
                         reader,

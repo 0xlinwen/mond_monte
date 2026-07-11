@@ -1,26 +1,26 @@
 #[cfg(feature = "profiling")]
+use crate::output::SimulationOutputCounts;
+#[cfg(feature = "profiling")]
 use crate::profile::{SimulationProfile, profile_start, record_profile_counter};
 #[cfg(feature = "profiling")]
-use crate::records::{SimulationResponseRecord, SimulationStateRecord};
+use crate::records::SimulationStateRecord;
 use crate::{
-    csv::write_simulation_csv_logs,
+    csv::write_state_csv_log,
     handler::{MultiSimulationReplayHandler, SimulationReplayHandler, SimulationStrategyCase},
     lookahead::{
         LookaheadReplayHandler, SimulatorLookaheadCursor, run_replay_with_simulator_lookahead,
     },
+    output::SimulationPostTradeSink,
     spec::{SimulationSpec, SimulationStrategyCaseSpec},
     summary::{
         SimulationRunSummary, SimulationSummary, final_pnl_valuations,
-        final_pnl_valuations_from_snapshots, simulation_summary,
+        final_pnl_valuations_from_snapshots,
     },
 };
 use algo_mm_config::SignalConfig;
 use algo_mm_core::{SignalId, Timestamp};
 use algo_mm_engine::{EventLoopClockConfig, MarketDataEngine, VenueEventLoop};
 use algo_mm_market_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
-use algo_mm_post_trade::InMemoryPostTradeSink;
-#[cfg(feature = "profiling")]
-use algo_mm_post_trade::PostTradeRecord;
 use algo_mm_simulator::{
     MultiInstrumentOrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig,
 };
@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 const DEFAULT_INIT_LOOKBACK_NS: Timestamp = 10 * 1_000_000_000;
 const NS_PER_MS: Timestamp = 1_000_000;
+const DEFAULT_REPLAY_CHUNK_NS: Timestamp = 24 * 60 * 60 * 1_000_000_000;
 
 pub(crate) fn run_simulation(
     spec: SimulationSpec,
@@ -82,11 +83,11 @@ fn run_single_simulation(
 
     let fill_lookahead_groups_ns = simulator_fill_lookahead_groups_ns(spec);
     let max_fill_lookahead_ns = max_fill_lookahead_ns(&fill_lookahead_groups_ns);
-    let runner = StrategyRunner::new(
-        engine,
-        simulator_from_spec(spec)?,
-        InMemoryPostTradeSink::new(),
-    );
+    let mut simulator = simulator_from_spec(spec)?;
+    simulator.set_log_retention(false);
+    let post_trade_sink = SimulationPostTradeSink::create(&case.output, &engine)
+        .with_context(|| "failed to open simulation post-trade CSV logs")?;
+    let runner = StrategyRunner::new(engine, simulator, post_trade_sink);
     let replay = replay_from_spec(spec, init_ns, replay_end_ns(spec, max_fill_lookahead_ns))?;
     #[cfg(feature = "profiling")]
     let replay = {
@@ -103,18 +104,17 @@ fn run_single_simulation(
     let run_summary = if max_fill_lookahead_ns == 0 {
         #[cfg(feature = "profiling")]
         let replay_load_start = profile_start(profile.enabled());
-        let packet_stream = replay.load_packet_stream()?;
+        let mut packet_stream = replay.load_chunked_packet_stream(DEFAULT_REPLAY_CHUNK_NS)?;
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut profile.replay_load_total, replay_load_start);
+        #[cfg(feature = "profiling")]
+        let event_loop_start = profile_start(profile.enabled());
+        let run_summary = event_loop.run_replay(&mut packet_stream, &mut handler)?;
+        packet_stream.take_error()?;
         #[cfg(feature = "profiling")]
         {
             profile.packets_loaded = packet_stream.packet_count() as u64;
             profile.updates_loaded = packet_stream.update_count() as u64;
-            record_profile_counter(&mut profile.replay_load_total, replay_load_start);
-        }
-        #[cfg(feature = "profiling")]
-        let event_loop_start = profile_start(profile.enabled());
-        let run_summary = event_loop.run_replay(packet_stream, &mut handler)?;
-        #[cfg(feature = "profiling")]
-        {
             profile.packets_seen = run_summary.packets_seen as u64;
             profile.packets_in_window = run_summary.packets_in_window as u64;
             record_profile_counter(&mut profile.event_loop, event_loop_start);
@@ -234,11 +234,11 @@ fn run_multi_simulation(
             engine.set_profiling_enabled(profile.enabled());
             engine
         };
-        let runner = StrategyRunner::new(
-            engine,
-            simulator_from_spec(spec)?,
-            InMemoryPostTradeSink::new(),
-        );
+        let mut simulator = simulator_from_spec(spec)?;
+        simulator.set_log_retention(false);
+        let post_trade_sink = SimulationPostTradeSink::create(&case.output, &engine)
+            .with_context(|| format!("failed to open post-trade CSV logs for {}", case.name))?;
+        let runner = StrategyRunner::new(engine, simulator, post_trade_sink);
         cases.push(SimulationStrategyCase::new(case.name.clone(), runner));
     }
 
@@ -261,18 +261,17 @@ fn run_multi_simulation(
     let run_summary = if max_fill_lookahead_ns == 0 {
         #[cfg(feature = "profiling")]
         let replay_load_start = profile_start(profile.enabled());
-        let packet_stream = replay.load_packet_stream()?;
+        let mut packet_stream = replay.load_chunked_packet_stream(DEFAULT_REPLAY_CHUNK_NS)?;
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut profile.replay_load_total, replay_load_start);
+        #[cfg(feature = "profiling")]
+        let event_loop_start = profile_start(profile.enabled());
+        let run_summary = event_loop.run_replay(&mut packet_stream, &mut handler)?;
+        packet_stream.take_error()?;
         #[cfg(feature = "profiling")]
         {
             profile.packets_loaded = packet_stream.packet_count() as u64;
             profile.updates_loaded = packet_stream.update_count() as u64;
-            record_profile_counter(&mut profile.replay_load_total, replay_load_start);
-        }
-        #[cfg(feature = "profiling")]
-        let event_loop_start = profile_start(profile.enabled());
-        let run_summary = event_loop.run_replay(packet_stream, &mut handler)?;
-        #[cfg(feature = "profiling")]
-        {
             profile.packets_seen = run_summary.packets_seen as u64;
             profile.packets_in_window = run_summary.packets_in_window as u64;
             record_profile_counter(&mut profile.event_loop, event_loop_start);
@@ -376,34 +375,17 @@ fn summarize_single_case(
     output: &crate::spec::OutputSpec,
     #[cfg(feature = "profiling")] profile: &mut SimulationProfile,
 ) -> Result<SimulationSummary> {
-    let simulator_submitted_orders = handler
-        .runner
-        .venue
-        .order_log()
-        .iter()
-        .filter(|record| record.event == "submit_requested")
-        .count();
-    let simulator_fills = handler.runner.venue.fill_log().len();
+    let simulator_submitted_orders = handler.runner.venue.submitted_order_count();
+    let simulator_fills = handler.runner.venue.fill_count();
+    let output_counts = handler.runner.post_trade_sink.counts();
     #[cfg(feature = "profiling")]
-    record_output_counts(
-        profile,
-        handler.runner.post_trade_sink.records(),
-        &handler.responses,
-        &handler.state_records,
-    );
+    record_output_counts(profile, output_counts, &handler.state_records);
     #[cfg(feature = "profiling")]
     let csv_start = profile_start(profile.enabled());
-    let csv_result = write_simulation_csv_logs(
-        handler.runner.post_trade_sink.records(),
-        &handler.responses,
-        &handler.state_records,
-        &output.actions_csv,
-        &output.responses_csv,
-        &output.states_csv_path(),
-    );
+    handler.runner.post_trade_sink.flush()?;
+    write_state_csv_log(&handler.state_records, &output.states_csv_path())?;
     #[cfg(feature = "profiling")]
     record_profile_counter(&mut profile.csv_write, csv_start);
-    let (action_submits, action_cancels, post_trade_fills, response_fills) = csv_result?;
     #[cfg(feature = "profiling")]
     let validation_start = profile_start(profile.enabled());
     validate_case_counts(
@@ -413,10 +395,10 @@ fn summarize_single_case(
         handler.filled_orders,
         simulator_submitted_orders,
         simulator_fills,
-        action_submits,
-        action_cancels,
-        post_trade_fills,
-        response_fills,
+        output_counts.action_submits,
+        output_counts.action_cancels,
+        output_counts.post_trade_fills,
+        output_counts.response_fills,
     )?;
     #[cfg(feature = "profiling")]
     record_profile_counter(&mut profile.summary_validation, validation_start);
@@ -429,12 +411,10 @@ fn summarize_single_case(
         handler.last_metrics,
     )?;
 
-    let summary = simulation_summary(
-        &handler.runner.engine,
-        handler.runner.post_trade_sink.records(),
-        &handler.responses,
-        &ending_mark_prices,
-    )?;
+    let summary = handler
+        .runner
+        .post_trade_sink
+        .summary(&handler.runner.engine, &ending_mark_prices)?;
     #[cfg(feature = "profiling")]
     record_profile_counter(&mut profile.summary_generation, summary_start);
     Ok(summary)
@@ -446,34 +426,17 @@ fn summarize_multi_case(
     final_fair_values: &BTreeMap<SignalId, algo_mm_valuation::SignalSnapshot>,
     #[cfg(feature = "profiling")] profile: &mut SimulationProfile,
 ) -> Result<SimulationSummary> {
-    let simulator_submitted_orders = case
-        .runner
-        .venue
-        .order_log()
-        .iter()
-        .filter(|record| record.event == "submit_requested")
-        .count();
-    let simulator_fills = case.runner.venue.fill_log().len();
+    let simulator_submitted_orders = case.runner.venue.submitted_order_count();
+    let simulator_fills = case.runner.venue.fill_count();
+    let output_counts = case.runner.post_trade_sink.counts();
     #[cfg(feature = "profiling")]
-    record_output_counts(
-        profile,
-        case.runner.post_trade_sink.records(),
-        &case.responses,
-        &case.state_records,
-    );
+    record_output_counts(profile, output_counts, &case.state_records);
     #[cfg(feature = "profiling")]
     let csv_start = profile_start(profile.enabled());
-    let csv_result = write_simulation_csv_logs(
-        case.runner.post_trade_sink.records(),
-        &case.responses,
-        &case.state_records,
-        &case_spec.output.actions_csv,
-        &case_spec.output.responses_csv,
-        &case_spec.output.states_csv_path(),
-    );
+    case.runner.post_trade_sink.flush()?;
+    write_state_csv_log(&case.state_records, &case_spec.output.states_csv_path())?;
     #[cfg(feature = "profiling")]
     record_profile_counter(&mut profile.csv_write, csv_start);
-    let (action_submits, action_cancels, post_trade_fills, response_fills) = csv_result?;
     #[cfg(feature = "profiling")]
     let validation_start = profile_start(profile.enabled());
     validate_case_counts(
@@ -483,10 +446,10 @@ fn summarize_multi_case(
         case.filled_orders,
         simulator_submitted_orders,
         simulator_fills,
-        action_submits,
-        action_cancels,
-        post_trade_fills,
-        response_fills,
+        output_counts.action_submits,
+        output_counts.action_cancels,
+        output_counts.post_trade_fills,
+        output_counts.response_fills,
     )?;
     #[cfg(feature = "profiling")]
     record_profile_counter(&mut profile.summary_validation, validation_start);
@@ -500,12 +463,10 @@ fn summarize_multi_case(
         case.last_metrics,
     )?;
 
-    let summary = simulation_summary(
-        &case.runner.engine,
-        case.runner.post_trade_sink.records(),
-        &case.responses,
-        &ending_mark_prices,
-    )?;
+    let summary = case
+        .runner
+        .post_trade_sink
+        .summary(&case.runner.engine, &ending_mark_prices)?;
     #[cfg(feature = "profiling")]
     record_profile_counter(&mut profile.summary_generation, summary_start);
     Ok(summary)
@@ -514,15 +475,11 @@ fn summarize_multi_case(
 #[cfg(feature = "profiling")]
 fn record_output_counts(
     profile: &mut SimulationProfile,
-    records: &[PostTradeRecord],
-    responses: &[SimulationResponseRecord],
+    counts: SimulationOutputCounts,
     states: &[SimulationStateRecord],
 ) {
-    profile.action_records += records
-        .iter()
-        .filter(|record| matches!(record, PostTradeRecord::Action(_)))
-        .count() as u64;
-    profile.responses += responses.len() as u64;
+    profile.action_records += counts.actions as u64;
+    profile.responses += counts.responses as u64;
     profile.state_records += states.len() as u64;
 }
 

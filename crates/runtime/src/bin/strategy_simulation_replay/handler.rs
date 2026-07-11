@@ -1,16 +1,14 @@
 use crate::lookahead::LookaheadReplayHandler;
+use crate::output::SimulationPostTradeSink;
 #[cfg(feature = "profiling")]
 use crate::profile::{SimulationHandlerProfile, profile_start, record_profile_counter};
-use crate::records::{
-    SimulationResponseRecord, SimulationStateRecord, record_latest_metrics_and_state,
-    record_response,
-};
+use crate::records::{SimulationStateRecord, record_latest_metrics_and_state};
 use algo_mm_core::{BookEvent, InstrumentId, SignalId, Timestamp};
 use algo_mm_engine::{
     ClockTick, EventLoopHandler, MarketDataEngine, MarketDataEngineCycle, MarketDataPacket,
 };
 use algo_mm_execution::{ExecutionVenue, OrderEvent, OrderRequest};
-use algo_mm_post_trade::{ActionTriggerType, InMemoryPostTradeSink};
+use algo_mm_post_trade::ActionTriggerType;
 use algo_mm_simulator::MultiInstrumentOrderBookExchangeSimulator;
 use algo_mm_strategy::{
     StrategyEngineCycle, StrategyEngineOrderEventCycle, StrategyMetrics, StrategyRunner,
@@ -21,7 +19,7 @@ use std::collections::BTreeMap;
 
 pub(crate) struct SimulationReplayHandler {
     pub(crate) runner:
-        StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, InMemoryPostTradeSink>,
+        StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, SimulationPostTradeSink>,
     pub(crate) start_ns: Timestamp,
     pub(crate) submitted_orders: usize,
     pub(crate) cancel_requests: usize,
@@ -30,7 +28,6 @@ pub(crate) struct SimulationReplayHandler {
     pub(crate) packets_in_window: usize,
     pub(crate) last_metrics: Option<StrategyMetrics>,
     pub(crate) last_pnl_valuations: Option<BTreeMap<InstrumentId, f64>>,
-    pub(crate) responses: Vec<SimulationResponseRecord>,
     pub(crate) state_records: Vec<SimulationStateRecord>,
     #[cfg(feature = "profiling")]
     pub(crate) profile: SimulationHandlerProfile,
@@ -38,7 +35,7 @@ pub(crate) struct SimulationReplayHandler {
 
 impl SimulationReplayHandler {
     pub(crate) fn new(
-        runner: StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, InMemoryPostTradeSink>,
+        runner: StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, SimulationPostTradeSink>,
         start_ns: Timestamp,
         profile_enabled: bool,
     ) -> Self {
@@ -58,7 +55,6 @@ impl SimulationReplayHandler {
             packets_in_window: 0,
             last_metrics: None,
             last_pnl_valuations: None,
-            responses: Vec::new(),
             state_records: Vec::new(),
             #[cfg(feature = "profiling")]
             profile,
@@ -100,7 +96,7 @@ impl SimulationReplayHandler {
         record_profile_counter(&mut self.profile.venue_poll, poll_start);
         let books = self.runner.engine.market_data.aggregate_books();
         for cycle in cycles {
-            self.record_order_event_cycle(&cycle, fallback_timestamp, &books);
+            self.record_order_event_cycle(&cycle, fallback_timestamp, &books)?;
         }
         Ok(())
     }
@@ -110,7 +106,7 @@ impl SimulationReplayHandler {
         cycle: &StrategyEngineOrderEventCycle,
         fallback_timestamp: Timestamp,
         books: &BTreeMap<InstrumentId, BookEvent>,
-    ) {
+    ) -> Result<()> {
         #[cfg(feature = "profiling")]
         let record_start = profile_start(self.profile.enabled());
         #[cfg(feature = "profiling")]
@@ -127,14 +123,12 @@ impl SimulationReplayHandler {
             &mut self.cancelled_orders,
             &mut self.filled_orders,
         );
-        record_response(
+        self.runner.post_trade_sink.write_response_for_event(
             cycle.applied_order_event.as_ref(),
             cycle.fill_record.as_ref(),
             self.runner.engine.prod_strategy_id,
-            self.runner.post_trade_sink.records(),
             books,
-            &mut self.responses,
-        );
+        )?;
         let event_timestamp = cycle
             .applied_order_event
             .as_ref()
@@ -150,6 +144,7 @@ impl SimulationReplayHandler {
         self.record_latest_pnl_valuations_from_engine();
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.record_order_event_cycle, record_start);
+        Ok(())
     }
 
     fn record_latest_pnl_valuations(&mut self, valuations: Option<&BTreeMap<InstrumentId, f64>>) {
@@ -196,12 +191,13 @@ impl LookaheadReplayHandler for SimulationReplayHandler {
         let events = self.runner.venue.poll_until(timestamp);
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.venue_poll, poll_start);
+        let books = self.runner.engine.market_data.aggregate_books();
         for event in events {
             let cycle = self
                 .runner
                 .on_order_event(event)
                 .map_err(|error| anyhow!("failed to poll simulator {context}: {error:?}"))?;
-            self.record_order_event_cycle(&cycle, timestamp);
+            self.record_order_event_cycle(&cycle, timestamp, &books)?;
         }
         Ok(())
     }
@@ -325,21 +321,20 @@ impl EventLoopHandler for SimulationReplayHandler {
 pub(crate) struct SimulationStrategyCase {
     pub(crate) name: String,
     pub(crate) runner:
-        StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, InMemoryPostTradeSink>,
+        StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, SimulationPostTradeSink>,
     pub(crate) submitted_orders: usize,
     pub(crate) cancel_requests: usize,
     pub(crate) cancelled_orders: usize,
     pub(crate) filled_orders: usize,
     pub(crate) last_metrics: Option<StrategyMetrics>,
     pub(crate) last_pnl_valuations: Option<BTreeMap<InstrumentId, f64>>,
-    pub(crate) responses: Vec<SimulationResponseRecord>,
     pub(crate) state_records: Vec<SimulationStateRecord>,
 }
 
 impl SimulationStrategyCase {
     pub(crate) fn new(
         name: String,
-        runner: StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, InMemoryPostTradeSink>,
+        runner: StrategyRunner<MultiInstrumentOrderBookExchangeSimulator, SimulationPostTradeSink>,
     ) -> Self {
         Self {
             name,
@@ -350,7 +345,6 @@ impl SimulationStrategyCase {
             filled_orders: 0,
             last_metrics: None,
             last_pnl_valuations: None,
-            responses: Vec::new(),
             state_records: Vec::new(),
         }
     }
@@ -385,7 +379,7 @@ impl SimulationStrategyCase {
     ) -> Result<()> {
         let cycles = self.poll_venue_with_context(context, fair_values, books)?;
         for cycle in cycles {
-            self.record_order_event_cycle(&cycle, fallback_timestamp, fair_values, books);
+            self.record_order_event_cycle(&cycle, fallback_timestamp, fair_values, books)?;
         }
         Ok(())
     }
@@ -437,7 +431,7 @@ impl SimulationStrategyCase {
         fallback_timestamp: Timestamp,
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,
-    ) {
+    ) -> Result<()> {
         count_order_requests(
             &cycle.order_requests,
             &mut self.submitted_orders,
@@ -448,14 +442,12 @@ impl SimulationStrategyCase {
             &mut self.cancelled_orders,
             &mut self.filled_orders,
         );
-        record_response(
+        self.runner.post_trade_sink.write_response_for_event(
             cycle.applied_order_event.as_ref(),
             cycle.fill_record.as_ref(),
             self.runner.engine.prod_strategy_id,
-            self.runner.post_trade_sink.records(),
             books,
-            &mut self.responses,
-        );
+        )?;
         let event_timestamp = cycle
             .applied_order_event
             .as_ref()
@@ -469,6 +461,7 @@ impl SimulationStrategyCase {
             &mut self.state_records,
         );
         self.record_latest_pnl_valuations_from(fair_values);
+        Ok(())
     }
 
     fn record_latest_pnl_valuations_from(
@@ -559,7 +552,7 @@ impl MultiSimulationReplayHandler {
                 {
                     self.profile.order_event_cycles += 1;
                 }
-                case.record_order_event_cycle(&cycle, fallback_timestamp, &fair_values, &books);
+                case.record_order_event_cycle(&cycle, fallback_timestamp, &fair_values, &books)?;
                 #[cfg(feature = "profiling")]
                 record_profile_counter(&mut self.profile.record_order_event_cycle, record_start);
             }
@@ -640,7 +633,7 @@ impl LookaheadReplayHandler for MultiSimulationReplayHandler {
                 {
                     self.profile.order_event_cycles += 1;
                 }
-                case.record_order_event_cycle(&cycle, timestamp, &fair_values);
+                case.record_order_event_cycle(&cycle, timestamp, &fair_values, &books)?;
                 #[cfg(feature = "profiling")]
                 record_profile_counter(&mut self.profile.record_order_event_cycle, record_start);
             }
