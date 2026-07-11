@@ -170,6 +170,7 @@ def _normalize_global_position_params(
 class Quoter(Actor):
     prop_maintain: int | float
     price_change_mode: str
+    post_only: bool
 
     def __init__(
         self,
@@ -182,6 +183,7 @@ class Quoter(Actor):
         prop_skew_exit: int | float,
         prop_maintain: int | float,
         price_change_mode: str = "cancel_and_submit",
+        post_only: bool = False,
         max_global_position: int | float | None = None,
         prop_skew_global_entry: int | float | None = None,
         prop_skew_global_exit: int | float | None = None,
@@ -212,6 +214,7 @@ class Quoter(Actor):
         object.__setattr__(self, "prop_skew_exit", prop_skew_exit)
         object.__setattr__(self, "prop_maintain", prop_maintain)
         object.__setattr__(self, "price_change_mode", price_change_mode)
+        object.__setattr__(self, "post_only", post_only)
         object.__setattr__(self, "max_global_position", max_global_position)
         object.__setattr__(self, "prop_skew_global_entry", prop_skew_global_entry)
         object.__setattr__(self, "prop_skew_global_exit", prop_skew_global_exit)
@@ -225,11 +228,14 @@ class Quoter(Actor):
         )
 
     def _params_for_hash(self) -> JsonObject:
-        return {
+        payload = {
             **super()._params_for_hash(),
             "prop_maintain": self.prop_maintain,
             "price_change_mode": self.price_change_mode,
         }
+        if self.post_only:
+            payload["post_only"] = True
+        return payload
 
 
 @dataclass(frozen=True)

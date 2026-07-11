@@ -50,7 +50,6 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
                 "instrument": "KURU.XAUT0USDC",
                 "market_address": "0x851145eaefdc37956b08da829fa31722199f3f07",
                 "symbol": "XAUT0_USDC",
-                "limit_post_only": True,
                 "ioc_fill_or_kill": False,
                 "ioc_use_margin": False,
                 "max_order_quantity": 0.05,

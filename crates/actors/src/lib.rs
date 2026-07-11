@@ -76,6 +76,7 @@ pub enum OrderIntent {
         side: Side,
         price: f64,
         quantity: f64,
+        post_only: bool,
     },
     ModifyLimit {
         actor_id: ActorId,
@@ -229,6 +230,7 @@ mod tests {
                     side: Side::Buy,
                     price: 99.98,
                     quantity: 1000.0,
+                    post_only: false,
                 },
                 OrderIntent::SubmitLimit {
                     actor_id: ActorId::from("Quoter:q1"),
@@ -236,6 +238,7 @@ mod tests {
                     side: Side::Sell,
                     price: 100.02,
                     quantity: 1000.0,
+                    post_only: false,
                 },
             ]
         );
@@ -255,6 +258,7 @@ mod tests {
                     side: Side::Buy,
                     price: 99.97,
                     quantity: 1000.0,
+                    post_only: false,
                 },
                 OrderIntent::SubmitLimit {
                     actor_id: ActorId::from("Quoter:q1"),
@@ -262,6 +266,7 @@ mod tests {
                     side: Side::Sell,
                     price: 100.02,
                     quantity: 1000.0,
+                    post_only: false,
                 },
             ]
         );
@@ -305,6 +310,7 @@ mod tests {
                 side: Side::Sell,
                 price: 100.02,
                 quantity: 1000.0,
+                post_only: false,
             }]
         );
         assert_eq!(
@@ -315,6 +321,7 @@ mod tests {
                 side: Side::Buy,
                 price: 99.98,
                 quantity: 1000.0,
+                post_only: false,
             }]
         );
     }
@@ -370,6 +377,7 @@ mod tests {
                 side: Side::Sell,
                 price: 100.02,
                 quantity: 1000.0,
+                post_only: false,
             }]
         );
 
@@ -382,6 +390,7 @@ mod tests {
                 side: Side::Buy,
                 price: 99.98,
                 quantity: 1000.0,
+                post_only: false,
             }]
         );
     }
@@ -413,6 +422,7 @@ mod tests {
                     side: Side::Buy,
                     price: 99.87,
                     quantity: 1000.0,
+                    post_only: false,
                 },
                 OrderIntent::SubmitLimit {
                     actor_id: ActorId::from("Quoter:q1"),
@@ -420,6 +430,7 @@ mod tests {
                     side: Side::Sell,
                     price: 100.09,
                     quantity: 1000.0,
+                    post_only: false,
                 },
             ]
         );
@@ -439,6 +450,7 @@ mod tests {
                 side: Side::Buy,
                 price: 99.98,
                 quantity: 500.0,
+                post_only: false,
             }]
         );
     }
@@ -539,6 +551,7 @@ mod tests {
                     side: Side::Buy,
                     price: 99.98,
                     quantity: 1000.0,
+                    post_only: false,
                 },
                 OrderIntent::Cancel {
                     actor_id: ActorId::from("Quoter:q1"),
@@ -551,6 +564,7 @@ mod tests {
                     side: Side::Sell,
                     price: 100.02,
                     quantity: 1000.0,
+                    post_only: false,
                 },
             ]
         );
@@ -583,6 +597,7 @@ mod tests {
                     side: Side::Buy,
                     price: 99.98,
                     quantity: 1000.0,
+                    post_only: false,
                 },
             ]
         );
@@ -700,6 +715,7 @@ mod tests {
                 side: Side::Buy,
                 price: 99.98,
                 quantity: 1000.0,
+                post_only: false,
             }]
         );
     }

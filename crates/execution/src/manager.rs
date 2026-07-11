@@ -33,6 +33,7 @@ struct OrderDraft {
     time_in_force: TimeInForce,
     price: f64,
     quantity: f64,
+    post_only: bool,
 }
 
 impl OrderManager {
@@ -82,6 +83,7 @@ impl OrderManager {
                     side,
                     price,
                     quantity,
+                    post_only,
                 } => {
                     requests.push(self.submit_order(
                         OrderDraft {
@@ -92,6 +94,7 @@ impl OrderManager {
                             time_in_force: TimeInForce::Gtc,
                             price,
                             quantity,
+                            post_only,
                         },
                         timestamp,
                     )?);
@@ -112,6 +115,7 @@ impl OrderManager {
                             time_in_force: TimeInForce::Ioc,
                             price: limit_price,
                             quantity,
+                            post_only: false,
                         },
                         timestamp,
                     )?);
@@ -263,6 +267,7 @@ impl OrderManager {
             time_in_force: draft.time_in_force,
             price: draft.price,
             quantity: draft.quantity,
+            post_only: draft.post_only,
         }))
     }
 

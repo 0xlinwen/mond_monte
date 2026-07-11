@@ -22,14 +22,16 @@ pub struct Quoter {
     params: ActorParams,
     prop_maintain: f64,
     price_change_mode: QuoterPriceChangeMode,
+    post_only: bool,
 }
 
 impl Quoter {
     pub fn new(params: ActorParams, prop_maintain: f64) -> Self {
-        Self::with_price_change_mode(
+        Self::with_price_change_mode_and_post_only(
             params,
             prop_maintain,
             QuoterPriceChangeMode::CancelAndSubmit,
+            false,
         )
     }
 
@@ -38,10 +40,20 @@ impl Quoter {
         prop_maintain: f64,
         price_change_mode: QuoterPriceChangeMode,
     ) -> Self {
+        Self::with_price_change_mode_and_post_only(params, prop_maintain, price_change_mode, false)
+    }
+
+    pub fn with_price_change_mode_and_post_only(
+        params: ActorParams,
+        prop_maintain: f64,
+        price_change_mode: QuoterPriceChangeMode,
+        post_only: bool,
+    ) -> Self {
         Self {
             params,
             prop_maintain,
             price_change_mode,
+            post_only,
         }
     }
 }
@@ -174,6 +186,7 @@ impl Quoter {
                 side,
                 price: desired_price,
                 quantity: desired_quantity,
+                post_only: self.post_only,
             });
             return;
         };
@@ -233,6 +246,7 @@ impl Quoter {
                     side,
                     price: desired_price,
                     quantity: desired_quantity,
+                    post_only: self.post_only,
                 });
             }
             QuoterPriceChangeMode::Modify => {

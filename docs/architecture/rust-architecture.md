@@ -209,7 +209,7 @@ Responsibilities:
 Current execution boundary:
 
 - `KuruExecutionVenue<C>` implements `ExecutionVenue` over a `KuruExecutionClient` trait.
-- GTC limit orders map to Kuru limit order requests and default to `post_only = true`.
+- GTC limit orders map to Kuru limit order requests and carry the per-order `post_only` flag from the strategy request.
 - IOC buy orders are represented as quote spend size equal to `limit_price * base_quantity`, with `min_amount_out` equal to the desired base quantity.
 - IOC sell orders are represented as base size equal to the desired base quantity, with `min_amount_out` equal to `limit_price * base_quantity`.
 - Cancel requests require a `VenueOrderId`; if the OrderManager has not seen an accepted venue ID yet, the Kuru adapter rejects the cancel before calling the client.

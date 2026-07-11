@@ -329,6 +329,94 @@ class StrategySimulationTests(unittest.TestCase):
             }
             self.assertEqual(fill_instruments, {"KURU.MONUSDC", "PERPL.MONAUSDP"})
 
+    def test_kuru_perpl_post_only_simulation_has_no_aggressive_volume(self) -> None:
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+
+        expected_dir = (
+            self.FIXTURES
+            / "simulations/kuru_perpl_coinbase_global_post_only_2026-06-29_010000_011457"
+        )
+        expected_config = json.loads((expected_dir / "simulation.json").read_text())
+        expected_strategy = json.loads((expected_dir / "strategy.json").read_text())
+        self.assertEqual(expected_config["start_ns"], 1_782_694_800_000_000_000)
+        self.assertEqual(expected_config["end_ns"], 1_782_695_697_083_282_205)
+        self.assertEqual(
+            [actor["instrument"] for actor in expected_strategy["actors"]],
+            ["KURU.MONUSDC", "PERPL.MONAUSDP"],
+        )
+        self.assertEqual(
+            [actor["post_only"] for actor in expected_strategy["actors"]],
+            [True, True],
+        )
+
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            config = json.loads(json.dumps(expected_config))
+            config["market_data_root"] = str(self.FIXTURES / "market_data")
+            config["strategy_path"] = str(expected_dir / "strategy.json")
+            config["output"] = {
+                "actions_csv": str(tmp_path / "actions.csv"),
+                "responses_csv": str(tmp_path / "responses.csv"),
+                "states_csv": str(tmp_path / "states.csv"),
+            }
+            config_path = tmp_path / "simulation.json"
+            config_path.write_text(
+                json.dumps(config, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+
+            completed = subprocess.run(
+                [
+                    cargo,
+                    "run",
+                    "-q",
+                    "-p",
+                    "algo-mm-runtime",
+                    "--bin",
+                    "strategy_simulation_replay",
+                    "--",
+                    "--config",
+                    str(config_path),
+                ],
+                cwd=self.REPO_ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+            self.assertEqual(
+                completed.returncode,
+                0,
+                "strategy simulation failed\n"
+                f"stdout:\n{completed.stdout}\n"
+                f"stderr:\n{completed.stderr}",
+            )
+
+            expected_result = json.loads((expected_dir / "result.json").read_text())
+            self.assertEqual(json.loads(completed.stdout), expected_result)
+            self.assert_summary_pnl_identity(expected_result)
+            self.assertEqual(
+                {
+                    instrument: stats["aggr_volume"]
+                    for instrument, stats in expected_result["instr_stats"].items()
+                },
+                {"KURU.MONUSDC": 0.0, "PERPL.MONAUSDP": 0.0},
+            )
+            self.assertEqual(
+                (tmp_path / "actions.csv").read_text(),
+                (expected_dir / "actions.csv").read_text(),
+            )
+            self.assertEqual(
+                (tmp_path / "responses.csv").read_text(),
+                (expected_dir / "responses.csv").read_text(),
+            )
+            self.assertEqual(
+                (tmp_path / "states.csv").read_text(),
+                (expected_dir / "states.csv").read_text(),
+            )
+
     def test_kuru_coinbase_quoter_simulation_matches_fixtures(self) -> None:
         cargo = shutil.which("cargo")
         if cargo is None:

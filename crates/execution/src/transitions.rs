@@ -40,6 +40,14 @@ pub(crate) fn apply_rejected(
             order.updated_timestamp = timestamp;
             Ok(true)
         }
+        OrderStatus::PendingCancel
+            if order.venue_order_id.is_none() && order.filled_quantity == 0.0 =>
+        {
+            order.status = OrderStatus::Rejected;
+            order.remaining_quantity = 0.0;
+            order.updated_timestamp = timestamp;
+            Ok(true)
+        }
         OrderStatus::Rejected => Ok(false),
         _ => Err(invalid_transition(order, "rejected")),
     }

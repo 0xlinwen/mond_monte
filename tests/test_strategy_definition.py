@@ -105,6 +105,34 @@ class StrategyDefinitionTests(unittest.TestCase):
             },
         )
 
+    def test_quoter_post_only_serializes_only_when_enabled(self) -> None:
+        fair_value = Midpoint("COINBASE.MONUSD")
+        default_quoter = Quoter(
+            valuation=fair_value,
+            instrument="KURU.MONUSDC",
+            quantity=1000,
+            max_position=100_000,
+            baseline_edge_bps=2,
+            prop_skew_entry=0.5,
+            prop_skew_exit=0.25,
+            prop_maintain=0.3,
+        )
+        post_only_quoter = Quoter(
+            valuation=fair_value,
+            instrument="KURU.MONUSDC",
+            quantity=1000,
+            max_position=100_000,
+            baseline_edge_bps=2,
+            prop_skew_entry=0.5,
+            prop_skew_exit=0.25,
+            prop_maintain=0.3,
+            post_only=True,
+        )
+
+        self.assertNotIn("post_only", default_quoter.to_json())
+        self.assertEqual(post_only_quoter.to_json()["post_only"], True)
+        self.assertNotEqual(default_quoter.id, post_only_quoter.id)
+
     def test_actor_ids_are_deterministic(self) -> None:
         valuation = Midpoint("OKX.MONUSDT")
         first = Quoter(

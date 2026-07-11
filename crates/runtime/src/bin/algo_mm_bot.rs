@@ -990,6 +990,7 @@ mod tests {
                 time_in_force: algo_mm_core::TimeInForce::Gtc,
                 price: 1.0,
                 quantity: 2.0,
+                post_only: false,
             })
             .unwrap();
 
@@ -1071,7 +1072,6 @@ mod tests {
             "instrument": "KURU.XAUT0USDC",
             "market_address": "0xmarket",
             "symbol": "XAUT0_USDC",
-            "limit_post_only": true,
             "ioc_fill_or_kill": false,
             "ioc_use_margin": false
           },

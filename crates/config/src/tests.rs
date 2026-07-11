@@ -247,7 +247,6 @@ fn parses_valid_runtime_json() {
     assert_eq!(venue.instrument, Some(InstrumentId::from("KURU.MONUSDC")));
     assert_eq!(venue.market_address.as_deref(), Some("0xmarket"));
     assert_eq!(venue.symbol.as_deref(), Some("MON_USDC"));
-    assert_eq!(venue.limit_post_only, Some(true));
     assert_eq!(
         config.post_trade.unwrap().jsonl_path.as_deref(),
         Some("logs/post_trade.jsonl")
@@ -262,7 +261,6 @@ fn parses_kuru_order_limits() {
     "instrument": "KURU.MONUSDC",
     "market_address": "0xmarket",
     "symbol": "MON_USDC",
-    "limit_post_only": true,
     "ioc_fill_or_kill": false,
     "ioc_use_margin": false
   },"#,
@@ -271,7 +269,6 @@ fn parses_kuru_order_limits() {
     "instrument": "KURU.MONUSDC",
     "market_address": "0xmarket",
     "symbol": "MON_USDC",
-    "limit_post_only": true,
     "ioc_fill_or_kill": false,
     "ioc_use_margin": false,
     "max_order_quantity": 0.05,
@@ -306,7 +303,6 @@ fn rejects_non_positive_kuru_order_limit() {
     "instrument": "KURU.MONUSDC",
     "market_address": "0xmarket",
     "symbol": "MON_USDC",
-    "limit_post_only": true,
     "ioc_fill_or_kill": false,
     "ioc_use_margin": false
   },"#,
@@ -315,7 +311,6 @@ fn rejects_non_positive_kuru_order_limit() {
     "instrument": "KURU.MONUSDC",
     "market_address": "0xmarket",
     "symbol": "MON_USDC",
-    "limit_post_only": true,
     "ioc_fill_or_kill": false,
     "ioc_use_margin": false,
     "max_order_quantity": 0
@@ -325,6 +320,19 @@ fn rejects_non_positive_kuru_order_limit() {
     assert_validation_message_contains(
         RuntimeConfig::from_json(&json),
         "venue.max_order_quantity: must be positive",
+    );
+}
+
+#[test]
+fn rejects_kuru_venue_limit_post_only() {
+    let json = valid_runtime_json().replace(
+        "\"symbol\": \"MON_USDC\",",
+        "\"symbol\": \"MON_USDC\", \"limit_post_only\": true,",
+    );
+
+    assert_validation_message_contains(
+        RuntimeConfig::from_json(&json),
+        "venue.limit_post_only: post-only behavior belongs on Quoter.post_only",
     );
 }
 
@@ -523,6 +531,19 @@ fn rejects_invalid_quoter_price_change_mode() {
     assert_validation_message_contains(
         StrategyConfig::from_json(&json),
         "Quoter:q1.price_change_mode: must be one of cancel_then_submit, cancel_and_submit, modify",
+    );
+}
+
+#[test]
+fn rejects_invalid_quoter_post_only() {
+    let json = VALID_STRATEGY.replace(
+        "\"prop_maintain\": 0.3",
+        "\"prop_maintain\": 0.3, \"post_only\": \"yes\"",
+    );
+
+    assert_validation_message_contains(
+        StrategyConfig::from_json(&json),
+        "Quoter:q1.post_only: must be a boolean",
     );
 }
 
@@ -1098,7 +1119,6 @@ fn valid_runtime_json_with_strategy(strategy: &str) -> String {
     "instrument": "KURU.MONUSDC",
     "market_address": "0xmarket",
     "symbol": "MON_USDC",
-    "limit_post_only": true,
     "ioc_fill_or_kill": false,
     "ioc_use_margin": false
   }},

@@ -199,7 +199,6 @@ impl KuruWebSocketControlMessage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KuruVenueOptions {
-    pub limit_post_only: bool,
     pub ioc_fill_or_kill: bool,
     pub ioc_use_margin: bool,
 }
@@ -207,7 +206,6 @@ pub struct KuruVenueOptions {
 impl Default for KuruVenueOptions {
     fn default() -> Self {
         Self {
-            limit_post_only: true,
             ioc_fill_or_kill: false,
             ioc_use_margin: false,
         }
@@ -2272,8 +2270,7 @@ impl<C: KuruExecutionClient> ExecutionVenue for KuruExecutionVenue<C> {
     fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError> {
         match (request.order_type, request.time_in_force) {
             (OrderType::Limit, TimeInForce::Gtc) => {
-                let request = to_kuru_limit_order(&request, &self.market, self.options)
-                    .map_err(request_error)?;
+                let request = to_kuru_limit_order(&request, &self.market).map_err(request_error)?;
                 self.client.submit_limit(request).map_err(client_error)
             }
             (OrderType::Ioc, TimeInForce::Ioc) => {
@@ -2310,7 +2307,6 @@ impl<C: KuruExecutionClient> ExecutionVenue for KuruExecutionVenue<C> {
 pub fn to_kuru_limit_order(
     request: &SubmitOrderRequest,
     market: &KuruMarket,
-    options: KuruVenueOptions,
 ) -> Result<KuruLimitOrderRequest, KuruRequestError> {
     ensure_market_instrument(&request.instrument, market)?;
     ensure_positive("price", request.price)?;
@@ -2332,7 +2328,7 @@ pub fn to_kuru_limit_order(
         is_buy: side_to_is_buy(request.side),
         price: request.price,
         size: request.quantity,
-        post_only: options.limit_post_only,
+        post_only: request.post_only,
     })
 }
 
@@ -2680,11 +2676,36 @@ mod tests {
     }
 
     #[test]
-    fn limit_submit_maps_to_post_only_kuru_request() {
+    fn limit_submit_maps_to_normal_kuru_request_by_default() {
         let market = market();
         let mut venue = KuruExecutionVenue::new(FakeKuruClient::default(), market);
 
         venue.submit(limit_submit(Side::Buy)).unwrap();
+
+        assert_eq!(
+            venue.client().calls,
+            vec![KuruCall::SubmitLimit(KuruLimitOrderRequest {
+                timestamp: 100,
+                client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                market_address: "0xmarket".to_owned(),
+                side: Side::Buy,
+                is_buy: true,
+                price: 99.5,
+                size: 10.0,
+                post_only: false,
+            })]
+        );
+    }
+
+    #[test]
+    fn limit_submit_maps_explicit_post_only_to_kuru_request() {
+        let market = market();
+        let mut venue = KuruExecutionVenue::new(FakeKuruClient::default(), market);
+        let mut request = limit_submit(Side::Buy);
+        request.post_only = true;
+
+        venue.submit(request).unwrap();
 
         assert_eq!(
             venue.client().calls,
@@ -2715,6 +2736,7 @@ mod tests {
             time_in_force: TimeInForce::Ioc,
             price: 100.0,
             quantity: 2.5,
+            post_only: false,
         };
 
         let kuru = to_kuru_ioc_order(&request, &market, KuruVenueOptions::default()).unwrap();
@@ -2739,6 +2761,7 @@ mod tests {
             time_in_force: TimeInForce::Ioc,
             price: 100.0,
             quantity: 2.5,
+            post_only: false,
         };
 
         let kuru = to_kuru_ioc_order(&request, &market, KuruVenueOptions::default()).unwrap();
@@ -2891,12 +2914,7 @@ mod tests {
     #[test]
     fn guarded_client_delegates_order_within_limits() {
         let market = market();
-        let request = to_kuru_limit_order(
-            &limit_submit(Side::Buy),
-            &market,
-            KuruVenueOptions::default(),
-        )
-        .unwrap();
+        let request = to_kuru_limit_order(&limit_submit(Side::Buy), &market).unwrap();
         let mut client = GuardedKuruExecutionClient::new(
             FakeKuruClient::default(),
             KuruExecutionLimits {
@@ -2913,12 +2931,7 @@ mod tests {
     #[test]
     fn guarded_client_rejects_limit_order_over_quantity_before_inner_call() {
         let market = market();
-        let request = to_kuru_limit_order(
-            &limit_submit(Side::Buy),
-            &market,
-            KuruVenueOptions::default(),
-        )
-        .unwrap();
+        let request = to_kuru_limit_order(&limit_submit(Side::Buy), &market).unwrap();
         let mut client = GuardedKuruExecutionClient::new(
             FakeKuruClient::default(),
             KuruExecutionLimits {
@@ -2946,6 +2959,7 @@ mod tests {
             time_in_force: TimeInForce::Ioc,
             price: 500.0,
             quantity: 3.0,
+            post_only: false,
         };
         let request = to_kuru_ioc_order(&request, &market, KuruVenueOptions::default()).unwrap();
         let mut client = GuardedKuruExecutionClient::new(
@@ -3016,12 +3030,7 @@ mod tests {
     #[test]
     fn onchain_client_encodes_limit_buy_transaction() {
         let market = market();
-        let request = to_kuru_limit_order(
-            &limit_submit(Side::Buy),
-            &market,
-            KuruVenueOptions::default(),
-        )
-        .unwrap();
+        let request = to_kuru_limit_order(&limit_submit(Side::Buy), &market).unwrap();
         let mut client =
             KuruOnchainExecutionClient::new(FakeTransactionClient::default(), orderbook_params());
 
@@ -3037,7 +3046,7 @@ mod tests {
         );
         assert_eq!(word_to_u128(&sent.data[4..36]).unwrap(), 99_500_000);
         assert_eq!(word_to_u128(&sent.data[36..68]).unwrap(), 10_000_000);
-        assert_eq!(word_to_u128(&sent.data[68..100]).unwrap(), 1);
+        assert_eq!(word_to_u128(&sent.data[68..100]).unwrap(), 0);
     }
 
     #[test]
@@ -3070,12 +3079,7 @@ mod tests {
     #[test]
     fn onchain_client_polls_order_created_as_acceptance() {
         let market = market();
-        let request = to_kuru_limit_order(
-            &limit_submit(Side::Buy),
-            &market,
-            KuruVenueOptions::default(),
-        )
-        .unwrap();
+        let request = to_kuru_limit_order(&limit_submit(Side::Buy), &market).unwrap();
         let mut client =
             KuruOnchainExecutionClient::new(FakeTransactionClient::default(), orderbook_params());
 
@@ -3102,12 +3106,7 @@ mod tests {
     #[test]
     fn onchain_client_polls_trade_log_as_fill() {
         let market = market();
-        let request = to_kuru_limit_order(
-            &limit_submit(Side::Buy),
-            &market,
-            KuruVenueOptions::default(),
-        )
-        .unwrap();
+        let request = to_kuru_limit_order(&limit_submit(Side::Buy), &market).unwrap();
         let mut client =
             KuruOnchainExecutionClient::new(FakeTransactionClient::default(), orderbook_params());
 
@@ -3145,12 +3144,7 @@ mod tests {
     #[test]
     fn onchain_client_rejects_reverted_submit_receipt() {
         let market = market();
-        let request = to_kuru_limit_order(
-            &limit_submit(Side::Buy),
-            &market,
-            KuruVenueOptions::default(),
-        )
-        .unwrap();
+        let request = to_kuru_limit_order(&limit_submit(Side::Buy), &market).unwrap();
         let mut client =
             KuruOnchainExecutionClient::new(FakeTransactionClient::default(), orderbook_params());
 
@@ -3521,6 +3515,7 @@ mod tests {
             time_in_force: TimeInForce::Gtc,
             price: 99.5,
             quantity: 10.0,
+            post_only: false,
         }
     }
 }

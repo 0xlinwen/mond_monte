@@ -77,8 +77,8 @@ Actor and Signal type-specific fields are validated by their registries. See
 | `post_trade` | no | Post-trade output config, such as `jsonl_path`. |
 
 `venue` is tagged by `type`. The Kuru venue accepts fields such as
-`instrument`, `market_address`, `symbol`, `limit_post_only`,
-`ioc_fill_or_kill`, and `ioc_use_margin`.
+`instrument`, `market_address`, `symbol`, `ioc_fill_or_kill`, and
+`ioc_use_margin`.
 
 ## DataCapture Config
 

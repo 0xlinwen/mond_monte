@@ -103,8 +103,6 @@ pub struct KuruVenueConfig {
     #[serde(default)]
     pub symbol: Option<String>,
     #[serde(default)]
-    pub limit_post_only: Option<bool>,
-    #[serde(default)]
     pub ioc_fill_or_kill: Option<bool>,
     #[serde(default)]
     pub ioc_use_margin: Option<bool>,

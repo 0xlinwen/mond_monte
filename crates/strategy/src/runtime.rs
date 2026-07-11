@@ -802,11 +802,14 @@ fn build_actor_slot(
     let actor: Box<dyn Actor> = match actor_type.as_str() {
         "Quoter" => {
             let owner = actor_owner(config, index);
-            Box::new(algo_mm_actors::Quoter::with_price_change_mode(
-                params,
-                required_numeric_param(&config.params, &owner, "prop_maintain")?,
-                optional_quoter_price_change_mode(&config.params, &owner)?,
-            ))
+            Box::new(
+                algo_mm_actors::Quoter::with_price_change_mode_and_post_only(
+                    params,
+                    required_numeric_param(&config.params, &owner, "prop_maintain")?,
+                    optional_quoter_price_change_mode(&config.params, &owner)?,
+                    optional_bool_param(&config.params, "post_only"),
+                ),
+            )
         }
         "Aggressor" => Box::new(algo_mm_actors::Aggressor::new(params)),
         _ => {
@@ -1115,6 +1118,10 @@ fn optional_quoter_price_change_mode(
             message: "must be one of cancel_then_submit, cancel_and_submit, modify".to_owned(),
         }),
     }
+}
+
+fn optional_bool_param(params: &Map<String, Value>, field: &str) -> bool {
+    params.get(field).and_then(Value::as_bool).unwrap_or(false)
 }
 
 fn signal_value_dirty_for(

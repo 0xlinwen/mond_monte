@@ -424,6 +424,7 @@ pub(crate) fn validate_actors(
         if actor_type == "Quoter" {
             validate_non_negative_param(&actor.params, &owner, "prop_maintain", errors);
             validate_quoter_price_change_mode(&actor.params, &owner, errors);
+            validate_optional_bool_param(&actor.params, &owner, "post_only", errors);
         }
     }
 }
@@ -853,6 +854,12 @@ fn validate_kuru_venue(venue: &KuruVenueConfig, errors: &mut Vec<ValidationError
         errors,
     );
     validate_required_string_option(venue.symbol.as_deref(), "venue.symbol", errors);
+    if venue.params.contains_key("limit_post_only") {
+        errors.push(ValidationError::new(
+            "venue.limit_post_only",
+            "post-only behavior belongs on Quoter.post_only",
+        ));
+    }
     if venue.params.contains_key("max_order_quantity") {
         validate_positive_param(&venue.params, "venue", "max_order_quantity", errors);
     }
@@ -1196,6 +1203,23 @@ fn validate_quoter_price_change_mode(
             "must be one of cancel_then_submit, cancel_and_submit, modify",
         )),
         None => errors.push(ValidationError::new(path, "must be a string")),
+    }
+}
+
+fn validate_optional_bool_param(
+    params: &Map<String, Value>,
+    owner: &str,
+    field: &str,
+    errors: &mut Vec<ValidationError>,
+) {
+    let Some(value) = params.get(field) else {
+        return;
+    };
+    if !value.is_boolean() {
+        errors.push(ValidationError::new(
+            format!("{owner}.{field}"),
+            "must be a boolean",
+        ));
     }
 }
 

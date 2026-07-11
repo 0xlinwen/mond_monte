@@ -33,6 +33,7 @@ struct PendingSubmission {
     sequence: u64,
     order: GenericOrder,
     immediate_or_cancel: bool,
+    post_only: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -231,7 +232,7 @@ impl OrderBookExchangeSimulator {
         timestamp: Timestamp,
         order: GenericOrder,
     ) -> Result<SimulatedExchangeOrder, ExecutionError> {
-        self.submit_with_mode(timestamp, order, false)
+        self.submit_with_mode(timestamp, order, false, false)
     }
 
     fn submit_ioc_generic(
@@ -239,7 +240,7 @@ impl OrderBookExchangeSimulator {
         timestamp: Timestamp,
         order: GenericOrder,
     ) -> Result<SimulatedExchangeOrder, ExecutionError> {
-        self.submit_with_mode(timestamp, order, true)
+        self.submit_with_mode(timestamp, order, true, false)
     }
 
     fn submit_with_mode(
@@ -247,6 +248,7 @@ impl OrderBookExchangeSimulator {
         timestamp: Timestamp,
         order: GenericOrder,
         immediate_or_cancel: bool,
+        post_only: bool,
     ) -> Result<SimulatedExchangeOrder, ExecutionError> {
         validate_positive_finite("price", order.price)?;
         validate_positive_finite("size", order.size)?;
@@ -271,6 +273,7 @@ impl OrderBookExchangeSimulator {
             sequence,
             order,
             immediate_or_cancel,
+            post_only,
         });
         Ok(exchange_order)
     }
@@ -976,6 +979,27 @@ impl OrderBookExchangeSimulator {
             });
             return;
         }
+        if pending.post_only
+            && self
+                .next_crossed_real_order(pending.order.side, pending.order.price)
+                .is_some()
+        {
+            let reason = "post-only simulated order would cross resting liquidity".to_owned();
+            let local_order_id = pending.order.local_order_id.clone();
+            self.order_log.push(SimulatedOrderLogRecord::rejected(
+                pending.visible_timestamp,
+                &pending.order,
+                reason.clone(),
+            ));
+            self.events.push_back(OrderEvent::Rejected {
+                timestamp: pending.visible_timestamp,
+                client_order_id: local_order_id.clone(),
+                reason,
+            });
+            self.remove_pending_cancels_for(&local_order_id);
+            self.remove_pending_modifies_for(&local_order_id);
+            return;
+        }
         let exchange_order_id = self.next_exchange_order_id();
         let key = LevelKey::new(pending.order.side, pending.order.price);
         let attached_behind_order_id = self
@@ -1335,7 +1359,12 @@ impl ExecutionVenue for OrderBookExchangeSimulator {
         ensure_instrument(&self.instrument, &request.instrument)?;
         match (request.order_type, request.time_in_force) {
             (OrderType::Limit, TimeInForce::Gtc) => {
-                self.submit_generic(request.timestamp, GenericOrder::from(&request))?;
+                self.submit_with_mode(
+                    request.timestamp,
+                    GenericOrder::from(&request),
+                    false,
+                    request.post_only,
+                )?;
             }
             (OrderType::Ioc, TimeInForce::Ioc) => {
                 self.submit_ioc_generic(request.timestamp, GenericOrder::from(&request))?;

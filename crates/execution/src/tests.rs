@@ -16,6 +16,7 @@ fn submit_limit_creates_pending_order_and_venue_request() {
                 side: Side::Buy,
                 price: 99.5,
                 quantity: 10.0,
+                post_only: true,
             }],
             100,
         )
@@ -34,6 +35,7 @@ fn submit_limit_creates_pending_order_and_venue_request() {
             time_in_force: TimeInForce::Gtc,
             price: 99.5,
             quantity: 10.0,
+            post_only: true,
         })]
     );
 
@@ -165,6 +167,7 @@ fn pending_cancel_can_receive_late_accept() {
                 side: Side::Sell,
                 price: 101.0,
                 quantity: 7.0,
+                post_only: false,
             }],
             100,
         )
@@ -223,6 +226,7 @@ fn pending_cancel_remains_cancelable_after_partial_fill() {
                 side: Side::Sell,
                 price: 101.0,
                 quantity: 7.0,
+                post_only: false,
             }],
             100,
         )
@@ -276,6 +280,48 @@ fn pending_cancel_remains_cancelable_after_partial_fill() {
 }
 
 #[test]
+fn submit_rejection_after_pending_submit_cancel_marks_order_rejected() {
+    let mut manager = OrderManager::new("Strategy:test");
+    let submit_requests = manager
+        .apply_intents(
+            [OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+                price: 101.0,
+                quantity: 7.0,
+                post_only: true,
+            }],
+            100,
+        )
+        .unwrap();
+    let client_order_id = submit_requests[0].client_order_id().clone();
+
+    manager
+        .apply_intents(
+            [OrderIntent::Cancel {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+            }],
+            101,
+        )
+        .unwrap();
+
+    manager
+        .apply_order_event(OrderEvent::Rejected {
+            timestamp: 102,
+            client_order_id: client_order_id.clone(),
+            reason: "post-only simulated order would cross resting liquidity".to_owned(),
+        })
+        .unwrap();
+
+    let order = manager.live_order(&client_order_id).unwrap();
+    assert_eq!(order.status, OrderStatus::Rejected);
+    assert_eq!(order.remaining_quantity, 0.0);
+}
+
+#[test]
 fn late_cancel_responses_after_full_fill_are_idempotent() {
     for cancel_response_accepted in [true, false] {
         let mut manager = OrderManager::new("Strategy:test");
@@ -287,6 +333,7 @@ fn late_cancel_responses_after_full_fill_are_idempotent() {
                     side: Side::Sell,
                     price: 101.0,
                     quantity: 7.0,
+                    post_only: false,
                 }],
                 100,
             )
@@ -361,6 +408,7 @@ fn cancel_all_for_actor_only_cancels_matching_open_resting_orders() {
                     side: Side::Buy,
                     price: 99.0,
                     quantity: 5.0,
+                    post_only: false,
                 },
                 OrderIntent::SubmitLimit {
                     actor_id: ActorId::from("Quoter:q1"),
@@ -368,6 +416,7 @@ fn cancel_all_for_actor_only_cancels_matching_open_resting_orders() {
                     side: Side::Sell,
                     price: 101.0,
                     quantity: 7.0,
+                    post_only: false,
                 },
                 OrderIntent::SubmitLimit {
                     actor_id: ActorId::from("Quoter:q2"),
@@ -375,6 +424,7 @@ fn cancel_all_for_actor_only_cancels_matching_open_resting_orders() {
                     side: Side::Sell,
                     price: 102.0,
                     quantity: 11.0,
+                    post_only: false,
                 },
             ],
             100,
@@ -560,6 +610,7 @@ fn terminal_gtc_orders_are_removed_from_resting_lookups() {
                 side: Side::Buy,
                 price: 99.0,
                 quantity: 4.0,
+                post_only: false,
             }],
             130,
         )
@@ -589,6 +640,7 @@ fn manager_with_live_bid() -> OrderManager {
                 side: Side::Buy,
                 price: 99.5,
                 quantity: 10.0,
+                post_only: false,
             }],
             100,
         )
@@ -616,6 +668,7 @@ fn recording_venue_records_requests_and_drains_events() {
         time_in_force: TimeInForce::Gtc,
         price: 99.5,
         quantity: 10.0,
+        post_only: false,
     };
     let mut venue = RecordingExecutionVenue::new();
 

@@ -481,6 +481,52 @@ fn crossing_submit_matches_resting_orders_at_resting_price_and_caps_liquidity() 
 }
 
 #[test]
+fn post_only_submit_rejects_instead_of_crossing_resting_liquidity() {
+    let mut simulator = simulator(0, 0);
+    simulator.on_book_snapshot(&BookSnapshot::new(
+        0,
+        "KURU.MONUSDC",
+        Vec::<FeedBookLevel>::new(),
+        vec![FeedBookLevel::new(
+            100.0,
+            vec![BookOrder::new("real-a", 3.0)],
+        )],
+    ));
+
+    let local_order_id = ClientOrderId::from("post-only-1");
+    simulator
+        .submit(SubmitOrderRequest {
+            timestamp: 1,
+            client_order_id: local_order_id.clone(),
+            actor_id: ActorId::from("Quoter:q1"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            side: Side::Buy,
+            order_type: OrderType::Limit,
+            time_in_force: TimeInForce::Gtc,
+            price: 101.0,
+            quantity: 2.0,
+            post_only: true,
+        })
+        .unwrap();
+    simulator.advance_to(1);
+
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![OrderEvent::Rejected {
+            timestamp: 1,
+            client_order_id: local_order_id.clone(),
+            reason: "post-only simulated order would cross resting liquidity".to_owned(),
+        }]
+    );
+    assert!(simulator.live_order(&local_order_id).is_none());
+    assert!(simulator.fill_log().is_empty());
+    assert_eq!(
+        simulator.real_queue(Side::Sell, 100.0),
+        vec![OrderId::from("real-a")]
+    );
+}
+
+#[test]
 fn ioc_submit_crosses_real_liquidity_and_expires_unfilled_remainder() {
     let mut simulator = simulator(0, 0);
     simulator.on_book_snapshot(&BookSnapshot::new(
@@ -505,6 +551,7 @@ fn ioc_submit_crosses_real_liquidity_and_expires_unfilled_remainder() {
             time_in_force: TimeInForce::Ioc,
             price: 101.0,
             quantity: 5.0,
+            post_only: false,
         })
         .unwrap();
     simulator.advance_to(1);
@@ -707,6 +754,7 @@ fn submit_request(
         time_in_force: TimeInForce::Gtc,
         price: 100.0,
         quantity: 1.0,
+        post_only: false,
     }
 }
 

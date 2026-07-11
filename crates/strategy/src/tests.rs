@@ -336,6 +336,7 @@ fn runtime_treats_cancel_and_replacement_sell_as_repricing_for_short_limits() {
                         side: Side::Sell,
                         price: 101.0,
                         quantity: 100.0,
+                        post_only: false,
                     },
                 ],
             )),
@@ -365,6 +366,7 @@ fn runtime_treats_cancel_and_replacement_sell_as_repricing_for_short_limits() {
                 side: Side::Sell,
                 price: 101.0,
                 quantity: 100.0,
+                post_only: false,
             },
         ]
     );
@@ -684,6 +686,7 @@ fn quoter_replenishes_fully_filled_side_on_fill_wakeup() {
             side: Side::Buy,
             price: 99.97,
             quantity: 1000.0,
+            post_only: false,
         }]
     );
 }
@@ -1004,6 +1007,7 @@ fn from_config_builds_runtime_with_actor_valuations() {
                 side: Side::Buy,
                 price: 99.98,
                 quantity: 1000.0,
+                post_only: false,
             },
             OrderIntent::SubmitLimit {
                 actor_id: ActorId::from("Quoter:json"),
@@ -1011,6 +1015,7 @@ fn from_config_builds_runtime_with_actor_valuations() {
                 side: Side::Sell,
                 price: 100.02,
                 quantity: 1000.0,
+                post_only: false,
             },
         ]
     );
@@ -1097,6 +1102,7 @@ fn linear_projector_uses_initial_positions_and_fill_updates() {
                 side: Side::Buy,
                 price: 99.89,
                 quantity: 1000.0,
+                post_only: false,
             },
             OrderIntent::SubmitLimit {
                 actor_id: ActorId::from("Quoter:global"),
@@ -1104,6 +1110,7 @@ fn linear_projector_uses_initial_positions_and_fill_updates() {
                 side: Side::Sell,
                 price: 100.09,
                 quantity: 1000.0,
+                post_only: false,
             },
         ]
     );
@@ -1126,6 +1133,7 @@ fn linear_projector_uses_initial_positions_and_fill_updates() {
                 side: Side::Buy,
                 price: 99.88,
                 quantity: 1000.0,
+                post_only: false,
             },
             OrderIntent::SubmitLimit {
                 actor_id: ActorId::from("Quoter:global"),
@@ -1133,6 +1141,7 @@ fn linear_projector_uses_initial_positions_and_fill_updates() {
                 side: Side::Sell,
                 price: 100.08,
                 quantity: 1000.0,
+                post_only: false,
             },
         ]
     );
@@ -1599,6 +1608,7 @@ fn engine_processes_book_events_through_valuation_and_strategy() {
                 side: Side::Buy,
                 price: 99.98,
                 quantity: 1000.0,
+                post_only: false,
             },
             OrderIntent::SubmitLimit {
                 actor_id: ActorId::from("Quoter:engine"),
@@ -1606,6 +1616,7 @@ fn engine_processes_book_events_through_valuation_and_strategy() {
                 side: Side::Sell,
                 price: 100.02,
                 quantity: 1000.0,
+                post_only: false,
             },
         ]
     );
@@ -2633,6 +2644,7 @@ fn assert_submit_intent(
             side,
             price,
             quantity,
+            ..
         } => {
             assert_eq!(actor_id, &ActorId::from(expected_actor_id));
             assert_eq!(instrument, &InstrumentId::from(expected_instrument));

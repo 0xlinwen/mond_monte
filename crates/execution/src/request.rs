@@ -30,6 +30,7 @@ pub struct SubmitOrderRequest {
     pub time_in_force: TimeInForce,
     pub price: f64,
     pub quantity: f64,
+    pub post_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

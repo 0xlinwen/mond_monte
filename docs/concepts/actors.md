@@ -106,6 +106,7 @@ Each Quoter has these parameters:
 - prop_skew_entry
 - prop_skew_exit
 - prop_maintain
+- post_only
 
 Parameter meanings:
 
@@ -122,6 +123,8 @@ Parameter meanings:
   reduce position.
 - `prop_maintain` controls how much edge the Strategy is willing to give up
   before canceling an existing passive order.
+- `post_only` defaults to `False`. When set to `True`, submitted limit orders
+  are marked post-only at venues that support it.
 
 With the `fair_value` Signal above, a passive quote layer can be constructed as:
 

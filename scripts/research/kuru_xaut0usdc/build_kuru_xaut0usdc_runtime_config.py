@@ -68,7 +68,6 @@ def build_runtime_config_payload(
     default_tick_size: float = DEFAULT_TICK_SIZE,
     market_address: str = KURU_XAUT0USDC_MARKET_ADDRESS,
     symbol: str = KURU_XAUT0USDC_SYMBOL,
-    limit_post_only: bool = True,
     ioc_fill_or_kill: bool = False,
     ioc_use_margin: bool = False,
     max_order_quantity: float | None = DEFAULT_MAX_ORDER_QUANTITY,
@@ -99,7 +98,6 @@ def build_runtime_config_payload(
         "instrument": TARGET_INSTRUMENT,
         "market_address": market_address,
         "symbol": symbol,
-        "limit_post_only": limit_post_only,
         "ioc_fill_or_kill": ioc_fill_or_kill,
         "ioc_use_margin": ioc_use_margin,
     }

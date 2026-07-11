@@ -350,7 +350,6 @@ pub fn build_kuru_options(venue: &VenueConfig) -> Result<KuruVenueOptions, Runti
     let venue = ensure_kuru_venue(venue)?;
     let defaults = KuruVenueOptions::default();
     Ok(KuruVenueOptions {
-        limit_post_only: venue.limit_post_only.unwrap_or(defaults.limit_post_only),
         ioc_fill_or_kill: venue.ioc_fill_or_kill.unwrap_or(defaults.ioc_fill_or_kill),
         ioc_use_margin: venue.ioc_use_margin.unwrap_or(defaults.ioc_use_margin),
     })
@@ -687,7 +686,6 @@ mod tests {
         assert_eq!(market.instrument.as_str(), "KURU.MONUSDC");
         assert_eq!(market.market_address, "0xmarket");
         assert_eq!(market.symbol, "MON_USDC");
-        assert!(options.limit_post_only);
         assert!(!options.ioc_fill_or_kill);
         assert!(options.ioc_use_margin);
     }
@@ -938,7 +936,6 @@ mod tests {
                 "instrument": "KURU.MONUSDC",
                 "market_address": "0xmarket",
                 "symbol": "MON_USDC",
-                "limit_post_only": true,
                 "ioc_fill_or_kill": false,
                 "ioc_use_margin": true
               },
