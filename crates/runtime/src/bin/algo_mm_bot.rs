@@ -326,14 +326,14 @@ fn run_shadow_live(
                 .messages
                 .is_multiple_of(settings.status_every_messages)
         {
-            println!("{}", stats.status_line());
+            println!("{}", stats.status_line(runtime.post_trade_metrics()));
         }
 
         if settings
             .max_messages
             .is_some_and(|max_messages| stats.messages >= max_messages)
         {
-            return Ok(stats.status_line());
+            return Ok(stats.status_line(runtime.post_trade_metrics()));
         }
     }
 }
@@ -397,6 +397,10 @@ impl ShadowRuntime {
         self.runner
             .poll_venue()
             .map_err(|error| CliError::Shadow(format!("{error:?}")))
+    }
+
+    fn post_trade_metrics(&self) -> algo_mm_post_trade::AsyncPostTradeMetrics {
+        self.runner.post_trade_sink.metrics()
     }
 }
 
@@ -512,7 +516,7 @@ impl ShadowLiveStats {
         }
     }
 
-    fn status_line(&self) -> String {
+    fn status_line(&self, post_trade: algo_mm_post_trade::AsyncPostTradeMetrics) -> String {
         let feeds = self
             .last_event_ts_by_instrument
             .iter()
@@ -520,7 +524,7 @@ impl ShadowLiveStats {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "shadow-live messages={} packets={} heartbeats={} bad_envelopes={} market_cycles={} order_event_cycles={} order_requests={} action_records={} fills={} last_event_ts=[{}]",
+            "shadow-live messages={} packets={} heartbeats={} bad_envelopes={} market_cycles={} order_event_cycles={} order_requests={} action_records={} fills={} post_trade_enqueued={} post_trade_dropped_full={} post_trade_dropped_disconnected={} post_trade_write_errors={} last_event_ts=[{}]",
             self.messages,
             self.packets,
             self.heartbeats,
@@ -530,6 +534,10 @@ impl ShadowLiveStats {
             self.order_requests,
             self.action_records,
             self.fill_records,
+            post_trade.enqueued,
+            post_trade.dropped_full,
+            post_trade.dropped_disconnected,
+            post_trade.write_errors,
             feeds
         )
     }
@@ -715,6 +723,32 @@ mod tests {
                 "md.okx.xauusdtp.default".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn status_line_includes_post_trade_metrics() {
+        let mut stats = ShadowLiveStats {
+            messages: 10,
+            packets: 9,
+            action_records: 2,
+            ..ShadowLiveStats::default()
+        };
+        stats
+            .last_event_ts_by_instrument
+            .insert("KURU.XAUT0USDC".to_owned(), 123);
+
+        let line = stats.status_line(algo_mm_post_trade::AsyncPostTradeMetrics {
+            enqueued: 4,
+            dropped_full: 1,
+            dropped_disconnected: 2,
+            write_errors: 3,
+        });
+
+        assert!(line.contains("post_trade_enqueued=4"));
+        assert!(line.contains("post_trade_dropped_full=1"));
+        assert!(line.contains("post_trade_dropped_disconnected=2"));
+        assert!(line.contains("post_trade_write_errors=3"));
+        assert!(line.contains("last_event_ts=[KURU.XAUT0USDC:123]"));
     }
 
     #[test]
