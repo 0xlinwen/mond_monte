@@ -1,212 +1,334 @@
 # Callback Structure
 
-The runtime is callback-driven. Market-data packets enter the engine, feeds are
-updated, Signals run in dependency order, mode-specific consumers observe the
-results, and packet-tail cleanup resets impulse state.
+The Signal runtime is callback-driven. A market-data packet updates one or more
+Feeds, subscribed Signals react, derived Signals recompute from dependency
+values, and packet-tail callbacks give impulse and packet-final Signals a
+well-defined place to emit or reset.
 
-The important callback phases are:
+This page is written for people adding new Signals. If you only remember one
+thing, remember this:
 
-- market-update callbacks for book and trade updates.
-- pre-reset end-of-packet callbacks for packet-final Signal values.
-- after-packet cleanup callbacks for transient or impulse state.
-- synthetic clock callbacks from `VenueEventLoop`, used by SignalDump,
-  historical simulation, and live runtime when signal `TimeClock`s or sampler
-  clocks fire between market-data packets.
+> Subscribe to the raw event only when your Signal needs the raw event payload.
+> Depend on other Signals when your Signal only needs their current output.
 
-See [Packet Lifecycle](../architecture/packet-lifecycle.md) for the detailed order
-of operations.
+The detailed packet-by-packet order is documented in
+[Packet Lifecycle](../architecture/packet-lifecycle.md). This page explains the
+conceptual model and the callback choices a new Signal author needs.
 
-## Valuation Layer
+## The Mental Model
 
-The valuation layer contains Feeds and Signals. `VenueEventLoop` orders packets
-and clock ticks before mode-specific handlers call into `MarketDataEngine` and
-the valuation dependency graph.
+Every Signal owns two output slots:
 
-## Feeds
+- `value`: a `SignalValue`, usually a number.
+- `is_valid`: whether downstream consumers may use `value`.
 
-A Feed is associated with a single exchange-instrument tuple, such as
-`(Coinbase, MON/USD)`.
+The runtime stores a snapshot of every Signal output in `SignalContext`.
+Callbacks read dependencies from that context, update their own internal state,
+and return a `SignalUpdate`:
 
-A Feed has:
-
-- A `BuyBook`.
-- A `SellBook`.
-- One or more book update subscription lists.
-- One or more trade update subscription lists.
-
-`BuyBook` and `SellBook` are properties of the Feed and can be consulted at any
-time, not only while handling a market-data callback.
-
-Each book consists of price levels ordered from best to worst:
-
-- `BuyBook` levels are ordered from highest bid to lowest bid.
-- `SellBook` levels are ordered from lowest offer to highest offer.
-
-Each level may contain multiple orders. If the upstream source does not expose
-order granularity, the level contains one aggregate order with the full level
-size.
-
-When new market data arrives, `MarketDataEngine` applies the normalized packet
-to the relevant Feed. The Feed stores the current book and its subscription
-lists; `MarketDataEngine` and `ValuationRuntime` orchestrate callback dispatch
-after the Feed has been updated. If the update is a single level or
-order-granularity book change, subscribed Signals receive `on_book_update` with
-a `BookUpdate` message:
-
-```text
-BookUpdate = {
-    timestamp,
-    side,
-    price,
-    qty_before,
-    qty_after,
-    level   # optional: zero-indexed rank of price on `side` at the
-            # time of the update; populated by parsers that publish
-            # per-level deltas (e.g. Coinbase l2update).
+```rust
+SignalUpdate {
+    value_dirty: bool,
+    validity_changed: bool,
 }
 ```
 
-When a venue publishes a snapshot or incremental update that touches multiple
-aggregate levels, for example a Coinbase `l2update` row, the engine applies the
-whole batch to the Feed and subscribed Signals receive
-`on_multi_level_book_update` once. The event carries the final Feed view plus
-the vector of touched `BookUpdate`s. Snapshot events also use this callback and
-carry an empty update vector. Built-in book Signals such as `Midpoint`,
-`PriceForSize`, and `PriceForNotional` recompute once from the final Feed state
-instead of once per changed level.
+`SignalUpdate` does not carry the new value. After a callback returns, the
+runtime calls the Signal's `value()` and `is_valid()` methods and refreshes the
+context snapshot. Downstream Signals are scheduled only if the returned dirty
+flags say something changed.
 
-If the update includes trade changes, subscribed Signals receive
-`on_trade_update` with a `TradeUpdate` message:
+The dependency graph is topologically sorted. If `B` depends on `A`, then `A`
+is always visited before `B` within a propagation pass.
 
-```text
-TradeUpdate = {
-    timestamp,
-    side,
-    price,
-    size
+## Choosing The Right Callback
+
+Use this table when deciding how a new Signal should update.
+
+| Signal behavior | Declare | Implement | Typical examples |
+| --- | --- | --- | --- |
+| Reads the current book for an instrument when source book data changes | `book_update_subscriptions()` | `on_book_update`; optionally `on_multi_level_book_update` | `Midpoint`, `BookField`, `PriceForSize`, `PriceForNotional` |
+| Reads trade prints for an instrument | `trade_update_subscriptions()` | `on_trade_update` | `TradeAttrImpulse`, trade counters |
+| Recomputes from other Signal values | `dependencies()` | `on_signal_update` and often `on_signal_valid_update` | `Expression`, `LinearCombination`, `Hold`, `EMA` |
+| Emits a packet-final value after all updates in the packet | `before_end_of_packet_subscribed()` and `dependencies()` for inputs | `on_before_end_of_packet` | `Accumulator` |
+| Emits an event inside the packet, then resets before the next packet | `after_packet_subscribed()` | `on_after_packet` | `TradeAttrImpulse`, `TimeClock` cleanup |
+| Reacts to cleanup-driven changes from upstream impulses | `dependencies()` | `on_after_packet_signal_changed` | clocked or impulse-driven derived Signals |
+| Reacts to synthetic wall-clock ticks | `time_clock_subscribed()` | `on_time_clock` and `on_time_clock_cleanup` | `TimeClock` |
+
+Dependencies and feed subscriptions are separate. A Signal that depends on
+`Midpoint(KURU.MONUSDC)` does not automatically receive KURU book callbacks. It
+will be called after `Midpoint` returns a dirty `SignalUpdate`.
+
+## Market-Data Callbacks
+
+Market-data callbacks are for source Signals, meaning Signals whose value is
+computed directly from a Feed event.
+
+For each normalized book or trade update:
+
+1. `MarketDataEngine` updates the `Feed` first.
+2. It dispatches the matching callback to subscribed Signals in topological
+   order:
+   - `on_book_update` for single-level or order-level book changes.
+   - `on_multi_level_book_update` for snapshots and multi-level book batches.
+   - `on_trade_update` for trade prints.
+3. After each Signal callback, the runtime refreshes that Signal's snapshot in
+   `SignalContext`.
+4. If the callback returned dirty flags, downstream Signals are scheduled.
+5. The dependency phase runs downstream `on_signal_update` and
+   `on_signal_valid_update` callbacks in topological order.
+
+The callback event contains the updated `Feed` view. If your Signal needs best
+bid, best ask, depth, or book-derived prices, read them from the event's Feed
+or through helpers on `SignalContext`.
+
+Multi-level book updates are intentionally one callback. A Coinbase-style
+`l2update` batch that touches many levels should usually produce one Signal
+recompute from the final Feed state, not one recompute per touched level.
+
+Synthetic book callbacks can be emitted after trade cleaning. They refresh
+book-derived Signals from the locally cleaned Feed, but they are not source
+exchange book messages. SignalDump `BookSampler`s ignore synthetic callbacks;
+custom Signals should decide explicitly whether synthetic callbacks should
+count as market events.
+
+## Dependency Callbacks
+
+Dependency callbacks are for derived Signals. These Signals do not need the raw
+book or trade payload; they need other Signal outputs.
+
+A derived Signal must list every Signal it reads in `dependencies()`. The
+runtime uses that list to:
+
+1. Validate that all inputs exist.
+2. Topologically order the graph.
+3. Schedule the derived Signal when an input returns dirty flags.
+
+During the dependency phase, each scheduled Signal can receive two callbacks in
+one visit:
+
+1. `on_signal_update` if any dependency's value path is dirty.
+2. `on_signal_valid_update` if any dependency's validity changed.
+
+Value and validity are separate because both matter to trading logic. A
+dependency can become invalid without changing its last numeric value, and that
+must still reach downstream Signals.
+
+Most derived Signals share one recompute helper between the two callbacks. For
+example, a midpoint-spread expression may recompute on either value changes or
+validity changes. Other Signals treat them differently. `EMA`, for example,
+only invalidates on a validity change if its clock is active.
+
+## Packet-Tail Callbacks
+
+Some Signals are about the whole packet rather than one market update.
+
+### Before End Of Packet
+
+`on_before_end_of_packet` runs after all market updates in the packet have
+updated Feeds and Signals, but before packet-final consumers sample state.
+
+Use it when downstream code should observe a packet-final value. `Accumulator`
+uses this phase: it waits until all updates in the packet are done, then adds
+its input if its snap Signal fired.
+
+If a Signal changes in this phase, normal dependency propagation runs. That
+means downstream Signals receive `on_signal_update` and
+`on_signal_valid_update` before end-of-packet consumers sample.
+
+### After Packet
+
+`on_after_packet` runs after packet-final consumers have had a chance to
+observe state. Use it for cleanup.
+
+Impulse Signals usually follow this pattern:
+
+1. A feed callback emits an event value and returns `value_dirty = true`.
+2. Downstream Signals, Actors, and SignalDump can observe that event inside the
+   packet.
+3. `on_after_packet` resets the value to the neutral value before the next
+   packet.
+
+After-packet changes do not use the normal dependency callbacks. Dependents are
+called through `on_after_packet_signal_changed`. This keeps cleanup work from
+looking like a new source market-data event.
+
+## Time-Clock Callbacks
+
+`VenueEventLoop` can emit synthetic clock ticks between real market-data
+packets. These are used by `TimeClock`, SignalDump clock samplers, historical
+simulation, and live runtime clock-driven Signals.
+
+A time-clock tick has no exchange update, but it still runs the packet-tail
+shape:
+
+1. `on_time_clock` sets clock Signals for the timestamp.
+2. Normal dependency propagation runs from those clock changes.
+3. `on_before_end_of_packet` runs so packet-final Signals can react to the
+   clock pulse.
+4. Consumers such as SignalDump samplers or strategy Actors can observe the
+   packet-final values.
+5. `on_time_clock_cleanup` resets clock Signals.
+6. Cleanup-driven dependents run through `on_after_packet_signal_changed`.
+
+Use a `TimeClock` dependency when a Signal should update on a time grid without
+subscribing to market-data updates.
+
+## Returning Correct Dirty Flags
+
+The most common bug in a new Signal is returning the wrong `SignalUpdate`.
+
+Use these rules:
+
+- Return `value_dirty = true` when downstream Signals should react to this
+  callback as a value event.
+- Return `validity_changed = true` when `is_valid` changed.
+- Return both when both changed.
+- Return `SignalUpdate::none()` only when downstream Signals should not run.
+
+For ordinary continuous Signals, `value_dirty` usually means the stored value
+actually changed. For impulse or event Signals, `value_dirty` may be true even
+when the numeric value is the same as before. Example: two consecutive buy
+trades both emit `+1`; downstream trade-driven Signals still need to see the
+second event.
+
+When a Signal becomes invalid, it may keep its old numeric value internally.
+That is acceptable because consumers must check `is_valid`. The important part
+is returning `validity_changed = true` if validity changed.
+
+## Writing A Signal: Practical Patterns
+
+### Source Book Signal
+
+Use this when the Signal reads book state directly.
+
+```rust
+fn book_update_subscriptions(&self) -> &[InstrumentId] {
+    &self.book_update_subscriptions
+}
+
+fn on_book_update(&mut self, ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
+    let next = compute_from_feed(ctx, &event.feed);
+    self.set_number_and_validity(next)
 }
 ```
 
-The update message describes the incremental change. Subscribers that need the
-full current book should read the Feed's `BuyBook` or `SellBook`.
+If multi-level batches should be recomputed once from the final book, rely on
+the default `on_multi_level_book_update`, which calls `on_book_update` with an
+aggregate event. Override it only when the touched-level vector matters.
 
-Feed subscriber lists are derived from Signal dependency declarations and are
-walked in topological order according to the dependency graph described below.
+### Source Trade Impulse
 
-## Signals And Subscribers
+Use this when each trade is an event.
 
-A Subscriber can subscribe to zero or more Feeds and zero or more Signals.
+```rust
+fn trade_update_subscriptions(&self) -> &[InstrumentId] {
+    &self.trade_update_subscriptions
+}
 
-When a Subscriber is constructed, it declares the Feeds and Signals it depends
-on. For each Feed dependency, it subscribes to book updates, trade updates, or
-both. For each Signal dependency, it subscribes to notifications when that
-Signal changes.
+fn after_packet_subscribed(&self) -> bool {
+    true
+}
 
-The primary kinds of Subscribers are:
+fn on_trade_update(&mut self, _ctx: &SignalContext, event: &FeedTradeUpdate) -> SignalUpdate {
+    self.value = SignalValue::Number(event.update.size);
+    self.is_valid = true;
+    SignalUpdate {
+        value_dirty: true,
+        validity_changed: false,
+    }
+}
 
-- Signals.
-- Actors.
-- DataCapture processes.
-
-A Signal is a Subscriber that outputs a single value and an `is_valid` boolean.
-The value is only safe to consume when `is_valid = true`. A Signal may also
-maintain internal state. A Signal has its own subscription list containing
-Subscribers that depend on it.
-
-Humans write code for new Signal types and add those definitions to this repo.
-Each Signal definition lives in a separate file. Signal families are registered
-by name.
-
-Each Signal takes a JSON parameter set that controls its behavior. Example
-Signal parameters include `instrument`, `num_levels`, and `ema_length`. When a
-Signal initializes, it reads its JSON parameter set and makes the appropriate
-Feed or Signal subscriptions.
-
-`PriceForSize` is a Signal that estimates the average fill price available for
-a particular base size. For a given `target_qty`, `metric="bid"` walks bid
-depth and returns the VWAP for selling that size, `metric="ask"` walks ask
-depth and returns the VWAP for buying that size, and `metric="mean"` returns
-the average of those two VWAP prices. `mean` is the default. It is valid only
-when the selected metric has enough displayed depth to satisfy `target_qty`.
-
-Every Signal has an `id` specified in JSON. The ID takes this form:
-
-```text
-SignalName:<deterministic_identifier>
+fn on_after_packet(&mut self, _ctx: &SignalContext) -> SignalUpdate {
+    self.set_number_and_validity(Some(0.0))
+}
 ```
 
-In the Python helper library, the deterministic identifier is generated from a
-hash of the Signal's parameters after recursively converting them to a sorted
-JSON representation. Constructing the same Signal twice with the same
-parameters must produce the same ID, even if the parameter dictionary was
-written in a different key order. Changing any parameter should produce a
-different ID.
+The event callback marks the value dirty even if the same size repeats. The
+cleanup callback resets the impulse after consumers have observed it.
 
-When one Signal depends on another Signal, it refers to the dependency by the
-dependency Signal's `id`. Nested Signal objects in Python are therefore
-serialized as ID references in JSON. The referenced Signal definitions must
-also appear in the top-level `signals` list of the Strategy or DataCapture
-spec.
+### Derived Signal
 
-A Subscriber may implement:
+Use this when the Signal reads other Signal outputs.
 
-```text
-on_book_update
-on_multi_level_book_update
-on_trade_update
-on_signal_update
-on_signal_valid_update
+```rust
+fn dependencies(&self) -> &[SignalId] {
+    &self.dependencies
+}
+
+fn on_signal_update(&mut self, ctx: &SignalContext) -> SignalUpdate {
+    self.recompute(ctx)
+}
+
+fn on_signal_valid_update(&mut self, ctx: &SignalContext) -> SignalUpdate {
+    self.recompute(ctx)
+}
 ```
 
-The base Subscriber implementation is a no-op for each method. Specific Signals
-and Actors override only the callbacks they need.
+Inside `recompute`, read each input with `ctx.number(&id)` and
+`ctx.is_valid(&id)`. Do not read a Signal from context unless it appears in
+`dependencies()`.
 
-Signals and Actors are treated the same for Signal notifications. If either
-kind of Subscriber depends on a Signal, it can receive `on_signal_update` when
-that Signal's value changes and `on_signal_valid_update` when that Signal's
-`is_valid` state changes.
+### Packet-Final Signal
 
-## Event Loop And Dependency Graph
+Use this when the Signal should update once per packet from final dependency
+state.
 
-During initialization, each Subscriber declares its dependencies. The system
-uses those declarations to build a dependency graph and topologically sort
-subscribers.
+```rust
+fn before_end_of_packet_subscribed(&self) -> bool {
+    true
+}
 
-This ordering ensures that upstream Signals update before downstream
-Subscribers that depend on them. Each Subscriber is visited once during the
-Signal dependency update phase, but it may receive both `on_signal_update` and
-`on_signal_valid_update` during that visit.
+fn on_before_end_of_packet(&mut self, ctx: &SignalContext) -> SignalUpdate {
+    self.recompute_from_packet_final_state(ctx)
+}
+```
 
-Signals maintain separate dirty state for value changes and validity changes.
-If a Signal's value changes, its value dirty bit is set to true. If a Signal's
-`is_valid` boolean changes, its validity dirty bit is set to true.
+This is the right place for accumulators and end-of-packet snapshots. Do not
+use `on_after_packet` if downstream consumers need to observe the value in the
+same packet.
 
-Actors are terminal Strategy subscribers, not members of the `ValuationRuntime`
-Signal graph. After market-data Signal propagation, `StrategyEngine` snapshots
-fair values and calls Actors whose valuation Signals changed. Those Actors may
-emit order intents, which are then gated by Strategy mode and risk constraints.
+## Common Mistakes
 
-Live and historical modes share the downstream packet path through
-`MarketDataEngine`. Historical mode uses `HistoricalMarketDataReader` to read
-per-instrument Avro streams and `HistoricalReplayRun` to merge configured feed
-streams without reordering packets inside a feed. Live mode should use an
-equivalent live reader or adapter outside `MarketDataEngine`.
+- **Depending on a Signal is not a feed subscription.** If you need the raw
+  trade or book event payload, subscribe to that feed directly.
+- **Subscribing to a feed is not a dependency.** If you read another Signal
+  from `SignalContext`, list it in `dependencies()`.
+- **Context is a snapshot.** During a callback, use `self` for your own current
+  mutable state. Use `SignalContext` for other Signals' last refreshed outputs.
+- **Validity changes need callbacks too.** If an input becomes invalid, a
+  downstream Signal must usually invalidate or stop updating.
+- **Impulse Signals often dirty same-valued outputs.** Event identity can matter
+  even when the number repeats.
+- **Cleanup belongs after packet.** Packet-final values belong before end of
+  packet; neutralizing impulses belongs after packet.
+- **Tests should include timing.** Add tests for market-update callbacks,
+  validity-only changes, end-of-packet behavior, and after-packet cleanup when
+  the Signal uses those phases.
 
-The detailed callback sequence for market updates, end-of-packet observation,
-and after-packet impulse cleanup lives in
-[Packet Lifecycle](../architecture/packet-lifecycle.md).
-That page also describes where Strategy Actors and DataCapture are called.
+## Where Consumers Fit
+
+Signals are the shared valuation graph. Strategy Actors and SignalDump are
+terminal consumers of that graph.
+
+- Strategy Actors run after market-update Signal propagation, then again at the
+  end-of-packet path when applicable. Actors can react to valuation Signal value
+  or validity changes, but Actor outputs do not feed back into Signals.
+- SignalDump samples rows from the same Signal graph. Intra-packet samplers see
+  market-update values. End-of-packet samplers see pre-reset packet-final
+  values. After-packet cleanup prepares the graph for the next packet.
 
 ```mermaid
 flowchart TD
-    Live[Live exchange packet source] --> LiveReader[Live reader or adapter]
-    Historical[Historical normalized files] --> HistoricalReader[HistoricalMarketDataReader]
-    HistoricalReader --> Replay[HistoricalReplayRun]
-    LiveReader --> Packet[MarketDataPacket]
-    Replay --> Packet
-    Packet --> Engine[MarketDataEngine]
-    Engine --> Feed[Feed update]
-    Feed --> Signals[Signals in topological order]
-    Signals --> Actors[Strategy Actors]
-    Signals --> Capture[DataCapture terminal subscriber]
+    Packet["MarketDataPacket"] --> Feed["Feed state update"]
+    Feed --> Source["Subscribed source Signals"]
+    Source --> Derived["Derived Signals via dependencies"]
+    Derived --> BeforeEOP["Before-end-of-packet Signals"]
+    BeforeEOP --> Consumers["Actors and SignalDump sampling"]
+    Consumers --> Cleanup["After-packet cleanup"]
+    Cleanup --> NextPacket["Next packet"]
 ```
+
+For a step-by-step trace of the full packet path, see
+[Packet Lifecycle](../architecture/packet-lifecycle.md). For implementation
+steps, see [Writing A New Signal](../core-workflow/writing-a-new-signal.md).
