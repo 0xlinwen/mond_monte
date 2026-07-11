@@ -137,6 +137,7 @@ impl OrderBookExchangeSimulator {
         instrument: impl Into<InstrumentId>,
         config: OrderBookExchangeSimulatorConfig,
     ) -> Self {
+        config.assert_valid();
         Self {
             instrument: instrument.into(),
             config,
@@ -380,6 +381,21 @@ impl OrderBookExchangeSimulator {
 
     pub fn poll_events(&mut self) -> Vec<OrderEvent> {
         self.events.drain(..).collect()
+    }
+
+    pub fn poll_events_until(&mut self, timestamp: Timestamp) -> Vec<OrderEvent> {
+        let mut due = Vec::new();
+        let mut pending = VecDeque::new();
+        while let Some(event) = self.events.pop_front() {
+            if event.timestamp() <= timestamp {
+                due.push(event);
+            } else {
+                pending.push_back(event);
+            }
+        }
+        self.events = pending;
+        due.sort_by_key(OrderEvent::timestamp);
+        due
     }
 
     pub fn advance_to(&mut self, timestamp: Timestamp) {
@@ -815,7 +831,7 @@ impl OrderBookExchangeSimulator {
         if quantity <= QTY_EPSILON {
             return 0.0;
         }
-        let Some((fill_quantity, side, remaining_size, fully_filled)) = ({
+        let Some((fill_quantity, side, remaining_size, fully_filled, accepted_timestamp)) = ({
             let Some(order) = self.live_orders.get_mut(local_order_id) else {
                 return 0.0;
             };
@@ -833,6 +849,7 @@ impl OrderBookExchangeSimulator {
                 order.side,
                 order.remaining_size,
                 fully_filled,
+                order.accepted_timestamp,
             ))
         }) else {
             return 0.0;
@@ -857,7 +874,10 @@ impl OrderBookExchangeSimulator {
             remaining_size,
             fully_filled,
         });
-        let visible_timestamp = self.config.fill_visible_timestamp(timestamp);
+        let visible_timestamp = self
+            .config
+            .fill_visible_timestamp(timestamp)
+            .max(accepted_timestamp);
         let fill_event = OrderEvent::Filled {
             timestamp: visible_timestamp,
             client_order_id: local_order_id.clone(),

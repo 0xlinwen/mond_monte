@@ -276,20 +276,53 @@ fn fill_event_waits_for_positive_fill_delta() {
 }
 
 #[test]
-fn fill_event_timestamp_allows_negative_fill_delta() {
+fn negative_fill_delta_requires_request_latencies_at_least_lookahead() {
+    assert!(
+        OrderBookExchangeSimulatorConfig::new(4, 5)
+            .with_fill_delta_vs_md_ms(-5)
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("submit_latency_to_md_ms")
+    );
+    assert!(
+        OrderBookExchangeSimulatorConfig::new(5, 4)
+            .with_fill_delta_vs_md_ms(-5)
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("cancel_latency_to_md_ms")
+    );
+    assert!(
+        OrderBookExchangeSimulatorConfig::new(5, 5)
+            .with_modify_latency_to_md_ms(4)
+            .with_fill_delta_vs_md_ms(-5)
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("modify_latency_to_md_ms")
+    );
+    assert!(
+        OrderBookExchangeSimulatorConfig::new(5, 5)
+            .with_fill_delta_vs_md_ms(-5)
+            .validate()
+            .is_ok()
+    );
+}
+
+#[test]
+fn fill_event_timestamp_allows_negative_fill_delta_after_acceptance() {
     let mut simulator = OrderBookExchangeSimulator::new(
         "KURU.MONUSDC",
-        OrderBookExchangeSimulatorConfig::new(0, 0).with_fill_delta_vs_md_ms(-5),
+        OrderBookExchangeSimulatorConfig::new(5, 5).with_fill_delta_vs_md_ms(-5),
     );
     let local_order_id = ClientOrderId::from("local-1");
     simulator
         .submit_order(
-            5_000_000,
+            0,
             GenericOrder::new(local_order_id.clone(), Side::Sell, 101.0, 10.0),
         )
         .unwrap();
-    simulator.advance_to(5_000_000);
-    simulator.poll_order_events();
 
     simulator.on_trade_update(
         &InstrumentId::from("KURU.MONUSDC"),
@@ -297,19 +330,28 @@ fn fill_event_timestamp_allows_negative_fill_delta() {
     );
 
     assert_eq!(simulator.fill_log()[0].timestamp, 5_000_002);
+    assert!(simulator.poll_events_until(4_999_999).is_empty());
     assert_eq!(
-        simulator.poll_order_events(),
-        vec![OrderEvent::Filled {
-            timestamp: 2,
-            client_order_id: local_order_id,
-            fill_id: "sim-fill-1".to_owned(),
-            liquidity: FillLiquidity::Passive,
-            side: Side::Sell,
-            price: 101.0,
-            quantity: 10.0,
-            fee_quote: 0.0,
-        }]
+        simulator.poll_events_until(5_000_000),
+        vec![
+            OrderEvent::Accepted {
+                timestamp: 5_000_000,
+                client_order_id: local_order_id.clone(),
+                venue_order_id: VenueOrderId::from("sim-1"),
+            },
+            OrderEvent::Filled {
+                timestamp: 5_000_000,
+                client_order_id: local_order_id,
+                fill_id: "sim-fill-1".to_owned(),
+                liquidity: FillLiquidity::Passive,
+                side: Side::Sell,
+                price: 101.0,
+                quantity: 10.0,
+                fee_quote: 0.0,
+            }
+        ]
     );
+    assert!(simulator.poll_order_events().is_empty());
 }
 
 #[test]

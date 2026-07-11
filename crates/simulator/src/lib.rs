@@ -9,7 +9,7 @@ mod reject_reason;
 mod simulator;
 mod util;
 
-pub use config::OrderBookExchangeSimulatorConfig;
+pub use config::{OrderBookExchangeSimulatorConfig, OrderBookExchangeSimulatorConfigError};
 pub use multi::MultiInstrumentOrderBookExchangeSimulator;
 pub use orders::{
     SimulatedCancelRequest, SimulatedExchangeOrder, SimulatedModifyRequest, SimulatedOrder,

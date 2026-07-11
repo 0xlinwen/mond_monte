@@ -20,6 +20,11 @@ impl MultiInstrumentOrderBookExchangeSimulator {
     ) -> Result<Self, ExecutionError> {
         let mut simulators = BTreeMap::new();
         for (instrument, config) in configs {
+            config.validate().map_err(|error| {
+                ExecutionError::new(format!(
+                    "invalid simulator config for instrument {instrument}: {error}"
+                ))
+            })?;
             if simulators
                 .insert(
                     instrument.clone(),
@@ -46,10 +51,40 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         }
     }
 
+    pub fn fill_lookahead_ns(&self) -> Timestamp {
+        self.simulators
+            .values()
+            .map(|simulator| simulator.config().fill_lookahead_ns())
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub fn advance_lookahead_group_to(&mut self, lookahead_ns: Timestamp, timestamp: Timestamp) {
+        for simulator in self.simulators.values_mut() {
+            if simulator.config().fill_lookahead_ns() == lookahead_ns {
+                simulator.advance_to(timestamp);
+            }
+        }
+    }
+
     pub fn on_market_data_packet(&mut self, packet: &MarketDataPacket) {
         for update in packet.updates() {
             for simulator in self.simulators.values_mut() {
                 simulator.on_market_data_update(update);
+            }
+        }
+    }
+
+    pub fn on_market_data_packet_for_lookahead_group(
+        &mut self,
+        lookahead_ns: Timestamp,
+        packet: &MarketDataPacket,
+    ) {
+        for update in packet.updates() {
+            for simulator in self.simulators.values_mut() {
+                if simulator.config().fill_lookahead_ns() == lookahead_ns {
+                    simulator.on_market_data_update(update);
+                }
             }
         }
     }
@@ -66,6 +101,16 @@ impl MultiInstrumentOrderBookExchangeSimulator {
             .values()
             .flat_map(OrderBookExchangeSimulator::fill_log)
             .collect()
+    }
+
+    pub fn poll_until(&mut self, timestamp: Timestamp) -> Vec<OrderEvent> {
+        let mut events = self
+            .simulators
+            .values_mut()
+            .flat_map(|simulator| simulator.poll_events_until(timestamp))
+            .collect::<Vec<_>>();
+        events.sort_by_key(OrderEvent::timestamp);
+        events
     }
 
     fn simulator_for_mut(

@@ -77,7 +77,7 @@ Each simulator config has one executable instrument and these timing fields:
 | `submit_latency_to_md_ms` | `0` | Delay from a Strategy submit decision to when the simulated order becomes visible on the replay timeline. |
 | `cancel_latency_to_md_ms` | `0` | Delay from a Strategy cancel decision to when the cancel reaches the simulated exchange. |
 | `modify_latency_to_md_ms` | `cancel_latency_to_md_ms` | Delay from a Strategy modify decision to when the modify reaches the simulated exchange. |
-| `fill_delta_vs_md_ms` | `0` | Timestamp delta between the market-data event that caused a fill and the fill response timestamp visible to the Strategy. May be positive or negative, with the negative-value limitation below. |
+| `fill_delta_vs_md_ms` | `0` | Timestamp delta between the market-data event that caused a fill and the fill response timestamp visible to the Strategy. May be positive or negative. |
 
 The `*_latency_to_md_ms` fields are nonnegative request delays. If a submit is
 sent at timestamp `t` with `submit_latency_to_md_ms = 400`, the order can be
@@ -86,16 +86,26 @@ accepted, matched, or rest in the simulated book when replay time reaches
 
 `fill_delta_vs_md_ms` is different: it shifts fill response timestamps relative
 to the market-data event that caused the fill. A positive value delays fill
-visibility. A negative value gives the fill an earlier timestamp, but the fill
-is still only discovered after the simulator processes the market-data update
-that caused it.
+visibility. A negative value models private execution responses arriving before
+the public market-data packet that revealed the trade. In that case, the
+simulator runs with a private market-data lookahead of
+`-fill_delta_vs_md_ms`: before the Strategy processes a public packet or
+`TimeClock` at timestamp `t`, the simulator has already processed market data
+through `t - fill_delta_vs_md_ms` and releases any simulated responses whose
+response timestamp is `<= t`.
 
-Important limitation: negative `fill_delta_vs_md_ms` does not rewind the replay
-loop. It can stamp the fill with an earlier timestamp and make it available
-immediately after the causing market-data update is processed, but any packets
-or clock ticks between that earlier timestamp and the causing update have
-already run. Treat negative values as a timestamp/order-display approximation,
-not a fully causal early-fill simulation.
+The Strategy still evaluates signals and books only at the public replay cursor.
+Future packets used by the simulator lookahead do not update Strategy market
+data until the public event loop reaches them.
+
+Negative fill deltas require the request-latency fields to be at least the
+lookahead: `submit_latency_to_md_ms`, `cancel_latency_to_md_ms`, and
+`modify_latency_to_md_ms` must all be `>= -fill_delta_vs_md_ms`. The
+simulator rejects configs that do not satisfy that invariant. This keeps new
+requests emitted at public time `t` from changing simulated exchange state inside
+the already-processed lookahead window. Fill response timestamps are also clamped
+to the simulated order's acceptance timestamp, so fills can arrive before public
+market data but not before the order is accepted.
 
 ## Submit, Cancel, Modify, And Fill Behavior
 
