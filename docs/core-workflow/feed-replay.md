@@ -1,43 +1,172 @@
 # Run Feed Replay
 
-Status: describes current feed replay usage.
+`feed_replay` is the quickest way to inspect normalized historical market data
+for one instrument at the book-update level. It replays the same historical
+packet stream used by SignalDump and historical simulation, applies every
+update to `MarketDataEngine`, and prints the feed-owned book after selected
+updates.
 
-## Table of Contents
+Use it when you want to answer questions like:
 
-- [When To Use It](#when-to-use-it)
-- [Example](#example)
-- [Data Location](#data-location)
-- [Runtime Path](#runtime-path)
+- did the normalized file contain this packet, update, trade, or order id?
+- did a book update move the best bid or ask the way the signal saw it?
+- did an exchange parser produce a locked, crossed, or stale-looking book?
+- is a surprising SignalDump or simulation value already visible in raw feed
+  state?
 
-`feed_replay` replays normalized historical market data for one instrument and
-prints packet boundaries, book state, and update attributes.
+## Quick Start
 
-## When To Use It
-
-Use it when:
-
-- a signal value looks wrong.
-- a book appears locked or crossed.
-- a trade is far from displayed market.
-- an exchange parser needs debugging.
-
-## Example
-
-Example:
+From the repo root:
 
 ```sh
-cargo run -p algo-mm-market-data --bin feed_replay -- \
+cargo run -q -p algo-mm-market-data --bin feed_replay -- \
   --instrument KURU.MONUSDC \
-  --start "2026-06-21T19:00:00Z" \
-  --end "2026-06-21T19:01:00Z"
+  --date 2026-05-26 \
+  --start-time 00:00:00 \
+  --stop-time 00:01:00 \
+  --type bbo \
+  --market-data-root tests/fixtures/market_data
 ```
 
-## Data Location
+Times are UTC. `--start-time` is inclusive and `--stop-time` is exclusive, and
+both must be on the `--date` provided.
 
-If market data is not local, fetch or sync it first with the market-data sync
-tools or run the command on a host that already has the files.
+If no `--type` is provided, the command prints every update in the requested
+window:
 
-## Runtime Path
+```sh
+cargo run -q -p algo-mm-market-data --bin feed_replay -- \
+  --instrument PERPL.MON-PERP \
+  --date 2026-06-03 \
+  --start-time 12:00:00 \
+  --stop-time 12:00:10
+```
 
-`feed_replay` should use the same `MarketDataEngine` path as SignalDump and
-strategy replay. It is a diagnostic tool, not a separate parser contract.
+## Event Filters
+
+`--type` controls which updates are printed, not which updates are applied. The
+tool still replays all updates needed to keep the book state correct.
+
+Valid filter values:
+
+- `trade` or `trades`: print trade updates.
+- `bbo` or `bbo_quantity`: print updates where best bid or ask price or
+  aggregate quantity changes.
+- `bbo_price`: print updates where best bid or ask price changes.
+- `all`: print every update in the requested range.
+
+Filters can be repeated or comma-separated. They are combined with OR
+semantics:
+
+```sh
+cargo run -q -p algo-mm-market-data --bin feed_replay -- \
+  --instrument KURU.MONUSDC \
+  --date 2026-05-26 \
+  --start-time 00:00:00 \
+  --stop-time 00:05:00 \
+  --type trade,bbo_price \
+  --market-data-root tests/fixtures/market_data
+```
+
+Use `bbo_price` when you only care about spread or midpoint changes. Use `bbo`
+when a signal depends on best-level quantity, queue depth, or notional at the
+top of book.
+
+## Reading Output
+
+The first line shows the instrument and replay window. Printed packets then
+look like this:
+
+```text
+----------------------------- packet 0 -----------------------------
+  timestamp:                1782068416994000000 [2026-06-21T19:00:16.994000000Z]
+  updates:                  15
+
+update 0
+  update_type:              LevelUpdate
+  instrument:               KURU.MONUSDC
+  timestamp:                1782068416994000000 [2026-06-21T19:00:16.994000000Z]
+  source_event_type:        ...
+  side:                     Buy
+  price:                    0.123456
+  qty_before:               1.000000
+  qty_after:                2.000000
+book instrument=KURU.MONUSDC top_10:
+  asks:
+     1 price=0.124000 total=       10.000000
+     0 price=0.123900 total=        4.000000
+  bids:
+     0 price=0.123456 total=        2.000000
+     1 price=0.123400 total=        9.000000
+```
+
+Important details:
+
+- `packet N` is the display-local packet number for packets that had at least
+  one printed update.
+- `updates` is the total number of updates in that market-data packet, not just
+  the number that matched your filter.
+- `update N` is the display-local index among printed updates within that
+  packet.
+- `timestamp` is printed as nanoseconds and ISO-8601 UTC.
+- The book is printed after the update has been applied.
+- Level index `0` is the innermost level on both sides. Asks are printed from
+  farther levels toward the best ask; bids are printed from the best bid
+  outward.
+- Aggregate venues usually show only price and total quantity. Order-book
+  venues can also show `orders=[order_id:quantity, ...]` for real order ids.
+
+For Kuru and Perpl order updates, the update block also includes venue-specific
+fields such as owner/account ids, raw prices, raw sizes, block metadata, and
+transaction hashes when those attributes exist in the normalized event.
+
+## Data And Config
+
+`--market-data-root` points at the local normalized market-data tree. If the
+flag is omitted, `feed_replay` uses `MARKET_DATA_ROOT`, then legacy `DATA_DIR`,
+then `data`.
+
+Use `--market-data-config` when the desired venue layout or source config is
+not discoverable from the default environment:
+
+```sh
+cargo run -q -p algo-mm-market-data --bin feed_replay -- \
+  --instrument KURU.MONUSDC \
+  --date 2026-06-29 \
+  --start-time 01:00:00 \
+  --stop-time 01:01:00 \
+  --market-data-root /data/market_data \
+  --market-data-config crates/historical_data/config/kuru-market-data.json
+```
+
+If the requested window contains no updates for the instrument under the data
+root, the command exits with an error. If the window has data but your filter
+matches nothing, the command exits successfully after printing the replay
+header.
+
+## Choosing A Tool
+
+Use `feed_replay` when you want to inspect normalized feed events and the
+resulting book state directly.
+
+Use [SignalDump](signal-dump.md) when you need a matrix of sampled signal
+values, lookaheads, or model-fitting data.
+
+Use [Signal Viewer](signal-viewer.md) when you want to step through a signal
+graph, displayed books, and optional simulation actions/fills in a browser.
+
+Use historical simulation when you need actor decisions, simulated exchange
+responses, and PnL.
+
+## Troubleshooting
+
+If the command reports no market data, check the instrument spelling, date,
+data root, and market-data config. The instrument must match the normalized id,
+for example `KURU.MONUSDC` or `OKX.XAUUSDTP`.
+
+If the output is too noisy, start with `--type bbo_price`, then broaden to
+`--type bbo` or `--type all` around the suspicious timestamp.
+
+If a SignalDump row looks wrong but feed replay looks right, inspect the same
+window in Signal Viewer. The issue is more likely in signal callback timing,
+validity propagation, sampling, or lookahead behavior than in raw feed parsing.
