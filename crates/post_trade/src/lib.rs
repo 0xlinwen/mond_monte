@@ -1,3 +1,10 @@
+mod csv;
+
+pub use csv::{
+    CsvPostTradeWriter, PostTradeLogWriter, PostTradeResponseRecord, derived_csv_paths_from_jsonl,
+    write_post_trade_csv_logs,
+};
+
 use algo_mm_actors::StrategyMode;
 use algo_mm_core::{
     ActorId, BookEvent, ClientOrderId, InstrumentId, OrderType, Side, SignalId, StrategyId,
@@ -410,6 +417,15 @@ pub trait PostTradeSink {
 
     fn write_fill(&mut self, record: FillRecord) -> Result<(), Self::Error> {
         self.write_record(PostTradeRecord::Fill(record))
+    }
+
+    fn write_order_response(
+        &mut self,
+        _event: &OrderEvent,
+        _fill_record: Option<&FillRecord>,
+        _prod_strategy_id: u64,
+    ) -> Result<(), Self::Error> {
+        Ok(())
     }
 }
 

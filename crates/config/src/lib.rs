@@ -116,6 +116,10 @@ pub struct KuruVenueConfig {
 pub struct PostTradeConfig {
     #[serde(default)]
     pub jsonl_path: Option<String>,
+    #[serde(default)]
+    pub actions_csv_path: Option<String>,
+    #[serde(default)]
+    pub responses_csv_path: Option<String>,
     #[serde(flatten)]
     pub params: Map<String, Value>,
 }

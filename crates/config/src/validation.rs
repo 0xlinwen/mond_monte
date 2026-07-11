@@ -867,6 +867,16 @@ pub(crate) fn validate_post_trade(
         "post_trade.jsonl_path",
         errors,
     );
+    validate_optional_string_option(
+        post_trade.actions_csv_path.as_deref(),
+        "post_trade.actions_csv_path",
+        errors,
+    );
+    validate_optional_string_option(
+        post_trade.responses_csv_path.as_deref(),
+        "post_trade.responses_csv_path",
+        errors,
+    );
 }
 
 pub(crate) fn validate_output_format(
@@ -1186,6 +1196,16 @@ fn validate_required_string_option(
         Some(value) if !value.trim().is_empty() => {}
         Some(_) => errors.push(ValidationError::new(path, "must be non-empty")),
         None => errors.push(ValidationError::new(path, "missing string field")),
+    }
+}
+
+fn validate_optional_string_option(
+    value: Option<&str>,
+    path: &str,
+    errors: &mut Vec<ValidationError>,
+) {
+    if matches!(value, Some(value) if value.trim().is_empty()) {
+        errors.push(ValidationError::new(path, "must be non-empty"));
     }
 }
 

@@ -1,6 +1,6 @@
 use algo_mm_core::Timestamp;
 use algo_mm_execution::OrderEvent;
-use algo_mm_post_trade::FillRecord;
+use algo_mm_post_trade::{FillRecord, PostTradeResponseRecord};
 use algo_mm_strategy::{StrategyMetrics, StrategyMode, StrategyState};
 
 pub(crate) fn record_latest_metrics_and_state(
@@ -23,31 +23,7 @@ pub(crate) fn record_latest_metrics_and_state(
     }
 }
 
-#[derive(Clone, Debug)]
-pub(crate) enum SimulationResponseRecord {
-    Accepted {
-        timestamp: Timestamp,
-        prod_strategy_id: u64,
-        client_order_id: String,
-        venue_order_id: String,
-    },
-    CancelAccepted {
-        timestamp: Timestamp,
-        prod_strategy_id: u64,
-        client_order_id: String,
-    },
-    ModifyAccepted {
-        timestamp: Timestamp,
-        prod_strategy_id: u64,
-        client_order_id: String,
-    },
-    Expired {
-        timestamp: Timestamp,
-        prod_strategy_id: u64,
-        client_order_id: String,
-    },
-    Fill(FillRecord),
-}
+pub(crate) type SimulationResponseRecord = PostTradeResponseRecord;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SimulationStateRecord {
@@ -83,47 +59,10 @@ pub(crate) fn record_response(
     prod_strategy_id: u64,
     responses: &mut Vec<SimulationResponseRecord>,
 ) {
-    match event {
-        Some(OrderEvent::Accepted {
-            timestamp,
-            client_order_id,
-            venue_order_id,
-        }) => responses.push(SimulationResponseRecord::Accepted {
-            timestamp: *timestamp,
-            prod_strategy_id,
-            client_order_id: client_order_id.to_string(),
-            venue_order_id: venue_order_id.to_string(),
-        }),
-        Some(OrderEvent::CancelAccepted {
-            timestamp,
-            client_order_id,
-        }) => responses.push(SimulationResponseRecord::CancelAccepted {
-            timestamp: *timestamp,
-            prod_strategy_id,
-            client_order_id: client_order_id.to_string(),
-        }),
-        Some(OrderEvent::ModifyAccepted {
-            timestamp,
-            client_order_id,
-            ..
-        }) => responses.push(SimulationResponseRecord::ModifyAccepted {
-            timestamp: *timestamp,
-            prod_strategy_id,
-            client_order_id: client_order_id.to_string(),
-        }),
-        Some(OrderEvent::Expired {
-            timestamp,
-            client_order_id,
-        }) => responses.push(SimulationResponseRecord::Expired {
-            timestamp: *timestamp,
-            prod_strategy_id,
-            client_order_id: client_order_id.to_string(),
-        }),
-        Some(OrderEvent::Filled { .. }) => {
-            if let Some(fill_record) = fill_record {
-                responses.push(SimulationResponseRecord::Fill(fill_record.clone()));
-            }
-        }
-        _ => {}
+    if let Some(event) = event
+        && let Some(record) =
+            PostTradeResponseRecord::from_order_event(event, fill_record, prod_strategy_id)
+    {
+        responses.push(record);
     }
 }

@@ -12,7 +12,7 @@ use algo_mm_market_data::live_consume::{
 };
 use algo_mm_market_data::live_publish::nats_addr_from_url;
 use algo_mm_runtime::{
-    RuntimeBuildError, RuntimeJsonlPostTradeSink, build_kuru_runner_with_prod_strategy_id,
+    RuntimeBuildError, RuntimePostTradeSink, build_kuru_runner_with_prod_strategy_id,
     build_strategy_engine_with_prod_strategy_id, open_post_trade_sink,
 };
 use algo_mm_strategy::{
@@ -354,14 +354,14 @@ fn drain_shadow_venue(
 }
 
 struct ShadowRuntime {
-    runner: StrategyRunner<ShadowExecutionVenue, RuntimeJsonlPostTradeSink>,
+    runner: StrategyRunner<ShadowExecutionVenue, RuntimePostTradeSink>,
     event_loop: VenueEventLoop,
 }
 
 impl ShadowRuntime {
     fn from_config(
         config: &RuntimeConfig,
-        sink: RuntimeJsonlPostTradeSink,
+        sink: RuntimePostTradeSink,
         prod_strategy_id: u64,
     ) -> Result<Self, RuntimeBuildError> {
         let signal_registry = SignalRegistry::with_builtins();
@@ -401,7 +401,7 @@ impl ShadowRuntime {
 }
 
 struct ShadowRuntimeLoopHandler<'a> {
-    runner: &'a mut StrategyRunner<ShadowExecutionVenue, RuntimeJsonlPostTradeSink>,
+    runner: &'a mut StrategyRunner<ShadowExecutionVenue, RuntimePostTradeSink>,
     cycles: Vec<StrategyEngineCycle>,
 }
 

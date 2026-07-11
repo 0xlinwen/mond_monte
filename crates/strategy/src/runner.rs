@@ -234,6 +234,15 @@ where
                 .write_fill(fill_record.clone())
                 .map_err(StrategyRunnerError::PostTrade)?;
         }
+        if let Some(event) = cycle.applied_order_event.as_ref() {
+            self.post_trade_sink
+                .write_order_response(
+                    event,
+                    cycle.fill_record.as_ref(),
+                    self.engine.prod_strategy_id,
+                )
+                .map_err(StrategyRunnerError::PostTrade)?;
+        }
         self.send_requests(&cycle.order_requests)?;
         self.write_action_records(&cycle.action_records)?;
         Ok(())

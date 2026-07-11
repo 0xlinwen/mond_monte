@@ -59,6 +59,8 @@ def build_runtime_config_payload(
     valuation_path: str | Path = DEFAULT_VALUATION_PATH,
     strategy_id: str | None = None,
     post_trade_jsonl: str | Path | None = None,
+    post_trade_actions_csv: str | Path | None = None,
+    post_trade_responses_csv: str | Path | None = None,
     default_tick_size: float = DEFAULT_TICK_SIZE,
     market_address: str = KURU_XAUT0USDC_MARKET_ADDRESS,
     symbol: str = KURU_XAUT0USDC_SYMBOL,
@@ -77,6 +79,14 @@ def build_runtime_config_payload(
         post_trade_jsonl = POST_TRADE_PATH_TEMPLATE.format(case_name=case_name)
     else:
         post_trade_jsonl = str(post_trade_jsonl).format(case_name=case_name)
+    if post_trade_actions_csv is None:
+        post_trade_actions_csv = Path(str(post_trade_jsonl)).with_suffix("") / "actions.csv"
+    else:
+        post_trade_actions_csv = str(post_trade_actions_csv).format(case_name=case_name)
+    if post_trade_responses_csv is None:
+        post_trade_responses_csv = Path(str(post_trade_jsonl)).with_suffix("") / "responses.csv"
+    else:
+        post_trade_responses_csv = str(post_trade_responses_csv).format(case_name=case_name)
 
     return {
         "strategy_id": strategy_id or f"Strategy:kuru_xaut0usdc_{case_name}",
@@ -92,7 +102,11 @@ def build_runtime_config_payload(
             "ioc_use_margin": ioc_use_margin,
         },
         "strategy": strategy_payload,
-        "post_trade": {"jsonl_path": str(post_trade_jsonl)},
+        "post_trade": {
+            "jsonl_path": str(post_trade_jsonl),
+            "actions_csv_path": str(post_trade_actions_csv),
+            "responses_csv_path": str(post_trade_responses_csv),
+        },
     }
 
 
@@ -163,6 +177,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=POST_TRADE_PATH_TEMPLATE,
         help="post-trade JSONL path; {case_name} is expanded",
     )
+    parser.add_argument(
+        "--post-trade-actions-csv",
+        help="post-trade actions CSV path; defaults to <jsonl stem>/actions.csv",
+    )
+    parser.add_argument(
+        "--post-trade-responses-csv",
+        help="post-trade responses CSV path; defaults to <jsonl stem>/responses.csv",
+    )
     parser.add_argument("--default-tick-size", type=float, default=DEFAULT_TICK_SIZE)
     parser.add_argument("--market-address", default=KURU_XAUT0USDC_MARKET_ADDRESS)
     parser.add_argument("--symbol", default=KURU_XAUT0USDC_SYMBOL)
@@ -196,6 +218,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         valuation_path=args.valuation_path.expanduser(),
         strategy_id=args.strategy_id,
         post_trade_jsonl=args.post_trade_jsonl,
+        post_trade_actions_csv=args.post_trade_actions_csv,
+        post_trade_responses_csv=args.post_trade_responses_csv,
         default_tick_size=args.default_tick_size,
         market_address=args.market_address,
         symbol=args.symbol,
@@ -205,6 +229,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"runtime_config={output}", flush=True)
     print(f"strategy_id={payload['strategy_id']}", flush=True)
     print(f"post_trade_jsonl={payload['post_trade']['jsonl_path']}", flush=True)
+    print(f"post_trade_actions_csv={payload['post_trade']['actions_csv_path']}", flush=True)
+    print(f"post_trade_responses_csv={payload['post_trade']['responses_csv_path']}", flush=True)
 
     mode = "dry-run" if args.dry_run else "validate-only"
     command = validation_command(

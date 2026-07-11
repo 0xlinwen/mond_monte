@@ -7,7 +7,9 @@ use algo_mm_engine::{
     MarketDataUpdate, VenueEventLoop,
 };
 use algo_mm_feed::Feed;
-use algo_mm_post_trade::{JsonlPostTradeWriter, PostTradeSink};
+use algo_mm_post_trade::{
+    JsonlPostTradeWriter, PostTradeLogWriter, PostTradeSink, derived_csv_paths_from_jsonl,
+};
 use algo_mm_strategy::{
     RuntimeBuildOptions, StrategyEngine, StrategyEngineBuildError, StrategyEngineCycle,
     StrategyEngineOrderEventCycle, StrategyRunner, StrategyRunnerError,
@@ -22,9 +24,11 @@ use algo_mm_venues::kuru::{
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub type RuntimeJsonlPostTradeSink = JsonlPostTradeWriter<BufWriter<File>>;
+pub type RuntimePostTradeSink =
+    PostTradeLogWriter<BufWriter<File>, BufWriter<File>, BufWriter<File>>;
 
 #[derive(Debug)]
 pub enum RuntimeBuildError {
@@ -397,15 +401,40 @@ where
 
 pub fn open_post_trade_sink(
     config: &RuntimeConfig,
-) -> Result<RuntimeJsonlPostTradeSink, RuntimeBuildError> {
-    let path = config
+) -> Result<RuntimePostTradeSink, RuntimeBuildError> {
+    let post_trade = config
         .post_trade
         .as_ref()
-        .ok_or(RuntimeBuildError::MissingField("post_trade"))?
+        .ok_or(RuntimeBuildError::MissingField("post_trade"))?;
+    let jsonl_path = post_trade
         .jsonl_path
         .as_ref()
         .ok_or(RuntimeBuildError::MissingField("post_trade.jsonl_path"))?;
-    open_jsonl_post_trade_sink(path)
+    let jsonl_path = PathBuf::from(jsonl_path);
+    let (default_actions_path, default_responses_path) = derived_csv_paths_from_jsonl(&jsonl_path);
+    let actions_path = post_trade
+        .actions_csv_path
+        .as_ref()
+        .map(PathBuf::from)
+        .unwrap_or(default_actions_path);
+    let responses_path = post_trade
+        .responses_csv_path
+        .as_ref()
+        .map(PathBuf::from)
+        .unwrap_or(default_responses_path);
+    open_post_trade_log_sink(&jsonl_path, &actions_path, &responses_path)
+}
+
+pub fn open_post_trade_log_sink(
+    jsonl_path: &Path,
+    actions_path: &Path,
+    responses_path: &Path,
+) -> Result<RuntimePostTradeSink, RuntimeBuildError> {
+    Ok(PostTradeLogWriter::open(
+        jsonl_path,
+        actions_path,
+        responses_path,
+    )?)
 }
 
 pub fn open_jsonl_post_trade_sink(
@@ -584,20 +613,27 @@ mod tests {
     }
 
     #[test]
-    fn opens_configured_post_trade_jsonl_sink_and_creates_parent_dirs() {
+    fn opens_configured_post_trade_sink_and_creates_parent_dirs() {
         let mut config = valid_config();
-        let path = std::env::current_dir()
+        let root = std::env::current_dir()
             .unwrap()
             .join("target")
             .join("test-output")
-            .join(format!("post-trade-sink-{}.jsonl", std::process::id()));
+            .join(format!("post-trade-sink-{}", std::process::id()));
+        let path = root.with_extension("jsonl");
+        let actions_path = root.join("actions.csv");
+        let responses_path = root.join("responses.csv");
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&actions_path);
+        let _ = std::fs::remove_file(&responses_path);
         config.post_trade.as_mut().unwrap().jsonl_path = Some(path.to_string_lossy().to_string());
 
         let sink = open_post_trade_sink(&config).unwrap();
         drop(sink);
 
         assert!(path.exists());
+        assert!(actions_path.exists());
+        assert!(responses_path.exists());
     }
 
     #[test]

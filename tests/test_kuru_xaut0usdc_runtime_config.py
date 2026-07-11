@@ -35,6 +35,14 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
             "/data/post_trade/kuru_xaut0usdc/qty_0p05_edge_2bps.jsonl",
         )
         self.assertEqual(
+            payload["post_trade"]["actions_csv_path"],
+            "/data/post_trade/kuru_xaut0usdc/qty_0p05_edge_2bps/actions.csv",
+        )
+        self.assertEqual(
+            payload["post_trade"]["responses_csv_path"],
+            "/data/post_trade/kuru_xaut0usdc/qty_0p05_edge_2bps/responses.csv",
+        )
+        self.assertEqual(
             payload["venue"],
             {
                 "type": "Kuru",
@@ -83,6 +91,14 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
         self.assertEqual(
             written["post_trade"]["jsonl_path"],
             "target/post_trade/qty_0p05_edge_2bps.jsonl",
+        )
+        self.assertEqual(
+            written["post_trade"]["actions_csv_path"],
+            "target/post_trade/qty_0p05_edge_2bps/actions.csv",
+        )
+        self.assertEqual(
+            written["post_trade"]["responses_csv_path"],
+            "target/post_trade/qty_0p05_edge_2bps/responses.csv",
         )
 
     def test_validation_command_points_at_algo_mm_bot(self) -> None:
