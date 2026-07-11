@@ -9,9 +9,13 @@
           "ending_position": -106606.0,
           "max_position": 0.0,
           "min_position": -106606.0,
+          "num_cancel_attempts": 139,
+          "num_cancel_rejects": 0,
+          "num_cancel_successes": 134,
           "num_fills": 11,
-          "num_orders_canceled": 134,
-          "num_orders_sent": 146,
+          "num_submit_attempts": 146,
+          "num_submit_rejects": 0,
+          "num_submit_successes": 145,
           "pass_volume": 60000.0,
           "volume": 106606.0
         }
@@ -27,9 +31,13 @@
           "ending_position": -106606.0,
           "max_position": 0.0,
           "min_position": -106606.0,
+          "num_cancel_attempts": 139,
+          "num_cancel_rejects": 0,
+          "num_cancel_successes": 134,
           "num_fills": 11,
-          "num_orders_canceled": 134,
-          "num_orders_sent": 146,
+          "num_submit_attempts": 146,
+          "num_submit_rejects": 0,
+          "num_submit_successes": 145,
           "pass_volume": 60000.0,
           "volume": 106606.0
         }
@@ -45,9 +53,13 @@
           "ending_position": -103152.0,
           "max_position": 0.0,
           "min_position": -103152.0,
+          "num_cancel_attempts": 216,
+          "num_cancel_rejects": 0,
+          "num_cancel_successes": 212,
           "num_fills": 11,
-          "num_orders_canceled": 212,
-          "num_orders_sent": 223,
+          "num_submit_attempts": 223,
+          "num_submit_rejects": 0,
+          "num_submit_successes": 222,
           "pass_volume": 40000.0,
           "volume": 103152.0
         }

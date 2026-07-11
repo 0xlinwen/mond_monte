@@ -1,5 +1,6 @@
 use crate::{
     orders::SimulatedOrder,
+    reject_reason::RejectReason,
     util::{option_to_string, side_text},
 };
 use algo_mm_core::{ClientOrderId, OrderId, Side, Timestamp, VenueOrderId};
@@ -100,7 +101,7 @@ impl SimulatedOrderLogRecord {
     pub(crate) fn rejected(
         timestamp: Timestamp,
         order: &GenericOrder,
-        reason: impl Into<String>,
+        reject_reason: RejectReason,
     ) -> Self {
         Self {
             timestamp,
@@ -113,7 +114,7 @@ impl SimulatedOrderLogRecord {
             remaining_size: None,
             visible_timestamp: None,
             attached_behind_order_id: None,
-            reason: Some(reason.into()),
+            reason: Some(reject_reason.id().to_owned()),
         }
     }
 
@@ -194,7 +195,7 @@ impl SimulatedOrderLogRecord {
         timestamp: Timestamp,
         local_order_id: ClientOrderId,
         exchange_order_id: Option<VenueOrderId>,
-        reason: impl Into<String>,
+        reject_reason: RejectReason,
     ) -> Self {
         Self {
             timestamp,
@@ -207,7 +208,7 @@ impl SimulatedOrderLogRecord {
             remaining_size: None,
             visible_timestamp: None,
             attached_behind_order_id: None,
-            reason: Some(reason.into()),
+            reason: Some(reject_reason.id().to_owned()),
         }
     }
 
@@ -215,7 +216,7 @@ impl SimulatedOrderLogRecord {
         timestamp: Timestamp,
         local_order_id: ClientOrderId,
         exchange_order_id: Option<VenueOrderId>,
-        reason: impl Into<String>,
+        reject_reason: RejectReason,
     ) -> Self {
         Self {
             timestamp,
@@ -228,7 +229,7 @@ impl SimulatedOrderLogRecord {
             remaining_size: None,
             visible_timestamp: None,
             attached_behind_order_id: None,
-            reason: Some(reason.into()),
+            reason: Some(reject_reason.id().to_owned()),
         }
     }
 

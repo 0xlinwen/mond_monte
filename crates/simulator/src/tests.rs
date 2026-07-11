@@ -515,7 +515,9 @@ fn post_only_submit_rejects_instead_of_crossing_resting_liquidity() {
         vec![OrderEvent::Rejected {
             timestamp: 1,
             client_order_id: local_order_id.clone(),
-            reason: "post-only simulated order would cross resting liquidity".to_owned(),
+            reason: RejectReason::PostOnlyWouldCrossRestingLiquidity
+                .id()
+                .to_owned(),
         }]
     );
     assert!(simulator.live_order(&local_order_id).is_none());

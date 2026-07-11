@@ -32,8 +32,12 @@ pub(crate) struct InstrumentStats {
     pub(crate) volume: f64,
     pub(crate) pass_volume: f64,
     pub(crate) aggr_volume: f64,
-    pub(crate) num_orders_canceled: usize,
-    pub(crate) num_orders_sent: usize,
+    pub(crate) num_submit_attempts: usize,
+    pub(crate) num_submit_rejects: usize,
+    pub(crate) num_submit_successes: usize,
+    pub(crate) num_cancel_attempts: usize,
+    pub(crate) num_cancel_rejects: usize,
+    pub(crate) num_cancel_successes: usize,
     pub(crate) min_position: f64,
     pub(crate) max_position: f64,
     pub(crate) ending_mark_price: f64,
@@ -45,8 +49,12 @@ struct InstrumentStatsBuilder {
     volume: f64,
     pass_volume: f64,
     aggr_volume: f64,
-    num_orders_canceled: usize,
-    num_orders_sent: usize,
+    num_submit_attempts: usize,
+    num_submit_rejects: usize,
+    num_submit_successes: usize,
+    num_cancel_attempts: usize,
+    num_cancel_rejects: usize,
+    num_cancel_successes: usize,
     min_position: f64,
     max_position: f64,
 }
@@ -58,8 +66,12 @@ impl InstrumentStatsBuilder {
             volume: 0.0,
             pass_volume: 0.0,
             aggr_volume: 0.0,
-            num_orders_canceled: 0,
-            num_orders_sent: 0,
+            num_submit_attempts: 0,
+            num_submit_rejects: 0,
+            num_submit_successes: 0,
+            num_cancel_attempts: 0,
+            num_cancel_rejects: 0,
+            num_cancel_successes: 0,
             min_position: starting_position,
             max_position: starting_position,
         }
@@ -107,7 +119,12 @@ pub(crate) fn simulation_summary(
                     stats
                         .entry(record.instrument.clone())
                         .or_insert_with(|| InstrumentStatsBuilder::new(0.0))
-                        .num_orders_sent += 1;
+                        .num_submit_attempts += 1;
+                } else if matches!(record.action_type, ActionType::Cancel) {
+                    stats
+                        .entry(record.instrument.clone())
+                        .or_insert_with(|| InstrumentStatsBuilder::new(0.0))
+                        .num_cancel_attempts += 1;
                 }
             }
             PostTradeRecord::Fill(record) => {
@@ -121,21 +138,16 @@ pub(crate) fn simulation_summary(
     }
 
     for response in responses {
-        let SimulationResponseRecord::CancelAccepted {
-            client_order_id, ..
-        } = response
-        else {
+        let Some((client_order_id, update)) = response_stats_update(response) else {
             continue;
         };
         let instrument = instruments_by_client_order_id
             .get(client_order_id)
-            .with_context(|| {
-                format!("cancel accepted for unknown client order id {client_order_id}")
-            })?;
-        stats
+            .with_context(|| format!("response for unknown client order id {client_order_id}"))?;
+        let builder = stats
             .entry(instrument.clone())
-            .or_insert_with(|| InstrumentStatsBuilder::new(0.0))
-            .num_orders_canceled += 1;
+            .or_insert_with(|| InstrumentStatsBuilder::new(0.0));
+        update(builder);
     }
 
     let mut instr_stats = BTreeMap::new();
@@ -156,8 +168,12 @@ pub(crate) fn simulation_summary(
                 volume: builder.volume,
                 pass_volume: builder.pass_volume,
                 aggr_volume: builder.aggr_volume,
-                num_orders_canceled: builder.num_orders_canceled,
-                num_orders_sent: builder.num_orders_sent,
+                num_submit_attempts: builder.num_submit_attempts,
+                num_submit_rejects: builder.num_submit_rejects,
+                num_submit_successes: builder.num_submit_successes,
+                num_cancel_attempts: builder.num_cancel_attempts,
+                num_cancel_rejects: builder.num_cancel_rejects,
+                num_cancel_successes: builder.num_cancel_successes,
                 min_position: builder.min_position,
                 max_position: builder.max_position,
                 ending_mark_price,
@@ -170,6 +186,37 @@ pub(crate) fn simulation_summary(
         closed_usd: pnl - ending_mark_value,
         instr_stats,
     })
+}
+
+type StatsUpdate = fn(&mut InstrumentStatsBuilder);
+
+fn response_stats_update(response: &SimulationResponseRecord) -> Option<(&str, StatsUpdate)> {
+    match response {
+        SimulationResponseRecord::Accepted {
+            client_order_id, ..
+        } => Some((client_order_id.as_str(), |builder| {
+            builder.num_submit_successes += 1;
+        })),
+        SimulationResponseRecord::Rejected {
+            client_order_id, ..
+        } => Some((client_order_id.as_str(), |builder| {
+            builder.num_submit_rejects += 1;
+        })),
+        SimulationResponseRecord::CancelAccepted {
+            client_order_id, ..
+        } => Some((client_order_id.as_str(), |builder| {
+            builder.num_cancel_successes += 1;
+        })),
+        SimulationResponseRecord::CancelRejected {
+            client_order_id, ..
+        } => Some((client_order_id.as_str(), |builder| {
+            builder.num_cancel_rejects += 1;
+        })),
+        SimulationResponseRecord::ModifyAccepted { .. }
+        | SimulationResponseRecord::ModifyRejected { .. }
+        | SimulationResponseRecord::Expired { .. }
+        | SimulationResponseRecord::Fill(_) => None,
+    }
 }
 
 pub(crate) fn final_pnl_valuations(

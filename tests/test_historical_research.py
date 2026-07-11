@@ -461,7 +461,7 @@ class HistoricalResearchTests(unittest.TestCase):
                 with tarfile.open(path, "w:gz") as archive:
                     for name, text in {
                         "actions.csv": "timestamp,action_type\n1,submit\n",
-                        "responses.csv": "timestamp,response_type\n1,accepted\n",
+                        "responses.csv": "timestamp,response_type,response_detail\n1,accepted,\n",
                         "states.csv": "timestamp,state\n1,normal\n",
                         "summary.json": json.dumps(
                             {
@@ -471,8 +471,12 @@ class HistoricalResearchTests(unittest.TestCase):
                                     "KURU.MONUSDC": {
                                         "ending_position": 0.0,
                                         "num_fills": 0,
-                                        "num_orders_canceled": 0,
-                                        "num_orders_sent": 1,
+                                        "num_submit_attempts": 1,
+                                        "num_submit_rejects": 0,
+                                        "num_submit_successes": 1,
+                                        "num_cancel_attempts": 0,
+                                        "num_cancel_rejects": 0,
+                                        "num_cancel_successes": 0,
                                         "min_position": 0.0,
                                         "max_position": 0.0,
                                         "ending_mark_price": 0.0,
@@ -502,7 +506,7 @@ class HistoricalResearchTests(unittest.TestCase):
                 result = client.run_simulation(simulation, runner=fake_runner)
 
             self.assertEqual(
-                result.summary["instr_stats"]["KURU.MONUSDC"]["num_orders_sent"],
+                result.summary["instr_stats"]["KURU.MONUSDC"]["num_submit_attempts"],
                 1,
             )
             self.assertEqual(
@@ -511,7 +515,7 @@ class HistoricalResearchTests(unittest.TestCase):
             )
             self.assertEqual(
                 output.responses_csv.read_text(),
-                "timestamp,response_type\n1,accepted\n",
+                "timestamp,response_type,response_detail\n1,accepted,\n",
             )
             self.assertEqual(
                 output.states_csv_path.read_text(),
@@ -527,8 +531,12 @@ class HistoricalResearchTests(unittest.TestCase):
                             "KURU.MONUSDC": {
                                 "ending_position": 0.0,
                                 "num_fills": 0,
-                                "num_orders_canceled": 0,
-                                "num_orders_sent": 1,
+                                "num_submit_attempts": 1,
+                                "num_submit_rejects": 0,
+                                "num_submit_successes": 1,
+                                "num_cancel_attempts": 0,
+                                "num_cancel_rejects": 0,
+                                "num_cancel_successes": 0,
                                 "min_position": 0.0,
                                 "max_position": 0.0,
                                 "ending_mark_price": 0.0,
@@ -678,8 +686,12 @@ class HistoricalResearchTests(unittest.TestCase):
                             "KURU.MONUSDC": {
                                 "ending_position": 0.0,
                                 "num_fills": 0,
-                                "num_orders_canceled": 0,
-                                "num_orders_sent": 1,
+                                "num_submit_attempts": 1,
+                                "num_submit_rejects": 0,
+                                "num_submit_successes": 1,
+                                "num_cancel_attempts": 0,
+                                "num_cancel_rejects": 0,
+                                "num_cancel_successes": 0,
                                 "min_position": 0.0,
                                 "max_position": 0.0,
                                 "ending_mark_price": 0.0,
@@ -693,8 +705,12 @@ class HistoricalResearchTests(unittest.TestCase):
                             "KURU.MONUSDC": {
                                 "ending_position": 1000.0,
                                 "num_fills": 1,
-                                "num_orders_canceled": 1,
-                                "num_orders_sent": 2,
+                                "num_submit_attempts": 2,
+                                "num_submit_rejects": 0,
+                                "num_submit_successes": 2,
+                                "num_cancel_attempts": 1,
+                                "num_cancel_rejects": 0,
+                                "num_cancel_successes": 1,
                                 "min_position": 0.0,
                                 "max_position": 1000.0,
                                 "ending_mark_price": 0.0,
@@ -708,10 +724,14 @@ class HistoricalResearchTests(unittest.TestCase):
                 with tarfile.open(path, "w:gz") as archive:
                     files = {
                         "edge_1/actions.csv": "timestamp,action_type\n1,submit\n",
-                        "edge_1/responses.csv": "timestamp,response_type\n1,accepted\n",
+                        "edge_1/responses.csv": (
+                            "timestamp,response_type,response_detail\n1,accepted,\n"
+                        ),
                         "edge_1/states.csv": "timestamp,state\n1,normal\n",
                         "edge_2/actions.csv": "timestamp,action_type\n2,cancel\n",
-                        "edge_2/responses.csv": "timestamp,response_type\n2,fill\n",
+                        "edge_2/responses.csv": (
+                            "timestamp,response_type,response_detail\n2,fill,\n"
+                        ),
                         "edge_2/states.csv": "timestamp,state\n2,normal\n",
                         "summary.json": json.dumps(summary),
                     }
@@ -743,7 +763,7 @@ class HistoricalResearchTests(unittest.TestCase):
             )
             self.assertEqual(
                 (root / "edge_2" / "responses.csv").read_text(),
-                "timestamp,response_type\n2,fill\n",
+                "timestamp,response_type,response_detail\n2,fill,\n",
             )
             self.assertEqual((root / "summary.json").read_text(), json.dumps(summary))
             progress = stdout.getvalue()

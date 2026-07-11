@@ -139,8 +139,15 @@ instead:
 
 - `actions.csv` records strategy actions, including `position_instr` at the
   action timestamp.
-- `responses.csv` records simulated order acceptances, cancel acceptances,
-  expirations, and fills.
+- `responses.csv` records simulated order acceptances, rejections, cancel
+  acceptances/rejections, modify acceptances/rejections, expirations, and fills.
+  Rejection rows include a `response_detail` id.
+
+Simulator-generated rejection reason ids currently are:
+
+- `duplicate_simulated_order`
+- `post_only_would_cross_resting_liquidity`
+- `unknown_simulated_order`
 
 The Python `StrategySimulation` helper configures those output paths and returns
 the parsed simulator summary JSON.

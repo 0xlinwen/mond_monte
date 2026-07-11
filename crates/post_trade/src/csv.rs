@@ -44,6 +44,7 @@ const ACTIONS_CSV_HEADER: &[&str] = &[
 const RESPONSES_CSV_HEADER: &[&str] = &[
     "timestamp",
     "response_type",
+    "response_detail",
     "strategy_id",
     "prod_strategy_id",
     "actor_id",
@@ -77,15 +78,33 @@ pub enum PostTradeResponseRecord {
         client_order_id: String,
         venue_order_id: String,
     },
+    Rejected {
+        timestamp: Timestamp,
+        prod_strategy_id: u64,
+        client_order_id: String,
+        reject_reason: String,
+    },
     CancelAccepted {
         timestamp: Timestamp,
         prod_strategy_id: u64,
         client_order_id: String,
     },
+    CancelRejected {
+        timestamp: Timestamp,
+        prod_strategy_id: u64,
+        client_order_id: String,
+        reject_reason: String,
+    },
     ModifyAccepted {
         timestamp: Timestamp,
         prod_strategy_id: u64,
         client_order_id: String,
+    },
+    ModifyRejected {
+        timestamp: Timestamp,
+        prod_strategy_id: u64,
+        client_order_id: String,
+        reject_reason: String,
     },
     Expired {
         timestamp: Timestamp,
@@ -112,6 +131,16 @@ impl PostTradeResponseRecord {
                 client_order_id: client_order_id.to_string(),
                 venue_order_id: venue_order_id.to_string(),
             }),
+            OrderEvent::Rejected {
+                timestamp,
+                client_order_id,
+                reason,
+            } => Some(Self::Rejected {
+                timestamp: *timestamp,
+                prod_strategy_id,
+                client_order_id: client_order_id.to_string(),
+                reject_reason: reason.clone(),
+            }),
             OrderEvent::CancelAccepted {
                 timestamp,
                 client_order_id,
@@ -119,6 +148,16 @@ impl PostTradeResponseRecord {
                 timestamp: *timestamp,
                 prod_strategy_id,
                 client_order_id: client_order_id.to_string(),
+            }),
+            OrderEvent::CancelRejected {
+                timestamp,
+                client_order_id,
+                reason,
+            } => Some(Self::CancelRejected {
+                timestamp: *timestamp,
+                prod_strategy_id,
+                client_order_id: client_order_id.to_string(),
+                reject_reason: reason.clone(),
             }),
             OrderEvent::ModifyAccepted {
                 timestamp,
@@ -129,6 +168,16 @@ impl PostTradeResponseRecord {
                 prod_strategy_id,
                 client_order_id: client_order_id.to_string(),
             }),
+            OrderEvent::ModifyRejected {
+                timestamp,
+                client_order_id,
+                reason,
+            } => Some(Self::ModifyRejected {
+                timestamp: *timestamp,
+                prod_strategy_id,
+                client_order_id: client_order_id.to_string(),
+                reject_reason: reason.clone(),
+            }),
             OrderEvent::Expired {
                 timestamp,
                 client_order_id,
@@ -138,7 +187,6 @@ impl PostTradeResponseRecord {
                 client_order_id: client_order_id.to_string(),
             }),
             OrderEvent::Filled { .. } => fill_record.cloned().map(Self::Fill),
-            _ => None,
         }
     }
 }
@@ -413,6 +461,23 @@ fn write_response_csv_row(
             *prod_strategy_id,
             client_order_id,
             Some(venue_order_id.as_str()),
+            None,
+            context.submit_action(client_order_id),
+            context,
+        ),
+        PostTradeResponseRecord::Rejected {
+            timestamp,
+            prod_strategy_id,
+            client_order_id,
+            reject_reason,
+        } => write_response_event_csv_row(
+            row,
+            *timestamp,
+            "rejected",
+            *prod_strategy_id,
+            client_order_id,
+            None,
+            Some(reject_reason.as_str()),
             context.submit_action(client_order_id),
             context,
         ),
@@ -427,6 +492,23 @@ fn write_response_csv_row(
             *prod_strategy_id,
             client_order_id,
             None,
+            None,
+            context.cancel_action(client_order_id),
+            context,
+        ),
+        PostTradeResponseRecord::CancelRejected {
+            timestamp,
+            prod_strategy_id,
+            client_order_id,
+            reject_reason,
+        } => write_response_event_csv_row(
+            row,
+            *timestamp,
+            "cancel_rejected",
+            *prod_strategy_id,
+            client_order_id,
+            None,
+            Some(reject_reason.as_str()),
             context.cancel_action(client_order_id),
             context,
         ),
@@ -441,6 +523,23 @@ fn write_response_csv_row(
             *prod_strategy_id,
             client_order_id,
             None,
+            None,
+            context.modify_action(client_order_id),
+            context,
+        ),
+        PostTradeResponseRecord::ModifyRejected {
+            timestamp,
+            prod_strategy_id,
+            client_order_id,
+            reject_reason,
+        } => write_response_event_csv_row(
+            row,
+            *timestamp,
+            "modify_rejected",
+            *prod_strategy_id,
+            client_order_id,
+            None,
+            Some(reject_reason.as_str()),
             context.modify_action(client_order_id),
             context,
         ),
@@ -455,12 +554,14 @@ fn write_response_csv_row(
             *prod_strategy_id,
             client_order_id,
             None,
+            None,
             context.submit_action(client_order_id),
             context,
         ),
         PostTradeResponseRecord::Fill(record) => {
             row.field_display(record.timestamp)?;
             row.field_str("fill")?;
+            row.empty_field()?;
             row.field_display_escaped(&record.strategy_id)?;
             row.field_display(record.prod_strategy_id)?;
             row.field_display_escaped(&record.actor_id)?;
@@ -495,12 +596,14 @@ fn write_response_event_csv_row(
     prod_strategy_id: u64,
     client_order_id: &str,
     venue_order_id: Option<&str>,
+    reject_reason: Option<&str>,
     action: Option<&ActionRecord>,
     context: &PostTradeCsvContext,
 ) -> io::Result<()> {
     if let Some(action) = action {
         row.field_display(timestamp)?;
         row.field_str(response_type)?;
+        row.field_option_str(reject_reason)?;
         row.field_display_escaped(&action.strategy_id)?;
         row.field_display(action.prod_strategy_id)?;
         row.field_display_escaped(&action.actor_id)?;
@@ -528,6 +631,7 @@ fn write_response_event_csv_row(
 
     row.field_display(timestamp)?;
     row.field_str(response_type)?;
+    row.field_option_str(reject_reason)?;
     row.empty_field()?;
     row.field_display(prod_strategy_id)?;
     row.empty_field()?;
@@ -813,12 +917,54 @@ mod tests {
                 42,
             )
             .unwrap();
+        let mut rejected_action = action.clone();
+        rejected_action.timestamp = 102;
+        rejected_action.client_order_id = Some(ClientOrderId::from("Strategy:s|Quoter:q|sell|2"));
+        rejected_action.side = Side::Sell;
+        writer
+            .write_record(PostTradeRecord::Action(rejected_action.clone()))
+            .unwrap();
+        writer
+            .write_order_response(
+                &OrderEvent::Rejected {
+                    timestamp: 103,
+                    client_order_id: rejected_action.client_order_id.clone().unwrap(),
+                    reason: "post_only_would_cross_resting_liquidity".to_owned(),
+                },
+                None,
+                42,
+            )
+            .unwrap();
+        let mut cancel_action = action.clone();
+        cancel_action.timestamp = 104;
+        cancel_action.action_type = ActionType::Cancel;
+        cancel_action.trigger_type = ActionTriggerType::MarketData;
+        writer
+            .write_record(PostTradeRecord::Action(cancel_action.clone()))
+            .unwrap();
+        writer
+            .write_order_response(
+                &OrderEvent::CancelRejected {
+                    timestamp: 105,
+                    client_order_id: cancel_action.client_order_id.clone().unwrap(),
+                    reason: "unknown_simulated_order".to_owned(),
+                },
+                None,
+                42,
+            )
+            .unwrap();
 
         let (actions, responses) = writer.into_strings();
         assert!(actions.contains("timestamp,strategy_id,prod_strategy_id"));
         assert!(actions.contains("100,Strategy:s,42,Quoter:q,Quoter,normal,submit"));
-        assert!(responses.contains("timestamp,response_type,strategy_id"));
-        assert!(responses.contains("101,accepted,Strategy:s,42,Quoter:q,Quoter,1,venue-1"));
+        assert!(responses.contains("timestamp,response_type,response_detail,strategy_id"));
+        assert!(responses.contains("101,accepted,,Strategy:s,42,Quoter:q,Quoter,1,venue-1"));
+        assert!(responses.contains(
+            "103,rejected,post_only_would_cross_resting_liquidity,Strategy:s,42,Quoter:q,Quoter,2,"
+        ));
+        assert!(responses.contains(
+            "105,cancel_rejected,unknown_simulated_order,Strategy:s,42,Quoter:q,Quoter,1,"
+        ));
     }
 
     impl CsvPostTradeWriter<Vec<u8>, Vec<u8>> {
@@ -863,6 +1009,7 @@ mod tests {
             time_in_force: TimeInForce::Gtc,
             price: 99.98,
             quantity: 1000.0,
+            post_only: false,
         }
     }
 }

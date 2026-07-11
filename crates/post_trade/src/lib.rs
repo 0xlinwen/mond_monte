@@ -506,6 +506,7 @@ mod tests {
             time_in_force: TimeInForce::Gtc,
             price: 99.98,
             quantity: 1000.0,
+            post_only: false,
         });
         let context = context();
 
@@ -647,6 +648,7 @@ mod tests {
                 time_in_force: TimeInForce::Gtc,
                 price: 99.98,
                 quantity: 1000.0,
+                post_only: false,
             }),
             context(),
         );
@@ -776,6 +778,7 @@ mod tests {
                     side,
                     price: 99.0,
                     quantity: 1000.0,
+                    post_only: false,
                 }],
                 100,
             )

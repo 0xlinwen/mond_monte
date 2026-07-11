@@ -5,6 +5,7 @@ mod csv;
 mod multi;
 mod orders;
 mod records;
+mod reject_reason;
 mod simulator;
 mod util;
 
@@ -14,6 +15,7 @@ pub use orders::{
     SimulatedCancelRequest, SimulatedExchangeOrder, SimulatedModifyRequest, SimulatedOrder,
 };
 pub use records::{SimulatedFillLogRecord, SimulatedOrderLogRecord};
+pub use reject_reason::RejectReason;
 pub use simulator::OrderBookExchangeSimulator;
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ use crate::{
         SimulatedCancelRequest, SimulatedExchangeOrder, SimulatedModifyRequest, SimulatedOrder,
     },
     records::{SimulatedFillLogRecord, SimulatedOrderLogRecord},
+    reject_reason::RejectReason,
     util::{
         QTY_EPSILON, ensure_instrument, limit_price_crosses_resting, opposite_side, side_rank,
         trade_price_crosses_order, validate_positive_finite,
@@ -304,18 +305,18 @@ impl OrderBookExchangeSimulator {
                 cancel,
             });
         } else {
-            let reason = "unknown simulated order".to_owned();
+            let reject_reason = RejectReason::UnknownSimulatedOrder;
             self.order_log
                 .push(SimulatedOrderLogRecord::cancel_rejected(
                     timestamp,
                     cancel.local_order_id.clone(),
                     cancel.exchange_order_id.clone(),
-                    reason.clone(),
+                    reject_reason,
                 ));
             self.events.push_back(OrderEvent::CancelRejected {
                 timestamp,
                 client_order_id: cancel.local_order_id,
-                reason,
+                reason: reject_reason.id().to_owned(),
             });
         }
         Ok(request)
@@ -352,18 +353,18 @@ impl OrderBookExchangeSimulator {
                 modify,
             });
         } else {
-            let reason = "unknown simulated order".to_owned();
+            let reject_reason = RejectReason::UnknownSimulatedOrder;
             self.order_log
                 .push(SimulatedOrderLogRecord::modify_rejected(
                     timestamp,
                     modify.local_order_id.clone(),
                     modify.exchange_order_id.clone(),
-                    reason.clone(),
+                    reject_reason,
                 ));
             self.events.push_back(OrderEvent::ModifyRejected {
                 timestamp,
                 client_order_id: modify.local_order_id,
-                reason,
+                reason: reject_reason.id().to_owned(),
             });
         }
         Ok(request)
@@ -966,16 +967,16 @@ impl OrderBookExchangeSimulator {
 
     fn activate_submission(&mut self, pending: PendingSubmission) {
         if self.live_orders.contains_key(&pending.order.local_order_id) {
-            let reason = "duplicate simulated order".to_owned();
+            let reject_reason = RejectReason::DuplicateSimulatedOrder;
             self.order_log.push(SimulatedOrderLogRecord::rejected(
                 pending.visible_timestamp,
                 &pending.order,
-                reason.clone(),
+                reject_reason,
             ));
             self.events.push_back(OrderEvent::Rejected {
                 timestamp: pending.visible_timestamp,
                 client_order_id: pending.order.local_order_id,
-                reason,
+                reason: reject_reason.id().to_owned(),
             });
             return;
         }
@@ -984,17 +985,17 @@ impl OrderBookExchangeSimulator {
                 .next_crossed_real_order(pending.order.side, pending.order.price)
                 .is_some()
         {
-            let reason = "post-only simulated order would cross resting liquidity".to_owned();
+            let reject_reason = RejectReason::PostOnlyWouldCrossRestingLiquidity;
             let local_order_id = pending.order.local_order_id.clone();
             self.order_log.push(SimulatedOrderLogRecord::rejected(
                 pending.visible_timestamp,
                 &pending.order,
-                reason.clone(),
+                reject_reason,
             ));
             self.events.push_back(OrderEvent::Rejected {
                 timestamp: pending.visible_timestamp,
                 client_order_id: local_order_id.clone(),
-                reason,
+                reason: reject_reason.id().to_owned(),
             });
             self.remove_pending_cancels_for(&local_order_id);
             self.remove_pending_modifies_for(&local_order_id);
@@ -1175,36 +1176,36 @@ impl OrderBookExchangeSimulator {
                 client_order_id: pending.cancel.local_order_id,
             });
         } else {
-            let reason = "unknown simulated order".to_owned();
+            let reject_reason = RejectReason::UnknownSimulatedOrder;
             self.order_log
                 .push(SimulatedOrderLogRecord::cancel_rejected(
                     pending.visible_timestamp,
                     pending.cancel.local_order_id.clone(),
                     pending.cancel.exchange_order_id.clone(),
-                    reason.clone(),
+                    reject_reason,
                 ));
             self.events.push_back(OrderEvent::CancelRejected {
                 timestamp: pending.visible_timestamp,
                 client_order_id: pending.cancel.local_order_id,
-                reason,
+                reason: reject_reason.id().to_owned(),
             });
         }
     }
 
     fn activate_modify(&mut self, pending: PendingModify) {
         let Some(order) = self.live_orders.get_mut(&pending.modify.local_order_id) else {
-            let reason = "unknown simulated order".to_owned();
+            let reject_reason = RejectReason::UnknownSimulatedOrder;
             self.order_log
                 .push(SimulatedOrderLogRecord::modify_rejected(
                     pending.visible_timestamp,
                     pending.modify.local_order_id.clone(),
                     pending.modify.exchange_order_id.clone(),
-                    reason.clone(),
+                    reject_reason,
                 ));
             self.events.push_back(OrderEvent::ModifyRejected {
                 timestamp: pending.visible_timestamp,
                 client_order_id: pending.modify.local_order_id,
-                reason,
+                reason: reject_reason.id().to_owned(),
             });
             return;
         };

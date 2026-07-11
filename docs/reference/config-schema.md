@@ -188,12 +188,14 @@ Simulation outputs:
 | Field | Meaning |
 | --- | --- |
 | `actions_csv` | Strategy submit, cancel, and IOC action decisions. |
-| `responses_csv` | Simulated order acceptances, cancel acceptances, modify acceptances, expirations, and fills. |
+| `responses_csv` | Simulated order acceptances, rejections, cancel acceptances/rejections, modify acceptances/rejections, expirations, and fills. Rejection rows include a `response_detail` id column. |
 | `states_csv` | Optional per-packet/per-clock Strategy state output. Defaults to `states.csv` next to `actions_csv`. |
 
 The summary JSON printed by the runner has top-level `pnl`, `closed_usd`, and
 `instr_stats`. Each traded instrument in `instr_stats` includes
-`ending_position`, `num_fills`, `num_orders_canceled`, `num_orders_sent`,
+`ending_position`, `num_fills`, `volume`, `pass_volume`, `aggr_volume`,
+`num_submit_attempts`, `num_submit_rejects`, `num_submit_successes`,
+`num_cancel_attempts`, `num_cancel_rejects`, `num_cancel_successes`,
 `min_position`, `max_position`, and `ending_mark_price`.
 
 ## Validation Notes
