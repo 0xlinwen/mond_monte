@@ -479,7 +479,7 @@ impl<W: Write> PostTradeSink for JsonlPostTradeWriter<W> {
     fn write_record(&mut self, record: PostTradeRecord) -> Result<(), Self::Error> {
         serde_json::to_writer(&mut self.writer, &record)?;
         self.writer.write_all(b"\n")?;
-        Ok(())
+        self.writer.flush()
     }
 }
 
@@ -692,6 +692,46 @@ mod tests {
         assert!(output.contains("\"record_type\":\"action\""));
         assert!(output.contains("\"action_type\":\"cancel\""));
         assert!(output.contains("\"trigger_type\":\"market_data\""));
+    }
+
+    #[test]
+    fn jsonl_writer_flushes_after_each_record() {
+        let action = ActionRecord::from_order_request(
+            &OrderRequest::Cancel(algo_mm_execution::CancelOrderRequest {
+                timestamp: 300,
+                client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+                venue_order_id: Some(algo_mm_core::VenueOrderId::from("11560335")),
+                actor_id: ActorId::from("Quoter:q"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+            }),
+            context(),
+        );
+        let mut writer = JsonlPostTradeWriter::new(FlushCountingWriter::default());
+
+        writer.write_action(action).unwrap();
+        let writer = writer.into_inner();
+
+        assert_eq!(writer.flushes, 1);
+        assert!(String::from_utf8(writer.bytes).unwrap().ends_with('\n'));
+    }
+
+    #[derive(Default)]
+    struct FlushCountingWriter {
+        bytes: Vec<u8>,
+        flushes: usize,
+    }
+
+    impl std::io::Write for FlushCountingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flushes += 1;
+            Ok(())
+        }
     }
 
     fn context() -> DecisionContextRecord {
