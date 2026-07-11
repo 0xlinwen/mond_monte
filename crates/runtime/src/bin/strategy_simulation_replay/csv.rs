@@ -9,6 +9,8 @@ use std::{
     path::Path,
 };
 
+const CSV_BUFFER_CAPACITY: usize = 1024 * 1024;
+
 pub(crate) fn write_simulation_csv_logs(
     records: &[PostTradeRecord],
     responses: &[SimulationResponseRecord],
@@ -423,7 +425,7 @@ impl CsvFile<BufWriter<File>> {
         {
             fs::create_dir_all(parent)?;
         }
-        let mut file = BufWriter::new(File::create(path)?);
+        let mut file = BufWriter::with_capacity(CSV_BUFFER_CAPACITY, File::create(path)?);
         write_csv_line(&mut file, header.iter().copied())?;
         Ok(Self {
             file,
