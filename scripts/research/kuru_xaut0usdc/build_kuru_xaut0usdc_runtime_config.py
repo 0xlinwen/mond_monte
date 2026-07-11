@@ -30,6 +30,7 @@ DEFAULT_PROD_STRATEGY_ID = 0
 KURU_XAUT0USDC_MARKET_ADDRESS = "0x851145eaefdc37956b08da829fa31722199f3f07"
 KURU_XAUT0USDC_SYMBOL = "XAUT0_USDC"
 POST_TRADE_PATH_TEMPLATE = "/data/post_trade/kuru_xaut0usdc/{case_name}.jsonl"
+DEFAULT_POST_TRADE_ASYNC_QUEUE_CAPACITY = 65_536
 
 JsonObject = dict[str, Any]
 
@@ -61,6 +62,7 @@ def build_runtime_config_payload(
     post_trade_jsonl: str | Path | None = None,
     post_trade_actions_csv: str | Path | None = None,
     post_trade_responses_csv: str | Path | None = None,
+    post_trade_async_queue_capacity: int = DEFAULT_POST_TRADE_ASYNC_QUEUE_CAPACITY,
     default_tick_size: float = DEFAULT_TICK_SIZE,
     market_address: str = KURU_XAUT0USDC_MARKET_ADDRESS,
     symbol: str = KURU_XAUT0USDC_SYMBOL,
@@ -106,6 +108,7 @@ def build_runtime_config_payload(
             "jsonl_path": str(post_trade_jsonl),
             "actions_csv_path": str(post_trade_actions_csv),
             "responses_csv_path": str(post_trade_responses_csv),
+            "async_queue_capacity": post_trade_async_queue_capacity,
         },
     }
 
@@ -185,6 +188,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--post-trade-responses-csv",
         help="post-trade responses CSV path; defaults to <jsonl stem>/responses.csv",
     )
+    parser.add_argument(
+        "--post-trade-async-queue-capacity",
+        type=int,
+        default=DEFAULT_POST_TRADE_ASYNC_QUEUE_CAPACITY,
+        help="bounded async post-trade logging queue capacity",
+    )
     parser.add_argument("--default-tick-size", type=float, default=DEFAULT_TICK_SIZE)
     parser.add_argument("--market-address", default=KURU_XAUT0USDC_MARKET_ADDRESS)
     parser.add_argument("--symbol", default=KURU_XAUT0USDC_SYMBOL)
@@ -220,6 +229,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         post_trade_jsonl=args.post_trade_jsonl,
         post_trade_actions_csv=args.post_trade_actions_csv,
         post_trade_responses_csv=args.post_trade_responses_csv,
+        post_trade_async_queue_capacity=args.post_trade_async_queue_capacity,
         default_tick_size=args.default_tick_size,
         market_address=args.market_address,
         symbol=args.symbol,

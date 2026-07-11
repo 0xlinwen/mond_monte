@@ -120,6 +120,8 @@ pub struct PostTradeConfig {
     pub actions_csv_path: Option<String>,
     #[serde(default)]
     pub responses_csv_path: Option<String>,
+    #[serde(default)]
+    pub async_queue_capacity: Option<usize>,
     #[serde(flatten)]
     pub params: Map<String, Value>,
 }

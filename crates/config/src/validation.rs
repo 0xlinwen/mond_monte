@@ -877,6 +877,12 @@ pub(crate) fn validate_post_trade(
         "post_trade.responses_csv_path",
         errors,
     );
+    if matches!(post_trade.async_queue_capacity, Some(0)) {
+        errors.push(ValidationError::new(
+            "post_trade.async_queue_capacity",
+            "must be positive",
+        ));
+    }
 }
 
 pub(crate) fn validate_output_format(

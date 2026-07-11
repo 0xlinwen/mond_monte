@@ -1,5 +1,7 @@
+mod async_sink;
 mod csv;
 
+pub use async_sink::{AsyncPostTradeMetrics, AsyncPostTradeSink};
 pub use csv::{
     CsvPostTradeWriter, PostTradeLogWriter, PostTradeResponseRecord, derived_csv_paths_from_jsonl,
     write_post_trade_csv_logs,

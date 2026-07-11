@@ -8,7 +8,8 @@ use algo_mm_engine::{
 };
 use algo_mm_feed::Feed;
 use algo_mm_post_trade::{
-    JsonlPostTradeWriter, PostTradeLogWriter, PostTradeSink, derived_csv_paths_from_jsonl,
+    AsyncPostTradeSink, JsonlPostTradeWriter, PostTradeLogWriter, PostTradeSink,
+    derived_csv_paths_from_jsonl,
 };
 use algo_mm_strategy::{
     RuntimeBuildOptions, StrategyEngine, StrategyEngineBuildError, StrategyEngineCycle,
@@ -27,8 +28,10 @@ use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 
 pub type RuntimeJsonlPostTradeSink = JsonlPostTradeWriter<BufWriter<File>>;
-pub type RuntimePostTradeSink =
+pub type RuntimeFilePostTradeSink =
     PostTradeLogWriter<BufWriter<File>, BufWriter<File>, BufWriter<File>>;
+pub type RuntimePostTradeSink = AsyncPostTradeSink<RuntimeFilePostTradeSink>;
+pub const DEFAULT_POST_TRADE_QUEUE_CAPACITY: usize = 65_536;
 
 #[derive(Debug)]
 pub enum RuntimeBuildError {
@@ -422,14 +425,45 @@ pub fn open_post_trade_sink(
         .as_ref()
         .map(PathBuf::from)
         .unwrap_or(default_responses_path);
-    open_post_trade_log_sink(&jsonl_path, &actions_path, &responses_path)
+    let queue_capacity = post_trade
+        .async_queue_capacity
+        .unwrap_or(DEFAULT_POST_TRADE_QUEUE_CAPACITY);
+    open_async_post_trade_log_sink_with_capacity(
+        &jsonl_path,
+        &actions_path,
+        &responses_path,
+        queue_capacity,
+    )
+}
+
+pub fn open_async_post_trade_log_sink(
+    jsonl_path: &Path,
+    actions_path: &Path,
+    responses_path: &Path,
+) -> Result<RuntimePostTradeSink, RuntimeBuildError> {
+    Ok(AsyncPostTradeSink::try_new(
+        open_post_trade_log_sink(jsonl_path, actions_path, responses_path)?,
+        DEFAULT_POST_TRADE_QUEUE_CAPACITY,
+    )?)
+}
+
+pub fn open_async_post_trade_log_sink_with_capacity(
+    jsonl_path: &Path,
+    actions_path: &Path,
+    responses_path: &Path,
+    queue_capacity: usize,
+) -> Result<RuntimePostTradeSink, RuntimeBuildError> {
+    Ok(AsyncPostTradeSink::try_new(
+        open_post_trade_log_sink(jsonl_path, actions_path, responses_path)?,
+        queue_capacity,
+    )?)
 }
 
 pub fn open_post_trade_log_sink(
     jsonl_path: &Path,
     actions_path: &Path,
     responses_path: &Path,
-) -> Result<RuntimePostTradeSink, RuntimeBuildError> {
+) -> Result<RuntimeFilePostTradeSink, RuntimeBuildError> {
     Ok(PostTradeLogWriter::open(
         jsonl_path,
         actions_path,

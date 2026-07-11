@@ -429,7 +429,7 @@ impl EventLoopHandler for ShadowRuntimeLoopHandler<'_> {
     }
 }
 
-fn runner_error(error: StrategyRunnerError<std::io::Error>) -> CliError {
+fn runner_error<E: fmt::Debug>(error: StrategyRunnerError<E>) -> CliError {
     CliError::Shadow(format!("{error:?}"))
 }
 
