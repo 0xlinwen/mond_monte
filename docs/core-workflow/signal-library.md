@@ -5,7 +5,61 @@ The current Signal catalog lives in
 
 Use the library first when building research features. Many strategy features
 should be expressible as compositions of simple Signals rather than one large
-custom Signal.
+custom Signal. This page is the quant-facing map: it explains which families to
+reach for and when to create a new Signal.
+
+## Choosing A Signal Shape
+
+Start with the simplest object that can express the idea:
+
+| Need | Prefer |
+| --- | --- |
+| Best executable reference price | `Midpoint`, `PriceForNotional`, `PriceForSize`, or `PriceForRestingQuantity` |
+| One book field for diagnostics or formulas | `BookField` |
+| Trade-time impulse or recent trade price | `TradeAttrImpulse`, `TradePacketAccumulatorImpulse`, `Hold`, `EMA`, `WeightedEMA`, or `VolumeClockedEMA` |
+| Fixed formula over existing values | `Expression` |
+| Linear fitted fair value | `LinearCombination` |
+| Market-regime gate with validity semantics | `Cond(..., real_signal, Invalid())` |
+| Snapshot latest value when a trigger fires | `Hold` |
+| Packet-local accumulation | `Accumulator` |
+| Periodic sampling or decay | `TimeClock` plus `EMA` |
+
+Write a new Rust Signal only when composition would hide important state,
+require custom callback timing, or produce a graph that is harder to reason
+about than a named reusable component.
+
+## Validity As A First-Class Output
+
+Do not treat invalidity as only a pandas cleaning step. Actors, PnL valuation,
+SignalDump, and simulation all see Signal validity.
+
+Useful patterns:
+
+- A book-derived price should be invalid when the relevant side or depth is
+  missing.
+- A fair value should be invalid when a reference venue is too wide, empty, or
+  otherwise not trustworthy.
+- A `Cond` is valid only when its condition and selected branch are valid. The
+  unselected branch does not affect output validity.
+- `Cond(condition, signal_if_true, Invalid())` is the standard way to make a
+  Signal disappear outside a regime.
+- `Expression` supports lazy `if(condition, true_value, false_value)`, so an
+  invalid unselected branch does not make the expression invalid.
+
+Example spread-filtered midpoint:
+
+```python
+from algo_trading.signals import BookField, Cond, Expression, Invalid, Midpoint
+
+instrument = "KURU.MONUSDC"
+bid = BookField(instrument, side="bid", field="price")
+ask = BookField(instrument, side="ask", field="price")
+spread_ok = Expression("(s1 - s0) * 2 / (s1 + s0) <= 0.01", [bid, ask])
+fair_value = Cond(spread_ok, Midpoint(instrument), Invalid())
+```
+
+The same construction is available as
+`SpreadFilteredMidpointFitSignal` in `algo_trading.fit_signals.book`.
 
 ## Fit Signals
 
@@ -27,6 +81,8 @@ around a single underlying Signal:
 - `MidpointFitSignal`: wraps `Midpoint` for one instrument.
 - `PriceForNotionalFitSignal`: size-aware book price for a target quote
   notional, backed by `PriceForNotional`.
+- `PriceForSizeFitSignal`: size-aware book price for a target base quantity,
+  backed by `PriceForSize`.
 - `PriceForRestingQuantityFitSignal`: book price inferred from resting quantity
   across one or more levels, backed by `PriceForRestingQuantity`.
 
@@ -44,3 +100,107 @@ These fit signals build a more nontrivial signal graph from lower-level Signals:
   price EMA.
 - `VolumeClockedEMATradePriceFitSignal`: trade price EMA whose decay advances
   by observed volume.
+- `CumulativeTradeVolumeFitSignal`: accumulated trade volume over the sampled
+  window.
+
+## Common Recipes
+
+### Spread-Gated Baseline Price
+
+Use for PnL valuation or as the current price column in a fit:
+
+```python
+from algo_trading.fit_signals import SpreadFilteredMidpointFitSignal
+
+baseline = SpreadFilteredMidpointFitSignal(
+    "KURU.MONUSDC",
+    max_relative_spread=0.01,
+).get_signal()
+```
+
+This emits midpoint while the relative spread is at most one percent, otherwise
+it is invalid.
+
+### Fixed-Notional Cross-Venue Fair Value
+
+Use fixed-notional book prices when displayed size matters:
+
+```python
+from algo_trading.signals import LinearCombination, PriceForNotional
+
+fair_value = LinearCombination(
+    weights=[0.7, 0.3],
+    signals=[
+        PriceForNotional("COINBASE.MONUSD", 10_000, metric="mean"),
+        PriceForNotional("BINANCE.MONUSDTP", 10_000, metric="mean"),
+    ],
+)
+```
+
+`PriceForNotional` defaults to `invalid_if_out_of_size=True`. Set it to `False`
+when the valuation should fall back to the outermost available level instead of
+becoming invalid.
+
+### Event-Weighted Recent Trade Price
+
+Use when trades, not time, should drive the update:
+
+```python
+from algo_trading.fit_signals import EventWeightedEMATradePriceFitSignal
+
+recent_trade_price = EventWeightedEMATradePriceFitSignal(
+    instrument="COINBASE.MONUSD",
+    length=40,
+).get_signal()
+```
+
+This composes trade price and trade quantity impulses with `WeightedEMA`.
+
+### Relative Price Adjustment
+
+Use relative-price recipes when a reference instrument should explain moves in
+the traded instrument:
+
+```python
+from algo_trading.fit_signals import StaticRatioRelativePriceFitSignal
+
+relative = StaticRatioRelativePriceFitSignal(
+    instrument="KURU.MONUSDC",
+    ref_instrument="COINBASE.MONUSD",
+    traded_size=10_000,
+    ref_size=10_000,
+    ema_length=100,
+    ratio=1.0,
+).get_signal()
+```
+
+The recipe compares the current reference price to a short EMA of that
+reference, then applies the reference move to a short EMA of the traded
+instrument.
+
+## When To Add A New FitSignal
+
+Add a Python `FitSignal` wrapper when the Signal graph is useful for fitting
+and should have a stable feature name or metadata. A new `FitSignal` does not
+need a new Rust Signal if it can be expressed by composition.
+
+Good candidates:
+
+- a recurring book-price recipe with standard parameters.
+- a feature that needs `price_centered=True` or `False` metadata for fitting.
+- a multi-Signal construction that would otherwise be copied across scripts.
+
+Keep bespoke experiment code in a research script until the pattern repeats.
+
+## When To Add A New Rust Signal
+
+Add a Rust Signal when existing pieces cannot express the behavior cleanly.
+Common reasons:
+
+- it needs direct access to raw book, trade, blockchain, or packet metadata.
+- it has state that must update at a specific callback phase.
+- the composed graph would be very large or easy to misuse.
+- the behavior is reusable enough to deserve a named validated config type.
+
+Before adding one, read [Writing A New Signal](writing-a-new-signal.md) and
+[Callback Structure](../concepts/callback-structure.md).

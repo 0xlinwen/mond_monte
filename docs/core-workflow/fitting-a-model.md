@@ -1,7 +1,227 @@
 # Fitting A Model
 
-Status: placeholder.
+This page describes the standard path from a market hypothesis to a repo-native
+valuation Signal that can be used by SignalDump, simulation, and live Strategy
+runtime.
 
-This page should describe the standard workflow for fitting a model from
-SignalDump output and converting fitted coefficients back into repo-native
-Signals.
+The core rule is simple: fit on values produced by the same Signal graph that
+will run in simulation or live trading. Research code may decide which columns
+to keep and how to fit coefficients, but the final valuation should be
+expressed as ordinary Signals such as `LinearCombination`, `Expression`, `Cond`,
+and book/trade source Signals.
+
+## Workflow
+
+1. Choose the traded instrument and reference instruments.
+2. Build candidate Signals with `algo_trading.fit_signals` or
+   `algo_trading.signals`.
+3. Capture a feature matrix with SignalDump.
+4. Build future-price targets from lookahead columns.
+5. Fit and validate the model.
+6. Convert the selected fit back into a repo-native Signal.
+7. Save the valuation artifact and run out-of-sample simulations.
+
+## Choose Inputs
+
+Start by defining the prediction problem:
+
+- the traded instrument, for example `KURU.MONUSDC`.
+- one or more reference instruments, for example `COINBASE.MONUSD` or
+  `BINANCE.MONUSDTP`.
+- the sampling event: book update, trade, clock, or end-of-packet signal move.
+- the target horizon: fixed time, trade count, volume, BBO move count, or
+  another Signal threshold.
+
+Prefer price-like features that are well-defined in the same market regimes as
+the Strategy. If a reference book is sometimes empty or extremely wide, encode
+that as Signal validity rather than cleaning it away only in pandas.
+
+## Build Candidate Signals
+
+Use `algo_trading.fit_signals` when there is a standard recipe. A `FitSignal`
+wraps a concrete Signal graph and carries fitting metadata, most importantly
+whether the feature is price-centered. Price-centered features can be converted
+to deltas against the fit instrument midpoint before regression.
+
+Common starting points:
+
+- `SpreadFilteredMidpointFitSignal`: midpoint that becomes invalid when the
+  relative spread is wider than a threshold.
+- `PriceForNotionalFitSignal`: size-aware book price for a quote notional.
+- `PriceForSizeFitSignal`: size-aware book price for a base quantity.
+- `PriceForRestingQuantityFitSignal`: price implied by resting quantity across
+  the top book levels.
+- `StaticRatioRelativePriceFitSignal`: reference price adjusted by a fixed
+  traded/reference ratio.
+- `AutoRatioRelativePriceFitSignal`: reference price adjusted by an observed
+  ratio.
+- `EventWeightedEMATradePriceFitSignal`: trade-price EMA clocked by trade
+  events.
+- `VolumeClockedEMATradePriceFitSignal`: trade-price EMA whose decay advances
+  with observed volume.
+
+When no recipe fits, compose lower-level Signals directly. See
+[Use the Signal Library](signal-library.md) and
+[Valuation Signals](../../crates/valuation/SIGNALS.md).
+
+## Capture A Matrix
+
+SignalDump captures sampled rows from historical market data. A typical fit
+capture contains:
+
+- candidate feature Signals.
+- a baseline current price for the fit instrument, usually a spread-filtered
+  midpoint.
+- lookaheads of that baseline price at the horizons being tested.
+- enough context columns to inspect bad rows, such as best bid/ask and trade
+  impulses.
+
+Sampling controls which rows are written into the fit matrix, not when the
+final model will run. Once converted back into a valuation Signal, the model is
+evaluated over every packet in simulation and live runtime whenever its inputs
+change. Choose samplers that emphasize moments where the label is likely to be
+informative: trades, BBO changes, clock ticks at a useful cadence, or
+end-of-packet Signal moves that mark interesting market states.
+
+The Python `DataCaptureSpec` helper infers feed instruments from the Signals,
+samplers, and lookaheads:
+
+```python
+from algo_trading.capture import (
+    ClockSampler,
+    DataCaptureSpec,
+    TimeLookahead,
+)
+from algo_trading.fit_signals import SpreadFilteredMidpointFitSignal
+
+fit_instrument = "KURU.MONUSDC"
+baseline = SpreadFilteredMidpointFitSignal(fit_instrument).get_signal()
+features = [
+    # FitSignal.get_signal() outputs or ordinary Signal objects.
+]
+
+spec = DataCaptureSpec(
+    signals=[baseline, *features],
+    capture_signals=[baseline, *features],
+    samplers=[ClockSampler(500)],
+    lookaheads=[
+        TimeLookahead(baseline, 1.0),
+        TimeLookahead(baseline, 5.0),
+        TimeLookahead(baseline, 30.0),
+    ],
+    init_ts="2026-06-20T00:00:00Z",
+    start_ts="2026-06-20T00:05:00Z",
+    end_ts="2026-06-21T00:00:00Z",
+    output_path="target/captures/fit_capture.csv",
+    output_format="csv",
+)
+```
+
+Use an `init_ts` before `start_ts` when Signals need warmup. EMA, Hold,
+relative-price, and clocked Signals can otherwise start the capture invalid or
+underinitialized.
+
+## Define Targets
+
+The most common target is future price change from the current baseline:
+
+```text
+target = future_fit_midpoint - current_fit_midpoint
+```
+
+For bps targets:
+
+```text
+target_bps = 10000 * (future_fit_midpoint - current_fit_midpoint)
+             / current_fit_midpoint
+```
+
+Target columns usually come from SignalDump lookaheads. Keep the live Signal
+graph causal: lookaheads are labels for fitting and must not appear in the
+valuation Signal used by an Actor.
+
+## Clean And Validate Rows
+
+Before fitting, inspect row quality:
+
+- missing feature values.
+- missing lookahead targets near the end of the capture range.
+- invalid or stale reference books.
+- rows from market regimes the Strategy should not trade.
+- duplicate or overly dense sampling around the same market event.
+
+Dropping rows is fine for research, but recurring invalidity should usually be
+encoded in the Signal graph. For example, use `Cond(spread_ok, midpoint,
+Invalid())` for a spread-filtered fair value so simulation and live runtime
+pause or avoid trading in the same regime.
+
+## Fit And Select
+
+Start with a zero-intercept linear model unless there is a strong reason not to.
+A zero intercept makes it easy to convert the fit back into
+`LinearCombination` without adding a constant bias to fair value.
+
+Validate out of sample and compare against simple baselines:
+
+- current fit-instrument midpoint.
+- single-reference midpoint or fixed-notional price.
+- prior fitted valuation.
+- a no-trade simulation over the same period.
+
+Selection should consider both statistical quality and simulated behavior.
+Better target fit is not useful if it trades only during invalid market states
+or causes unstable inventory.
+
+## Convert Back To Signals
+
+The final valuation should be a normal Signal graph. For linear fits, this is
+usually a `LinearCombination` over the feature Signals. The helper
+`algo_trading.fitting.fitted_delta_signal` converts fitted price-change weights
+into a flattened delta Signal, and scripts can add that delta to a baseline
+price Signal to produce fair value.
+
+Persist valuation artifacts with `algo_trading.fitting.save_signal`. The saved
+JSON should include metadata that explains:
+
+- fit window.
+- feature capture path or job id.
+- selected target horizon.
+- row count after cleaning.
+- selected coefficients or feature summary.
+- instruments and market-data root used to produce the capture.
+
+## Simulate Before Promotion
+
+After saving the valuation:
+
+1. plug it into a `Strategy` or strategy JSON.
+2. run out-of-sample historical simulations.
+3. inspect `actions.csv`, `responses.csv`, `states.csv`, and `result.json`.
+4. compare PnL, closed USD, ending inventory, fill counts, and max position.
+5. open interesting fills in Signal Viewer and confirm the valuation looked
+   sensible at the packet that caused the action.
+
+If the valuation frequently becomes invalid, confirm that the Strategy's PnL
+valuation and Actor valuation pause/resume behavior is intentional. The default
+PnL valuation resume delay is documented in
+[Strategies](../concepts/strategies/README.md).
+
+## Checklist
+
+Before treating a fit as usable:
+
+- the capture spec can be regenerated from code.
+- captured Signals are the same Signals used by the Strategy.
+- feature invalidity is understood and documented.
+- the selected target horizon has enough fulfilled lookaheads.
+- the fitted Signal artifact has metadata.
+- the Strategy simulation is out of sample relative to the fit window.
+- fixture or research outputs make it easy to reproduce the result.
+
+## Related Docs
+
+- [Quant Workflow](../quant-workflow.md)
+- [SignalDump](signal-dump.md)
+- [Use the Signal Library](signal-library.md)
+- [Build A Strategy](build-a-strategy.md)
+- [Config Schema](../reference/config-schema.md)

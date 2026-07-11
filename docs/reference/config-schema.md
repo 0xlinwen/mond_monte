@@ -1,41 +1,220 @@
 # Config Schema
 
-Status: describes current config schema sources.
+This page explains the JSON config families used by the Python helpers and Rust
+binaries. It is a practical map, not the source of truth.
 
-## Table of Contents
+The authoritative config structs and validation logic live in Rust:
 
-- [Schema Sources](#schema-sources)
-- [Config Families](#config-families)
-- [Python Helpers](#python-helpers)
-- [Reference](#reference)
+- general runtime, Strategy, SignalDump, sampler, lookahead, and Signal config:
+  [`crates/config/src/lib.rs`](../../crates/config/src/lib.rs)
+- historical simulation replay specs:
+  [`crates/runtime/src/bin/strategy_simulation_replay/spec.rs`](../../crates/runtime/src/bin/strategy_simulation_replay/spec.rs)
+- simulator timing:
+  [`crates/simulator/src/config.rs`](../../crates/simulator/src/config.rs)
 
-## Schema Sources
+Python helpers under `src/algo_trading/` generate these JSON shapes. Prefer the
+helpers for research scripts and tests, then inspect the emitted JSON when a run
+needs to be reproducible.
 
-The authoritative config structs and validation logic live in
-`crates/config/src/lib.rs`.
+## Object Shape
 
-## Config Families
+Most configured objects use this shape:
 
-Important top-level config families:
+```json
+{
+  "id": "LinearCombination:...",
+  "type": "LinearCombination",
+  "weights": [0.8, 0.2],
+  "signals": ["PriceForNotional:...", "Midpoint:..."]
+}
+```
 
-- `BotConfig`: binds strategy, venue, and post-trade settings.
-- `StrategyConfig`: actors, signals, feeds, position, and PnL monitor settings.
-- `DataCaptureConfig`: SignalDump signals, samplers, lookaheads, capture
-  signals, time range, and output settings.
-- `SamplerConfig`: sampler JSON entries.
-- `SignalConfig`: signal JSON entries.
-- `LookaheadConfig`: future snapshot entries used by SignalDump.
+`type` chooses a Rust constructor. `id` is a deterministic reference used by
+other config objects. Nested Signal parameters serialize as Signal IDs, while
+the top-level `signals` array includes the full definitions needed to build the
+graph.
 
-## Python Helpers
+## Strategy Config
 
-Python helpers generate JSON for these Rust configs:
+`StrategyConfig` is the core strategy object. It is used inside live runtime
+config and by historical simulation.
 
-- signal helper modules under `src/algo_trading/signals/`
-- capture helper modules under `src/algo_trading/capture/`
-- strategy helper modules under `src/algo_trading/strategy/`
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `actors` | no | Actor configs. Each Actor has `type`, usually `instrument`, usually `valuation`, and actor-specific parameters. |
+| `signals` | no | Signal graph definitions used by Actors, PnL valuation, and any composed Signals. |
+| `feeds` | no | Feed subscriptions. Python `Strategy` normally infers these from Actors and Signals. |
+| `global_position_projectors` | no | Optional mappings from external/global position state into Strategy-local positions. |
+| `starting_position` | no | Legacy single-instrument starting position. |
+| `starting_positions` | no | Instrument-keyed starting positions. Prefer this for multi-instrument strategies. |
+| `max_short_position` | no | Optional risk parameter for total short exposure. |
+| `pnl_valuation` | no | Signal ID or instrument-to-Signal-ID map used to mark inventory for PnL monitoring. |
+| `pnl_monitor_params` | yes | Drawdown and pause/resume parameters. |
 
-## Reference
+`pnl_monitor_params` currently recognizes:
 
-For behavior-level meaning, see
-[Object Configuration](../architecture/object-configuration.md) and
-[Strategies](../concepts/strategies/README.md).
+| Field | Meaning |
+| --- | --- |
+| `drawdown_reduce` | Drawdown level where Strategy behavior should reduce risk. |
+| `drawdown_shutdown` | Drawdown level where Strategy behavior should stop trading. |
+| `pnl_valuation_resume_delay_seconds` | Seconds that PnL valuation must remain valid before a paused Strategy resumes. Defaults to `10`. |
+
+Actor and Signal type-specific fields are validated by their registries. See
+[Actors](../concepts/actors.md) and
+[Valuation Signals](../../crates/valuation/SIGNALS.md).
+
+## Runtime Config
+
+`RuntimeConfig` wraps a `StrategyConfig` for live or service runtime:
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `strategy_id` | no | Stable Strategy identifier. |
+| `default_tick_size` | no | Default tick size when no instrument-specific value is supplied. |
+| `pnl_valuation` | no | Top-level PnL valuation override. |
+| `venue` | yes | Venue config. Currently `{"type": "Kuru", ...}`. |
+| `strategy` | yes | `StrategyConfig`. |
+| `post_trade` | no | Post-trade output config, such as `jsonl_path`. |
+
+`venue` is tagged by `type`. The Kuru venue accepts fields such as
+`instrument`, `market_address`, `symbol`, `limit_post_only`,
+`ioc_fill_or_kill`, and `ioc_use_margin`.
+
+## DataCapture Config
+
+`DataCaptureConfig` is consumed by the Rust `signal_dump` binary. Python
+`DataCaptureSpec` emits this shape.
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `signals` | no | Signal definitions available to capture columns, samplers, and lookaheads. |
+| `capture_signals` | yes | Signal IDs to write as columns. |
+| `samplers` | no | Row triggers such as `BookSampler`, `TradeSampler`, `ClockSampler`, `EOPSignalSampler`, and `ImpulseSampler`. |
+| `lookaheads` | no | Future snapshots attached to sampled rows. |
+| `feeds` | no | Feed instruments. Python helpers infer these from Signals, samplers, and lookaheads. |
+| `init_ts` | no | Warmup start timestamp. Market data before `start_ts` updates Signals but does not write rows. |
+| `start_ts` | no | Capture start timestamp. |
+| `end_ts` | no | Capture end timestamp. |
+| `name` | no | Stable capture name used by helper-managed output paths. |
+| `output_path` | no | Direct output CSV path. |
+| `output_format` | no | Currently only `csv` is supported. Omitted defaults to CSV in SignalDump. |
+
+Sampler and lookahead objects also use `id` and `type`. Common sampler fields:
+
+| Type | Main fields |
+| --- | --- |
+| `BookSampler` | `instrument`, `bbo_price_only`, `bbo_quantity_only`, `intra_packet` |
+| `TradeSampler` | `instrument`, `min_quantity`, `intra_packet` |
+| `ClockSampler` | `interval_ms` |
+| `EOPSignalSampler` | `input_signal`, `threshold`, `mode` |
+| `ImpulseSampler` | `input_signal` |
+
+Common lookahead fields:
+
+| Type | Main fields |
+| --- | --- |
+| `TimeLookahead` | `signal`, `seconds` |
+| `TradeCountLookahead` | `signal`, `instrument`, `length` |
+| `BBOPriceChangeLookahead` | `signal`, `instrument`, `length` |
+| `BBOQuantityChangeLookahead` | `signal`, `instrument`, `length` |
+| `VolumeLookahead` | `signal`, `instrument`, `volume` |
+| `SignalLookahead` | `observation_signal`, `clock_signal`, `threshold_signal` |
+
+## Simulation Config
+
+Historical Strategy simulation is configured separately from `StrategyConfig`.
+The Python `StrategySimulation` and `StrategySimulationBatch` helpers write
+`simulation.json` plus one or more `strategy.json` files.
+
+Single-case simulation:
+
+```json
+{
+  "strategy_path": "strategy.json",
+  "market_data_root": "tests/fixtures/market_data",
+  "instruments": ["KURU.MONUSDC", "COINBASE.MONUSD"],
+  "start_ns": 1782694800000000000,
+  "end_ns": 1782694860000000000,
+  "default_tick_size": 0.000001,
+  "tick_sizes": {
+    "KURU.MONUSDC": 0.000001
+  },
+  "simulator": {
+    "instrument": "KURU.MONUSDC",
+    "submit_latency_to_md_ms": 400,
+    "cancel_latency_to_md_ms": 400,
+    "fill_delta_vs_md_ms": 0
+  },
+  "output": {
+    "actions_csv": "actions.csv",
+    "responses_csv": "responses.csv",
+    "states_csv": "states.csv"
+  }
+}
+```
+
+Top-level simulation fields:
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `strategy_path` | yes for single-case specs | Path to a separate Strategy JSON file. Relative paths resolve from the simulation config directory. |
+| `strategy` | discouraged | Inline Strategy object. The runner rejects configs that specify both `strategy` and `strategy_path`. |
+| `strategy_cases` | yes for batch specs | Named cases, each with `strategy_path` or `strategy`, `output`, and optional case-level `pnl_valuation`. |
+| `market_data_root` | yes | Root containing normalized historical market-data files. |
+| `market_data_config` | no | Optional market-data catalog/config override. |
+| `instruments` | yes | Feed instruments to replay. |
+| `start_ns` | yes | Trading start timestamp in nanoseconds. |
+| `end_ns` | yes | Trading end timestamp in nanoseconds. Must be greater than `start_ns`. |
+| `init_ns` | no | Warmup timestamp. Must be less than or equal to `start_ns`. |
+| `default_tick_size` | yes | Positive default tick size. |
+| `tick_sizes` | no | Instrument-specific tick-size overrides. |
+| `pnl_valuation` | no | Global PnL valuation override, as Signal ID or instrument map. |
+| `simulator` | yes unless `simulators` is used | Single executable-instrument simulator config. |
+| `simulators` | yes unless `simulator` is used | Multiple simulator configs. Use either `simulator` or `simulators`, not both. |
+| `output` | yes for single-case specs | Output paths for single-case specs. |
+
+Simulator timing fields:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `instrument` | required | Instrument whose order book the simulator executes against. |
+| `submit_latency_to_md_ms` | `0` | Delay from Strategy submit decision to simulated exchange visibility. |
+| `cancel_latency_to_md_ms` | `0` | Delay from Strategy cancel decision to simulated exchange visibility. |
+| `modify_latency_to_md_ms` | `cancel_latency_to_md_ms` | Delay for modify-style requests. |
+| `fill_delta_vs_md_ms` | `0` | Timestamp delta between the market-data event that caused a fill and when the fill response is visible to Strategy. May be positive or negative. |
+
+Simulation outputs:
+
+| Field | Meaning |
+| --- | --- |
+| `actions_csv` | Strategy submit, cancel, and IOC action decisions. |
+| `responses_csv` | Simulated order acceptances, cancel acceptances, modify acceptances, expirations, and fills. |
+| `states_csv` | Optional per-packet/per-clock Strategy state output. Defaults to `states.csv` next to `actions_csv`. |
+
+The summary JSON printed by the runner has top-level `pnl`, `closed_usd`, and
+`instr_stats`. Each traded instrument in `instr_stats` includes
+`ending_position`, `num_fills`, `num_orders_canceled`, `num_orders_sent`,
+`min_position`, `max_position`, and `ending_mark_price`.
+
+## Validation Notes
+
+- `start_ns` must be less than `end_ns`.
+- `init_ns`, when present, must be less than or equal to `start_ns`.
+- `default_tick_size` must be positive and finite.
+- A simulation must specify at least one feed instrument and at least one
+  simulator.
+- Inline `strategy` and `strategy_path` are mutually exclusive.
+- Single-case simulation uses top-level `strategy_path` and `output`.
+- Batch simulation uses `strategy_cases`; the runner rejects a mix of
+  top-level strategy/output and batch cases.
+- Signal references must point to Signals present in the `signals` array.
+- PnL valuation Signal IDs must exist and be valid for the Strategy's
+  instruments.
+
+## Related Docs
+
+- [Object Configuration](../architecture/object-configuration.md)
+- [SignalDump](../core-workflow/signal-dump.md)
+- [Build A Strategy](../core-workflow/build-a-strategy.md)
+- [Strategies](../concepts/strategies/README.md)
+- [Simulator README](../../crates/simulator/README.md)

@@ -102,7 +102,7 @@ A simulation spec includes:
 - the executable instrument.
 - tick sizes and simulator timing parameters for submits, cancels, and fill
   notifications.
-- output paths for action and fill CSVs.
+- output paths for action, response, and state CSVs.
 - the Signal ID used for PnL valuation.
 
 ### Runtime Path
@@ -207,8 +207,8 @@ print(responses[:3])
 runs the `strategy_simulation_replay` binary from `algo-mm-runtime`. The returned
 `SimulationResult` contains:
 
-- `summary`: parsed JSON with `pnl`, `num_orders_sent`, `num_orders_cancelled`,
-  and `ending_position`.
+- `summary`: parsed JSON with top-level `pnl`, `closed_usd`, and
+  `instr_stats`.
 - `actions_csv`: path to the strategy action records. These include
   `position_instr`, the strategy's instrument position at the action timestamp.
 - `responses_csv`: path to order response records, including order acceptances,
