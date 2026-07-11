@@ -24,7 +24,7 @@ from strategy_recipe import (  # noqa: E402
 )
 
 
-DEFAULT_CASE_NAME = "qty_0p05_edge_2bps"
+DEFAULT_CASE_NAME = "qty_0p002_edge_2bps"
 DEFAULT_OUTPUT_ROOT = REPO_ROOT / "target" / "live" / "kuru_xaut0usdc"
 DEFAULT_REMOTE_OUTPUT_ROOT = Path("/data/runtime/kuru_xaut0usdc")
 DEFAULT_STRATEGY_JSON_FILENAME = "strategy.json"
@@ -35,8 +35,8 @@ KURU_XAUT0USDC_MARKET_ADDRESS = "0x851145eaefdc37956b08da829fa31722199f3f07"
 KURU_XAUT0USDC_SYMBOL = "XAUT0_USDC"
 POST_TRADE_PATH_TEMPLATE = "/data/post_trade/kuru_xaut0usdc/{case_name}.jsonl"
 DEFAULT_POST_TRADE_ASYNC_QUEUE_CAPACITY = 65_536
-DEFAULT_MAX_ORDER_QUANTITY = 0.05
-DEFAULT_MAX_ORDER_QUOTE_NOTIONAL = 250.0
+DEFAULT_MAX_ORDER_QUANTITY = 0.002
+DEFAULT_MAX_ORDER_QUOTE_NOTIONAL = 10.0
 
 JsonObject = dict[str, Any]
 

@@ -67,7 +67,7 @@ the on-chain Kuru client. Keep each strategy's runtime config and secrets in a
 dedicated host-local directory:
 
 ```text
-/data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/
+/data/runtime/kuru_xaut0usdc/qty_0p002_edge_2bps/
   strategy.json
   runtime.json
   secrets.env
@@ -96,8 +96,8 @@ Run live mode with the strategy secret file explicitly:
 
 ```sh
 target/release/algo_mm_bot \
-  --config /data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/runtime.json \
-  --secrets-env /data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/secrets.env \
+  --config /data/runtime/kuru_xaut0usdc/qty_0p002_edge_2bps/runtime.json \
+  --secrets-env /data/runtime/kuru_xaut0usdc/qty_0p002_edge_2bps/secrets.env \
   --prod-strategy-id 0 \
   --kuru-live \
   --nats-url nats://127.0.0.1:4222

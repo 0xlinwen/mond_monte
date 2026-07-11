@@ -27,7 +27,7 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
 
         self.assertEqual(
             payload["strategy_id"],
-            "Strategy:kuru_xaut0usdc_qty_0p05_edge_2bps",
+            "Strategy:kuru_xaut0usdc_qty_0p002_edge_2bps",
         )
         self.assertEqual(payload["strategy_path"], "strategy.json")
         self.assertNotIn("strategy", payload)
@@ -35,15 +35,15 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
         self.assertNotIn("pnl_valuation", payload)
         self.assertEqual(
             payload["post_trade"]["jsonl_path"],
-            "/data/post_trade/kuru_xaut0usdc/qty_0p05_edge_2bps.jsonl",
+            "/data/post_trade/kuru_xaut0usdc/qty_0p002_edge_2bps.jsonl",
         )
         self.assertEqual(
             payload["post_trade"]["actions_csv_path"],
-            "/data/post_trade/kuru_xaut0usdc/qty_0p05_edge_2bps/actions.csv",
+            "/data/post_trade/kuru_xaut0usdc/qty_0p002_edge_2bps/actions.csv",
         )
         self.assertEqual(
             payload["post_trade"]["responses_csv_path"],
-            "/data/post_trade/kuru_xaut0usdc/qty_0p05_edge_2bps/responses.csv",
+            "/data/post_trade/kuru_xaut0usdc/qty_0p002_edge_2bps/responses.csv",
         )
         self.assertEqual(payload["post_trade"]["async_queue_capacity"], 65536)
         self.assertEqual(
@@ -54,8 +54,8 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
                 "market_address": "0x851145eaefdc37956b08da829fa31722199f3f07",
                 "symbol": "XAUT0_USDC",
                 "tick_size": 0.000001,
-                "max_order_quantity": 0.05,
-                "max_order_quote_notional": 250.0,
+                "max_order_quantity": 0.002,
+                "max_order_quote_notional": 10.0,
             },
         )
 
@@ -64,8 +64,8 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
         actor = strategy["actors"][0]
         self.assertEqual(actor["type"], "Quoter")
         self.assertEqual(actor["instrument"], "KURU.XAUT0USDC")
-        self.assertEqual(actor["quantity"], 0.05)
-        self.assertEqual(actor["max_position"], 0.4)
+        self.assertEqual(actor["quantity"], 0.002)
+        self.assertEqual(actor["max_position"], 0.016)
         self.assertEqual(actor["baseline_edge_bps"], 2)
         self.assertEqual(actor["price_change_mode"], "cancel_and_submit")
 
@@ -101,15 +101,15 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
         self.assertEqual(written, payload)
         self.assertEqual(
             written["post_trade"]["jsonl_path"],
-            "target/post_trade/qty_0p05_edge_2bps.jsonl",
+            "target/post_trade/qty_0p002_edge_2bps.jsonl",
         )
         self.assertEqual(
             written["post_trade"]["actions_csv_path"],
-            "target/post_trade/qty_0p05_edge_2bps/actions.csv",
+            "target/post_trade/qty_0p002_edge_2bps/actions.csv",
         )
         self.assertEqual(
             written["post_trade"]["responses_csv_path"],
-            "target/post_trade/qty_0p05_edge_2bps/responses.csv",
+            "target/post_trade/qty_0p002_edge_2bps/responses.csv",
         )
         self.assertEqual(written["post_trade"]["async_queue_capacity"], 65536)
 
@@ -138,34 +138,34 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
         )
 
     def test_remote_runtime_paths_are_per_strategy(self) -> None:
-        config_path = runtime_config.default_remote_output_path("qty_0p05_edge_2bps")
+        config_path = runtime_config.default_remote_output_path("qty_0p002_edge_2bps")
 
         self.assertEqual(
             config_path,
-            Path("/data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/runtime.json"),
+            Path("/data/runtime/kuru_xaut0usdc/qty_0p002_edge_2bps/runtime.json"),
         )
         self.assertEqual(
             runtime_config.secrets_env_path(config_path),
-            Path("/data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/secrets.env"),
+            Path("/data/runtime/kuru_xaut0usdc/qty_0p002_edge_2bps/secrets.env"),
         )
         self.assertEqual(
             runtime_config.strategy_json_path(config_path),
-            Path("/data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/strategy.json"),
+            Path("/data/runtime/kuru_xaut0usdc/qty_0p002_edge_2bps/strategy.json"),
         )
 
     def test_live_command_uses_strategy_secrets_file(self) -> None:
         self.assertEqual(
             runtime_config.live_command(
-                "/data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/runtime.json",
+                "/data/runtime/kuru_xaut0usdc/qty_0p002_edge_2bps/runtime.json",
                 prod_strategy_id=17,
                 max_messages=10,
             ),
             [
                 "target/release/algo_mm_bot",
                 "--config",
-                "/data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/runtime.json",
+                "/data/runtime/kuru_xaut0usdc/qty_0p002_edge_2bps/runtime.json",
                 "--secrets-env",
-                "/data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/secrets.env",
+                "/data/runtime/kuru_xaut0usdc/qty_0p002_edge_2bps/secrets.env",
                 "--prod-strategy-id",
                 "17",
                 "--kuru-live",
