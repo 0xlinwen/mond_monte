@@ -23,7 +23,7 @@ use algo_mm_execution::{
 };
 use algo_mm_feed::{BookOrder, FeedBookLevel, OrderBookUpdate, TradeUpdate};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     path::Path,
 };
@@ -105,6 +105,12 @@ enum QueueEntry {
     Simulated(ClientOrderId),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CrossedRealLiquidity {
+    MarketData,
+    SimulatedOnly,
+}
+
 pub struct OrderBookExchangeSimulator {
     instrument: InstrumentId,
     config: OrderBookExchangeSimulatorConfig,
@@ -120,6 +126,7 @@ pub struct OrderBookExchangeSimulator {
     real_order_locations: BTreeMap<OrderId, LevelKey>,
     real_orders: BTreeMap<OrderId, RealOrderState>,
     real_order_aggressed_sizes: BTreeMap<OrderId, f64>,
+    simulated_only_real_orders: BTreeSet<OrderId>,
     events: VecDeque<OrderEvent>,
     order_log: Vec<SimulatedOrderLogRecord>,
     fill_log: Vec<SimulatedFillLogRecord>,
@@ -145,6 +152,7 @@ impl OrderBookExchangeSimulator {
             real_order_locations: BTreeMap::new(),
             real_orders: BTreeMap::new(),
             real_order_aggressed_sizes: BTreeMap::new(),
+            simulated_only_real_orders: BTreeSet::new(),
             events: VecDeque::new(),
             order_log: Vec::new(),
             fill_log: Vec::new(),
@@ -446,6 +454,7 @@ impl OrderBookExchangeSimulator {
         self.real_queues.clear();
         self.real_order_locations.clear();
         self.real_orders.clear();
+        self.simulated_only_real_orders.clear();
         self.insert_snapshot_levels(Side::Buy, &snapshot.bids);
         self.insert_snapshot_levels(Side::Sell, &snapshot.asks);
         self.refresh_front_attachments();
@@ -575,6 +584,7 @@ impl OrderBookExchangeSimulator {
             return;
         }
 
+        self.simulated_only_real_orders.remove(&order_id);
         if let Some(current_key) = self.real_order_locations.get(&order_id).copied() {
             if current_key != key {
                 self.remove_real_order_from_key(&order_id, current_key);
@@ -596,13 +606,17 @@ impl OrderBookExchangeSimulator {
     fn apply_trade_order_source_update(&mut self, update: &OrderBookUpdate) {
         let key = LevelKey::new(update.book_update.side, update.book_update.price);
         let order_id = update.order_id.clone();
-        if self
+        let sim_order_is_removed = self
             .real_orders
             .get(&order_id)
             .map(|order| order.remaining_size <= QTY_EPSILON)
-            .unwrap_or(false)
-        {
+            .unwrap_or(true);
+        if sim_order_is_removed {
             self.remove_real_order(&order_id, key);
+        } else if update.order_qty_after <= QTY_EPSILON {
+            self.simulated_only_real_orders.insert(order_id);
+        } else {
+            self.simulated_only_real_orders.remove(&order_id);
         }
     }
 
@@ -620,6 +634,7 @@ impl OrderBookExchangeSimulator {
         };
         self.real_order_locations.remove(order_id);
         self.real_orders.remove(order_id);
+        self.simulated_only_real_orders.remove(order_id);
         self.reanchor_simulated_orders(order_id, key, previous_ahead_order_id);
     }
 
@@ -981,11 +996,17 @@ impl OrderBookExchangeSimulator {
             return;
         }
         if pending.post_only
-            && self
-                .next_crossed_real_order(pending.order.side, pending.order.price)
-                .is_some()
+            && let Some(crossed_liquidity) =
+                self.crossed_real_liquidity(pending.order.side, pending.order.price)
         {
-            let reject_reason = RejectReason::PostOnlyWouldCrossRestingLiquidity;
+            let reject_reason = match crossed_liquidity {
+                CrossedRealLiquidity::MarketData => {
+                    RejectReason::PostOnlyWouldCrossRestingLiquidity
+                }
+                CrossedRealLiquidity::SimulatedOnly => {
+                    RejectReason::PostOnlyWouldCrossSimulatedLiquidity
+                }
+            };
             let local_order_id = pending.order.local_order_id.clone();
             self.order_log.push(SimulatedOrderLogRecord::rejected(
                 pending.visible_timestamp,
@@ -1145,6 +1166,55 @@ impl OrderBookExchangeSimulator {
             }
         }
         None
+    }
+
+    fn crossed_real_liquidity(
+        &self,
+        taker_side: Side,
+        limit_price: f64,
+    ) -> Option<CrossedRealLiquidity> {
+        let resting_side = opposite_side(taker_side);
+        let mut has_simulated_only_liquidity = false;
+        let mut levels = self
+            .real_queues
+            .keys()
+            .copied()
+            .filter(|key| {
+                key.side() == resting_side
+                    && limit_price_crosses_resting(taker_side, limit_price, key.price())
+            })
+            .collect::<Vec<_>>();
+        levels.sort_by(|left, right| match taker_side {
+            Side::Buy => left
+                .price()
+                .partial_cmp(&right.price())
+                .unwrap_or(std::cmp::Ordering::Equal),
+            Side::Sell => right
+                .price()
+                .partial_cmp(&left.price())
+                .unwrap_or(std::cmp::Ordering::Equal),
+        });
+        for key in levels {
+            let Some(queue) = self.real_queues.get(&key) else {
+                continue;
+            };
+            for order_id in queue {
+                if !self
+                    .real_orders
+                    .get(order_id)
+                    .map(|order| order.remaining_size > QTY_EPSILON)
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                if self.simulated_only_real_orders.contains(order_id) {
+                    has_simulated_only_liquidity = true;
+                } else {
+                    return Some(CrossedRealLiquidity::MarketData);
+                }
+            }
+        }
+        has_simulated_only_liquidity.then_some(CrossedRealLiquidity::SimulatedOnly)
     }
 
     fn activate_cancel(&mut self, pending: PendingCancel) {

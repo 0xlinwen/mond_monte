@@ -434,7 +434,7 @@ class StrategySimulationTests(unittest.TestCase):
                     instrument: stats["num_submit_rejects"]
                     for instrument, stats in expected_result["instr_stats"].items()
                 },
-                {"KURU.MONUSDC": 29, "PERPL.MONAUSDP": 39},
+                {"KURU.MONUSDC": 16, "PERPL.MONAUSDP": 0},
             )
             self.assertEqual(
                 {
@@ -457,13 +457,20 @@ class StrategySimulationTests(unittest.TestCase):
             )
             with (tmp_path / "responses.csv").open() as handle:
                 response_rows = list(csv.DictReader(handle))
+            reject_details = [
+                row["response_detail"]
+                for row in response_rows
+                if row["response_type"] == "rejected"
+            ]
             self.assertEqual(
                 {
-                    row["response_detail"]
-                    for row in response_rows
-                    if row["response_type"] == "rejected"
+                    detail: reject_details.count(detail)
+                    for detail in set(reject_details)
                 },
-                {"post_only_would_cross_resting_liquidity"},
+                {
+                    "post_only_would_cross_resting_liquidity": 3,
+                    "post_only_would_cross_simulated_liquidity": 13,
+                },
             )
 
     def test_kuru_coinbase_quoter_simulation_matches_fixtures(self) -> None:

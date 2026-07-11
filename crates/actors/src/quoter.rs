@@ -180,14 +180,7 @@ impl Quoter {
 
         let resting = preferred_resting_order(&ctx.resting_orders, side);
         let Some(resting) = resting else {
-            intents.push(OrderIntent::SubmitLimit {
-                actor_id: self.params.id.clone(),
-                instrument: self.params.instrument.clone(),
-                side,
-                price: desired_price,
-                quantity: desired_quantity,
-                post_only: self.post_only,
-            });
+            self.submit_limit_side(ctx, side, desired_price, desired_quantity, intents);
             return;
         };
 
@@ -201,7 +194,7 @@ impl Quoter {
             || !maintains_edge(side, resting.price, fair_value, cancel_edge_bps)
             || resting.quantity > desired_quantity
         {
-            self.reprice_side(side, desired_price, desired_quantity, intents);
+            self.reprice_side(ctx, side, desired_price, desired_quantity, intents);
         }
     }
 
@@ -221,6 +214,7 @@ impl Quoter {
 
     fn reprice_side(
         &self,
+        ctx: &ActorContext,
         side: Side,
         desired_price: f64,
         desired_quantity: f64,
@@ -240,25 +234,62 @@ impl Quoter {
                     instrument: self.params.instrument.clone(),
                     side,
                 });
-                intents.push(OrderIntent::SubmitLimit {
-                    actor_id: self.params.id.clone(),
-                    instrument: self.params.instrument.clone(),
-                    side,
-                    price: desired_price,
-                    quantity: desired_quantity,
-                    post_only: self.post_only,
-                });
+                self.submit_limit_side(ctx, side, desired_price, desired_quantity, intents);
             }
             QuoterPriceChangeMode::Modify => {
-                intents.push(OrderIntent::ModifyLimit {
-                    actor_id: self.params.id.clone(),
-                    instrument: self.params.instrument.clone(),
-                    side,
-                    price: desired_price,
-                    quantity: desired_quantity,
-                });
+                if self.post_only && post_only_price_crosses_book(ctx, side, desired_price) {
+                    intents.push(OrderIntent::Cancel {
+                        actor_id: self.params.id.clone(),
+                        instrument: self.params.instrument.clone(),
+                        side,
+                    });
+                } else {
+                    intents.push(OrderIntent::ModifyLimit {
+                        actor_id: self.params.id.clone(),
+                        instrument: self.params.instrument.clone(),
+                        side,
+                        price: desired_price,
+                        quantity: desired_quantity,
+                    });
+                }
             }
         }
+    }
+
+    fn submit_limit_side(
+        &self,
+        ctx: &ActorContext,
+        side: Side,
+        price: f64,
+        quantity: f64,
+        intents: &mut Vec<OrderIntent>,
+    ) {
+        if self.post_only && post_only_price_crosses_book(ctx, side, price) {
+            return;
+        }
+        intents.push(OrderIntent::SubmitLimit {
+            actor_id: self.params.id.clone(),
+            instrument: self.params.instrument.clone(),
+            side,
+            price,
+            quantity,
+            post_only: self.post_only,
+        });
+    }
+}
+
+fn post_only_price_crosses_book(ctx: &ActorContext, side: Side, price: f64) -> bool {
+    match side {
+        Side::Buy => ctx
+            .book
+            .best_ask()
+            .map(|level| price >= level.price)
+            .unwrap_or(false),
+        Side::Sell => ctx
+            .book
+            .best_bid()
+            .map(|level| price <= level.price)
+            .unwrap_or(false),
     }
 }
 

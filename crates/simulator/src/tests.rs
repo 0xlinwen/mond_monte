@@ -529,6 +529,82 @@ fn post_only_submit_rejects_instead_of_crossing_resting_liquidity() {
 }
 
 #[test]
+fn post_only_submit_reports_crossing_simulated_only_liquidity() {
+    let mut simulator = simulator(0, 0);
+    let passive_order_id = ClientOrderId::from("passive-sell");
+    simulator
+        .submit_order(
+            1,
+            GenericOrder::new(passive_order_id.clone(), Side::Sell, 100.0, 3.0),
+        )
+        .unwrap();
+    simulator.advance_to(1);
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![OrderEvent::Accepted {
+            timestamp: 1,
+            client_order_id: passive_order_id.clone(),
+            venue_order_id: VenueOrderId::from("sim-1"),
+        }]
+    );
+    add_real_order(&mut simulator, 2, Side::Sell, 100.0, "real-a", 3.0);
+
+    simulator.on_market_data_update(&kuru_trade_order_update(
+        3,
+        Side::Buy,
+        100.0,
+        3.0,
+        "real-a",
+        0.0,
+    ));
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![OrderEvent::Filled {
+            timestamp: 3,
+            client_order_id: passive_order_id,
+            fill_id: "sim-fill-1".to_owned(),
+            liquidity: FillLiquidity::Passive,
+            side: Side::Sell,
+            price: 100.0,
+            quantity: 3.0,
+            fee_quote: 0.0,
+        }]
+    );
+    assert_eq!(
+        simulator.real_queue(Side::Sell, 100.0),
+        vec![OrderId::from("real-a")]
+    );
+
+    let post_only_order_id = ClientOrderId::from("post-only-1");
+    simulator
+        .submit(SubmitOrderRequest {
+            timestamp: 4,
+            client_order_id: post_only_order_id.clone(),
+            actor_id: ActorId::from("Quoter:q1"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            side: Side::Buy,
+            order_type: OrderType::Limit,
+            time_in_force: TimeInForce::Gtc,
+            price: 101.0,
+            quantity: 1.0,
+            post_only: true,
+        })
+        .unwrap();
+    simulator.advance_to(4);
+
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![OrderEvent::Rejected {
+            timestamp: 4,
+            client_order_id: post_only_order_id,
+            reason: RejectReason::PostOnlyWouldCrossSimulatedLiquidity
+                .id()
+                .to_owned(),
+        }]
+    );
+}
+
+#[test]
 fn ioc_submit_crosses_real_liquidity_and_expires_unfilled_remainder() {
     let mut simulator = simulator(0, 0);
     simulator.on_book_snapshot(&BookSnapshot::new(
