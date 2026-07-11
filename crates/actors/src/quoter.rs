@@ -145,14 +145,15 @@ impl Actor for Quoter {
     }
 
     fn on_order_event(&self, ctx: &ActorContext, event: &ActorOrderEvent) -> Vec<OrderIntent> {
-        if self.price_change_mode != QuoterPriceChangeMode::CancelThenSubmit {
-            return Vec::new();
+        match event.event {
+            ActorOrderEventKind::Accepted => self.on_signal_update(ctx),
+            ActorOrderEventKind::CancelAccepted
+                if self.price_change_mode == QuoterPriceChangeMode::CancelThenSubmit =>
+            {
+                self.on_signal_update(ctx)
+            }
+            _ => Vec::new(),
         }
-        if !matches!(event.event, ActorOrderEventKind::CancelAccepted) {
-            return Vec::new();
-        }
-
-        self.on_signal_update(ctx)
     }
 }
 
@@ -183,6 +184,9 @@ impl Quoter {
             self.submit_limit_side(ctx, side, desired_price, desired_quantity, intents);
             return;
         };
+        if resting.status == ActorOrderStatus::PendingSubmit && !ctx.can_cancel_pending_submit {
+            return;
+        }
 
         let Some(fair_value) = ctx.fair_value_number() else {
             self.cancel_side(ctx, side, intents);
@@ -199,11 +203,10 @@ impl Quoter {
     }
 
     fn cancel_side(&self, ctx: &ActorContext, side: Side, intents: &mut Vec<OrderIntent>) {
-        if ctx
-            .resting_orders
-            .iter()
-            .any(|order| order.side == side && order.status != ActorOrderStatus::PendingCancel)
-        {
+        if ctx.resting_orders.iter().any(|order| {
+            order.side == side
+                && cancelable_resting_status(order.status, ctx.can_cancel_pending_submit)
+        }) {
             intents.push(OrderIntent::Cancel {
                 actor_id: self.params.id.clone(),
                 instrument: self.params.instrument.clone(),
@@ -311,6 +314,20 @@ fn resting_order_priority(status: ActorOrderStatus) -> u8 {
         | ActorOrderStatus::Canceled
         | ActorOrderStatus::Rejected
         | ActorOrderStatus::Expired => 2,
+    }
+}
+
+fn cancelable_resting_status(status: ActorOrderStatus, can_cancel_pending_submit: bool) -> bool {
+    match status {
+        ActorOrderStatus::PendingSubmit => can_cancel_pending_submit,
+        ActorOrderStatus::Live
+        | ActorOrderStatus::PartiallyFilled
+        | ActorOrderStatus::PendingModify => true,
+        ActorOrderStatus::PendingCancel
+        | ActorOrderStatus::Filled
+        | ActorOrderStatus::Canceled
+        | ActorOrderStatus::Rejected
+        | ActorOrderStatus::Expired => false,
     }
 }
 

@@ -17,6 +17,19 @@ pub enum OrderStatus {
     Expired,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CancelOrderIdentifier {
+    #[default]
+    ClientOrderId,
+    VenueOrderId,
+}
+
+impl CancelOrderIdentifier {
+    pub fn can_cancel_pending_submit(self) -> bool {
+        matches!(self, Self::ClientOrderId)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveOrder {
     pub client_order_id: ClientOrderId,
@@ -53,13 +66,29 @@ impl LiveOrder {
     }
 
     pub fn is_cancelable(&self) -> bool {
-        matches!(
-            self.status,
-            OrderStatus::PendingSubmit
-                | OrderStatus::Live
-                | OrderStatus::PartiallyFilled
-                | OrderStatus::PendingModify
-        ) && self.time_in_force == TimeInForce::Gtc
+        self.is_cancelable_with(CancelOrderIdentifier::ClientOrderId)
+    }
+
+    pub fn is_cancelable_with(&self, cancel_identifier: CancelOrderIdentifier) -> bool {
+        if self.time_in_force != TimeInForce::Gtc {
+            return false;
+        }
+
+        match cancel_identifier {
+            CancelOrderIdentifier::ClientOrderId => matches!(
+                self.status,
+                OrderStatus::PendingSubmit
+                    | OrderStatus::Live
+                    | OrderStatus::PartiallyFilled
+                    | OrderStatus::PendingModify
+            ),
+            CancelOrderIdentifier::VenueOrderId => {
+                matches!(
+                    self.status,
+                    OrderStatus::Live | OrderStatus::PartiallyFilled | OrderStatus::PendingModify
+                ) && self.venue_order_id.is_some()
+            }
+        }
     }
 
     pub fn is_modifiable(&self) -> bool {

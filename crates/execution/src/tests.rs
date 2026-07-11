@@ -157,7 +157,7 @@ fn modify_limit_marks_pending_and_updates_on_acceptance() {
 }
 
 #[test]
-fn pending_cancel_can_receive_late_accept() {
+fn default_client_order_id_cancel_policy_can_cancel_before_submit_acceptance() {
     let mut manager = OrderManager::new("Strategy:test");
     let submit_requests = manager
         .apply_intents(
@@ -174,7 +174,7 @@ fn pending_cancel_can_receive_late_accept() {
         .unwrap();
     let client_order_id = submit_requests[0].client_order_id().clone();
 
-    manager
+    let cancel_requests = manager
         .apply_intents(
             [OrderIntent::Cancel {
                 actor_id: ActorId::from("Quoter:q1"),
@@ -184,6 +184,17 @@ fn pending_cancel_can_receive_late_accept() {
             101,
         )
         .unwrap();
+    assert_eq!(
+        cancel_requests,
+        vec![OrderRequest::Cancel(CancelOrderRequest {
+            timestamp: 101,
+            client_order_id: client_order_id.clone(),
+            venue_order_id: None,
+            actor_id: ActorId::from("Quoter:q1"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            side: Side::Sell,
+        })]
+    );
     assert_eq!(
         manager.live_order(&client_order_id).unwrap().status,
         OrderStatus::PendingCancel
@@ -216,6 +227,78 @@ fn pending_cancel_can_receive_late_accept() {
 }
 
 #[test]
+fn venue_order_id_cancel_policy_waits_for_submit_acceptance() {
+    let mut manager = OrderManager::new("Strategy:test")
+        .with_cancel_identifier_for_instrument("KURU.MONUSDC", CancelOrderIdentifier::VenueOrderId);
+    let submit_requests = manager
+        .apply_intents(
+            [OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+                price: 101.0,
+                quantity: 7.0,
+                post_only: false,
+            }],
+            100,
+        )
+        .unwrap();
+    let client_order_id = submit_requests[0].client_order_id().clone();
+
+    let cancel_requests = manager
+        .apply_intents(
+            [OrderIntent::Cancel {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+            }],
+            101,
+        )
+        .unwrap();
+    assert!(cancel_requests.is_empty());
+    assert_eq!(
+        manager.live_order(&client_order_id).unwrap().status,
+        OrderStatus::PendingSubmit
+    );
+
+    let applied = manager
+        .apply_order_event(OrderEvent::Accepted {
+            timestamp: 102,
+            client_order_id: client_order_id.clone(),
+            venue_order_id: VenueOrderId::from("venue-1"),
+        })
+        .unwrap();
+
+    assert!(applied.is_some());
+    let order = manager.live_order(&client_order_id).unwrap();
+    assert_eq!(order.status, OrderStatus::Live);
+    assert_eq!(order.venue_order_id, Some(VenueOrderId::from("venue-1")));
+    assert_eq!(order.updated_timestamp, 102);
+
+    let cancel_requests = manager
+        .apply_intents(
+            [OrderIntent::Cancel {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Sell,
+            }],
+            103,
+        )
+        .unwrap();
+    assert_eq!(
+        cancel_requests,
+        vec![OrderRequest::Cancel(CancelOrderRequest {
+            timestamp: 103,
+            client_order_id,
+            venue_order_id: Some(VenueOrderId::from("venue-1")),
+            actor_id: ActorId::from("Quoter:q1"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            side: Side::Sell,
+        })]
+    );
+}
+
+#[test]
 fn pending_cancel_remains_cancelable_after_partial_fill() {
     let mut manager = OrderManager::new("Strategy:test");
     let submit_requests = manager
@@ -240,7 +323,7 @@ fn pending_cancel_remains_cancelable_after_partial_fill() {
             venue_order_id: VenueOrderId::from("venue-1"),
         })
         .unwrap();
-    manager
+    let cancel_requests = manager
         .apply_intents(
             [OrderIntent::Cancel {
                 actor_id: ActorId::from("Quoter:q1"),
@@ -250,6 +333,7 @@ fn pending_cancel_remains_cancelable_after_partial_fill() {
             102,
         )
         .unwrap();
+    assert_eq!(cancel_requests.len(), 1);
 
     manager
         .apply_order_event(OrderEvent::Filled {
@@ -297,7 +381,7 @@ fn submit_rejection_after_pending_submit_cancel_marks_order_rejected() {
         .unwrap();
     let client_order_id = submit_requests[0].client_order_id().clone();
 
-    manager
+    let cancel_requests = manager
         .apply_intents(
             [OrderIntent::Cancel {
                 actor_id: ActorId::from("Quoter:q1"),
@@ -307,6 +391,11 @@ fn submit_rejection_after_pending_submit_cancel_marks_order_rejected() {
             101,
         )
         .unwrap();
+    assert_eq!(cancel_requests.len(), 1);
+    assert_eq!(
+        manager.live_order(&client_order_id).unwrap().status,
+        OrderStatus::PendingCancel
+    );
 
     manager
         .apply_order_event(OrderEvent::Rejected {

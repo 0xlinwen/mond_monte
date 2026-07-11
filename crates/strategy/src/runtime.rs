@@ -9,7 +9,7 @@ use algo_mm_config::{
     ActorConfig, GlobalPositionProjectorConfig, PnlMonitorParams, StrategyConfig,
 };
 use algo_mm_core::{ActorId, BookEvent, InstrumentId, Side, SignalId, StrategyId};
-use algo_mm_execution::OrderManager;
+use algo_mm_execution::{CancelOrderIdentifier, OrderManager};
 use algo_mm_valuation::{SignalNotification, SignalSnapshot};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,6 +21,7 @@ pub struct ActorSlot {
     pub instrument: InstrumentId,
     pub tick_size: f64,
     pub resting_orders: Vec<RestingOrder>,
+    pub can_cancel_pending_submit: bool,
     pub global_position_projector: Option<String>,
     pub global_position_projector_output_index: Option<usize>,
 }
@@ -39,6 +40,7 @@ impl ActorSlot {
             instrument: instrument.into(),
             tick_size,
             resting_orders: Vec::new(),
+            can_cancel_pending_submit: true,
             global_position_projector: None,
             global_position_projector_output_index: None,
         }
@@ -143,6 +145,8 @@ pub struct RuntimeBuildOptions {
     pub prod_strategy_id: u64,
     pub default_tick_size: f64,
     pub tick_sizes: BTreeMap<InstrumentId, f64>,
+    pub default_cancel_identifier: CancelOrderIdentifier,
+    pub cancel_identifiers: BTreeMap<InstrumentId, CancelOrderIdentifier>,
 }
 
 impl RuntimeBuildOptions {
@@ -152,6 +156,8 @@ impl RuntimeBuildOptions {
             prod_strategy_id: 0,
             default_tick_size,
             tick_sizes: BTreeMap::new(),
+            default_cancel_identifier: CancelOrderIdentifier::default(),
+            cancel_identifiers: BTreeMap::new(),
         }
     }
 
@@ -168,6 +174,28 @@ impl RuntimeBuildOptions {
     pub fn with_tick_size(mut self, instrument: impl Into<InstrumentId>, tick_size: f64) -> Self {
         self.tick_sizes.insert(instrument.into(), tick_size);
         self
+    }
+
+    pub fn with_cancel_identifier(mut self, cancel_identifier: CancelOrderIdentifier) -> Self {
+        self.default_cancel_identifier = cancel_identifier;
+        self
+    }
+
+    pub fn with_cancel_identifier_for_instrument(
+        mut self,
+        instrument: impl Into<InstrumentId>,
+        cancel_identifier: CancelOrderIdentifier,
+    ) -> Self {
+        self.cancel_identifiers
+            .insert(instrument.into(), cancel_identifier);
+        self
+    }
+
+    pub fn cancel_identifier_for(&self, instrument: &InstrumentId) -> CancelOrderIdentifier {
+        self.cancel_identifiers
+            .get(instrument)
+            .copied()
+            .unwrap_or(self.default_cancel_identifier)
     }
 
     fn tick_size_for(&self, instrument: &InstrumentId) -> Result<f64, StrategyBuildError> {
@@ -490,6 +518,7 @@ impl StrategyRuntime {
                 fair_value,
                 book: book.clone(),
                 tick_size: slot.tick_size,
+                can_cancel_pending_submit: slot.can_cancel_pending_submit,
                 resting_orders: slot.resting_orders.clone(),
             };
 
@@ -801,6 +830,9 @@ fn build_actor_slot(
 
     let mut slot =
         ActorSlot::new(actor, valuation, instrument, tick_size).with_actor_type(actor_type);
+    slot.can_cancel_pending_submit = options
+        .cancel_identifier_for(&slot.instrument)
+        .can_cancel_pending_submit();
     if let Some((projector, output_index)) = global_projector_ref {
         slot = slot.with_global_position_projector(projector, output_index);
     }

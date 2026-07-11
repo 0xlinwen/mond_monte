@@ -4,6 +4,7 @@ use algo_mm_engine::{
     ClockTick, EventLoopClockConfig, EventLoopConfigError, EventLoopHandler, MarketDataPacket,
     MarketDataUpdate, VenueEventLoop,
 };
+use algo_mm_execution::CancelOrderIdentifier;
 use algo_mm_feed::Feed;
 use algo_mm_post_trade::{
     AsyncPostTradeSink, JsonlPostTradeWriter, PostTradeLogWriter, PostTradeSink,
@@ -325,8 +326,18 @@ pub fn build_runtime_options_with_prod_strategy_id(
     let options = RuntimeBuildOptions::new(tick_size)
         .with_strategy_id(strategy_id)
         .with_prod_strategy_id(prod_strategy_id)
+        .with_cancel_identifier_for_instrument(
+            instrument.clone(),
+            cancel_identifier_for_venue(&config.venue),
+        )
         .with_tick_size(instrument, tick_size);
     Ok(options)
+}
+
+fn cancel_identifier_for_venue(venue: &VenueConfig) -> CancelOrderIdentifier {
+    match venue {
+        VenueConfig::Kuru(_) => CancelOrderIdentifier::VenueOrderId,
+    }
 }
 
 pub fn build_kuru_market(venue: &VenueConfig) -> Result<KuruMarket, RuntimeBuildError> {
@@ -647,6 +658,10 @@ mod tests {
         assert_eq!(options.prod_strategy_id, 0);
         assert_eq!(options.default_tick_size, 0.01);
         let instrument = InstrumentId::from("KURU.MONUSDC");
+        assert_eq!(
+            options.cancel_identifier_for(&instrument),
+            CancelOrderIdentifier::VenueOrderId
+        );
         assert_eq!(options.tick_sizes.get(&instrument).copied(), Some(0.01));
     }
 

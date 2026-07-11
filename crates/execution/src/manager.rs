@@ -3,8 +3,8 @@ use crate::transitions::{
     apply_modify_accepted, apply_modify_rejected, apply_rejected, validate_positive_finite,
 };
 use crate::{
-    CancelOrderRequest, LiveOrder, ModifyOrderRequest, OrderEvent, OrderManagerError, OrderRequest,
-    OrderStatus, SubmitOrderRequest,
+    CancelOrderIdentifier, CancelOrderRequest, LiveOrder, ModifyOrderRequest, OrderEvent,
+    OrderManagerError, OrderRequest, OrderStatus, SubmitOrderRequest,
 };
 use algo_mm_actors::{ActorOrderStatus, OrderIntent, RestingOrder};
 use algo_mm_core::{
@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct OrderManager {
     strategy_id: StrategyId,
     next_nonce: u64,
+    default_cancel_identifier: CancelOrderIdentifier,
+    cancel_identifiers_by_instrument: BTreeMap<InstrumentId, CancelOrderIdentifier>,
     orders: BTreeMap<ClientOrderId, LiveOrder>,
     resting_order_ids_by_actor_instrument: BTreeMap<RestingOrderIndexKey, BTreeSet<ClientOrderId>>,
 }
@@ -41,13 +43,41 @@ impl OrderManager {
         Self {
             strategy_id: strategy_id.into(),
             next_nonce: 1,
+            default_cancel_identifier: CancelOrderIdentifier::default(),
+            cancel_identifiers_by_instrument: BTreeMap::new(),
             orders: BTreeMap::new(),
             resting_order_ids_by_actor_instrument: BTreeMap::new(),
         }
     }
 
+    pub fn with_cancel_identifier(mut self, cancel_identifier: CancelOrderIdentifier) -> Self {
+        self.default_cancel_identifier = cancel_identifier;
+        self
+    }
+
+    pub fn with_cancel_identifier_for_instrument(
+        mut self,
+        instrument: impl Into<InstrumentId>,
+        cancel_identifier: CancelOrderIdentifier,
+    ) -> Self {
+        self.cancel_identifiers_by_instrument
+            .insert(instrument.into(), cancel_identifier);
+        self
+    }
+
     pub fn strategy_id(&self) -> &StrategyId {
         &self.strategy_id
+    }
+
+    pub fn cancel_identifier(&self) -> CancelOrderIdentifier {
+        self.default_cancel_identifier
+    }
+
+    pub fn cancel_identifier_for(&self, instrument: &InstrumentId) -> CancelOrderIdentifier {
+        self.cancel_identifiers_by_instrument
+            .get(instrument)
+            .copied()
+            .unwrap_or(self.default_cancel_identifier)
     }
 
     pub fn orders(&self) -> &BTreeMap<ClientOrderId, LiveOrder> {
@@ -283,7 +313,7 @@ impl OrderManager {
             .find(|client_order_id| {
                 self.orders
                     .get(*client_order_id)
-                    .is_some_and(|order| order.side == side && order.is_cancelable())
+                    .is_some_and(|order| order.side == side && self.is_cancelable(order))
             })
             .cloned()
         else {
@@ -332,7 +362,7 @@ impl OrderManager {
             .filter(|client_order_id| {
                 self.orders
                     .get(*client_order_id)
-                    .is_some_and(LiveOrder::is_cancelable)
+                    .is_some_and(|order| self.is_cancelable(order))
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -348,12 +378,18 @@ impl OrderManager {
         client_order_id: &ClientOrderId,
         timestamp: Timestamp,
     ) -> Result<OrderRequest, OrderManagerError> {
+        let cancel_identifier = self
+            .orders
+            .get(client_order_id)
+            .map(|order| self.cancel_identifier_for(&order.instrument))
+            .ok_or_else(|| OrderManagerError::UnknownOrder(client_order_id.clone()))?;
+
         let order = self
             .orders
             .get_mut(client_order_id)
             .ok_or_else(|| OrderManagerError::UnknownOrder(client_order_id.clone()))?;
 
-        if !order.is_cancelable() {
+        if !order.is_cancelable_with(cancel_identifier) {
             return Err(OrderManagerError::InvalidTransition {
                 client_order_id: client_order_id.clone(),
                 status: order.status,
@@ -423,6 +459,10 @@ impl OrderManager {
             side_label(side),
             nonce
         ))
+    }
+
+    fn is_cancelable(&self, order: &LiveOrder) -> bool {
+        order.is_cancelable_with(self.cancel_identifier_for(&order.instrument))
     }
 
     fn resting_order_ids(

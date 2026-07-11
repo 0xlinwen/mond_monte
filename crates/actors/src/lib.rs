@@ -56,6 +56,7 @@ pub struct ActorContext {
     pub fair_value: SignalSnapshot,
     pub book: BookEvent,
     pub tick_size: f64,
+    pub can_cancel_pending_submit: bool,
     pub resting_orders: Vec<RestingOrder>,
 }
 
@@ -644,6 +645,110 @@ mod tests {
     }
 
     #[test]
+    fn quoter_waits_for_pending_submit_before_repricing() {
+        let quoter = sample_quoter();
+        let pending_buy = RestingOrder {
+            side: Side::Buy,
+            price: 100.0,
+            quantity: 1000.0,
+            status: ActorOrderStatus::PendingSubmit,
+        };
+
+        let mut context = ctx(
+            0.0,
+            StrategyMode::Normal,
+            true,
+            vec![pending_buy, resting_order(Side::Sell, 100.02, 1000.0)],
+        );
+        context.can_cancel_pending_submit = false;
+        let intents = quoter.on_signal_update(&context);
+
+        assert!(intents.is_empty());
+    }
+
+    #[test]
+    fn quoter_can_reprice_pending_submit_when_venue_can_cancel_by_client_order_id() {
+        let quoter = sample_quoter();
+        let pending_buy = RestingOrder {
+            side: Side::Buy,
+            price: 100.0,
+            quantity: 1000.0,
+            status: ActorOrderStatus::PendingSubmit,
+        };
+
+        let intents = quoter.on_signal_update(&ctx(
+            0.0,
+            StrategyMode::Normal,
+            true,
+            vec![pending_buy, resting_order(Side::Sell, 100.02, 1000.0)],
+        ));
+
+        assert_eq!(
+            intents,
+            vec![
+                OrderIntent::Cancel {
+                    actor_id: ActorId::from("Quoter:q1"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Buy,
+                },
+                OrderIntent::SubmitLimit {
+                    actor_id: ActorId::from("Quoter:q1"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Buy,
+                    price: 99.98,
+                    quantity: 1000.0,
+                    post_only: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn quoter_re_evaluates_after_submit_acceptance() {
+        let quoter = sample_quoter();
+        let accepted_buy = resting_order(Side::Buy, 100.0, 1000.0);
+
+        let intents = quoter.on_order_event(
+            &ctx(
+                0.0,
+                StrategyMode::Normal,
+                true,
+                vec![accepted_buy, resting_order(Side::Sell, 100.02, 1000.0)],
+            ),
+            &ActorOrderEvent {
+                timestamp: 10,
+                client_order_id: ClientOrderId::from("accepted-buy"),
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+                status: ActorOrderStatus::Live,
+                remaining_quantity: 1000.0,
+                filled_quantity: 0.0,
+                event: ActorOrderEventKind::Accepted,
+            },
+        );
+
+        assert_eq!(
+            intents,
+            vec![
+                OrderIntent::Cancel {
+                    actor_id: ActorId::from("Quoter:q1"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Buy,
+                },
+                OrderIntent::SubmitLimit {
+                    actor_id: ActorId::from("Quoter:q1"),
+                    instrument: InstrumentId::from("KURU.MONUSDC"),
+                    side: Side::Buy,
+                    price: 99.98,
+                    quantity: 1000.0,
+                    post_only: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn quoter_can_modify_for_price_changes() {
         let quoter = Quoter::with_price_change_mode(
             sample_actor_params("Quoter:q1"),
@@ -944,6 +1049,7 @@ mod tests {
                 vec![BookLevel::new(101.0, 1000.0)],
             ),
             tick_size: 0.01,
+            can_cancel_pending_submit: true,
             resting_orders,
         }
     }

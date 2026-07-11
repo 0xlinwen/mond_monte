@@ -9,7 +9,7 @@ mod venue;
 pub use error::{ExecutionError, OrderManagerError};
 pub use event::{FillLiquidity, OrderEvent};
 pub use manager::OrderManager;
-pub use order::{LiveOrder, OrderStatus};
+pub use order::{CancelOrderIdentifier, LiveOrder, OrderStatus};
 pub use request::{
     CancelOrderRequest, GenericCancel, GenericModify, GenericOrder, ModifyOrderRequest,
     OrderRequest, SubmitOrderRequest,
