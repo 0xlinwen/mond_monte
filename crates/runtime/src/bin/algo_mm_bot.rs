@@ -13,15 +13,16 @@ use algo_mm_market_data::live_consume::{
 use algo_mm_market_data::live_publish::nats_addr_from_url;
 use algo_mm_runtime::{
     RuntimeBuildError, RuntimePostTradeSink, build_guarded_kuru_runner_with_prod_strategy_id,
-    build_strategy_engine_with_prod_strategy_id, open_post_trade_sink,
+    build_kuru_market, build_strategy_engine_with_prod_strategy_id, open_post_trade_sink,
 };
 use algo_mm_strategy::{
     StrategyEngineCycle, StrategyEngineOrderEventCycle, StrategyRunner, StrategyRunnerError,
 };
 use algo_mm_valuation::SignalRegistry;
 use algo_mm_venues::kuru::{
-    KuruCancelOrderRequest, KuruClientError, KuruExecutionClient, KuruIocOrderRequest,
-    KuruLimitOrderRequest, KuruModifyOrderRequest, KuruOrderEvent,
+    GuardedKuruExecutionClient, KuruCancelOrderRequest, KuruClientError, KuruExecutionClient,
+    KuruExecutionVenue, KuruIocOrderRequest, KuruLimitOrderRequest, KuruModifyOrderRequest,
+    KuruOnchainExecutionClient, KuruOrderEvent, KuruRpcTransactionClient,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -69,6 +70,9 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<String, CliError> {
         }
         CliMode::ShadowLive(settings) => {
             run_shadow_live(&config, &args.config_path, args.prod_strategy_id, settings)
+        }
+        CliMode::KuruLive(settings) => {
+            run_kuru_live(&config, &args.config_path, args.prod_strategy_id, settings)
         }
     }
 }
@@ -161,6 +165,9 @@ impl CliArgs {
                     &mut mode,
                     CliMode::ShadowLive(ShadowLiveSettings::default()),
                 )?,
+                "--kuru-live" => {
+                    set_mode(&mut mode, CliMode::KuruLive(ShadowLiveSettings::default()))?
+                }
                 "--help" | "-h" => return Err(CliError::Usage(usage().to_owned())),
                 unknown => {
                     return Err(CliError::Usage(format!(
@@ -171,17 +178,22 @@ impl CliArgs {
             }
         }
 
-        if matches!(mode, Some(CliMode::ShadowLive(_))) {
+        if matches!(mode, Some(CliMode::ShadowLive(_) | CliMode::KuruLive(_))) {
             let nats_addr = nats_addr_from_url(&nats_label).map_err(|error| {
                 CliError::Usage(format!("invalid NATS address {nats_label}: {error}"))
             })?;
-            mode = Some(CliMode::ShadowLive(ShadowLiveSettings {
+            let settings = ShadowLiveSettings {
                 nats_label,
                 nats_addr,
                 subjects,
                 max_messages,
                 status_every_messages,
-            }));
+            };
+            mode = Some(match mode {
+                Some(CliMode::ShadowLive(_)) => CliMode::ShadowLive(settings),
+                Some(CliMode::KuruLive(_)) => CliMode::KuruLive(settings),
+                other => other.expect("live mode checked above"),
+            });
         }
 
         Ok(Self {
@@ -189,7 +201,7 @@ impl CliArgs {
                 .ok_or_else(|| CliError::Usage(format!("missing --config <PATH>\n{}", usage())))?,
             mode: mode.ok_or_else(|| {
                 CliError::Usage(format!(
-                    "choose exactly one mode: --validate-only, --dry-run, or --shadow-live\n{}",
+                    "choose exactly one mode: --validate-only, --dry-run, --shadow-live, or --kuru-live\n{}",
                     usage()
                 ))
             })?,
@@ -203,6 +215,7 @@ enum CliMode {
     ValidateOnly,
     DryRun,
     ShadowLive(ShadowLiveSettings),
+    KuruLive(ShadowLiveSettings),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -217,14 +230,15 @@ struct ShadowLiveSettings {
 fn set_mode(mode: &mut Option<CliMode>, next: CliMode) -> Result<(), CliError> {
     if mode.replace(next).is_some() {
         return Err(CliError::Usage(
-            "choose only one mode: --validate-only, --dry-run, or --shadow-live".to_owned(),
+            "choose only one mode: --validate-only, --dry-run, --shadow-live, or --kuru-live"
+                .to_owned(),
         ));
     }
     Ok(())
 }
 
 fn usage() -> &'static str {
-    "usage: algo_mm_bot --config <PATH> [--prod-strategy-id ID] (--validate-only | --dry-run | --shadow-live [--nats-url URL] [--subject SUBJECT]... [--max-messages N])"
+    "usage: algo_mm_bot --config <PATH> [--prod-strategy-id ID] (--validate-only | --dry-run | --shadow-live | --kuru-live [--nats-url URL] [--subject SUBJECT]... [--max-messages N])"
 }
 
 #[derive(Debug)]
@@ -233,7 +247,9 @@ enum CliError {
     Io(std::io::Error),
     Config(algo_mm_config::ConfigError),
     Build(RuntimeBuildError),
+    KuruClient(KuruClientError),
     Shadow(String),
+    Live(String),
 }
 
 impl fmt::Display for CliError {
@@ -243,7 +259,9 @@ impl fmt::Display for CliError {
             Self::Io(error) => error.fmt(f),
             Self::Config(error) => error.fmt(f),
             Self::Build(error) => error.fmt(f),
+            Self::KuruClient(error) => error.fmt(f),
             Self::Shadow(message) => message.fmt(f),
+            Self::Live(message) => message.fmt(f),
         }
     }
 }
@@ -263,6 +281,12 @@ impl From<algo_mm_config::ConfigError> for CliError {
 impl From<RuntimeBuildError> for CliError {
     fn from(error: RuntimeBuildError) -> Self {
         Self::Build(error)
+    }
+}
+
+impl From<KuruClientError> for CliError {
+    fn from(error: KuruClientError) -> Self {
+        Self::KuruClient(error)
     }
 }
 
@@ -350,6 +374,180 @@ fn drain_shadow_venue(
             return Ok(());
         }
         stats.record_order_event_cycles(&cycles);
+    }
+}
+
+fn run_kuru_live(
+    config: &RuntimeConfig,
+    config_path: &PathBuf,
+    prod_strategy_id: u64,
+    settings: ShadowLiveSettings,
+) -> Result<String, CliError> {
+    let sink = open_post_trade_sink(config)?;
+    let subjects = shadow_subjects(config, &settings.subjects)?;
+    let mut runtime = KuruLiveRuntime::from_config(config, sink, prod_strategy_id)?;
+
+    if settings.max_messages == Some(0) {
+        return Ok(format!(
+            "kuru-live runtime assembled: {} subjects={}",
+            config_path.to_string_lossy(),
+            subjects.join(",")
+        ));
+    }
+
+    println!(
+        "kuru-live connecting to {} subscribed to {}",
+        settings.nats_label,
+        subjects.join(",")
+    );
+    let mut client = NatsClient::connect(&settings.nats_addr, "algo-mm-kuru-live-bot", &subjects)
+        .map_err(|error| CliError::Live(format!("{error:#}")))?;
+    let mut stats = ShadowLiveStats::default();
+
+    loop {
+        let message = client
+            .next_message()
+            .map_err(|error| CliError::Live(format!("{error:#}")))?;
+        stats.messages += 1;
+
+        match parse_market_data_envelope(&message.payload) {
+            Ok(Some(envelope)) => {
+                stats.record_meta(&envelope.meta);
+                if let Some(packet) = envelope.packet {
+                    stats.packets += 1;
+                    let cycles = runtime
+                        .on_market_data_packet(packet)
+                        .map_err(|error| CliError::Live(format!("{error:?}")))?;
+                    stats.record_market_cycles(&cycles);
+                    drain_kuru_live_venue(&mut runtime, &mut stats)?;
+                }
+            }
+            Ok(None) => stats.heartbeats += 1,
+            Err(error) => {
+                stats.bad_envelopes += 1;
+                eprintln!(
+                    "failed to parse market data envelope on {}: {error:#}",
+                    message.subject
+                );
+            }
+        }
+
+        if settings.status_every_messages > 0
+            && stats
+                .messages
+                .is_multiple_of(settings.status_every_messages)
+        {
+            println!("{}", stats.status_line(runtime.post_trade_metrics()));
+        }
+
+        if settings
+            .max_messages
+            .is_some_and(|max_messages| stats.messages >= max_messages)
+        {
+            return Ok(stats.status_line(runtime.post_trade_metrics()));
+        }
+    }
+}
+
+fn drain_kuru_live_venue(
+    runtime: &mut KuruLiveRuntime,
+    stats: &mut ShadowLiveStats,
+) -> Result<(), CliError> {
+    loop {
+        let cycles = runtime
+            .poll_venue()
+            .map_err(|error| CliError::Live(format!("{error:?}")))?;
+        if cycles.is_empty() {
+            return Ok(());
+        }
+        stats.record_order_event_cycles(&cycles);
+    }
+}
+
+type KuruLiveClient =
+    GuardedKuruExecutionClient<KuruOnchainExecutionClient<KuruRpcTransactionClient>>;
+type KuruLiveRunner = StrategyRunner<KuruExecutionVenue<KuruLiveClient>, RuntimePostTradeSink>;
+
+struct KuruLiveRuntime {
+    runner: KuruLiveRunner,
+    event_loop: VenueEventLoop,
+}
+
+impl KuruLiveRuntime {
+    fn from_config(
+        config: &RuntimeConfig,
+        sink: RuntimePostTradeSink,
+        prod_strategy_id: u64,
+    ) -> Result<Self, CliError> {
+        let signal_registry = SignalRegistry::with_builtins();
+        let market = build_kuru_market(&config.venue)?;
+        let tx_client = KuruRpcTransactionClient::from_env()?;
+        let params = tx_client.fetch_orderbook_params(&market.market_address)?;
+        let onchain_client = KuruOnchainExecutionClient::new(tx_client, params);
+        let runner = build_guarded_kuru_runner_with_prod_strategy_id(
+            config,
+            onchain_client,
+            sink,
+            &signal_registry,
+            prod_strategy_id,
+        )?;
+        let clock_config = EventLoopClockConfig::from_signal_configs(&config.strategy.signals)
+            .map_err(RuntimeBuildError::from)?;
+        let event_loop = VenueEventLoop::live(clock_config);
+        Ok(Self { runner, event_loop })
+    }
+
+    fn on_market_data_packet(
+        &mut self,
+        packet: MarketDataPacket,
+    ) -> Result<Vec<StrategyEngineCycle>, CliError> {
+        let mut handler = KuruLiveRuntimeLoopHandler {
+            runner: &mut self.runner,
+            cycles: Vec::new(),
+        };
+        self.event_loop
+            .process_live_packet(packet, &mut handler)
+            .map_err(|error| CliError::Live(format!("{error:?}")))?;
+        Ok(handler.cycles)
+    }
+
+    fn poll_venue(&mut self) -> Result<Vec<StrategyEngineOrderEventCycle>, CliError> {
+        self.runner
+            .poll_venue()
+            .map_err(|error| CliError::Live(format!("{error:?}")))
+    }
+
+    fn post_trade_metrics(&self) -> algo_mm_post_trade::AsyncPostTradeMetrics {
+        self.runner.post_trade_sink.metrics()
+    }
+}
+
+struct KuruLiveRuntimeLoopHandler<'a> {
+    runner: &'a mut KuruLiveRunner,
+    cycles: Vec<StrategyEngineCycle>,
+}
+
+impl EventLoopHandler for KuruLiveRuntimeLoopHandler<'_> {
+    type Error = CliError;
+
+    fn on_clock_tick(&mut self, tick: ClockTick) -> Result<(), Self::Error> {
+        if tick.time_clock {
+            self.cycles.push(
+                self.runner
+                    .on_time_clock(tick.timestamp_ns)
+                    .map_err(|error| CliError::Live(format!("{error:?}")))?,
+            );
+        }
+        Ok(())
+    }
+
+    fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<(), Self::Error> {
+        self.cycles.push(
+            self.runner
+                .on_market_data_packet(packet)
+                .map_err(|error| CliError::Live(format!("{error:?}")))?,
+        );
+        Ok(())
     }
 }
 
@@ -705,6 +903,33 @@ mod tests {
                     subjects: vec!["md.kuru.xaut0usdc.default".to_owned()],
                     max_messages: Some(10),
                     status_every_messages: 5,
+                }),
+                prod_strategy_id: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn parses_kuru_live_args_after_mode_flag() {
+        assert_eq!(
+            CliArgs::parse([
+                "--config".to_owned(),
+                "bot.json".to_owned(),
+                "--kuru-live".to_owned(),
+                "--nats-url".to_owned(),
+                "nats://localhost:4223".to_owned(),
+                "--max-messages".to_owned(),
+                "10".to_owned(),
+            ])
+            .unwrap(),
+            CliArgs {
+                config_path: PathBuf::from("bot.json"),
+                mode: CliMode::KuruLive(ShadowLiveSettings {
+                    nats_label: "nats://localhost:4223".to_owned(),
+                    nats_addr: "localhost:4223".to_owned(),
+                    subjects: Vec::new(),
+                    max_messages: Some(10),
+                    status_every_messages: 1_000,
                 }),
                 prod_strategy_id: 0,
             }

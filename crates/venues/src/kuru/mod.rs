@@ -7,9 +7,14 @@ use algo_mm_execution::{
 };
 use algo_mm_feed::{BookUpdate, Feed, FeedBookLevel, TradeUpdate};
 use futures_util::{SinkExt, StreamExt};
+use k256::ecdsa::SigningKey;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use serde_json::json;
+use sha3::{Digest, Keccak256};
+use std::collections::{BTreeMap, VecDeque};
+use std::env;
 use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::TcpStream;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 
@@ -916,6 +921,1181 @@ impl<C: KuruExecutionClient> KuruExecutionClient for GuardedKuruExecutionClient<
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct KuruOrderBookParams {
+    pub price_precision: u64,
+    pub size_precision: u128,
+    pub base_asset_decimals: u32,
+    pub quote_asset_decimals: u32,
+}
+
+impl KuruOrderBookParams {
+    pub fn new(
+        price_precision: u64,
+        size_precision: u128,
+        base_asset_decimals: u32,
+        quote_asset_decimals: u32,
+    ) -> Self {
+        Self {
+            price_precision,
+            size_precision,
+            base_asset_decimals,
+            quote_asset_decimals,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KuruOnchainAction {
+    SubmitLimit,
+    SubmitIoc,
+    Cancel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KuruTransactionRequest {
+    pub timestamp: Timestamp,
+    pub client_order_id: ClientOrderId,
+    pub action: KuruOnchainAction,
+    pub to: String,
+    pub data: Vec<u8>,
+    pub value: u128,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KuruSubmittedTransaction {
+    pub tx_hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KuruTransactionLog {
+    pub address: String,
+    pub topic0: String,
+    pub data: Vec<u8>,
+    pub log_index: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KuruTransactionReceipt {
+    pub tx_hash: String,
+    pub timestamp: Timestamp,
+    pub success: bool,
+    pub logs: Vec<KuruTransactionLog>,
+}
+
+pub trait KuruTransactionClient {
+    fn send_transaction(
+        &mut self,
+        request: KuruTransactionRequest,
+    ) -> Result<KuruSubmittedTransaction, KuruClientError>;
+    fn poll_receipts(&mut self) -> Vec<KuruTransactionReceipt>;
+}
+
+pub struct KuruOnchainExecutionClient<C> {
+    transaction_client: C,
+    params: KuruOrderBookParams,
+    pending: BTreeMap<String, PendingKuruTransaction>,
+}
+
+impl<C> KuruOnchainExecutionClient<C> {
+    pub fn new(transaction_client: C, params: KuruOrderBookParams) -> Self {
+        Self {
+            transaction_client,
+            params,
+            pending: BTreeMap::new(),
+        }
+    }
+
+    pub fn transaction_client(&self) -> &C {
+        &self.transaction_client
+    }
+
+    pub fn transaction_client_mut(&mut self) -> &mut C {
+        &mut self.transaction_client
+    }
+
+    pub fn into_inner(self) -> C {
+        self.transaction_client
+    }
+
+    pub fn params(&self) -> &KuruOrderBookParams {
+        &self.params
+    }
+}
+
+impl<C: KuruTransactionClient> KuruExecutionClient for KuruOnchainExecutionClient<C> {
+    fn submit_limit(&mut self, request: KuruLimitOrderRequest) -> Result<(), KuruClientError> {
+        let price = scale_to_raw_u32(
+            "price",
+            request.price,
+            u128::from(self.params.price_precision),
+        )?;
+        let size = scale_to_raw_u128("size", request.size, self.params.size_precision)?;
+        let data = if request.is_buy {
+            encode_add_order_call(
+                "addBuyOrder(uint32,uint96,bool)",
+                price,
+                size,
+                request.post_only,
+            )?
+        } else {
+            encode_add_order_call(
+                "addSellOrder(uint32,uint96,bool)",
+                price,
+                size,
+                request.post_only,
+            )?
+        };
+        let submitted = self
+            .transaction_client
+            .send_transaction(KuruTransactionRequest {
+                timestamp: request.timestamp,
+                client_order_id: request.client_order_id.clone(),
+                action: KuruOnchainAction::SubmitLimit,
+                to: request.market_address.clone(),
+                data,
+                value: 0,
+            })?;
+        self.pending.insert(
+            submitted.tx_hash,
+            PendingKuruTransaction::submit_limit(request.client_order_id, request.side),
+        );
+        Ok(())
+    }
+
+    fn submit_ioc(&mut self, request: KuruIocOrderRequest) -> Result<(), KuruClientError> {
+        let (data, value) = if request.is_buy {
+            let quote_size = scale_to_raw_u128(
+                "quote_size",
+                request.size,
+                u128::from(self.params.price_precision),
+            )?;
+            let min_amount_out = scale_to_raw_u128(
+                "min_amount_out",
+                request.min_amount_out,
+                pow10_u128(self.params.base_asset_decimals)?,
+            )?;
+            (
+                encode_ioc_call(
+                    "placeAndExecuteMarketBuy(uint96,uint256,bool,bool)",
+                    quote_size,
+                    min_amount_out,
+                    request.is_margin,
+                    request.fill_or_kill,
+                )?,
+                0,
+            )
+        } else {
+            let size = scale_to_raw_u128("size", request.size, self.params.size_precision)?;
+            let min_amount_out = scale_to_raw_u128(
+                "min_amount_out",
+                request.min_amount_out,
+                pow10_u128(self.params.quote_asset_decimals)?,
+            )?;
+            (
+                encode_ioc_call(
+                    "placeAndExecuteMarketSell(uint96,uint256,bool,bool)",
+                    size,
+                    min_amount_out,
+                    request.is_margin,
+                    request.fill_or_kill,
+                )?,
+                0,
+            )
+        };
+        let submitted = self
+            .transaction_client
+            .send_transaction(KuruTransactionRequest {
+                timestamp: request.timestamp,
+                client_order_id: request.client_order_id.clone(),
+                action: KuruOnchainAction::SubmitIoc,
+                to: request.market_address.clone(),
+                data,
+                value,
+            })?;
+        self.pending.insert(
+            submitted.tx_hash,
+            PendingKuruTransaction::submit_ioc(request.client_order_id, request.side),
+        );
+        Ok(())
+    }
+
+    fn modify_order(&mut self, request: KuruModifyOrderRequest) -> Result<(), KuruClientError> {
+        Err(KuruClientError::new(format!(
+            "Kuru on-chain modify is not supported for {}; use cancel-and-submit",
+            request.client_order_id
+        )))
+    }
+
+    fn cancel_order(&mut self, request: KuruCancelOrderRequest) -> Result<(), KuruClientError> {
+        let order_id = parse_kuru_order_id(&request.venue_order_id)?;
+        let data = encode_cancel_call(order_id)?;
+        let submitted = self
+            .transaction_client
+            .send_transaction(KuruTransactionRequest {
+                timestamp: request.timestamp,
+                client_order_id: request.client_order_id.clone(),
+                action: KuruOnchainAction::Cancel,
+                to: request.market_address.clone(),
+                data,
+                value: 0,
+            })?;
+        self.pending.insert(
+            submitted.tx_hash,
+            PendingKuruTransaction::cancel(request.client_order_id),
+        );
+        Ok(())
+    }
+
+    fn poll_events(&mut self) -> Vec<KuruOrderEvent> {
+        let mut events = Vec::new();
+        for receipt in self.transaction_client.poll_receipts() {
+            let Some(pending) = self.pending.remove(&receipt.tx_hash) else {
+                continue;
+            };
+            if !receipt.success {
+                events.push(pending.rejected(receipt.timestamp, "transaction reverted"));
+                continue;
+            }
+            events.extend(events_from_receipt(&pending, &receipt, &self.params));
+        }
+        events
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KuruRpcTransactionClientConfig {
+    pub rpc_url: String,
+    pub private_key_hex: String,
+    pub chain_id: Option<u64>,
+    pub gas_limit: Option<u64>,
+    pub max_fee_per_gas_wei: Option<u128>,
+    pub max_priority_fee_per_gas_wei: Option<u128>,
+    pub poll_limit: usize,
+}
+
+impl KuruRpcTransactionClientConfig {
+    pub fn new(rpc_url: impl Into<String>, private_key_hex: impl Into<String>) -> Self {
+        Self {
+            rpc_url: rpc_url.into(),
+            private_key_hex: private_key_hex.into(),
+            chain_id: None,
+            gas_limit: None,
+            max_fee_per_gas_wei: None,
+            max_priority_fee_per_gas_wei: None,
+            poll_limit: 256,
+        }
+    }
+
+    pub fn from_env() -> Result<Self, KuruClientError> {
+        let rpc_url = env::var("KURU_RPC_URL")
+            .or_else(|_| env::var("RPC_URL"))
+            .map_err(|_| KuruClientError::new("missing KURU_RPC_URL or RPC_URL"))?;
+        let private_key_hex = env::var("KURU_PRIVATE_KEY")
+            .map_err(|_| KuruClientError::new("missing KURU_PRIVATE_KEY"))?;
+        let mut config = Self::new(rpc_url, private_key_hex);
+        config.chain_id = optional_env_u64("KURU_CHAIN_ID")?;
+        config.gas_limit = optional_env_u64("KURU_GAS_LIMIT")?;
+        config.max_fee_per_gas_wei = optional_env_u128("KURU_MAX_FEE_PER_GAS_WEI")?;
+        config.max_priority_fee_per_gas_wei =
+            optional_env_u128("KURU_MAX_PRIORITY_FEE_PER_GAS_WEI")?;
+        if let Some(poll_limit) = optional_env_usize("KURU_RECEIPT_POLL_LIMIT")? {
+            config.poll_limit = poll_limit;
+        }
+        Ok(config)
+    }
+
+    pub fn with_chain_id(mut self, chain_id: u64) -> Self {
+        self.chain_id = Some(chain_id);
+        self
+    }
+
+    pub fn with_gas_limit(mut self, gas_limit: u64) -> Self {
+        self.gas_limit = Some(gas_limit);
+        self
+    }
+
+    pub fn with_fees(
+        mut self,
+        max_fee_per_gas_wei: u128,
+        max_priority_fee_per_gas_wei: u128,
+    ) -> Self {
+        self.max_fee_per_gas_wei = Some(max_fee_per_gas_wei);
+        self.max_priority_fee_per_gas_wei = Some(max_priority_fee_per_gas_wei);
+        self
+    }
+}
+
+pub struct KuruRpcTransactionClient {
+    http: reqwest::blocking::Client,
+    rpc_url: String,
+    signer: EvmLocalSigner,
+    chain_id: u64,
+    next_nonce: Option<u64>,
+    gas_limit: Option<u64>,
+    max_fee_per_gas_wei: Option<u128>,
+    max_priority_fee_per_gas_wei: Option<u128>,
+    poll_limit: usize,
+    pending_receipts: VecDeque<String>,
+}
+
+impl KuruRpcTransactionClient {
+    pub fn try_new(config: KuruRpcTransactionClientConfig) -> Result<Self, KuruClientError> {
+        let http = reqwest::blocking::Client::new();
+        let signer = EvmLocalSigner::from_private_key_hex(&config.private_key_hex)?;
+        let mut client = Self {
+            http,
+            rpc_url: config.rpc_url,
+            signer,
+            chain_id: config.chain_id.unwrap_or(0),
+            next_nonce: None,
+            gas_limit: config.gas_limit,
+            max_fee_per_gas_wei: config.max_fee_per_gas_wei,
+            max_priority_fee_per_gas_wei: config.max_priority_fee_per_gas_wei,
+            poll_limit: config.poll_limit.max(1),
+            pending_receipts: VecDeque::new(),
+        };
+        if client.chain_id == 0 {
+            client.chain_id = client.rpc_hex_u64("eth_chainId", json!([]))?;
+        }
+        Ok(client)
+    }
+
+    pub fn from_env() -> Result<Self, KuruClientError> {
+        Self::try_new(KuruRpcTransactionClientConfig::from_env()?)
+    }
+
+    pub fn address_hex(&self) -> String {
+        self.signer.address_hex()
+    }
+
+    pub fn chain_id(&self) -> u64 {
+        self.chain_id
+    }
+
+    pub fn fetch_orderbook_params(
+        &self,
+        market_address: &str,
+    ) -> Result<KuruOrderBookParams, KuruClientError> {
+        let data = function_selector("getMarketParams()");
+        let result = self.rpc::<String>(
+            "eth_call",
+            json!([{
+                "to": market_address,
+                "data": hex_data(&data),
+            }, "latest"]),
+        )?;
+        let bytes = decode_hex_data(&result)?;
+        let words = abi_words_from_bytes(&bytes)?;
+        let price_precision = words
+            .first()
+            .and_then(|word| word_to_u64(word))
+            .ok_or_else(|| KuruClientError::new("getMarketParams missing pricePrecision"))?;
+        let size_precision = words
+            .get(1)
+            .and_then(|word| word_to_u128(word))
+            .ok_or_else(|| KuruClientError::new("getMarketParams missing sizePrecision"))?;
+        let base_asset_decimals = words
+            .get(3)
+            .and_then(|word| word_to_u64(word))
+            .and_then(|value| u32::try_from(value).ok())
+            .ok_or_else(|| KuruClientError::new("getMarketParams missing baseAssetDecimals"))?;
+        let quote_asset_decimals = words
+            .get(5)
+            .and_then(|word| word_to_u64(word))
+            .and_then(|value| u32::try_from(value).ok())
+            .ok_or_else(|| KuruClientError::new("getMarketParams missing quoteAssetDecimals"))?;
+        Ok(KuruOrderBookParams {
+            price_precision,
+            size_precision,
+            base_asset_decimals,
+            quote_asset_decimals,
+        })
+    }
+
+    fn next_nonce(&mut self) -> Result<u64, KuruClientError> {
+        if let Some(nonce) = self.next_nonce {
+            self.next_nonce = Some(nonce + 1);
+            return Ok(nonce);
+        }
+
+        let nonce = self.rpc_hex_u64(
+            "eth_getTransactionCount",
+            json!([self.signer.address_hex(), "pending"]),
+        )?;
+        self.next_nonce = Some(nonce + 1);
+        Ok(nonce)
+    }
+
+    fn fees(&self) -> Result<(u128, u128), KuruClientError> {
+        match (self.max_fee_per_gas_wei, self.max_priority_fee_per_gas_wei) {
+            (Some(max_fee), Some(priority_fee)) => Ok((max_fee, priority_fee)),
+            (Some(max_fee), None) => Ok((max_fee, max_fee)),
+            (None, Some(priority_fee)) => {
+                let gas_price = self.rpc_hex_u128("eth_gasPrice", json!([]))?;
+                Ok((gas_price.max(priority_fee), priority_fee))
+            }
+            (None, None) => {
+                let gas_price = self.rpc_hex_u128("eth_gasPrice", json!([]))?;
+                Ok((gas_price, gas_price))
+            }
+        }
+    }
+
+    fn gas_limit(&self, request: &KuruTransactionRequest) -> Result<u64, KuruClientError> {
+        if let Some(gas_limit) = self.gas_limit {
+            return Ok(gas_limit);
+        }
+        self.rpc_hex_u64(
+            "eth_estimateGas",
+            json!([{
+                "from": self.signer.address_hex(),
+                "to": request.to,
+                "value": hex_quantity_u128(request.value),
+                "data": hex_data(&request.data),
+            }]),
+        )
+    }
+
+    fn rpc_hex_u64(&self, method: &str, params: serde_json::Value) -> Result<u64, KuruClientError> {
+        parse_hex_u64(&self.rpc::<String>(method, params)?)
+    }
+
+    fn rpc_hex_u128(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<u128, KuruClientError> {
+        parse_hex_u128(&self.rpc::<String>(method, params)?)
+    }
+
+    fn rpc<T: for<'de> Deserialize<'de>>(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<T, KuruClientError> {
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params,
+        });
+        let response = self
+            .http
+            .post(&self.rpc_url)
+            .json(&payload)
+            .send()
+            .map_err(|error| KuruClientError::new(format!("rpc {method} send failed: {error}")))?;
+        let status = response.status();
+        let body = response.text().map_err(|error| {
+            KuruClientError::new(format!("rpc {method} body read failed: {error}"))
+        })?;
+        if !status.is_success() {
+            return Err(KuruClientError::new(format!(
+                "rpc {method} failed with HTTP {status}: {body}"
+            )));
+        }
+        let envelope: KuruRpcEnvelope<T> = serde_json::from_str(&body).map_err(|error| {
+            KuruClientError::new(format!("rpc {method} decode failed: {error}: {body}"))
+        })?;
+        if let Some(error) = envelope.error {
+            return Err(KuruClientError::new(format!(
+                "rpc {method} returned error {}: {}",
+                error.code, error.message
+            )));
+        }
+        envelope
+            .result
+            .ok_or_else(|| KuruClientError::new(format!("rpc {method} returned no result")))
+    }
+
+    fn rpc_nullable<T: for<'de> Deserialize<'de>>(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<Option<T>, KuruClientError> {
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params,
+        });
+        let response = self
+            .http
+            .post(&self.rpc_url)
+            .json(&payload)
+            .send()
+            .map_err(|error| KuruClientError::new(format!("rpc {method} send failed: {error}")))?;
+        let status = response.status();
+        let body = response.text().map_err(|error| {
+            KuruClientError::new(format!("rpc {method} body read failed: {error}"))
+        })?;
+        if !status.is_success() {
+            return Err(KuruClientError::new(format!(
+                "rpc {method} failed with HTTP {status}: {body}"
+            )));
+        }
+        let envelope: KuruRpcEnvelope<T> = serde_json::from_str(&body).map_err(|error| {
+            KuruClientError::new(format!("rpc {method} decode failed: {error}: {body}"))
+        })?;
+        if let Some(error) = envelope.error {
+            return Err(KuruClientError::new(format!(
+                "rpc {method} returned error {}: {}",
+                error.code, error.message
+            )));
+        }
+        Ok(envelope.result)
+    }
+}
+
+impl KuruTransactionClient for KuruRpcTransactionClient {
+    fn send_transaction(
+        &mut self,
+        request: KuruTransactionRequest,
+    ) -> Result<KuruSubmittedTransaction, KuruClientError> {
+        let gas_limit = self.gas_limit(&request)?;
+        let (max_fee_per_gas, max_priority_fee_per_gas) = self.fees()?;
+        if max_fee_per_gas < max_priority_fee_per_gas {
+            return Err(KuruClientError::new(format!(
+                "max_fee_per_gas {max_fee_per_gas} is below max_priority_fee_per_gas {max_priority_fee_per_gas}"
+            )));
+        }
+        let nonce = self.next_nonce()?;
+        let to = parse_evm_address("transaction.to", &request.to)?;
+        let transaction = Eip1559Transaction {
+            chain_id: self.chain_id,
+            nonce,
+            max_priority_fee_per_gas,
+            max_fee_per_gas,
+            gas_limit,
+            to,
+            value: request.value,
+            data: request.data,
+        };
+        let raw = self.signer.sign_eip1559(&transaction)?;
+        let tx_hash = match self.rpc::<String>("eth_sendRawTransaction", json!([hex_data(&raw)])) {
+            Ok(tx_hash) => tx_hash,
+            Err(error) => {
+                self.next_nonce = None;
+                return Err(error);
+            }
+        };
+        self.pending_receipts.push_back(tx_hash.clone());
+        Ok(KuruSubmittedTransaction { tx_hash })
+    }
+
+    fn poll_receipts(&mut self) -> Vec<KuruTransactionReceipt> {
+        let poll_count = self.pending_receipts.len().min(self.poll_limit);
+        let mut receipts = Vec::new();
+        for _ in 0..poll_count {
+            let Some(tx_hash) = self.pending_receipts.pop_front() else {
+                break;
+            };
+            match self.rpc_nullable::<KuruRpcTransactionReceipt>(
+                "eth_getTransactionReceipt",
+                json!([tx_hash]),
+            ) {
+                Ok(Some(receipt)) => receipts.push(receipt.into_kuru_receipt()),
+                Ok(None) => self.pending_receipts.push_back(tx_hash),
+                Err(error) => {
+                    eprintln!("failed to poll Kuru receipt for {tx_hash}: {error}");
+                    self.pending_receipts.push_back(tx_hash);
+                }
+            }
+        }
+        receipts
+    }
+}
+
+#[derive(Deserialize)]
+struct KuruRpcEnvelope<T> {
+    result: Option<T>,
+    error: Option<KuruRpcError>,
+}
+
+#[derive(Deserialize)]
+struct KuruRpcError {
+    code: i64,
+    message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KuruRpcTransactionReceipt {
+    transaction_hash: String,
+    status: String,
+    logs: Vec<KuruRpcLog>,
+}
+
+impl KuruRpcTransactionReceipt {
+    fn into_kuru_receipt(self) -> KuruTransactionReceipt {
+        KuruTransactionReceipt {
+            tx_hash: self.transaction_hash,
+            timestamp: now_timestamp_ns(),
+            success: self.status == "0x1",
+            logs: self
+                .logs
+                .into_iter()
+                .map(|log| KuruTransactionLog {
+                    address: log.address,
+                    topic0: log.topics.first().cloned().unwrap_or_default(),
+                    data: decode_hex_data(&log.data).unwrap_or_default(),
+                    log_index: log.log_index,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct KuruRpcLog {
+    address: String,
+    topics: Vec<String>,
+    data: String,
+    #[serde(rename = "logIndex")]
+    log_index: Option<String>,
+}
+
+#[derive(Clone)]
+struct EvmLocalSigner {
+    signing_key: SigningKey,
+    address: [u8; 20],
+}
+
+impl EvmLocalSigner {
+    fn from_private_key_hex(private_key_hex: &str) -> Result<Self, KuruClientError> {
+        let private_key = decode_hex_data(private_key_hex)?;
+        let signing_key = SigningKey::from_slice(&private_key)
+            .map_err(|error| KuruClientError::new(format!("invalid Kuru private key: {error}")))?;
+        let verifying_key = signing_key.verifying_key();
+        let encoded = verifying_key.to_encoded_point(false);
+        let point = encoded.as_bytes();
+        if point.len() != 65 || point[0] != 4 {
+            return Err(KuruClientError::new("invalid uncompressed public key"));
+        }
+        let hash = Keccak256::digest(&point[1..]);
+        let mut address = [0u8; 20];
+        address.copy_from_slice(&hash[12..]);
+        Ok(Self {
+            signing_key,
+            address,
+        })
+    }
+
+    fn address_hex(&self) -> String {
+        format!("0x{}", hex::encode(self.address))
+    }
+
+    fn sign_eip1559(&self, transaction: &Eip1559Transaction) -> Result<Vec<u8>, KuruClientError> {
+        let unsigned_payload = transaction.rlp_unsigned();
+        let mut signing_payload = Vec::with_capacity(1 + unsigned_payload.len());
+        signing_payload.push(0x02);
+        signing_payload.extend_from_slice(&unsigned_payload);
+        let digest = Keccak256::digest(&signing_payload);
+        let (signature, recovery_id) =
+            self.signing_key
+                .sign_prehash_recoverable(&digest)
+                .map_err(|error| {
+                    KuruClientError::new(format!("failed to sign transaction: {error}"))
+                })?;
+        let mut signed = Vec::new();
+        signed.push(0x02);
+        signed.extend_from_slice(&transaction.rlp_signed(
+            recovery_id.is_y_odd() as u8,
+            signature.r().to_bytes().as_slice(),
+            signature.s().to_bytes().as_slice(),
+        ));
+        Ok(signed)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Eip1559Transaction {
+    chain_id: u64,
+    nonce: u64,
+    max_priority_fee_per_gas: u128,
+    max_fee_per_gas: u128,
+    gas_limit: u64,
+    to: [u8; 20],
+    value: u128,
+    data: Vec<u8>,
+}
+
+impl Eip1559Transaction {
+    fn rlp_unsigned(&self) -> Vec<u8> {
+        rlp_list(&[
+            rlp_u128(u128::from(self.chain_id)),
+            rlp_u128(u128::from(self.nonce)),
+            rlp_u128(self.max_priority_fee_per_gas),
+            rlp_u128(self.max_fee_per_gas),
+            rlp_u128(u128::from(self.gas_limit)),
+            rlp_bytes(&self.to),
+            rlp_u128(self.value),
+            rlp_bytes(&self.data),
+            rlp_list(&[]),
+        ])
+    }
+
+    fn rlp_signed(&self, y_parity: u8, r: &[u8], s: &[u8]) -> Vec<u8> {
+        rlp_list(&[
+            rlp_u128(u128::from(self.chain_id)),
+            rlp_u128(u128::from(self.nonce)),
+            rlp_u128(self.max_priority_fee_per_gas),
+            rlp_u128(self.max_fee_per_gas),
+            rlp_u128(u128::from(self.gas_limit)),
+            rlp_bytes(&self.to),
+            rlp_u128(self.value),
+            rlp_bytes(&self.data),
+            rlp_list(&[]),
+            rlp_u128(u128::from(y_parity)),
+            rlp_bytes_trimmed(r),
+            rlp_bytes_trimmed(s),
+        ])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingKuruTransaction {
+    client_order_id: ClientOrderId,
+    action: KuruOnchainAction,
+    side: Option<Side>,
+}
+
+impl PendingKuruTransaction {
+    fn submit_limit(client_order_id: ClientOrderId, side: Side) -> Self {
+        Self {
+            client_order_id,
+            action: KuruOnchainAction::SubmitLimit,
+            side: Some(side),
+        }
+    }
+
+    fn submit_ioc(client_order_id: ClientOrderId, side: Side) -> Self {
+        Self {
+            client_order_id,
+            action: KuruOnchainAction::SubmitIoc,
+            side: Some(side),
+        }
+    }
+
+    fn cancel(client_order_id: ClientOrderId) -> Self {
+        Self {
+            client_order_id,
+            action: KuruOnchainAction::Cancel,
+            side: None,
+        }
+    }
+
+    fn rejected(&self, timestamp: Timestamp, reason: impl Into<String>) -> KuruOrderEvent {
+        match self.action {
+            KuruOnchainAction::Cancel => KuruOrderEvent::CancelRejected {
+                timestamp,
+                client_order_id: self.client_order_id.clone(),
+                reason: reason.into(),
+            },
+            KuruOnchainAction::SubmitLimit | KuruOnchainAction::SubmitIoc => {
+                KuruOrderEvent::Rejected {
+                    timestamp,
+                    client_order_id: self.client_order_id.clone(),
+                    reason: reason.into(),
+                }
+            }
+        }
+    }
+}
+
+fn events_from_receipt(
+    pending: &PendingKuruTransaction,
+    receipt: &KuruTransactionReceipt,
+    params: &KuruOrderBookParams,
+) -> Vec<KuruOrderEvent> {
+    match pending.action {
+        KuruOnchainAction::SubmitLimit => {
+            submit_limit_events_from_receipt(pending, receipt, params)
+        }
+        KuruOnchainAction::SubmitIoc => submit_ioc_events_from_receipt(pending, receipt, params),
+        KuruOnchainAction::Cancel => vec![KuruOrderEvent::CancelAccepted {
+            timestamp: receipt.timestamp,
+            client_order_id: pending.client_order_id.clone(),
+        }],
+    }
+}
+
+fn submit_limit_events_from_receipt(
+    pending: &PendingKuruTransaction,
+    receipt: &KuruTransactionReceipt,
+    params: &KuruOrderBookParams,
+) -> Vec<KuruOrderEvent> {
+    let mut events = Vec::new();
+    for log in &receipt.logs {
+        if log.topic0.eq_ignore_ascii_case(&event_topic_hex(
+            "OrderCreated(uint40,address,uint96,uint32,bool)",
+        )) && let Ok(words) = abi_words_from_bytes(&log.data)
+            && let Some(order_id) = words.first().and_then(|word| word_to_u64(word))
+        {
+            events.push(KuruOrderEvent::Accepted {
+                timestamp: receipt.timestamp,
+                client_order_id: pending.client_order_id.clone(),
+                venue_order_id: VenueOrderId::from(order_id.to_string()),
+            });
+        } else if log.topic0.eq_ignore_ascii_case(&event_topic_hex(
+            "Trade(uint40,address,bool,uint256,uint96,address,address,uint96)",
+        )) && let Some(event) = fill_event_from_trade_log(pending, receipt, log, params)
+        {
+            events.push(event);
+        }
+    }
+    if events.is_empty() {
+        events.push(KuruOrderEvent::Rejected {
+            timestamp: receipt.timestamp,
+            client_order_id: pending.client_order_id.clone(),
+            reason: "transaction succeeded without OrderCreated event".to_owned(),
+        });
+    }
+    events
+}
+
+fn submit_ioc_events_from_receipt(
+    pending: &PendingKuruTransaction,
+    receipt: &KuruTransactionReceipt,
+    params: &KuruOrderBookParams,
+) -> Vec<KuruOrderEvent> {
+    let mut events = vec![KuruOrderEvent::Accepted {
+        timestamp: receipt.timestamp,
+        client_order_id: pending.client_order_id.clone(),
+        venue_order_id: VenueOrderId::from(receipt.tx_hash.clone()),
+    }];
+    for log in &receipt.logs {
+        if log.topic0.eq_ignore_ascii_case(&event_topic_hex(
+            "Trade(uint40,address,bool,uint256,uint96,address,address,uint96)",
+        )) && let Some(event) = fill_event_from_trade_log(pending, receipt, log, params)
+        {
+            events.push(event);
+        }
+    }
+    events.push(KuruOrderEvent::Expired {
+        timestamp: receipt.timestamp,
+        client_order_id: pending.client_order_id.clone(),
+    });
+    events
+}
+
+fn fill_event_from_trade_log(
+    pending: &PendingKuruTransaction,
+    receipt: &KuruTransactionReceipt,
+    log: &KuruTransactionLog,
+    params: &KuruOrderBookParams,
+) -> Option<KuruOrderEvent> {
+    let words = abi_words_from_bytes(&log.data).ok()?;
+    let price_raw = words.get(3).and_then(|word| word_to_u128(word))?;
+    let filled_raw = words.get(7).and_then(|word| word_to_u128(word))?;
+    let log_index = log.log_index.as_deref().unwrap_or("unknown");
+    Some(KuruOrderEvent::Filled {
+        timestamp: receipt.timestamp,
+        client_order_id: pending.client_order_id.clone(),
+        fill_id: format!("{}:{log_index}", receipt.tx_hash),
+        side: pending.side?,
+        price: price_raw as f64 / params.price_precision as f64,
+        quantity: filled_raw as f64 / params.size_precision as f64,
+        fee_quote: 0.0,
+    })
+}
+
+fn encode_add_order_call(
+    signature: &str,
+    price: u32,
+    size: u128,
+    post_only: bool,
+) -> Result<Vec<u8>, KuruClientError> {
+    ensure_u96("size", size)?;
+    let mut data = function_selector(signature).to_vec();
+    push_word_u128(&mut data, u128::from(price));
+    push_word_u128(&mut data, size);
+    push_word_bool(&mut data, post_only);
+    Ok(data)
+}
+
+fn encode_ioc_call(
+    signature: &str,
+    size: u128,
+    min_amount_out: u128,
+    is_margin: bool,
+    fill_or_kill: bool,
+) -> Result<Vec<u8>, KuruClientError> {
+    ensure_u96("size", size)?;
+    let mut data = function_selector(signature).to_vec();
+    push_word_u128(&mut data, size);
+    push_word_u128(&mut data, min_amount_out);
+    push_word_bool(&mut data, is_margin);
+    push_word_bool(&mut data, fill_or_kill);
+    Ok(data)
+}
+
+fn encode_cancel_call(order_id: u64) -> Result<Vec<u8>, KuruClientError> {
+    ensure_u40("order_id", order_id)?;
+    let mut data = function_selector("batchCancelOrders(uint40[])").to_vec();
+    push_word_u128(&mut data, 32);
+    push_word_u128(&mut data, 1);
+    push_word_u128(&mut data, u128::from(order_id));
+    Ok(data)
+}
+
+fn function_selector(signature: &str) -> [u8; 4] {
+    let hash = Keccak256::digest(signature.as_bytes());
+    [hash[0], hash[1], hash[2], hash[3]]
+}
+
+fn event_topic_hex(signature: &str) -> String {
+    format!("0x{}", hex::encode(Keccak256::digest(signature.as_bytes())))
+}
+
+fn push_word_bool(output: &mut Vec<u8>, value: bool) {
+    push_word_u128(output, u128::from(value));
+}
+
+fn push_word_u128(output: &mut Vec<u8>, value: u128) {
+    let mut word = [0u8; 32];
+    word[16..].copy_from_slice(&value.to_be_bytes());
+    output.extend_from_slice(&word);
+}
+
+fn abi_words_from_bytes(data: &[u8]) -> Result<Vec<&[u8]>, KuruClientError> {
+    if !data.len().is_multiple_of(32) {
+        return Err(KuruClientError::new(format!(
+            "ABI data length must be a multiple of 32, got {}",
+            data.len()
+        )));
+    }
+    Ok(data.chunks_exact(32).collect())
+}
+
+fn word_to_u64(word: &[u8]) -> Option<u64> {
+    if word.len() != 32 || word[..24].iter().any(|byte| *byte != 0) {
+        return None;
+    }
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&word[24..]);
+    Some(u64::from_be_bytes(bytes))
+}
+
+fn word_to_u128(word: &[u8]) -> Option<u128> {
+    if word.len() != 32 || word[..16].iter().any(|byte| *byte != 0) {
+        return None;
+    }
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&word[16..]);
+    Some(u128::from_be_bytes(bytes))
+}
+
+fn scale_to_raw_u32(field: &str, value: f64, precision: u128) -> Result<u32, KuruClientError> {
+    let value = scale_to_raw_u128(field, value, precision)?;
+    u32::try_from(value)
+        .map_err(|_| KuruClientError::new(format!("{field} exceeds uint32: {value}")))
+}
+
+fn scale_to_raw_u128(field: &str, value: f64, precision: u128) -> Result<u128, KuruClientError> {
+    if !value.is_finite() || value <= 0.0 {
+        return Err(KuruClientError::new(format!(
+            "{field} must be positive and finite; got {value}"
+        )));
+    }
+    if precision == 0 {
+        return Err(KuruClientError::new(format!(
+            "{field} precision must be positive"
+        )));
+    }
+    let scaled = value * precision as f64;
+    if !scaled.is_finite() || scaled > u128::MAX as f64 {
+        return Err(KuruClientError::new(format!(
+            "{field} exceeds uint128: {scaled}"
+        )));
+    }
+    let epsilon = 1e-9_f64.max(scaled.abs() * 1e-12);
+    Ok((scaled + epsilon).floor() as u128)
+}
+
+fn pow10_u128(decimals: u32) -> Result<u128, KuruClientError> {
+    10u128
+        .checked_pow(decimals)
+        .ok_or_else(|| KuruClientError::new(format!("10^{decimals} exceeds uint128")))
+}
+
+fn ensure_u40(field: &str, value: u64) -> Result<(), KuruClientError> {
+    if value > (1u64 << 40) - 1 {
+        return Err(KuruClientError::new(format!(
+            "{field} exceeds uint40: {value}"
+        )));
+    }
+    Ok(())
+}
+
+fn ensure_u96(field: &str, value: u128) -> Result<(), KuruClientError> {
+    if value > (1u128 << 96) - 1 {
+        return Err(KuruClientError::new(format!(
+            "{field} exceeds uint96: {value}"
+        )));
+    }
+    Ok(())
+}
+
+fn parse_kuru_order_id(venue_order_id: &VenueOrderId) -> Result<u64, KuruClientError> {
+    let value = venue_order_id.as_str().parse::<u64>().map_err(|error| {
+        KuruClientError::new(format!(
+            "Kuru venue_order_id must be numeric, got {}: {error}",
+            venue_order_id.as_str()
+        ))
+    })?;
+    ensure_u40("venue_order_id", value)?;
+    Ok(value)
+}
+
+fn optional_env_u64(name: &str) -> Result<Option<u64>, KuruClientError> {
+    optional_env_parse(name, |value| {
+        value
+            .parse::<u64>()
+            .map_err(|error| KuruClientError::new(format!("{name} must be u64: {error}")))
+    })
+}
+
+fn optional_env_u128(name: &str) -> Result<Option<u128>, KuruClientError> {
+    optional_env_parse(name, |value| {
+        value
+            .parse::<u128>()
+            .map_err(|error| KuruClientError::new(format!("{name} must be u128: {error}")))
+    })
+}
+
+fn optional_env_usize(name: &str) -> Result<Option<usize>, KuruClientError> {
+    optional_env_parse(name, |value| {
+        value
+            .parse::<usize>()
+            .map_err(|error| KuruClientError::new(format!("{name} must be usize: {error}")))
+    })
+}
+
+fn optional_env_parse<T>(
+    name: &str,
+    parse: impl FnOnce(String) -> Result<T, KuruClientError>,
+) -> Result<Option<T>, KuruClientError> {
+    match env::var(name) {
+        Ok(value) if value.trim().is_empty() => Ok(None),
+        Ok(value) => Ok(Some(parse(value)?)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(KuruClientError::new(format!(
+            "{name} is not valid UTF-8: {error}"
+        ))),
+    }
+}
+
+fn parse_hex_u64(value: &str) -> Result<u64, KuruClientError> {
+    u64::from_str_radix(hex_body(value), 16)
+        .map_err(|error| KuruClientError::new(format!("invalid hex u64 {value}: {error}")))
+}
+
+fn parse_hex_u128(value: &str) -> Result<u128, KuruClientError> {
+    u128::from_str_radix(hex_body(value), 16)
+        .map_err(|error| KuruClientError::new(format!("invalid hex u128 {value}: {error}")))
+}
+
+fn parse_evm_address(field: &str, value: &str) -> Result<[u8; 20], KuruClientError> {
+    let bytes = decode_hex_data(value)?;
+    <[u8; 20]>::try_from(bytes.as_slice()).map_err(|_| {
+        KuruClientError::new(format!(
+            "{field} must be a 20-byte EVM address, got {} bytes",
+            bytes.len()
+        ))
+    })
+}
+
+fn decode_hex_data(value: &str) -> Result<Vec<u8>, KuruClientError> {
+    let body = hex_body(value);
+    if !body.len().is_multiple_of(2) {
+        return Err(KuruClientError::new(format!(
+            "hex data must have an even number of digits: {value}"
+        )));
+    }
+    hex::decode(body).map_err(|error| KuruClientError::new(format!("invalid hex data: {error}")))
+}
+
+fn hex_body(value: &str) -> &str {
+    value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+        .unwrap_or(value)
+}
+
+fn hex_data(bytes: &[u8]) -> String {
+    format!("0x{}", hex::encode(bytes))
+}
+
+fn hex_quantity_u128(value: u128) -> String {
+    format!("0x{value:x}")
+}
+
+fn now_timestamp_ns() -> Timestamp {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos().min(u64::MAX as u128) as u64)
+        .unwrap_or(0)
+}
+
+fn rlp_u128(value: u128) -> Vec<u8> {
+    if value == 0 {
+        return vec![0x80];
+    }
+    let bytes = value.to_be_bytes();
+    let first_nonzero = bytes
+        .iter()
+        .position(|byte| *byte != 0)
+        .unwrap_or(bytes.len() - 1);
+    rlp_bytes(&bytes[first_nonzero..])
+}
+
+fn rlp_bytes(bytes: &[u8]) -> Vec<u8> {
+    if bytes.len() == 1 && bytes[0] < 0x80 {
+        return vec![bytes[0]];
+    }
+    let mut output = rlp_prefix(0x80, bytes.len());
+    output.extend_from_slice(bytes);
+    output
+}
+
+fn rlp_bytes_trimmed(bytes: &[u8]) -> Vec<u8> {
+    let first_nonzero = bytes.iter().position(|byte| *byte != 0);
+    match first_nonzero {
+        Some(index) => rlp_bytes(&bytes[index..]),
+        None => rlp_u128(0),
+    }
+}
+
+fn rlp_list(items: &[Vec<u8>]) -> Vec<u8> {
+    let payload_len = items.iter().map(Vec::len).sum();
+    let mut output = rlp_prefix(0xc0, payload_len);
+    for item in items {
+        output.extend_from_slice(item);
+    }
+    output
+}
+
+fn rlp_prefix(offset: u8, payload_len: usize) -> Vec<u8> {
+    if payload_len < 56 {
+        return vec![offset + payload_len as u8];
+    }
+    let len_bytes = usize_to_minimal_be_bytes(payload_len);
+    let mut output = vec![offset + 55 + len_bytes.len() as u8];
+    output.extend_from_slice(&len_bytes);
+    output
+}
+
+fn usize_to_minimal_be_bytes(value: usize) -> Vec<u8> {
+    let bytes = value.to_be_bytes();
+    let first_nonzero = bytes
+        .iter()
+        .position(|byte| *byte != 0)
+        .unwrap_or(bytes.len() - 1);
+    bytes[first_nonzero..].to_vec()
+}
+
 pub trait KuruMarketDataClient {
     fn depth_snapshot(
         &self,
@@ -1468,6 +2648,36 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct FakeTransactionClient {
+        sent: Vec<KuruTransactionRequest>,
+        receipts: VecDeque<KuruTransactionReceipt>,
+        next_hash: u64,
+    }
+
+    impl FakeTransactionClient {
+        fn push_receipt(&mut self, receipt: KuruTransactionReceipt) {
+            self.receipts.push_back(receipt);
+        }
+    }
+
+    impl KuruTransactionClient for FakeTransactionClient {
+        fn send_transaction(
+            &mut self,
+            request: KuruTransactionRequest,
+        ) -> Result<KuruSubmittedTransaction, KuruClientError> {
+            self.next_hash += 1;
+            self.sent.push(request);
+            Ok(KuruSubmittedTransaction {
+                tx_hash: format!("0xtx{}", self.next_hash),
+            })
+        }
+
+        fn poll_receipts(&mut self) -> Vec<KuruTransactionReceipt> {
+            self.receipts.drain(..).collect()
+        }
+    }
+
     #[test]
     fn limit_submit_maps_to_post_only_kuru_request() {
         let market = market();
@@ -1802,6 +3012,237 @@ mod tests {
     }
 
     #[test]
+    fn onchain_client_encodes_limit_buy_transaction() {
+        let market = market();
+        let request = to_kuru_limit_order(
+            &limit_submit(Side::Buy),
+            &market,
+            KuruVenueOptions::default(),
+        )
+        .unwrap();
+        let mut client =
+            KuruOnchainExecutionClient::new(FakeTransactionClient::default(), orderbook_params());
+
+        client.submit_limit(request).unwrap();
+
+        let sent = &client.transaction_client().sent[0];
+        assert_eq!(sent.action, KuruOnchainAction::SubmitLimit);
+        assert_eq!(sent.to, "0xmarket");
+        assert_eq!(sent.value, 0);
+        assert_eq!(
+            &sent.data[..4],
+            &function_selector("addBuyOrder(uint32,uint96,bool)")
+        );
+        assert_eq!(word_to_u128(&sent.data[4..36]).unwrap(), 99_500_000);
+        assert_eq!(word_to_u128(&sent.data[36..68]).unwrap(), 10_000_000);
+        assert_eq!(word_to_u128(&sent.data[68..100]).unwrap(), 1);
+    }
+
+    #[test]
+    fn onchain_client_encodes_cancel_transaction() {
+        let request = KuruCancelOrderRequest {
+            timestamp: 200,
+            client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|sell|1"),
+            venue_order_id: VenueOrderId::from("11560335"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            market_address: "0xmarket".to_owned(),
+            side: Side::Sell,
+            is_buy: false,
+        };
+        let mut client =
+            KuruOnchainExecutionClient::new(FakeTransactionClient::default(), orderbook_params());
+
+        client.cancel_order(request).unwrap();
+
+        let sent = &client.transaction_client().sent[0];
+        assert_eq!(sent.action, KuruOnchainAction::Cancel);
+        assert_eq!(
+            &sent.data[..4],
+            &function_selector("batchCancelOrders(uint40[])")
+        );
+        assert_eq!(word_to_u128(&sent.data[4..36]).unwrap(), 32);
+        assert_eq!(word_to_u128(&sent.data[36..68]).unwrap(), 1);
+        assert_eq!(word_to_u128(&sent.data[68..100]).unwrap(), 11_560_335);
+    }
+
+    #[test]
+    fn onchain_client_polls_order_created_as_acceptance() {
+        let market = market();
+        let request = to_kuru_limit_order(
+            &limit_submit(Side::Buy),
+            &market,
+            KuruVenueOptions::default(),
+        )
+        .unwrap();
+        let mut client =
+            KuruOnchainExecutionClient::new(FakeTransactionClient::default(), orderbook_params());
+
+        client.submit_limit(request).unwrap();
+        client
+            .transaction_client_mut()
+            .push_receipt(KuruTransactionReceipt {
+                tx_hash: "0xtx1".to_owned(),
+                timestamp: 300,
+                success: true,
+                logs: vec![order_created_log(42)],
+            });
+
+        assert_eq!(
+            client.poll_events(),
+            vec![KuruOrderEvent::Accepted {
+                timestamp: 300,
+                client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+                venue_order_id: VenueOrderId::from("42"),
+            }]
+        );
+    }
+
+    #[test]
+    fn onchain_client_polls_trade_log_as_fill() {
+        let market = market();
+        let request = to_kuru_limit_order(
+            &limit_submit(Side::Buy),
+            &market,
+            KuruVenueOptions::default(),
+        )
+        .unwrap();
+        let mut client =
+            KuruOnchainExecutionClient::new(FakeTransactionClient::default(), orderbook_params());
+
+        client.submit_limit(request).unwrap();
+        client
+            .transaction_client_mut()
+            .push_receipt(KuruTransactionReceipt {
+                tx_hash: "0xtx1".to_owned(),
+                timestamp: 300,
+                success: true,
+                logs: vec![order_created_log(42), trade_log(42, 99_500_000, 2_500_000)],
+            });
+
+        assert_eq!(
+            client.poll_events(),
+            vec![
+                KuruOrderEvent::Accepted {
+                    timestamp: 300,
+                    client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+                    venue_order_id: VenueOrderId::from("42"),
+                },
+                KuruOrderEvent::Filled {
+                    timestamp: 300,
+                    client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+                    fill_id: "0xtx1:0x7".to_owned(),
+                    side: Side::Buy,
+                    price: 99.5,
+                    quantity: 2.5,
+                    fee_quote: 0.0,
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn onchain_client_rejects_reverted_submit_receipt() {
+        let market = market();
+        let request = to_kuru_limit_order(
+            &limit_submit(Side::Buy),
+            &market,
+            KuruVenueOptions::default(),
+        )
+        .unwrap();
+        let mut client =
+            KuruOnchainExecutionClient::new(FakeTransactionClient::default(), orderbook_params());
+
+        client.submit_limit(request).unwrap();
+        client
+            .transaction_client_mut()
+            .push_receipt(KuruTransactionReceipt {
+                tx_hash: "0xtx1".to_owned(),
+                timestamp: 300,
+                success: false,
+                logs: Vec::new(),
+            });
+
+        assert_eq!(
+            client.poll_events(),
+            vec![KuruOrderEvent::Rejected {
+                timestamp: 300,
+                client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+                reason: "transaction reverted".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn onchain_client_rejects_modify_requests() {
+        let mut client =
+            KuruOnchainExecutionClient::new(FakeTransactionClient::default(), orderbook_params());
+
+        let error = client
+            .modify_order(KuruModifyOrderRequest {
+                timestamp: 250,
+                client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|sell|1"),
+                venue_order_id: VenueOrderId::from("11560335"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                market_address: "0xmarket".to_owned(),
+                side: Side::Sell,
+                is_buy: false,
+                price: 101.25,
+                size: 7.0,
+            })
+            .unwrap_err();
+
+        assert!(error.message().contains("modify is not supported"));
+        assert!(client.transaction_client().sent.is_empty());
+    }
+
+    #[test]
+    fn evm_signer_derives_address_from_private_key() {
+        let signer = EvmLocalSigner::from_private_key_hex(
+            "0x0000000000000000000000000000000000000000000000000000000000000001",
+        )
+        .unwrap();
+
+        assert_eq!(
+            signer.address_hex(),
+            "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"
+        );
+    }
+
+    #[test]
+    fn evm_signer_builds_typed_eip1559_transaction() {
+        let signer = EvmLocalSigner::from_private_key_hex(
+            "0x0000000000000000000000000000000000000000000000000000000000000001",
+        )
+        .unwrap();
+        let transaction = Eip1559Transaction {
+            chain_id: 10_143,
+            nonce: 7,
+            max_priority_fee_per_gas: 1_000_000_000,
+            max_fee_per_gas: 1_000_000_000,
+            gas_limit: 250_000,
+            to: [0x11; 20],
+            value: 0,
+            data: vec![0xab, 0xcd],
+        };
+
+        let raw = signer.sign_eip1559(&transaction).unwrap();
+
+        assert_eq!(raw[0], 0x02);
+        assert!(raw.len() > transaction.rlp_unsigned().len());
+    }
+
+    #[test]
+    fn rlp_encoder_matches_small_known_values() {
+        assert_eq!(rlp_u128(0), vec![0x80]);
+        assert_eq!(rlp_u128(15), vec![0x0f]);
+        assert_eq!(rlp_bytes(b"dog"), vec![0x83, b'd', b'o', b'g']);
+        assert_eq!(
+            rlp_list(&[rlp_bytes(b"cat"), rlp_bytes(b"dog")]),
+            vec![0xc8, 0x83, b'c', b'a', b't', 0x83, b'd', b'o', b'g']
+        );
+    }
+
+    #[test]
     fn depth_snapshot_builds_sorted_feed() {
         let snapshot: KuruDepthSnapshot = serde_json::from_str(
             r#"{
@@ -2023,6 +3464,45 @@ mod tests {
 
     fn market() -> KuruMarket {
         KuruMarket::with_symbol("KURU.MONUSDC", "0xmarket", "MON_USDC")
+    }
+
+    fn orderbook_params() -> KuruOrderBookParams {
+        KuruOrderBookParams::new(1_000_000, 1_000_000, 6, 6)
+    }
+
+    fn order_created_log(order_id: u64) -> KuruTransactionLog {
+        let mut data = Vec::new();
+        push_word_u128(&mut data, u128::from(order_id));
+        push_word_u128(&mut data, 0);
+        push_word_u128(&mut data, 10_000_000);
+        push_word_u128(&mut data, 99_500_000);
+        push_word_bool(&mut data, true);
+        KuruTransactionLog {
+            address: "0xmarket".to_owned(),
+            topic0: event_topic_hex("OrderCreated(uint40,address,uint96,uint32,bool)"),
+            data,
+            log_index: Some("0x6".to_owned()),
+        }
+    }
+
+    fn trade_log(order_id: u64, price_raw: u128, filled_size_raw: u128) -> KuruTransactionLog {
+        let mut data = Vec::new();
+        push_word_u128(&mut data, u128::from(order_id));
+        push_word_u128(&mut data, 0);
+        push_word_bool(&mut data, true);
+        push_word_u128(&mut data, price_raw);
+        push_word_u128(&mut data, 7_500_000);
+        push_word_u128(&mut data, 0);
+        push_word_u128(&mut data, 0);
+        push_word_u128(&mut data, filled_size_raw);
+        KuruTransactionLog {
+            address: "0xmarket".to_owned(),
+            topic0: event_topic_hex(
+                "Trade(uint40,address,bool,uint256,uint96,address,address,uint96)",
+            ),
+            data,
+            log_index: Some("0x7".to_owned()),
+        }
     }
 
     fn limit_submit(side: Side) -> SubmitOrderRequest {
