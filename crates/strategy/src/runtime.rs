@@ -366,17 +366,6 @@ impl StrategyRuntime {
         signal_notifications: &[SignalNotification],
         force_all: bool,
     ) -> Vec<OrderIntent> {
-        let value_dirty = signal_notifications
-            .iter()
-            .filter(|notification| notification.update.value_dirty)
-            .map(|notification| notification.id.clone())
-            .collect::<BTreeSet<_>>();
-        let validity_changed = signal_notifications
-            .iter()
-            .filter(|notification| notification.update.validity_changed)
-            .map(|notification| notification.id.clone())
-            .collect::<BTreeSet<_>>();
-
         let mut projected_sell_quantities = self.working_sell_quantities();
         let mut intents = Vec::new();
 
@@ -387,10 +376,10 @@ impl StrategyRuntime {
             |slot| fair_values.get(&slot.valuation).cloned(),
             |slot, ctx| {
                 let mut intents = Vec::new();
-                if force_all || value_dirty.contains(&slot.valuation) {
+                if force_all || signal_value_dirty_for(signal_notifications, &slot.valuation) {
                     intents.extend(slot.actor.on_signal_update(ctx));
                 }
-                if validity_changed.contains(&slot.valuation) {
+                if signal_validity_changed_for(signal_notifications, &slot.valuation) {
                     intents.extend(slot.actor.on_signal_valid_update(ctx));
                 }
                 intents
@@ -419,15 +408,9 @@ impl StrategyRuntime {
         books: &BTreeMap<InstrumentId, BookEvent>,
         signal_notifications: &[SignalNotification],
     ) -> Vec<OrderIntent> {
-        let changed = signal_notifications
-            .iter()
-            .filter(|notification| {
-                notification.update.value_dirty || notification.update.validity_changed
-            })
-            .map(|notification| notification.id.clone())
-            .collect::<BTreeSet<_>>();
-
-        if changed.is_empty() {
+        if !signal_notifications.iter().any(|notification| {
+            notification.update.value_dirty || notification.update.validity_changed
+        }) {
             return Vec::new();
         }
 
@@ -440,7 +423,7 @@ impl StrategyRuntime {
             &mut intents,
             |slot| fair_values.get(&slot.valuation).cloned(),
             |slot, ctx| {
-                if changed.contains(&slot.valuation) {
+                if signal_changed_for(signal_notifications, &slot.valuation) {
                     slot.actor.on_end_of_packet_signal_changed(ctx)
                 } else {
                     Vec::new()
@@ -1132,6 +1115,31 @@ fn optional_quoter_price_change_mode(
             message: "must be one of cancel_then_submit, cancel_and_submit, modify".to_owned(),
         }),
     }
+}
+
+fn signal_value_dirty_for(
+    signal_notifications: &[SignalNotification],
+    signal_id: &SignalId,
+) -> bool {
+    signal_notifications
+        .iter()
+        .any(|notification| notification.update.value_dirty && notification.id == *signal_id)
+}
+
+fn signal_validity_changed_for(
+    signal_notifications: &[SignalNotification],
+    signal_id: &SignalId,
+) -> bool {
+    signal_notifications
+        .iter()
+        .any(|notification| notification.update.validity_changed && notification.id == *signal_id)
+}
+
+fn signal_changed_for(signal_notifications: &[SignalNotification], signal_id: &SignalId) -> bool {
+    signal_notifications.iter().any(|notification| {
+        (notification.update.value_dirty || notification.update.validity_changed)
+            && notification.id == *signal_id
+    })
 }
 
 fn side_reduces_position(side: Side, position: f64) -> bool {
