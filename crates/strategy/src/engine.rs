@@ -551,15 +551,11 @@ impl StrategyEngine {
         cycle: &mut StrategyEngineCycle,
     ) -> Result<(), OrderManagerError> {
         let signal_notifications = self.market_data.on_before_end_of_packet();
-        let fair_values = self.signal_snapshots();
-        let books = self.aggregate_books();
-        self.collect_signal_tail_from(
+        self.collect_signal_tail(
             timestamp,
             cycle,
             CycleNotifications::Store(signal_notifications),
             ActionTriggerType::EndOfPacket,
-            &fair_values,
-            &books,
         )?;
         self.market_data.on_after_packet();
         Ok(())
@@ -571,18 +567,57 @@ impl StrategyEngine {
         cycle: &mut StrategyEngineCycle,
     ) -> Result<(), OrderManagerError> {
         let signal_notifications = self.market_data.on_before_end_of_packet();
-        let fair_values = self.signal_snapshots();
-        let books = self.aggregate_books();
-        self.collect_signal_tail_from(
+        self.collect_signal_tail(
             timestamp,
             cycle,
             CycleNotifications::Store(signal_notifications),
             ActionTriggerType::TimeClock,
-            &fair_values,
-            &books,
         )?;
         self.market_data.on_time_clock_cleanup();
         self.market_data.on_after_packet();
+        Ok(())
+    }
+
+    fn collect_signal_tail(
+        &mut self,
+        timestamp: Timestamp,
+        cycle: &mut StrategyEngineCycle,
+        signal_notifications: CycleNotifications<'_>,
+        trigger_type: ActionTriggerType,
+    ) -> Result<(), OrderManagerError> {
+        #[cfg(feature = "profiling")]
+        let cycle_start = profile_start(self.profile.enabled());
+        let notifications = signal_notifications.as_slice();
+        let actor_values_changed = self
+            .strategy
+            .actor_valuation_notifications_changed(notifications);
+        let pnl_values_changed = self.pnl_valuation_notifications_changed(notifications);
+        if actor_values_changed || pnl_values_changed {
+            let fair_values = self.signal_snapshots();
+            if pnl_values_changed {
+                cycle.pnl_valuation_values = self.pnl_valuation_values_from(&fair_values);
+            }
+            if actor_values_changed {
+                let books = self.aggregate_books();
+                self.collect_signal_tail_actions_from(
+                    timestamp,
+                    cycle,
+                    notifications,
+                    trigger_type,
+                    &fair_values,
+                    &books,
+                )?;
+            }
+        }
+
+        cycle.end_of_packet_signal_notifications = signal_notifications.into_stored();
+        #[cfg(feature = "profiling")]
+        match trigger_type {
+            ActionTriggerType::TimeClock => {
+                record_profile_counter(&mut self.profile.collect_time_clock_tail, cycle_start)
+            }
+            _ => record_profile_counter(&mut self.profile.collect_end_of_packet_cycle, cycle_start),
+        }
         Ok(())
     }
 
@@ -598,39 +633,14 @@ impl StrategyEngine {
         #[cfg(feature = "profiling")]
         let cycle_start = profile_start(self.profile.enabled());
         let notifications = signal_notifications.as_slice();
-        if !notifications.is_empty() {
-            self.sync_resting_orders_if_dirty();
-            #[cfg(feature = "profiling")]
-            let actor_start = profile_start(self.profile.enabled());
-            let order_intents = self
-                .strategy
-                .collect_actor_intents_from_end_of_packet_updates(
-                    fair_values,
-                    books,
-                    notifications,
-                );
-            #[cfg(feature = "profiling")]
-            record_profile_counter(&mut self.profile.actor_intents, actor_start);
-            #[cfg(feature = "profiling")]
-            let order_manager_start = profile_start(self.profile.enabled());
-            let order_requests = self.apply_order_intents(order_intents.clone(), timestamp)?;
-            #[cfg(feature = "profiling")]
-            record_profile_counter(
-                &mut self.profile.order_manager_apply_intents,
-                order_manager_start,
-            );
-            let action_records = self.action_records_for_requests_from(
-                &order_requests,
-                fair_values,
-                books,
-                trigger_type,
-            );
-            self.sync_resting_orders_if_dirty();
-
-            cycle.order_intents.extend(order_intents);
-            cycle.order_requests.extend(order_requests);
-            cycle.action_records.extend(action_records);
-        }
+        self.collect_signal_tail_actions_from(
+            timestamp,
+            cycle,
+            notifications,
+            trigger_type,
+            fair_values,
+            books,
+        )?;
 
         cycle.pnl_valuation_values = self.pnl_valuation_values_from(fair_values);
         cycle.end_of_packet_signal_notifications = signal_notifications.into_stored();
@@ -641,6 +651,48 @@ impl StrategyEngine {
             }
             _ => record_profile_counter(&mut self.profile.collect_end_of_packet_cycle, cycle_start),
         }
+        Ok(())
+    }
+
+    fn collect_signal_tail_actions_from(
+        &mut self,
+        timestamp: Timestamp,
+        cycle: &mut StrategyEngineCycle,
+        notifications: &[SignalNotification],
+        trigger_type: ActionTriggerType,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+    ) -> Result<(), OrderManagerError> {
+        if notifications.is_empty() {
+            return Ok(());
+        }
+        self.sync_resting_orders_if_dirty();
+        #[cfg(feature = "profiling")]
+        let actor_start = profile_start(self.profile.enabled());
+        let order_intents = self
+            .strategy
+            .collect_actor_intents_from_end_of_packet_updates(fair_values, books, notifications);
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.actor_intents, actor_start);
+        #[cfg(feature = "profiling")]
+        let order_manager_start = profile_start(self.profile.enabled());
+        let order_requests = self.apply_order_intents(order_intents.clone(), timestamp)?;
+        #[cfg(feature = "profiling")]
+        record_profile_counter(
+            &mut self.profile.order_manager_apply_intents,
+            order_manager_start,
+        );
+        let action_records = self.action_records_for_requests_from(
+            &order_requests,
+            fair_values,
+            books,
+            trigger_type,
+        );
+        self.sync_resting_orders_if_dirty();
+
+        cycle.order_intents.extend(order_intents);
+        cycle.order_requests.extend(order_requests);
+        cycle.action_records.extend(action_records);
         Ok(())
     }
 
@@ -707,6 +759,19 @@ impl StrategyEngine {
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.signal_snapshots, start);
         snapshots
+    }
+
+    fn pnl_valuation_notifications_changed(
+        &self,
+        signal_notifications: &[SignalNotification],
+    ) -> bool {
+        signal_notifications.iter().any(|notification| {
+            notification.update.has_changes()
+                && self
+                    .pnl_valuations
+                    .values()
+                    .any(|signal_id| signal_id == &notification.id)
+        })
     }
 
     fn aggregate_books(&mut self) -> BTreeMap<InstrumentId, BookEvent> {
