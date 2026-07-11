@@ -12,7 +12,6 @@
     "responses_csv": "tests/fixtures/simulations/kuru_perpl_coinbase_global_post_only_2026-06-29_010000_011457/responses.csv",
     "states_csv": "tests/fixtures/simulations/kuru_perpl_coinbase_global_post_only_2026-06-29_010000_011457/states.csv"
   },
-  "pnl_valuation": "Midpoint:28a51140ae0ab274",
   "simulators": [
     {
       "cancel_latency_to_md_ms": 400,
