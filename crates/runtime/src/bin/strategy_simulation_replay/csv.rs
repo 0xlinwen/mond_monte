@@ -3,6 +3,7 @@ use algo_mm_core::{OrderType, Side, TimeInForce, Timestamp};
 use algo_mm_post_trade::{ActionRecord, ActionTriggerType, ActionType, PostTradeRecord};
 use std::{
     collections::BTreeMap,
+    fmt::{Display, Write as FmtWrite},
     fs::{self, File},
     io::{self, BufWriter, Write},
     path::Path,
@@ -16,40 +17,13 @@ pub(crate) fn write_simulation_csv_logs(
     response_log_path: &Path,
     state_log_path: &Path,
 ) -> io::Result<(usize, usize, usize, usize)> {
-    let actions = records
-        .iter()
-        .filter_map(|record| match record {
-            PostTradeRecord::Action(record) => Some(record),
-            PostTradeRecord::Fill(_) => None,
-        })
-        .collect::<Vec<_>>();
-    let fills = records
-        .iter()
-        .filter_map(|record| match record {
-            PostTradeRecord::Action(_) => None,
-            PostTradeRecord::Fill(record) => Some(record),
-        })
-        .collect::<Vec<_>>();
-    let submits = actions
-        .iter()
-        .filter(|record| {
-            matches!(
-                record.action_type,
-                ActionType::Submit | ActionType::IocSubmit
-            )
-        })
-        .count();
-    let cancels = actions
-        .iter()
-        .filter(|record| record.action_type == ActionType::Cancel)
-        .count();
     let response_fills = responses
         .iter()
         .filter(|record| matches!(record, SimulationResponseRecord::Fill(_)))
         .count();
-    let csv_context = SimulationCsvContext::new(&actions);
+    let csv_context = SimulationCsvContext::new(records);
 
-    write_csv(
+    let mut actions_csv = CsvFile::create(
         action_log_path,
         &[
             "timestamp",
@@ -77,11 +51,15 @@ pub(crate) fn write_simulation_csv_logs(
             "best_ask_price",
             "best_ask_quantity",
         ],
-        actions
-            .into_iter()
-            .map(|record| action_csv_row(record, &csv_context)),
     )?;
-    write_csv(
+    for record in records {
+        if let PostTradeRecord::Action(record) = record {
+            actions_csv.write_row(|row| write_action_csv_row(row, record, &csv_context))?;
+        }
+    }
+    actions_csv.flush()?;
+
+    let mut responses_csv = CsvFile::create(
         response_log_path,
         &[
             "timestamp",
@@ -110,11 +88,13 @@ pub(crate) fn write_simulation_csv_logs(
             "best_ask_price",
             "best_ask_quantity",
         ],
-        responses
-            .iter()
-            .map(|record| response_csv_row(record, &csv_context)),
     )?;
-    write_csv(
+    for record in responses {
+        responses_csv.write_row(|row| write_response_csv_row(row, record, &csv_context))?;
+    }
+    responses_csv.flush()?;
+
+    let mut states_csv = CsvFile::create(
         state_log_path,
         &[
             "timestamp",
@@ -126,44 +106,65 @@ pub(crate) fn write_simulation_csv_logs(
             "fair_value",
             "fair_value_is_valid",
         ],
-        states.iter().map(state_csv_row),
     )?;
+    for record in states {
+        states_csv.write_row(|row| write_state_csv_row(row, record))?;
+    }
+    states_csv.flush()?;
 
-    Ok((submits, cancels, fills.len(), response_fills))
+    Ok((
+        csv_context.submits,
+        csv_context.cancels,
+        csv_context.fills,
+        response_fills,
+    ))
 }
 
 struct SimulationCsvContext<'a> {
-    display_client_order_ids: BTreeMap<String, String>,
-    submit_actions: BTreeMap<String, &'a ActionRecord>,
-    cancel_actions: BTreeMap<String, &'a ActionRecord>,
-    modify_actions: BTreeMap<String, &'a ActionRecord>,
+    display_client_order_ids: BTreeMap<&'a str, usize>,
+    submit_actions: BTreeMap<&'a str, &'a ActionRecord>,
+    cancel_actions: BTreeMap<&'a str, &'a ActionRecord>,
+    modify_actions: BTreeMap<&'a str, &'a ActionRecord>,
+    submits: usize,
+    cancels: usize,
+    fills: usize,
 }
 
 impl<'a> SimulationCsvContext<'a> {
-    fn new(actions: &[&'a ActionRecord]) -> Self {
+    fn new(records: &'a [PostTradeRecord]) -> Self {
         let mut display_client_order_ids = BTreeMap::new();
         let mut submit_actions = BTreeMap::new();
         let mut cancel_actions = BTreeMap::new();
         let mut modify_actions = BTreeMap::new();
+        let mut submits = 0;
+        let mut cancels = 0;
+        let mut fills = 0;
 
-        for action in actions {
+        for record in records {
+            let PostTradeRecord::Action(action) = record else {
+                fills += 1;
+                continue;
+            };
+            match action.action_type {
+                ActionType::Submit | ActionType::IocSubmit => submits += 1,
+                ActionType::Cancel => cancels += 1,
+                ActionType::Modify => {}
+            }
             let Some(client_order_id) = action.client_order_id.as_ref() else {
                 continue;
             };
-            let raw_id = client_order_id.to_string();
+            let raw_id = client_order_id.as_str();
             match action.action_type {
                 ActionType::Submit | ActionType::IocSubmit => {
-                    let next_id = (display_client_order_ids.len() + 1).to_string();
-                    display_client_order_ids
-                        .entry(raw_id.clone())
-                        .or_insert(next_id);
-                    submit_actions.entry(raw_id).or_insert(*action);
+                    let next_id = display_client_order_ids.len() + 1;
+                    display_client_order_ids.entry(raw_id).or_insert(next_id);
+                    submit_actions.entry(raw_id).or_insert(action);
                 }
                 ActionType::Cancel => {
-                    cancel_actions.insert(raw_id, *action);
+                    cancel_actions.insert(raw_id, action);
                 }
                 ActionType::Modify => {
-                    modify_actions.insert(raw_id, *action);
+                    modify_actions.insert(raw_id, action);
                 }
             }
         }
@@ -173,14 +174,22 @@ impl<'a> SimulationCsvContext<'a> {
             submit_actions,
             cancel_actions,
             modify_actions,
+            submits,
+            cancels,
+            fills,
         }
     }
 
-    fn display_client_order_id(&self, client_order_id: &str) -> String {
-        self.display_client_order_ids
-            .get(client_order_id)
-            .cloned()
-            .unwrap_or_else(|| client_order_id.to_owned())
+    fn write_display_client_order_id<W: Write>(
+        &self,
+        row: &mut CsvRow<'_, W>,
+        client_order_id: &str,
+    ) -> io::Result<()> {
+        if let Some(display_id) = self.display_client_order_ids.get(client_order_id) {
+            row.field_display(*display_id)
+        } else {
+            row.field_str(client_order_id)
+        }
     }
 
     fn submit_action(&self, client_order_id: &str) -> Option<&'a ActionRecord> {
@@ -196,58 +205,54 @@ impl<'a> SimulationCsvContext<'a> {
     }
 }
 
-fn action_csv_row(record: &ActionRecord, context: &SimulationCsvContext<'_>) -> Vec<String> {
-    vec![
-        record.timestamp.to_string(),
-        record.strategy_id.to_string(),
-        record.prod_strategy_id.to_string(),
-        record.actor_id.to_string(),
-        record.actor_type.clone(),
-        strategy_mode_text(record.strategy_mode).to_owned(),
-        action_type_text(record.action_type).to_owned(),
-        trigger_type_text(record.trigger_type).to_owned(),
-        record
-            .client_order_id
-            .as_ref()
-            .map(|client_order_id| context.display_client_order_id(client_order_id.as_str()))
-            .unwrap_or_default(),
-        record.instrument.to_string(),
-        side_text(record.side).to_owned(),
-        option_to_string(record.price),
-        option_to_string(record.quantity),
-        record
-            .order_type
-            .map(order_type_text)
-            .unwrap_or_default()
-            .to_owned(),
-        record
-            .time_in_force
-            .map(time_in_force_text)
-            .unwrap_or_default()
-            .to_owned(),
-        record.position_instr.to_string(),
-        record.strategy_position.to_string(),
-        record.fair_value_signal_id.to_string(),
-        record.fair_value.to_string(),
-        record.fair_value_is_valid.to_string(),
-        option_to_string(record.bbo.best_bid_price),
-        option_to_string(record.bbo.best_bid_quantity),
-        option_to_string(record.bbo.best_ask_price),
-        option_to_string(record.bbo.best_ask_quantity),
-    ]
+fn write_action_csv_row(
+    row: &mut CsvRow<'_, impl Write>,
+    record: &ActionRecord,
+    context: &SimulationCsvContext<'_>,
+) -> io::Result<()> {
+    row.field_display(record.timestamp)?;
+    row.field_display_escaped(&record.strategy_id)?;
+    row.field_display(record.prod_strategy_id)?;
+    row.field_display_escaped(&record.actor_id)?;
+    row.field_str(&record.actor_type)?;
+    row.field_str(strategy_mode_text(record.strategy_mode))?;
+    row.field_str(action_type_text(record.action_type))?;
+    row.field_str(trigger_type_text(record.trigger_type))?;
+    if let Some(client_order_id) = record.client_order_id.as_ref() {
+        context.write_display_client_order_id(row, client_order_id.as_str())?;
+    } else {
+        row.empty_field()?;
+    }
+    row.field_display_escaped(&record.instrument)?;
+    row.field_str(side_text(record.side))?;
+    row.field_option_display(record.price)?;
+    row.field_option_display(record.quantity)?;
+    row.field_option_str(record.order_type.map(order_type_text))?;
+    row.field_option_str(record.time_in_force.map(time_in_force_text))?;
+    row.field_display(record.position_instr)?;
+    row.field_display(record.strategy_position)?;
+    row.field_display_escaped(&record.fair_value_signal_id)?;
+    row.field_display(record.fair_value)?;
+    row.field_display(record.fair_value_is_valid)?;
+    row.field_option_display(record.bbo.best_bid_price)?;
+    row.field_option_display(record.bbo.best_bid_quantity)?;
+    row.field_option_display(record.bbo.best_ask_price)?;
+    row.field_option_display(record.bbo.best_ask_quantity)
 }
 
-fn response_csv_row(
+fn write_response_csv_row(
+    row: &mut CsvRow<'_, impl Write>,
     record: &SimulationResponseRecord,
     context: &SimulationCsvContext<'_>,
-) -> Vec<String> {
+) -> io::Result<()> {
     match record {
         SimulationResponseRecord::Accepted {
             timestamp,
             prod_strategy_id,
             client_order_id,
             venue_order_id,
-        } => response_event_csv_row(
+        } => write_response_event_csv_row(
+            row,
             *timestamp,
             "accepted",
             *prod_strategy_id,
@@ -260,7 +265,8 @@ fn response_csv_row(
             timestamp,
             prod_strategy_id,
             client_order_id,
-        } => response_event_csv_row(
+        } => write_response_event_csv_row(
+            row,
             *timestamp,
             "cancel_accepted",
             *prod_strategy_id,
@@ -273,7 +279,8 @@ fn response_csv_row(
             timestamp,
             prod_strategy_id,
             client_order_id,
-        } => response_event_csv_row(
+        } => write_response_event_csv_row(
+            row,
             *timestamp,
             "modify_accepted",
             *prod_strategy_id,
@@ -286,7 +293,8 @@ fn response_csv_row(
             timestamp,
             prod_strategy_id,
             client_order_id,
-        } => response_event_csv_row(
+        } => write_response_event_csv_row(
+            row,
             *timestamp,
             "expired",
             *prod_strategy_id,
@@ -295,50 +303,52 @@ fn response_csv_row(
             context.submit_action(client_order_id),
             context,
         ),
-        SimulationResponseRecord::Fill(record) => vec![
-            record.timestamp.to_string(),
-            "fill".to_owned(),
-            record.strategy_id.to_string(),
-            record.prod_strategy_id.to_string(),
-            record.actor_id.to_string(),
-            record.actor_type.clone(),
-            context.display_client_order_id(record.client_order_id.as_str()),
-            String::new(),
-            record.transaction_hash.clone(),
-            record.instrument.to_string(),
-            side_text(record.side).to_owned(),
-            record.price.to_string(),
-            record.quantity.to_string(),
-            record.remaining_quantity.to_string(),
-            record.fee_quote.to_string(),
-            record.position_instr_after_fill.to_string(),
-            record.strategy_position_after_fill.to_string(),
-            record.fair_value_signal_id.to_string(),
-            record.fair_value.to_string(),
-            record.fair_value_is_valid.to_string(),
-            option_to_string(record.fill_edge_bps),
-            option_to_string(record.bbo.best_bid_price),
-            option_to_string(record.bbo.best_bid_quantity),
-            option_to_string(record.bbo.best_ask_price),
-            option_to_string(record.bbo.best_ask_quantity),
-        ],
+        SimulationResponseRecord::Fill(record) => {
+            row.field_display(record.timestamp)?;
+            row.field_str("fill")?;
+            row.field_display_escaped(&record.strategy_id)?;
+            row.field_display(record.prod_strategy_id)?;
+            row.field_display_escaped(&record.actor_id)?;
+            row.field_str(&record.actor_type)?;
+            context.write_display_client_order_id(row, record.client_order_id.as_str())?;
+            row.empty_field()?;
+            row.field_str(&record.transaction_hash)?;
+            row.field_display_escaped(&record.instrument)?;
+            row.field_str(side_text(record.side))?;
+            row.field_display(record.price)?;
+            row.field_display(record.quantity)?;
+            row.field_display(record.remaining_quantity)?;
+            row.field_display(record.fee_quote)?;
+            row.field_display(record.position_instr_after_fill)?;
+            row.field_display(record.strategy_position_after_fill)?;
+            row.field_display_escaped(&record.fair_value_signal_id)?;
+            row.field_display(record.fair_value)?;
+            row.field_display(record.fair_value_is_valid)?;
+            row.field_option_display(record.fill_edge_bps)?;
+            row.field_option_display(record.bbo.best_bid_price)?;
+            row.field_option_display(record.bbo.best_bid_quantity)?;
+            row.field_option_display(record.bbo.best_ask_price)?;
+            row.field_option_display(record.bbo.best_ask_quantity)
+        }
     }
 }
 
-fn state_csv_row(record: &SimulationStateRecord) -> Vec<String> {
-    vec![
-        record.timestamp.to_string(),
-        strategy_mode_text(record.mode.into()).to_owned(),
-        record.position.to_string(),
-        option_to_string(record.pnl),
-        record.high_water_mark.to_string(),
-        option_to_string(record.drawdown),
-        option_to_string(record.fair_value),
-        record.fair_value_is_valid.to_string(),
-    ]
+fn write_state_csv_row(
+    row: &mut CsvRow<'_, impl Write>,
+    record: &SimulationStateRecord,
+) -> io::Result<()> {
+    row.field_display(record.timestamp)?;
+    row.field_str(strategy_mode_text(record.mode.into()))?;
+    row.field_display(record.position)?;
+    row.field_option_display(record.pnl)?;
+    row.field_display(record.high_water_mark)?;
+    row.field_option_display(record.drawdown)?;
+    row.field_option_display(record.fair_value)?;
+    row.field_display(record.fair_value_is_valid)
 }
 
-fn response_event_csv_row(
+fn write_response_event_csv_row(
+    row: &mut CsvRow<'_, impl Write>,
     timestamp: Timestamp,
     response_type: &str,
     prod_strategy_id: u64,
@@ -346,93 +356,153 @@ fn response_event_csv_row(
     venue_order_id: Option<&str>,
     action: Option<&ActionRecord>,
     context: &SimulationCsvContext<'_>,
-) -> Vec<String> {
-    let display_client_order_id = context.display_client_order_id(client_order_id);
-    if let Some(action) = action {
-        return vec![
-            timestamp.to_string(),
-            response_type.to_owned(),
-            action.strategy_id.to_string(),
-            action.prod_strategy_id.to_string(),
-            action.actor_id.to_string(),
-            action.actor_type.clone(),
-            display_client_order_id,
-            venue_order_id.unwrap_or_default().to_owned(),
-            String::new(),
-            action.instrument.to_string(),
-            side_text(action.side).to_owned(),
-            option_to_string(action.price),
-            option_to_string(action.quantity),
-            response_event_remaining_quantity(response_type, action),
-            "0".to_owned(),
-            action.position_instr.to_string(),
-            action.strategy_position.to_string(),
-            action.fair_value_signal_id.to_string(),
-            action.fair_value.to_string(),
-            action.fair_value_is_valid.to_string(),
-            String::new(),
-            option_to_string(action.bbo.best_bid_price),
-            option_to_string(action.bbo.best_bid_quantity),
-            option_to_string(action.bbo.best_ask_price),
-            option_to_string(action.bbo.best_ask_quantity),
-        ];
-    }
-
-    vec![
-        timestamp.to_string(),
-        response_type.to_owned(),
-        String::new(),
-        prod_strategy_id.to_string(),
-        String::new(),
-        String::new(),
-        display_client_order_id,
-        venue_order_id.unwrap_or_default().to_owned(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-    ]
-}
-
-fn response_event_remaining_quantity(response_type: &str, action: &ActionRecord) -> String {
-    match response_type {
-        "accepted" => option_to_string(action.quantity),
-        "modify_accepted" => option_to_string(action.quantity),
-        "cancel_accepted" => "0".to_owned(),
-        _ => String::new(),
-    }
-}
-
-fn write_csv(
-    path: &Path,
-    header: &[&str],
-    rows: impl IntoIterator<Item = Vec<String>>,
 ) -> io::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
+    if let Some(action) = action {
+        row.field_display(timestamp)?;
+        row.field_str(response_type)?;
+        row.field_display_escaped(&action.strategy_id)?;
+        row.field_display(action.prod_strategy_id)?;
+        row.field_display_escaped(&action.actor_id)?;
+        row.field_str(&action.actor_type)?;
+        context.write_display_client_order_id(row, client_order_id)?;
+        row.field_option_str(venue_order_id)?;
+        row.empty_field()?;
+        row.field_display_escaped(&action.instrument)?;
+        row.field_str(side_text(action.side))?;
+        row.field_option_display(action.price)?;
+        row.field_option_display(action.quantity)?;
+        write_response_event_remaining_quantity(row, response_type, action)?;
+        row.field_str("0")?;
+        row.field_display(action.position_instr)?;
+        row.field_display(action.strategy_position)?;
+        row.field_display_escaped(&action.fair_value_signal_id)?;
+        row.field_display(action.fair_value)?;
+        row.field_display(action.fair_value_is_valid)?;
+        row.empty_field()?;
+        row.field_option_display(action.bbo.best_bid_price)?;
+        row.field_option_display(action.bbo.best_bid_quantity)?;
+        row.field_option_display(action.bbo.best_ask_price)?;
+        return row.field_option_display(action.bbo.best_ask_quantity);
     }
-    let mut file = BufWriter::new(File::create(path)?);
-    write_csv_line(&mut file, header.iter().copied())?;
-    for row in rows {
-        write_csv_line(&mut file, row)?;
+
+    row.field_display(timestamp)?;
+    row.field_str(response_type)?;
+    row.empty_field()?;
+    row.field_display(prod_strategy_id)?;
+    row.empty_field()?;
+    row.empty_field()?;
+    context.write_display_client_order_id(row, client_order_id)?;
+    row.field_option_str(venue_order_id)?;
+    for _ in 0..17 {
+        row.empty_field()?;
     }
-    file.flush()
+    Ok(())
+}
+
+fn write_response_event_remaining_quantity(
+    row: &mut CsvRow<'_, impl Write>,
+    response_type: &str,
+    action: &ActionRecord,
+) -> io::Result<()> {
+    match response_type {
+        "accepted" | "modify_accepted" => row.field_option_display(action.quantity),
+        "cancel_accepted" => row.field_str("0"),
+        _ => row.empty_field(),
+    }
+}
+
+struct CsvFile<W> {
+    file: W,
+    scratch: String,
+}
+
+impl CsvFile<BufWriter<File>> {
+    fn create(path: &Path, header: &[&str]) -> io::Result<Self> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        let mut file = BufWriter::new(File::create(path)?);
+        write_csv_line(&mut file, header.iter().copied())?;
+        Ok(Self {
+            file,
+            scratch: String::with_capacity(64),
+        })
+    }
+}
+
+impl<W: Write> CsvFile<W> {
+    fn write_row(
+        &mut self,
+        write_fields: impl FnOnce(&mut CsvRow<'_, W>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut row = CsvRow {
+            file: &mut self.file,
+            first: true,
+            scratch: &mut self.scratch,
+        };
+        write_fields(&mut row)?;
+        row.finish()
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+struct CsvRow<'a, W> {
+    file: &'a mut W,
+    first: bool,
+    scratch: &'a mut String,
+}
+
+impl<W: Write> CsvRow<'_, W> {
+    fn empty_field(&mut self) -> io::Result<()> {
+        self.field_str("")
+    }
+
+    fn field_str(&mut self, field: &str) -> io::Result<()> {
+        self.write_separator()?;
+        write_csv_field(self.file, field)
+    }
+
+    fn field_option_str(&mut self, field: Option<&str>) -> io::Result<()> {
+        self.field_str(field.unwrap_or_default())
+    }
+
+    fn field_display(&mut self, value: impl Display) -> io::Result<()> {
+        self.write_separator()?;
+        write!(self.file, "{value}")
+    }
+
+    fn field_option_display<T: Display>(&mut self, value: Option<T>) -> io::Result<()> {
+        if let Some(value) = value {
+            self.field_display(value)
+        } else {
+            self.empty_field()
+        }
+    }
+
+    fn field_display_escaped(&mut self, value: impl Display) -> io::Result<()> {
+        self.write_separator()?;
+        self.scratch.clear();
+        write!(self.scratch, "{value}").expect("write to string");
+        write_csv_field(self.file, self.scratch)
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        self.file.write_all(b"\n")
+    }
+
+    fn write_separator(&mut self) -> io::Result<()> {
+        if self.first {
+            self.first = false;
+            Ok(())
+        } else {
+            self.file.write_all(b",")
+        }
+    }
 }
 
 fn write_csv_line(
@@ -520,8 +590,4 @@ fn time_in_force_text(time_in_force: TimeInForce) -> &'static str {
         TimeInForce::Gtc => "gtc",
         TimeInForce::Ioc => "ioc",
     }
-}
-
-fn option_to_string<T: ToString>(value: Option<T>) -> String {
-    value.map(|value| value.to_string()).unwrap_or_default()
 }
