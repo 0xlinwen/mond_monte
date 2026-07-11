@@ -448,7 +448,9 @@ impl DataCaptureProcess {
             return;
         };
         let timestamp_ns = first_cycle.timestamp();
-        self.record_cycle_signal_notifications(cycles);
+        if self.has_signal_lookaheads {
+            self.record_cycle_signal_notifications(cycles);
+        }
         #[cfg(feature = "profiling")]
         let lookahead_start = self.profile.enabled().then(Instant::now);
         self.fulfill_event_clock_lookaheads(cycles, engine);
@@ -506,14 +508,16 @@ impl DataCaptureProcess {
         sampler_fired: &mut [bool],
         engine: &MarketDataEngine,
     ) {
-        #[cfg(feature = "profiling")]
-        let lookahead_start = self.profile.enabled().then(Instant::now);
-        self.fulfill_signal_lookaheads(engine);
-        #[cfg(feature = "profiling")]
-        if let Some(lookahead_start) = lookahead_start {
-            self.profile
-                .signal_lookaheads
-                .record(lookahead_start.elapsed());
+        if self.has_signal_lookaheads {
+            #[cfg(feature = "profiling")]
+            let lookahead_start = self.profile.enabled().then(Instant::now);
+            self.fulfill_signal_lookaheads(engine);
+            #[cfg(feature = "profiling")]
+            if let Some(lookahead_start) = lookahead_start {
+                self.profile
+                    .signal_lookaheads
+                    .record(lookahead_start.elapsed());
+            }
         }
         #[cfg(feature = "profiling")]
         let sampler_start = self.profile.enabled().then(Instant::now);
@@ -533,6 +537,9 @@ impl DataCaptureProcess {
         notifications: &[SignalNotification],
         engine: &MarketDataEngine,
     ) {
+        if !self.has_signal_lookaheads {
+            return;
+        }
         self.record_signal_notifications(notifications);
         #[cfg(feature = "profiling")]
         let lookahead_start = self.profile.enabled().then(Instant::now);
@@ -550,15 +557,17 @@ impl DataCaptureProcess {
         notifications: &[SignalNotification],
         engine: &MarketDataEngine,
     ) {
-        self.record_signal_notifications(notifications);
-        #[cfg(feature = "profiling")]
-        let lookahead_start = self.profile.enabled().then(Instant::now);
-        self.fulfill_signal_lookaheads(engine);
-        #[cfg(feature = "profiling")]
-        if let Some(lookahead_start) = lookahead_start {
-            self.profile
-                .signal_lookaheads
-                .record(lookahead_start.elapsed());
+        if self.has_signal_lookaheads {
+            self.record_signal_notifications(notifications);
+            #[cfg(feature = "profiling")]
+            let lookahead_start = self.profile.enabled().then(Instant::now);
+            self.fulfill_signal_lookaheads(engine);
+            #[cfg(feature = "profiling")]
+            if let Some(lookahead_start) = lookahead_start {
+                self.profile
+                    .signal_lookaheads
+                    .record(lookahead_start.elapsed());
+            }
         }
         self.packet_dirty_signals.clear();
         self.packet_bbo_price_change_instruments.clear();
