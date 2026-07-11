@@ -40,7 +40,8 @@ existing signals.
 
 See [Signals](concepts/signals.md) for the available signal types and
 [Valuation Signals](../crates/valuation/SIGNALS.md) for the Rust-facing
-reference.
+reference. Use [Use the Signal Library](core-workflow/signal-library.md)
+before adding a new Rust Signal.
 
 ## 3. Sample At Reasonable Moments
 
@@ -54,6 +55,10 @@ A model matrix needs rows. Rows are produced by samplers:
 - `ClockSampler`: sample on absolute time intervals.
 - `ImpulseSampler`: sample when an impulse-style Signal emits a notification.
 - `EOPSignalSampler`: sample at packet end when a signal crosses a threshold.
+
+Sampling chooses the rows used for fitting. The fitted valuation Signal still
+evaluates over every packet in simulation and live runtime when its inputs
+change, so choose samplers that emphasize informative market moments.
 
 See [SignalDump](core-workflow/signal-dump.md).
 
@@ -89,6 +94,8 @@ Start simple:
 
 The fitted model produces fair value or edge.
 
+See [Fitting A Model](core-workflow/fitting-a-model.md).
+
 ## 7. Plug Fair Value Into Actors
 
 Actors consume fair value and market state:
@@ -111,7 +118,10 @@ See [Replay Vs Live](concepts/replay-vs-live.md).
 
 Operational stats and post-trade data close the loop:
 
-- [Market Stats](core-workflow/market-stats.md) summarizes volume, spreads, and update
-  counts by hour.
-- [Profiling](core-workflow/profiling.md) shows where engine and signal time is spent.
+- [Market Stats](core-workflow/market-stats.md) summarizes volume, spreads, and
+  update counts by hour.
+- [Profiling](core-workflow/profiling.md) shows where engine and signal time is
+  spent.
+- [CLI Commands](reference/cli-commands.md) gives copy/paste commands for
+  fixtures, SignalDump, simulation, viewer, market data, and stats workflows.
 - Post-trade records capture action and fill context for later analysis.

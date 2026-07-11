@@ -42,7 +42,7 @@ Start with the full research workflow in
 - [Fit a Model](core-workflow/fitting-a-model.md)
 - [Build a Strategy and Simulate](core-workflow/build-a-strategy.md)
 - [Conduct Post-Trade Analysis](core-workflow/post-trade-analysis.md)
-- [Summary: Quant Workflow](core-workflow/quant-workflow.md)
+- [Summary: Quant Workflow](quant-workflow.md)
 
 ## Architecture Detail
 
