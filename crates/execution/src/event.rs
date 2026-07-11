@@ -1,4 +1,13 @@
 use algo_mm_core::{ClientOrderId, Side, Timestamp, VenueOrderId};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FillLiquidity {
+    Passive,
+    Aggressive,
+    Unknown,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum OrderEvent {
@@ -36,6 +45,7 @@ pub enum OrderEvent {
         timestamp: Timestamp,
         client_order_id: ClientOrderId,
         fill_id: String,
+        liquidity: FillLiquidity,
         side: Side,
         price: f64,
         quantity: f64,

@@ -7,7 +7,9 @@ use algo_mm_config::{SignalConfig, StrategyConfig};
 use algo_mm_core::{
     ActorId, BookEvent, BookLevel, ClientOrderId, OrderType, Side, TimeInForce, VenueOrderId,
 };
-use algo_mm_execution::{OrderEvent, OrderManager, OrderRequest, RecordingExecutionVenue};
+use algo_mm_execution::{
+    FillLiquidity, OrderEvent, OrderManager, OrderRequest, RecordingExecutionVenue,
+};
 use algo_mm_feed::{BookOrder, BookUpdate, FeedBookLevel, TradeUpdate};
 use algo_mm_post_trade::{ActionType, InMemoryPostTradeSink, PostTradeRecord};
 use algo_mm_valuation::{
@@ -2218,6 +2220,7 @@ fn engine_applies_order_events_to_execution_and_strategy_state() {
             timestamp: 7,
             client_order_id: buy_order_id.clone(),
             fill_id: "fill-1".to_owned(),
+            liquidity: FillLiquidity::Unknown,
             side: Side::Buy,
             price: buy_price,
             quantity: 100.0,
@@ -2251,6 +2254,7 @@ fn engine_applies_order_events_to_execution_and_strategy_state() {
             timestamp: 8,
             client_order_id: buy_order_id,
             fill_id: "fill-1".to_owned(),
+            liquidity: FillLiquidity::Unknown,
             side: Side::Buy,
             price: buy_price,
             quantity: 100.0,
@@ -2375,6 +2379,7 @@ fn runner_dispatches_requests_and_writes_post_trade_records() {
         timestamp: 7,
         client_order_id: buy_request.client_order_id,
         fill_id: "fill-1".to_owned(),
+        liquidity: FillLiquidity::Unknown,
         side: Side::Buy,
         price: buy_request.price,
         quantity: 100.0,

@@ -2,13 +2,16 @@
   "closed_usd": -5.6687,
   "instr_stats": {
     "PERPL.MONAUSDP": {
+      "aggr_volume": 0.0,
       "ending_mark_price": 0.018915500000000002,
       "ending_position": 300.0,
       "max_position": 300.0,
       "min_position": 0.0,
       "num_fills": 11,
       "num_orders_canceled": 347,
-      "num_orders_sent": 359
+      "num_orders_sent": 359,
+      "pass_volume": 1100.0,
+      "volume": 1100.0
     }
   },
   "pnl": 0.005950000000000344

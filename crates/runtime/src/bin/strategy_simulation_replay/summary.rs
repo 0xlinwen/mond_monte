@@ -1,4 +1,5 @@
 use algo_mm_core::{InstrumentId, SignalId};
+use algo_mm_execution::FillLiquidity;
 use algo_mm_post_trade::{ActionType, PostTradeRecord};
 use algo_mm_strategy::{StrategyEngine, StrategyMetrics, StrategyRuntime};
 use algo_mm_valuation::SignalSnapshot;
@@ -28,6 +29,9 @@ pub(crate) struct SimulationSummary {
 pub(crate) struct InstrumentStats {
     pub(crate) ending_position: f64,
     pub(crate) num_fills: usize,
+    pub(crate) volume: f64,
+    pub(crate) pass_volume: f64,
+    pub(crate) aggr_volume: f64,
     pub(crate) num_orders_canceled: usize,
     pub(crate) num_orders_sent: usize,
     pub(crate) min_position: f64,
@@ -38,6 +42,9 @@ pub(crate) struct InstrumentStats {
 #[derive(Clone, Debug, PartialEq)]
 struct InstrumentStatsBuilder {
     num_fills: usize,
+    volume: f64,
+    pass_volume: f64,
+    aggr_volume: f64,
     num_orders_canceled: usize,
     num_orders_sent: usize,
     min_position: f64,
@@ -48,6 +55,9 @@ impl InstrumentStatsBuilder {
     fn new(starting_position: f64) -> Self {
         Self {
             num_fills: 0,
+            volume: 0.0,
+            pass_volume: 0.0,
+            aggr_volume: 0.0,
             num_orders_canceled: 0,
             num_orders_sent: 0,
             min_position: starting_position,
@@ -58,6 +68,17 @@ impl InstrumentStatsBuilder {
     fn observe_position(&mut self, position: f64) {
         self.min_position = self.min_position.min(position);
         self.max_position = self.max_position.max(position);
+    }
+
+    fn observe_fill(&mut self, actor_type: &str, liquidity: FillLiquidity, quantity: f64) {
+        self.num_fills += 1;
+        self.volume += quantity;
+        match liquidity {
+            FillLiquidity::Passive => self.pass_volume += quantity,
+            FillLiquidity::Aggressive => self.aggr_volume += quantity,
+            FillLiquidity::Unknown if actor_type == "Aggressor" => self.aggr_volume += quantity,
+            FillLiquidity::Unknown => self.pass_volume += quantity,
+        }
     }
 }
 
@@ -93,7 +114,7 @@ pub(crate) fn simulation_summary(
                 let builder = stats
                     .entry(record.instrument.clone())
                     .or_insert_with(|| InstrumentStatsBuilder::new(0.0));
-                builder.num_fills += 1;
+                builder.observe_fill(&record.actor_type, record.liquidity, record.quantity);
                 builder.observe_position(record.strategy_position_after_fill);
             }
         }
@@ -132,6 +153,9 @@ pub(crate) fn simulation_summary(
             InstrumentStats {
                 ending_position,
                 num_fills: builder.num_fills,
+                volume: builder.volume,
+                pass_volume: builder.pass_volume,
+                aggr_volume: builder.aggr_volume,
                 num_orders_canceled: builder.num_orders_canceled,
                 num_orders_sent: builder.num_orders_sent,
                 min_position: builder.min_position,

@@ -4,13 +4,16 @@
       "closed_usd": 2004.006376,
       "instr_stats": {
         "KURU.MONUSDC": {
+          "aggr_volume": 46606.0,
           "ending_mark_price": 0.018821,
           "ending_position": -106606.0,
           "max_position": 0.0,
           "min_position": -106606.0,
           "num_fills": 11,
           "num_orders_canceled": 134,
-          "num_orders_sent": 146
+          "num_orders_sent": 146,
+          "pass_volume": 60000.0,
+          "volume": 106606.0
         }
       },
       "pnl": -2.4251500000000306
@@ -19,13 +22,16 @@
       "closed_usd": 2004.006376,
       "instr_stats": {
         "KURU.MONUSDC": {
+          "aggr_volume": 46606.0,
           "ending_mark_price": 0.018821,
           "ending_position": -106606.0,
           "max_position": 0.0,
           "min_position": -106606.0,
           "num_fills": 11,
           "num_orders_canceled": 134,
-          "num_orders_sent": 146
+          "num_orders_sent": 146,
+          "pass_volume": 60000.0,
+          "volume": 106606.0
         }
       },
       "pnl": -2.4251500000000306
@@ -34,13 +40,16 @@
       "closed_usd": 1940.2309110000003,
       "instr_stats": {
         "KURU.MONUSDC": {
+          "aggr_volume": 63152.0,
           "ending_mark_price": 0.018821,
           "ending_position": -103152.0,
           "max_position": 0.0,
           "min_position": -103152.0,
           "num_fills": 11,
           "num_orders_canceled": 212,
-          "num_orders_sent": 223
+          "num_orders_sent": 223,
+          "pass_volume": 40000.0,
+          "volume": 103152.0
         }
       },
       "pnl": -1.1928809999997156

@@ -17,8 +17,8 @@ use algo_mm_engine::{
     BookSnapshot, MarketDataPacket, MarketDataUpdate, MarketDataUpdatePayload, TradeOrderUpdate,
 };
 use algo_mm_execution::{
-    CancelOrderRequest, ExecutionError, ExecutionVenue, Gateway, GenericCancel, GenericModify,
-    GenericOrder, ModifyOrderRequest, OrderEvent, SubmitOrderRequest,
+    CancelOrderRequest, ExecutionError, ExecutionVenue, FillLiquidity, Gateway, GenericCancel,
+    GenericModify, GenericOrder, ModifyOrderRequest, OrderEvent, SubmitOrderRequest,
 };
 use algo_mm_feed::{BookOrder, FeedBookLevel, OrderBookUpdate, TradeUpdate};
 use std::{
@@ -694,7 +694,13 @@ impl OrderBookExchangeSimulator {
                 .get(&local_order_id)
                 .map(|order| order.remaining_size)
                 .unwrap_or(0.0);
-            self.fill_simulated_order(timestamp, &local_order_id, order_price, remaining_size);
+            self.fill_simulated_order(
+                timestamp,
+                &local_order_id,
+                order_price,
+                remaining_size,
+                FillLiquidity::Passive,
+            );
         }
     }
 
@@ -725,8 +731,13 @@ impl OrderBookExchangeSimulator {
             if remaining_trade_size <= QTY_EPSILON {
                 break;
             }
-            let fill_quantity =
-                self.fill_simulated_order(timestamp, &local_order_id, price, remaining_trade_size);
+            let fill_quantity = self.fill_simulated_order(
+                timestamp,
+                &local_order_id,
+                price,
+                remaining_trade_size,
+                FillLiquidity::Passive,
+            );
             remaining_trade_size -= fill_quantity;
         }
     }
@@ -756,6 +767,7 @@ impl OrderBookExchangeSimulator {
                         &local_order_id,
                         price,
                         remaining_trade_size,
+                        FillLiquidity::Passive,
                     );
                     remaining_trade_size -= fill_quantity;
                 }
@@ -779,6 +791,7 @@ impl OrderBookExchangeSimulator {
         local_order_id: &ClientOrderId,
         price: f64,
         quantity: f64,
+        liquidity: FillLiquidity,
     ) -> f64 {
         if quantity <= QTY_EPSILON {
             return 0.0;
@@ -830,6 +843,7 @@ impl OrderBookExchangeSimulator {
             timestamp: visible_timestamp,
             client_order_id: local_order_id.clone(),
             fill_id,
+            liquidity,
             side,
             price,
             quantity: fill_quantity,
@@ -1018,7 +1032,13 @@ impl OrderBookExchangeSimulator {
             if fill_quantity <= QTY_EPSILON {
                 break;
             }
-            self.fill_simulated_order(timestamp, local_order_id, resting_price, fill_quantity);
+            self.fill_simulated_order(
+                timestamp,
+                local_order_id,
+                resting_price,
+                fill_quantity,
+                FillLiquidity::Aggressive,
+            );
         }
     }
 

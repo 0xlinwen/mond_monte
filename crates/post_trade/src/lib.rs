@@ -12,7 +12,7 @@ use algo_mm_core::{
     ActorId, BookEvent, ClientOrderId, InstrumentId, OrderType, Side, SignalId, StrategyId,
     TimeInForce, Timestamp,
 };
-use algo_mm_execution::{LiveOrder, OrderEvent, OrderRequest};
+use algo_mm_execution::{FillLiquidity, LiveOrder, OrderEvent, OrderRequest};
 use algo_mm_valuation::SignalSnapshot;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
@@ -319,6 +319,7 @@ pub struct FillRecord {
     pub actor_type: String,
     pub client_order_id: ClientOrderId,
     pub transaction_hash: String,
+    pub liquidity: FillLiquidity,
     pub instrument: InstrumentId,
     pub side: Side,
     pub price: f64,
@@ -345,6 +346,7 @@ impl FillRecord {
             timestamp,
             client_order_id,
             fill_id,
+            liquidity,
             side,
             price,
             quantity,
@@ -362,6 +364,7 @@ impl FillRecord {
             actor_type: context.actor_type,
             client_order_id: client_order_id.clone(),
             transaction_hash: fill_id.clone(),
+            liquidity: *liquidity,
             instrument: order.instrument.clone(),
             side: *side,
             price: *price,
@@ -526,6 +529,7 @@ mod tests {
             timestamp: 200,
             client_order_id: order.client_order_id.clone(),
             fill_id: "tx-1".to_owned(),
+            liquidity: FillLiquidity::Passive,
             side: Side::Buy,
             price: 99.0,
             quantity: 100.0,
@@ -535,6 +539,7 @@ mod tests {
         let record = FillRecord::from_order_event(&event, &order, context()).unwrap();
 
         assert_eq!(record.transaction_hash, "tx-1");
+        assert_eq!(record.liquidity, FillLiquidity::Passive);
         assert_eq!(record.prod_strategy_id, 42);
         assert_eq!(record.remaining_quantity, 900.0);
         assert_eq!(record.position_instr_after_fill, 50.0);
@@ -650,6 +655,7 @@ mod tests {
                 timestamp: 200,
                 client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
                 fill_id: "tx-1".to_owned(),
+                liquidity: FillLiquidity::Unknown,
                 side: Side::Buy,
                 price: 99.0,
                 quantity: 100.0,
@@ -787,6 +793,7 @@ mod tests {
                 timestamp: 200,
                 client_order_id: client_order_id.clone(),
                 fill_id: "prior-fill".to_owned(),
+                liquidity: FillLiquidity::Unknown,
                 side,
                 price: 99.0,
                 quantity: 1000.0 - remaining_quantity,

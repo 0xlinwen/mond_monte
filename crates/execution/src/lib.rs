@@ -7,7 +7,7 @@ mod transitions;
 mod venue;
 
 pub use error::{ExecutionError, OrderManagerError};
-pub use event::OrderEvent;
+pub use event::{FillLiquidity, OrderEvent};
 pub use manager::OrderManager;
 pub use order::{LiveOrder, OrderStatus};
 pub use request::{

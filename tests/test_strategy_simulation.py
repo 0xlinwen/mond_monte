@@ -40,6 +40,11 @@ class StrategySimulationTests(unittest.TestCase):
             stats["ending_position"] * stats["ending_mark_price"]
             for stats in instr_stats.values()
         )
+        for stats in instr_stats.values():
+            self.assertAlmostEqual(
+                stats["pass_volume"] + stats["aggr_volume"],
+                stats["volume"],
+            )
         self.assertAlmostEqual(summary["closed_usd"] + mark_value, summary["pnl"])
 
     def test_strategy_simulation_serializes_runtime_spec(self) -> None:
