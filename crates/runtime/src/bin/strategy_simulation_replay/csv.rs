@@ -4,7 +4,7 @@ use algo_mm_post_trade::{ActionRecord, ActionTriggerType, ActionType, PostTradeR
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{self, Write},
+    io::{self, BufWriter, Write},
     path::Path,
 };
 
@@ -427,35 +427,43 @@ fn write_csv(
     {
         fs::create_dir_all(parent)?;
     }
-    let mut file = File::create(path)?;
-    write_csv_line(
-        &mut file,
-        header.iter().map(|field| (*field).to_owned()).collect(),
-    )?;
+    let mut file = BufWriter::new(File::create(path)?);
+    write_csv_line(&mut file, header.iter().copied())?;
     for row in rows {
         write_csv_line(&mut file, row)?;
     }
-    Ok(())
+    file.flush()
 }
 
-fn write_csv_line(file: &mut File, fields: Vec<String>) -> io::Result<()> {
-    for (index, field) in fields.iter().enumerate() {
+fn write_csv_line(
+    file: &mut impl Write,
+    fields: impl IntoIterator<Item = impl AsRef<str>>,
+) -> io::Result<()> {
+    for (index, field) in fields.into_iter().enumerate() {
         if index > 0 {
             file.write_all(b",")?;
         }
-        file.write_all(escape_csv_field(field).as_bytes())?;
+        write_csv_field(file, field.as_ref())?;
     }
     file.write_all(b"\n")
 }
 
-fn escape_csv_field(field: &str) -> String {
+fn write_csv_field(file: &mut impl Write, field: &str) -> io::Result<()> {
     if !field
         .bytes()
         .any(|byte| matches!(byte, b',' | b'"' | b'\n' | b'\r'))
     {
-        return field.to_owned();
+        return file.write_all(field.as_bytes());
     }
-    format!("\"{}\"", field.replace('"', "\"\""))
+
+    file.write_all(b"\"")?;
+    for (index, chunk) in field.split('"').enumerate() {
+        if index > 0 {
+            file.write_all(b"\"\"")?;
+        }
+        file.write_all(chunk.as_bytes())?;
+    }
+    file.write_all(b"\"")
 }
 
 fn strategy_mode_text(mode: algo_mm_post_trade::RecordStrategyMode) -> &'static str {
