@@ -978,22 +978,30 @@ fn actor_order_status(status: OrderStatus) -> ActorOrderStatus {
 }
 
 fn flatten_signal_notifications(cycles: Vec<MarketDataEngineCycle>) -> Vec<SignalNotification> {
-    let mut notifications = Vec::new();
+    let mut cycles = cycles.into_iter();
+    let Some(first_cycle) = cycles.next() else {
+        return Vec::new();
+    };
+    let mut notifications = cycle_signal_notifications(first_cycle);
     for cycle in cycles {
-        match cycle {
-            MarketDataEngineCycle::Book {
-                signal_notifications,
-                ..
-            }
-            | MarketDataEngineCycle::MultiLevelBook {
-                signal_notifications,
-                ..
-            }
-            | MarketDataEngineCycle::Trade {
-                signal_notifications,
-                ..
-            } => notifications.extend(signal_notifications),
-        }
+        notifications.extend(cycle_signal_notifications(cycle));
     }
     notifications
+}
+
+fn cycle_signal_notifications(cycle: MarketDataEngineCycle) -> Vec<SignalNotification> {
+    match cycle {
+        MarketDataEngineCycle::Book {
+            signal_notifications,
+            ..
+        }
+        | MarketDataEngineCycle::MultiLevelBook {
+            signal_notifications,
+            ..
+        }
+        | MarketDataEngineCycle::Trade {
+            signal_notifications,
+            ..
+        } => signal_notifications,
+    }
 }
