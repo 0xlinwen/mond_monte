@@ -80,6 +80,9 @@ pub(crate) struct SimulationHandlerProfile {
     pub(crate) record_strategy_cycle: TimedCounter,
     pub(crate) record_order_event_cycle: TimedCounter,
     pub(crate) order_event_cycles: u64,
+    pub(crate) shared_signal_snapshots: TimedCounter,
+    pub(crate) shared_books: TimedCounter,
+    pub(crate) empty_signal_tails: u64,
 }
 
 #[cfg(feature = "profiling")]
@@ -99,6 +102,12 @@ impl SimulationHandlerProfile {
             &mut output,
             "  order_event_cycles: {}",
             self.order_event_cycles
+        )
+        .expect("write to string");
+        writeln!(
+            &mut output,
+            "  empty_signal_tails: {}",
+            self.empty_signal_tails
         )
         .expect("write to string");
         write_profile_counter_line(
@@ -134,6 +143,12 @@ impl SimulationHandlerProfile {
             "record_order_event_cycle",
             &self.record_order_event_cycle,
         );
+        write_profile_counter_line(
+            &mut output,
+            "shared_signal_snapshots",
+            &self.shared_signal_snapshots,
+        );
+        write_profile_counter_line(&mut output, "shared_books", &self.shared_books);
         output
     }
 }
