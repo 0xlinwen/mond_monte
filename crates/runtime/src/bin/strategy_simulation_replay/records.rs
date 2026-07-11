@@ -1,7 +1,10 @@
-use algo_mm_core::Timestamp;
+use algo_mm_core::{BookEvent, InstrumentId, Timestamp};
 use algo_mm_execution::OrderEvent;
-use algo_mm_post_trade::{FillRecord, PostTradeResponseRecord};
+use algo_mm_post_trade::{
+    ActionRecord, ActionType, BboRecord, FillRecord, PostTradeRecord, PostTradeResponseRecord,
+};
 use algo_mm_strategy::{StrategyMetrics, StrategyMode, StrategyState};
+use std::collections::BTreeMap;
 
 pub(crate) fn record_latest_metrics_and_state(
     timestamp: Timestamp,
@@ -57,12 +60,60 @@ pub(crate) fn record_response(
     event: Option<&OrderEvent>,
     fill_record: Option<&FillRecord>,
     prod_strategy_id: u64,
+    records: &[PostTradeRecord],
+    books: &BTreeMap<InstrumentId, BookEvent>,
     responses: &mut Vec<SimulationResponseRecord>,
 ) {
     if let Some(event) = event
-        && let Some(record) =
-            PostTradeResponseRecord::from_order_event(event, fill_record, prod_strategy_id)
+        && let Some(record) = PostTradeResponseRecord::from_order_event_with_bbo(
+            event,
+            fill_record,
+            prod_strategy_id,
+            response_bbo(event, records, books),
+        )
     {
         responses.push(record);
+    }
+}
+
+fn response_bbo(
+    event: &OrderEvent,
+    records: &[PostTradeRecord],
+    books: &BTreeMap<InstrumentId, BookEvent>,
+) -> Option<BboRecord> {
+    let action = response_action(event, records)?;
+    books.get(&action.instrument).map(BboRecord::from_book)
+}
+
+fn response_action<'a>(
+    event: &OrderEvent,
+    records: &'a [PostTradeRecord],
+) -> Option<&'a ActionRecord> {
+    let client_order_id = event.client_order_id();
+    records.iter().rev().find_map(|record| {
+        let PostTradeRecord::Action(action) = record else {
+            return None;
+        };
+        let action_client_order_id = action.client_order_id.as_ref()?;
+        (action_client_order_id == client_order_id && response_matches_action(event, action))
+            .then_some(action)
+    })
+}
+
+fn response_matches_action(event: &OrderEvent, action: &ActionRecord) -> bool {
+    match event {
+        OrderEvent::Accepted { .. } | OrderEvent::Rejected { .. } | OrderEvent::Expired { .. } => {
+            matches!(
+                action.action_type,
+                ActionType::Submit | ActionType::IocSubmit
+            )
+        }
+        OrderEvent::CancelAccepted { .. } | OrderEvent::CancelRejected { .. } => {
+            action.action_type == ActionType::Cancel
+        }
+        OrderEvent::ModifyAccepted { .. } | OrderEvent::ModifyRejected { .. } => {
+            action.action_type == ActionType::Modify
+        }
+        OrderEvent::Filled { .. } => false,
     }
 }

@@ -97,8 +97,9 @@ impl SimulationReplayHandler {
             .map_err(|error| anyhow!("failed to poll simulator {context}: {error:?}"))?;
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.venue_poll, poll_start);
+        let books = self.runner.engine.market_data.aggregate_books();
         for cycle in cycles {
-            self.record_order_event_cycle(&cycle, fallback_timestamp);
+            self.record_order_event_cycle(&cycle, fallback_timestamp, &books);
         }
         Ok(())
     }
@@ -107,6 +108,7 @@ impl SimulationReplayHandler {
         &mut self,
         cycle: &StrategyEngineOrderEventCycle,
         fallback_timestamp: Timestamp,
+        books: &BTreeMap<InstrumentId, BookEvent>,
     ) {
         #[cfg(feature = "profiling")]
         let record_start = profile_start(self.profile.enabled());
@@ -128,6 +130,8 @@ impl SimulationReplayHandler {
             cycle.applied_order_event.as_ref(),
             cycle.fill_record.as_ref(),
             self.runner.engine.prod_strategy_id,
+            self.runner.post_trade_sink.records(),
+            books,
             &mut self.responses,
         );
         let event_timestamp = cycle
@@ -290,7 +294,7 @@ impl SimulationStrategyCase {
     ) -> Result<()> {
         let cycles = self.poll_venue_with_context(context, fair_values, books)?;
         for cycle in cycles {
-            self.record_order_event_cycle(&cycle, fallback_timestamp, fair_values);
+            self.record_order_event_cycle(&cycle, fallback_timestamp, fair_values, books);
         }
         Ok(())
     }
@@ -337,6 +341,7 @@ impl SimulationStrategyCase {
         cycle: &StrategyEngineOrderEventCycle,
         fallback_timestamp: Timestamp,
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
     ) {
         count_order_requests(
             &cycle.order_requests,
@@ -352,6 +357,8 @@ impl SimulationStrategyCase {
             cycle.applied_order_event.as_ref(),
             cycle.fill_record.as_ref(),
             self.runner.engine.prod_strategy_id,
+            self.runner.post_trade_sink.records(),
+            books,
             &mut self.responses,
         );
         let event_timestamp = cycle
@@ -457,7 +464,7 @@ impl MultiSimulationReplayHandler {
                 {
                     self.profile.order_event_cycles += 1;
                 }
-                case.record_order_event_cycle(&cycle, fallback_timestamp, &fair_values);
+                case.record_order_event_cycle(&cycle, fallback_timestamp, &fair_values, &books);
                 #[cfg(feature = "profiling")]
                 record_profile_counter(&mut self.profile.record_order_event_cycle, record_start);
             }
