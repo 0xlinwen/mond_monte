@@ -19,6 +19,7 @@ use std::time::Instant;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
+    io::{self, Write as IoWrite},
 };
 
 pub(crate) struct SignalDumpCsvHandler<'a> {
@@ -1005,14 +1006,22 @@ impl DataCaptureProcess {
         csv
     }
 
+    #[cfg_attr(feature = "profiling", allow(dead_code))]
+    pub(crate) fn write_csv<W: IoWrite>(&self, writer: &mut W) -> io::Result<()> {
+        self.write_csv_header_to(writer)?;
+        for row in &self.rows {
+            row.write_csv_line_to(writer)?;
+        }
+        Ok(())
+    }
+
     #[cfg(feature = "profiling")]
-    pub(crate) fn to_csv_profiled(&mut self) -> String {
+    pub(crate) fn write_csv_profiled<W: IoWrite>(&mut self, writer: &mut W) -> io::Result<()> {
         let start = self.profile.enabled().then(Instant::now);
-        let mut csv = String::new();
-        self.write_csv_header(&mut csv);
+        self.write_csv_header_to(writer)?;
         for row in &self.rows {
             let row_start = self.profile.enabled().then(Instant::now);
-            row.write_csv_line(&mut csv);
+            row.write_csv_line_to(writer)?;
             if let Some(row_start) = row_start {
                 self.profile.csv_rows.record(row_start.elapsed());
             }
@@ -1020,12 +1029,17 @@ impl DataCaptureProcess {
         if let Some(start) = start {
             self.profile.csv_total.record(start.elapsed());
         }
-        csv
+        Ok(())
     }
 
     fn write_csv_header(&self, csv: &mut String) {
         write_csv_cells(csv, self.columns.iter().map(String::as_str));
         csv.push('\n');
+    }
+
+    fn write_csv_header_to<W: IoWrite>(&self, writer: &mut W) -> io::Result<()> {
+        write_csv_cells_to(writer, self.columns.iter().map(String::as_str))?;
+        writer.write_all(b"\n")
     }
 }
 
@@ -1048,6 +1062,25 @@ impl CaptureRow {
         }
         csv.push('\n');
     }
+
+    fn write_csv_line_to<W: IoWrite>(&self, writer: &mut W) -> io::Result<()> {
+        write!(writer, "{}", self.timestamp_ns)?;
+        for fired in &self.sampler_fired {
+            writer.write_all(b",")?;
+            writer.write_all(if *fired { b"1" } else { b"0" })?;
+        }
+        for value in &self.signal_values {
+            writer.write_all(b",")?;
+            writer.write_all(value.as_bytes())?;
+        }
+        for value in &self.lookahead_values {
+            writer.write_all(b",")?;
+            if let Some(value) = value {
+                writer.write_all(value.as_bytes())?;
+            }
+        }
+        writer.write_all(b"\n")
+    }
 }
 
 fn write_csv_cells<'a>(csv: &mut String, cells: impl IntoIterator<Item = &'a str>) {
@@ -1057,4 +1090,17 @@ fn write_csv_cells<'a>(csv: &mut String, cells: impl IntoIterator<Item = &'a str
         }
         csv.push_str(cell);
     }
+}
+
+fn write_csv_cells_to<'a, W: IoWrite>(
+    writer: &mut W,
+    cells: impl IntoIterator<Item = &'a str>,
+) -> io::Result<()> {
+    for (index, cell) in cells.into_iter().enumerate() {
+        if index > 0 {
+            writer.write_all(b",")?;
+        }
+        writer.write_all(cell.as_bytes())?;
+    }
+    Ok(())
 }

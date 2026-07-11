@@ -9,9 +9,9 @@ use algo_mm_engine::{MarketDataEngine, VenueEventLoop};
 use algo_mm_market_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
 use algo_mm_valuation::SignalRegistry;
 use anyhow::{Result, bail};
-use std::path::PathBuf;
 #[cfg(feature = "profiling")]
 use std::time::Instant;
+use std::{io::Write, path::PathBuf};
 
 pub(crate) struct HistoricalSignalDumpRun {
     replay: HistoricalReplayRun,
@@ -83,7 +83,7 @@ impl HistoricalSignalDumpRun {
         })
     }
 
-    pub(crate) fn run_csv(&mut self) -> Result<String> {
+    fn run_capture(&mut self) -> Result<()> {
         #[cfg(feature = "profiling")]
         let replay_start = self.data_capture.profile.enabled().then(Instant::now);
         let packets = self.replay.load_packet_stream()?;
@@ -107,15 +107,21 @@ impl HistoricalSignalDumpRun {
         }
         self.data_capture
             .fulfill_remaining_time_lookaheads(&self.market_data);
+        Ok(())
+    }
+
+    pub(crate) fn write_csv<W: Write>(&mut self, writer: &mut W) -> Result<()> {
+        self.run_capture()?;
 
         #[cfg(feature = "profiling")]
         {
-            Ok(self.data_capture.to_csv_profiled())
+            self.data_capture.write_csv_profiled(writer)?;
         }
         #[cfg(not(feature = "profiling"))]
         {
-            Ok(self.data_capture.to_csv())
+            self.data_capture.write_csv(writer)?;
         }
+        Ok(())
     }
 
     #[cfg(feature = "profiling")]
