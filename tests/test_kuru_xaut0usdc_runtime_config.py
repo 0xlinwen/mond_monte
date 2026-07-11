@@ -29,7 +29,10 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
             payload["strategy_id"],
             "Strategy:kuru_xaut0usdc_qty_0p05_edge_2bps",
         )
-        self.assertEqual(payload["default_tick_size"], 0.000001)
+        self.assertEqual(payload["strategy_path"], "strategy.json")
+        self.assertNotIn("strategy", payload)
+        self.assertNotIn("default_tick_size", payload)
+        self.assertNotIn("pnl_valuation", payload)
         self.assertEqual(
             payload["post_trade"]["jsonl_path"],
             "/data/post_trade/kuru_xaut0usdc/qty_0p05_edge_2bps.jsonl",
@@ -50,15 +53,13 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
                 "instrument": "KURU.XAUT0USDC",
                 "market_address": "0x851145eaefdc37956b08da829fa31722199f3f07",
                 "symbol": "XAUT0_USDC",
-                "ioc_fill_or_kill": False,
-                "ioc_use_margin": False,
+                "tick_size": 0.000001,
                 "max_order_quantity": 0.05,
                 "max_order_quote_notional": 250.0,
             },
         )
 
-        strategy = payload["strategy"]
-        self.assertEqual(payload["pnl_valuation"], strategy["pnl_valuation"])
+        strategy = runtime_config.build_strategy_payload()
         self.assertEqual(len(strategy["actors"]), 1)
         actor = strategy["actors"][0]
         self.assertEqual(actor["type"], "Quoter")
@@ -74,8 +75,16 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
             {"KURU.XAUT0USDC", "OKX.XAUUSDTP", "BINANCE.XAUTUSDTP"},
         )
         signal_ids = {signal["id"] for signal in strategy["signals"]}
-        self.assertIn(payload["pnl_valuation"], signal_ids)
+        self.assertIn(strategy["pnl_valuation"], signal_ids)
         self.assertIn(actor["valuation"], signal_ids)
+
+    def test_strategy_hash_is_deterministic_for_canonical_payload(self) -> None:
+        strategy = runtime_config.build_strategy_payload()
+
+        self.assertEqual(
+            runtime_config.json_hash(strategy),
+            runtime_config.json_hash(json.loads(json.dumps(strategy, sort_keys=True))),
+        )
 
     def test_runtime_config_write_round_trips_as_json(self) -> None:
         payload = runtime_config.build_runtime_config_payload(
@@ -125,6 +134,45 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
                 "--prod-strategy-id",
                 "17",
                 "--dry-run",
+            ],
+        )
+
+    def test_remote_runtime_paths_are_per_strategy(self) -> None:
+        config_path = runtime_config.default_remote_output_path("qty_0p05_edge_2bps")
+
+        self.assertEqual(
+            config_path,
+            Path("/data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/runtime.json"),
+        )
+        self.assertEqual(
+            runtime_config.secrets_env_path(config_path),
+            Path("/data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/secrets.env"),
+        )
+        self.assertEqual(
+            runtime_config.strategy_json_path(config_path),
+            Path("/data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/strategy.json"),
+        )
+
+    def test_live_command_uses_strategy_secrets_file(self) -> None:
+        self.assertEqual(
+            runtime_config.live_command(
+                "/data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/runtime.json",
+                prod_strategy_id=17,
+                max_messages=10,
+            ),
+            [
+                "target/release/algo_mm_bot",
+                "--config",
+                "/data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/runtime.json",
+                "--secrets-env",
+                "/data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/secrets.env",
+                "--prod-strategy-id",
+                "17",
+                "--kuru-live",
+                "--nats-url",
+                "nats://127.0.0.1:4222",
+                "--max-messages",
+                "10",
             ],
         )
 

@@ -59,3 +59,50 @@ last event timestamps by instrument before exiting.
 Shadow live writes action records to the configured `post_trade.jsonl_path`.
 Because it never creates fills, fill records should remain empty unless a later
 shadow execution model explicitly adds simulated fills.
+
+## Kuru Live
+
+Real Kuru execution uses the same market-data loop as shadow mode, but swaps in
+the on-chain Kuru client. Keep each strategy's runtime config and secrets in a
+dedicated host-local directory:
+
+```text
+/data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/
+  strategy.json
+  runtime.json
+  secrets.env
+```
+
+`strategy.json` is the behavior-only strategy definition shared by simulation
+and prod. It contains Actors, Signals, feeds, PnL valuation, and PnL monitor
+parameters. Its canonical JSON hash is the strategy identity to compare across
+simulation and live runs.
+
+`runtime.json` is the non-secret prod wrapper. It points at `strategy.json` via
+`strategy_path` and contains prod/runtime concerns such as venue address,
+post-trade output paths, tick size, and live order guardrails.
+
+`secrets.env` is host-local and should be owned by the strategy service user
+with restrictive permissions, for example `0600`. It should contain the private
+execution settings for that strategy:
+
+```text
+KURU_PRIVATE_KEY=...
+KURU_RPC_URL=https://...
+KURU_CHAIN_ID=...
+```
+
+Run live mode with the strategy secret file explicitly:
+
+```sh
+target/release/algo_mm_bot \
+  --config /data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/runtime.json \
+  --secrets-env /data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/secrets.env \
+  --prod-strategy-id 0 \
+  --kuru-live \
+  --nats-url nats://127.0.0.1:4222
+```
+
+Use `--max-messages 0` as a no-NATS assembly check. In Kuru live mode this still
+loads the secret file, connects to RPC, and fetches Kuru market parameters, so it
+is a useful credentials/config smoke test before sending orders.

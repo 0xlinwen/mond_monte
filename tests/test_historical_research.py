@@ -428,6 +428,7 @@ class HistoricalResearchTests(unittest.TestCase):
             simulation = StrategySimulation(
                 strategy=Strategy(
                     actors=[quoter],
+                    pnl_valuation=valuation,
                     pnl_monitor_params={
                         "drawdown_reduce": 500,
                         "drawdown_shutdown": 1000,
@@ -440,7 +441,6 @@ class HistoricalResearchTests(unittest.TestCase):
                 simulator=SimulatorConfig("KURU.MONUSDC"),
                 instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
                 tick_sizes={"KURU.MONUSDC": 0.000001},
-                pnl_valuation=valuation.id,
             )
             client = RemoteHistoricalResearchClient(
                 RemoteHistoricalResearchConfig(
@@ -628,6 +628,7 @@ class HistoricalResearchTests(unittest.TestCase):
                             prop_maintain=0,
                         )
                     ],
+                    pnl_valuation=valuation,
                     pnl_monitor_params={
                         "drawdown_reduce": 500,
                         "drawdown_shutdown": 1000,
@@ -659,7 +660,6 @@ class HistoricalResearchTests(unittest.TestCase):
                 simulator=SimulatorConfig("KURU.MONUSDC"),
                 instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
                 tick_sizes={"KURU.MONUSDC": 0.000001},
-                pnl_valuation=valuation.id,
                 config_json=root / "simulation.json",
             )
             client = RemoteHistoricalResearchClient(

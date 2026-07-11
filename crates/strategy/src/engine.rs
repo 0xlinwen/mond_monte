@@ -95,7 +95,7 @@ impl fmt::Display for StrategyEngineBuildError {
             Self::Valuation(error) => error.fmt(f),
             Self::MissingPnlValuation => write!(
                 f,
-                "missing PnL valuation: set RuntimeBuildOptions::pnl_valuation, strategy.pnl_valuation, or configure at least one Actor valuation"
+                "missing PnL valuation: set strategy.pnl_valuation or configure at least one Actor valuation"
             ),
             Self::MissingPnlValuationForInstrument(instrument) => {
                 write!(f, "missing PnL valuation for instrument {instrument}")
@@ -133,7 +133,7 @@ impl StrategyEngine {
             signal_registry,
         )?;
         let strategy = StrategyRuntime::from_config(config, options)?;
-        let pnl_valuations = pnl_valuations_for_config(config, options)?;
+        let pnl_valuations = pnl_valuations_for_config(config)?;
         let pnl_valuation = pnl_valuations
             .values()
             .next()
@@ -936,11 +936,7 @@ impl StrategyEngine {
 
 fn pnl_valuations_for_config(
     config: &StrategyConfig,
-    options: &RuntimeBuildOptions,
 ) -> Result<BTreeMap<InstrumentId, SignalId>, StrategyEngineBuildError> {
-    if let Some(pnl_valuation) = &options.pnl_valuation {
-        return normalize_pnl_valuation(pnl_valuation, config, "runtime option");
-    }
     if let Some(pnl_valuation) = &config.pnl_valuation {
         return normalize_pnl_valuation(pnl_valuation, config, "strategy");
     }

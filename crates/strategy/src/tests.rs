@@ -1331,7 +1331,7 @@ fn multi_instrument_quoters_use_linear_projector_for_global_skew() {
 }
 
 #[test]
-fn engine_uses_strategy_pnl_valuation_unless_runtime_overrides_it() {
+fn engine_uses_strategy_pnl_valuation() {
     let config = StrategyConfig::from_json(
         r#"
         {
@@ -1394,17 +1394,6 @@ fn engine_uses_strategy_pnl_valuation_unless_runtime_overrides_it() {
     assert_eq!(
         strategy_pnl_engine.pnl_valuation,
         SignalId::from("Midpoint:pnl")
-    );
-
-    let override_pnl_engine = StrategyEngine::from_config(
-        &config,
-        &RuntimeBuildOptions::new(0.01).with_pnl_valuation("Midpoint:actor"),
-        &SignalRegistry::with_builtins(),
-    )
-    .unwrap();
-    assert_eq!(
-        override_pnl_engine.pnl_valuation,
-        SignalId::from("Midpoint:actor")
     );
 }
 

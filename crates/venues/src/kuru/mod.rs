@@ -197,21 +197,6 @@ impl KuruWebSocketControlMessage {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KuruVenueOptions {
-    pub ioc_fill_or_kill: bool,
-    pub ioc_use_margin: bool,
-}
-
-impl Default for KuruVenueOptions {
-    fn default() -> Self {
-        Self {
-            ioc_fill_or_kill: false,
-            ioc_use_margin: false,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KuruLimitOrderRequest {
     pub timestamp: Timestamp,
@@ -1191,7 +1176,8 @@ impl KuruRpcTransactionClientConfig {
             .or_else(|_| env::var("RPC_URL"))
             .map_err(|_| KuruClientError::new("missing KURU_RPC_URL or RPC_URL"))?;
         let private_key_hex = env::var("KURU_PRIVATE_KEY")
-            .map_err(|_| KuruClientError::new("missing KURU_PRIVATE_KEY"))?;
+            .or_else(|_| env::var("PK_1"))
+            .map_err(|_| KuruClientError::new("missing KURU_PRIVATE_KEY or PK_1"))?;
         let mut config = Self::new(rpc_url, private_key_hex);
         config.chain_id = optional_env_u64("KURU_CHAIN_ID")?;
         config.gas_limit = optional_env_u64("KURU_GAS_LIMIT")?;
@@ -2227,30 +2213,20 @@ pub fn decode_kuru_market_data_message(
 pub struct KuruExecutionVenue<C> {
     client: C,
     market: KuruMarket,
-    options: KuruVenueOptions,
     pending_events: VecDeque<OrderEvent>,
 }
 
 impl<C> KuruExecutionVenue<C> {
     pub fn new(client: C, market: KuruMarket) -> Self {
-        Self::with_options(client, market, KuruVenueOptions::default())
-    }
-
-    pub fn with_options(client: C, market: KuruMarket, options: KuruVenueOptions) -> Self {
         Self {
             client,
             market,
-            options,
             pending_events: VecDeque::new(),
         }
     }
 
     pub fn market(&self) -> &KuruMarket {
         &self.market
-    }
-
-    pub fn options(&self) -> KuruVenueOptions {
-        self.options
     }
 
     pub fn client(&self) -> &C {
@@ -2274,8 +2250,7 @@ impl<C: KuruExecutionClient> ExecutionVenue for KuruExecutionVenue<C> {
                 self.client.submit_limit(request).map_err(client_error)
             }
             (OrderType::Ioc, TimeInForce::Ioc) => {
-                let request = to_kuru_ioc_order(&request, &self.market, self.options)
-                    .map_err(request_error)?;
+                let request = to_kuru_ioc_order(&request, &self.market).map_err(request_error)?;
                 self.client.submit_ioc(request).map_err(client_error)
             }
             (order_type, time_in_force) => {
@@ -2335,7 +2310,6 @@ pub fn to_kuru_limit_order(
 pub fn to_kuru_ioc_order(
     request: &SubmitOrderRequest,
     market: &KuruMarket,
-    options: KuruVenueOptions,
 ) -> Result<KuruIocOrderRequest, KuruRequestError> {
     ensure_market_instrument(&request.instrument, market)?;
     ensure_positive("limit_price", request.price)?;
@@ -2364,8 +2338,8 @@ pub fn to_kuru_ioc_order(
         base_quantity: request.quantity,
         size,
         min_amount_out,
-        fill_or_kill: options.ioc_fill_or_kill,
-        is_margin: options.ioc_use_margin,
+        fill_or_kill: false,
+        is_margin: false,
     })
 }
 
@@ -2739,13 +2713,14 @@ mod tests {
             post_only: false,
         };
 
-        let kuru = to_kuru_ioc_order(&request, &market, KuruVenueOptions::default()).unwrap();
+        let kuru = to_kuru_ioc_order(&request, &market).unwrap();
 
         assert_eq!(kuru.size, 250.0);
         assert_eq!(kuru.min_amount_out, 2.5);
         assert_eq!(kuru.base_quantity, 2.5);
         assert!(kuru.is_buy);
         assert!(!kuru.fill_or_kill);
+        assert!(!kuru.is_margin);
     }
 
     #[test]
@@ -2764,12 +2739,14 @@ mod tests {
             post_only: false,
         };
 
-        let kuru = to_kuru_ioc_order(&request, &market, KuruVenueOptions::default()).unwrap();
+        let kuru = to_kuru_ioc_order(&request, &market).unwrap();
 
         assert_eq!(kuru.size, 2.5);
         assert_eq!(kuru.min_amount_out, 250.0);
         assert_eq!(kuru.base_quantity, 2.5);
         assert!(!kuru.is_buy);
+        assert!(!kuru.fill_or_kill);
+        assert!(!kuru.is_margin);
     }
 
     #[test]
@@ -2961,7 +2938,7 @@ mod tests {
             quantity: 3.0,
             post_only: false,
         };
-        let request = to_kuru_ioc_order(&request, &market, KuruVenueOptions::default()).unwrap();
+        let request = to_kuru_ioc_order(&request, &market).unwrap();
         let mut client = GuardedKuruExecutionClient::new(
             FakeKuruClient::default(),
             KuruExecutionLimits {

@@ -6,8 +6,7 @@ use algo_mm_actors::{
     QuoterPriceChangeMode, RestingOrder, StrategyMode,
 };
 use algo_mm_config::{
-    ActorConfig, GlobalPositionProjectorConfig, PnlMonitorParams, PnlValuationConfig,
-    StrategyConfig,
+    ActorConfig, GlobalPositionProjectorConfig, PnlMonitorParams, StrategyConfig,
 };
 use algo_mm_core::{ActorId, BookEvent, InstrumentId, Side, SignalId, StrategyId};
 use algo_mm_execution::OrderManager;
@@ -144,7 +143,6 @@ pub struct RuntimeBuildOptions {
     pub prod_strategy_id: u64,
     pub default_tick_size: f64,
     pub tick_sizes: BTreeMap<InstrumentId, f64>,
-    pub pnl_valuation: Option<PnlValuationConfig>,
 }
 
 impl RuntimeBuildOptions {
@@ -154,7 +152,6 @@ impl RuntimeBuildOptions {
             prod_strategy_id: 0,
             default_tick_size,
             tick_sizes: BTreeMap::new(),
-            pnl_valuation: None,
         }
     }
 
@@ -170,21 +167,6 @@ impl RuntimeBuildOptions {
 
     pub fn with_tick_size(mut self, instrument: impl Into<InstrumentId>, tick_size: f64) -> Self {
         self.tick_sizes.insert(instrument.into(), tick_size);
-        self
-    }
-
-    pub fn with_pnl_valuation(mut self, pnl_valuation: impl Into<SignalId>) -> Self {
-        self.pnl_valuation = Some(PnlValuationConfig::single(pnl_valuation.into()));
-        self
-    }
-
-    pub fn with_pnl_valuation_config(mut self, pnl_valuation: PnlValuationConfig) -> Self {
-        self.pnl_valuation = Some(pnl_valuation);
-        self
-    }
-
-    pub fn with_pnl_valuations(mut self, pnl_valuation: BTreeMap<InstrumentId, SignalId>) -> Self {
-        self.pnl_valuation = Some(PnlValuationConfig::ByInstrument(pnl_valuation));
         self
     }
 

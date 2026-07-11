@@ -1,6 +1,4 @@
-use algo_mm_config::{
-    ConfigError, KuruVenueConfig, PnlValuationConfig, RuntimeConfig, VenueConfig,
-};
+use algo_mm_config::{ConfigError, KuruVenueConfig, RuntimeConfig, VenueConfig};
 use algo_mm_core::InstrumentId;
 use algo_mm_engine::{
     ClockTick, EventLoopClockConfig, EventLoopConfigError, EventLoopHandler, MarketDataPacket,
@@ -20,7 +18,7 @@ use algo_mm_venues::kuru::{
     GuardedKuruExecutionClient, KuruBookState, KuruDepthSnapshot, KuruDepthSnapshotRequest,
     KuruDepthUpdate, KuruExecutionClient, KuruExecutionLimits, KuruExecutionVenue, KuruMarket,
     KuruMarketDataClient, KuruMarketDataClientError, KuruMarketDataError, KuruOrderBookTradeEvent,
-    KuruTradeSideMode, KuruTradeStreamUpdate, KuruVenueOptions,
+    KuruTradeSideMode, KuruTradeStreamUpdate,
 };
 use std::fmt;
 use std::fs::{File, OpenOptions};
@@ -315,16 +313,19 @@ pub fn build_runtime_options_with_prod_strategy_id(
         .strategy_id
         .clone()
         .ok_or(RuntimeBuildError::MissingField("strategy_id"))?;
-    let default_tick_size = config
-        .default_tick_size
-        .ok_or(RuntimeBuildError::MissingField("default_tick_size"))?;
+    let venue = ensure_kuru_venue(&config.venue)?;
+    let instrument = venue
+        .instrument
+        .clone()
+        .ok_or(RuntimeBuildError::MissingField("venue.instrument"))?;
+    let tick_size = venue
+        .tick_size
+        .ok_or(RuntimeBuildError::MissingField("venue.tick_size"))?;
 
-    let mut options = RuntimeBuildOptions::new(default_tick_size)
+    let options = RuntimeBuildOptions::new(tick_size)
         .with_strategy_id(strategy_id)
-        .with_prod_strategy_id(prod_strategy_id);
-    if let Some(pnl_valuation) = &config.pnl_valuation {
-        options = options.with_pnl_valuation_config(pnl_valuation.clone());
-    }
+        .with_prod_strategy_id(prod_strategy_id)
+        .with_tick_size(instrument, tick_size);
     Ok(options)
 }
 
@@ -344,15 +345,6 @@ pub fn build_kuru_market(venue: &VenueConfig) -> Result<KuruMarket, RuntimeBuild
             .clone()
             .ok_or(RuntimeBuildError::MissingField("venue.symbol"))?,
     ))
-}
-
-pub fn build_kuru_options(venue: &VenueConfig) -> Result<KuruVenueOptions, RuntimeBuildError> {
-    let venue = ensure_kuru_venue(venue)?;
-    let defaults = KuruVenueOptions::default();
-    Ok(KuruVenueOptions {
-        ioc_fill_or_kill: venue.ioc_fill_or_kill.unwrap_or(defaults.ioc_fill_or_kill),
-        ioc_use_margin: venue.ioc_use_margin.unwrap_or(defaults.ioc_use_margin),
-    })
 }
 
 pub fn build_kuru_execution_limits(
@@ -444,8 +436,7 @@ where
     let engine =
         build_strategy_engine_with_prod_strategy_id(config, signal_registry, prod_strategy_id)?;
     let market = build_kuru_market(&config.venue)?;
-    let options = build_kuru_options(&config.venue)?;
-    let venue = KuruExecutionVenue::with_options(client, market, options);
+    let venue = KuruExecutionVenue::new(client, market);
     Ok(StrategyRunner::new(engine, venue, sink))
 }
 
@@ -476,10 +467,9 @@ where
     let engine =
         build_strategy_engine_with_prod_strategy_id(config, signal_registry, prod_strategy_id)?;
     let market = build_kuru_market(&config.venue)?;
-    let options = build_kuru_options(&config.venue)?;
     let limits = build_kuru_execution_limits(&config.venue)?;
     let client = GuardedKuruExecutionClient::new(client, limits);
-    let venue = KuruExecutionVenue::with_options(client, market, options);
+    let venue = KuruExecutionVenue::new(client, market);
     Ok(StrategyRunner::new(engine, venue, sink))
 }
 
@@ -571,10 +561,6 @@ fn ensure_kuru_venue(venue: &VenueConfig) -> Result<&KuruVenueConfig, RuntimeBui
     }
 }
 
-pub fn configured_pnl_valuation(config: &RuntimeConfig) -> Option<&PnlValuationConfig> {
-    config.pnl_valuation.as_ref()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -660,10 +646,8 @@ mod tests {
         assert_eq!(options.strategy_id.as_str(), "Strategy:test");
         assert_eq!(options.prod_strategy_id, 0);
         assert_eq!(options.default_tick_size, 0.01);
-        assert_eq!(
-            options.pnl_valuation,
-            Some(PnlValuationConfig::single("LinearCombination:fair"))
-        );
+        let instrument = InstrumentId::from("KURU.MONUSDC");
+        assert_eq!(options.tick_sizes.get(&instrument).copied(), Some(0.01));
     }
 
     #[test]
@@ -677,17 +661,14 @@ mod tests {
     }
 
     #[test]
-    fn builds_kuru_market_and_options_from_venue_config() {
+    fn builds_kuru_market_from_venue_config() {
         let config = valid_config();
 
         let market = build_kuru_market(&config.venue).unwrap();
-        let options = build_kuru_options(&config.venue).unwrap();
 
         assert_eq!(market.instrument.as_str(), "KURU.MONUSDC");
         assert_eq!(market.market_address, "0xmarket");
         assert_eq!(market.symbol, "MON_USDC");
-        assert!(!options.ioc_fill_or_kill);
-        assert!(options.ioc_use_margin);
     }
 
     #[test]
@@ -730,7 +711,6 @@ mod tests {
             "Strategy:test"
         );
         assert_eq!(runner.venue.market().symbol, "MON_USDC");
-        assert!(runner.venue.options().ioc_use_margin);
     }
 
     #[test]
@@ -929,15 +909,12 @@ mod tests {
             r#"
             {
               "strategy_id": "Strategy:test",
-              "default_tick_size": 0.01,
-              "pnl_valuation": "LinearCombination:fair",
               "venue": {
                 "type": "Kuru",
                 "instrument": "KURU.MONUSDC",
+                "tick_size": 0.01,
                 "market_address": "0xmarket",
-                "symbol": "MON_USDC",
-                "ioc_fill_or_kill": false,
-                "ioc_use_margin": true
+                "symbol": "MON_USDC"
               },
               "strategy": {
                 "actors": [
@@ -972,6 +949,7 @@ mod tests {
                     "instrument": "KURU.MONUSDC"
                   }
                 ],
+                "pnl_valuation": "LinearCombination:fair",
                 "pnl_monitor_params": {
                   "drawdown_reduce": 500,
                   "drawdown_shutdown": 1500

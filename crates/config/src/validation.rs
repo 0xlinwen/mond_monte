@@ -848,6 +848,7 @@ fn validate_kuru_venue(venue: &KuruVenueConfig, errors: &mut Vec<ValidationError
             "missing instrument",
         ));
     }
+    validate_positive_option(venue.tick_size, "venue.tick_size", errors);
     validate_required_string_option(
         venue.market_address.as_deref(),
         "venue.market_address",
@@ -858,6 +859,18 @@ fn validate_kuru_venue(venue: &KuruVenueConfig, errors: &mut Vec<ValidationError
         errors.push(ValidationError::new(
             "venue.limit_post_only",
             "post-only behavior belongs on Quoter.post_only",
+        ));
+    }
+    if venue.params.contains_key("ioc_fill_or_kill") {
+        errors.push(ValidationError::new(
+            "venue.ioc_fill_or_kill",
+            "Kuru IOC orders always allow partial fills",
+        ));
+    }
+    if venue.params.contains_key("ioc_use_margin") {
+        errors.push(ValidationError::new(
+            "venue.ioc_use_margin",
+            "Kuru IOC orders always use spot mode",
         ));
     }
     if venue.params.contains_key("max_order_quantity") {

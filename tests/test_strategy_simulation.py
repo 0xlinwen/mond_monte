@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import csv
-from dataclasses import replace
 import json
 import shutil
 import subprocess
@@ -105,14 +104,10 @@ class StrategySimulationTests(unittest.TestCase):
             },
         )
         self.assertEqual(payload["tick_sizes"], {"KURU.MONUSDC": 0.000001})
-        self.assertEqual(payload["pnl_valuation"], "Midpoint:28a51140ae0ab274")
-        mapped_payload = replace(
-            simulation,
-            pnl_valuation={"KURU.MONUSDC": "Midpoint:28a51140ae0ab274"},
-        ).to_dict()
+        self.assertNotIn("pnl_valuation", payload)
         self.assertEqual(
-            mapped_payload["pnl_valuation"],
-            {"KURU.MONUSDC": "Midpoint:28a51140ae0ab274"},
+            simulation.strategy.to_dict()["pnl_valuation"],
+            "Midpoint:28a51140ae0ab274",
         )
         self.assertEqual(
             SimulatorConfig("KURU.MONUSDC", modify_latency_to_md_ms=125).to_dict()[
@@ -172,7 +167,6 @@ class StrategySimulationTests(unittest.TestCase):
             ],
             instruments=["COINBASE.MONUSD", "KURU.MONUSDC", "PERPL.MONAUSDP"],
             tick_sizes={"KURU.MONUSDC": 0.000001, "PERPL.MONAUSDP": 0.000001},
-            pnl_valuation=valuation.id,
         )
 
         payload = simulation.to_dict()
@@ -603,19 +597,16 @@ class StrategySimulationTests(unittest.TestCase):
                         "edge_0_5",
                         base.strategy,
                         base.output,
-                        pnl_valuation=base.pnl_valuation,
                     ),
                     SimulationCase(
                         "edge_0_5_clone",
                         clone.strategy,
                         clone.output,
-                        pnl_valuation=clone.pnl_valuation,
                     ),
                     SimulationCase(
                         "edge_5",
                         wide.strategy,
                         wide.output,
-                        pnl_valuation=wide.pnl_valuation,
                     ),
                 ],
                 market_data_root=self.FIXTURES / "market_data",
@@ -1116,6 +1107,7 @@ class StrategySimulationTests(unittest.TestCase):
         )
         strategy = Strategy(
             actors=[quoter],
+            pnl_valuation=valuation,
             pnl_monitor_params={
                 "drawdown_reduce": 500,
                 "drawdown_shutdown": 1000,
@@ -1137,7 +1129,6 @@ class StrategySimulationTests(unittest.TestCase):
             ),
             instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
             tick_sizes={"KURU.MONUSDC": 0.000001},
-            pnl_valuation=valuation.id,
         )
 
     def _perpl_simulation(self, output: SimulationOutput) -> StrategySimulation:
@@ -1193,6 +1184,7 @@ class StrategySimulationTests(unittest.TestCase):
         )
         strategy = Strategy(
             actors=[aggressor],
+            pnl_valuation=valuation,
             pnl_monitor_params={
                 "drawdown_reduce": 500,
                 "drawdown_shutdown": 1000,
@@ -1213,7 +1205,6 @@ class StrategySimulationTests(unittest.TestCase):
             ),
             instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
             tick_sizes={"KURU.MONUSDC": 0.000001},
-            pnl_valuation=valuation.id,
         )
 
 

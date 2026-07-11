@@ -237,14 +237,14 @@ fn parses_valid_runtime_json() {
     let config = RuntimeConfig::from_json(&valid_runtime_json()).unwrap();
 
     assert_eq!(config.strategy_id, Some(StrategyId::from("Strategy:test")));
-    assert_eq!(config.default_tick_size, Some(0.01));
     assert_eq!(
-        config.pnl_valuation,
+        config.strategy.pnl_valuation,
         Some(PnlValuationConfig::single("LinearCombination:fair"))
     );
     assert_eq!(config.venue.venue_type(), "Kuru");
     let venue = config.venue.as_kuru().unwrap();
     assert_eq!(venue.instrument, Some(InstrumentId::from("KURU.MONUSDC")));
+    assert_eq!(venue.tick_size, Some(0.01));
     assert_eq!(venue.market_address.as_deref(), Some("0xmarket"));
     assert_eq!(venue.symbol.as_deref(), Some("MON_USDC"));
     assert_eq!(
@@ -259,18 +259,16 @@ fn parses_kuru_order_limits() {
         r#"  "venue": {
     "type": "Kuru",
     "instrument": "KURU.MONUSDC",
+    "tick_size": 0.01,
     "market_address": "0xmarket",
-    "symbol": "MON_USDC",
-    "ioc_fill_or_kill": false,
-    "ioc_use_margin": false
+    "symbol": "MON_USDC"
   },"#,
         r#"  "venue": {
     "type": "Kuru",
     "instrument": "KURU.MONUSDC",
+    "tick_size": 0.01,
     "market_address": "0xmarket",
     "symbol": "MON_USDC",
-    "ioc_fill_or_kill": false,
-    "ioc_use_margin": false,
     "max_order_quantity": 0.05,
     "max_order_quote_notional": 250
   },"#,
@@ -301,18 +299,16 @@ fn rejects_non_positive_kuru_order_limit() {
         r#"  "venue": {
     "type": "Kuru",
     "instrument": "KURU.MONUSDC",
+    "tick_size": 0.01,
     "market_address": "0xmarket",
-    "symbol": "MON_USDC",
-    "ioc_fill_or_kill": false,
-    "ioc_use_margin": false
+    "symbol": "MON_USDC"
   },"#,
         r#"  "venue": {
     "type": "Kuru",
     "instrument": "KURU.MONUSDC",
+    "tick_size": 0.01,
     "market_address": "0xmarket",
     "symbol": "MON_USDC",
-    "ioc_fill_or_kill": false,
-    "ioc_use_margin": false,
     "max_order_quantity": 0
   },"#,
     );
@@ -326,13 +322,39 @@ fn rejects_non_positive_kuru_order_limit() {
 #[test]
 fn rejects_kuru_venue_limit_post_only() {
     let json = valid_runtime_json().replace(
-        "\"symbol\": \"MON_USDC\",",
-        "\"symbol\": \"MON_USDC\", \"limit_post_only\": true,",
+        "\"symbol\": \"MON_USDC\"",
+        "\"symbol\": \"MON_USDC\", \"limit_post_only\": true",
     );
 
     assert_validation_message_contains(
         RuntimeConfig::from_json(&json),
         "venue.limit_post_only: post-only behavior belongs on Quoter.post_only",
+    );
+}
+
+#[test]
+fn rejects_kuru_venue_ioc_fill_or_kill() {
+    let json = valid_runtime_json().replace(
+        "\"symbol\": \"MON_USDC\"",
+        "\"symbol\": \"MON_USDC\", \"ioc_fill_or_kill\": true",
+    );
+
+    assert_validation_message_contains(
+        RuntimeConfig::from_json(&json),
+        "venue.ioc_fill_or_kill: Kuru IOC orders always allow partial fills",
+    );
+}
+
+#[test]
+fn rejects_kuru_venue_ioc_use_margin() {
+    let json = valid_runtime_json().replace(
+        "\"symbol\": \"MON_USDC\"",
+        "\"symbol\": \"MON_USDC\", \"ioc_use_margin\": true",
+    );
+
+    assert_validation_message_contains(
+        RuntimeConfig::from_json(&json),
+        "venue.ioc_use_margin: Kuru IOC orders always use spot mode",
     );
 }
 
@@ -344,12 +366,12 @@ fn rejects_runtime_without_strategy_id() {
 }
 
 #[test]
-fn rejects_runtime_without_default_tick_size() {
-    let json = valid_runtime_json().replace("  \"default_tick_size\": 0.01,\n", "");
+fn rejects_runtime_without_venue_tick_size() {
+    let json = valid_runtime_json().replace("    \"tick_size\": 0.01,\n", "");
 
     assert_validation_message_contains(
         RuntimeConfig::from_json(&json),
-        "default_tick_size: missing numeric field",
+        "venue.tick_size: missing numeric field",
     );
 }
 
@@ -361,15 +383,15 @@ fn rejects_unknown_venue_type() {
 }
 
 #[test]
-fn rejects_unknown_runtime_pnl_valuation() {
+fn rejects_top_level_runtime_pnl_valuation() {
     let json = valid_runtime_json().replace(
-        "\"pnl_valuation\": \"LinearCombination:fair\"",
-        "\"pnl_valuation\": \"Midpoint:missing\"",
+        "  \"venue\": {\n",
+        "  \"pnl_valuation\": \"LinearCombination:fair\",\n  \"venue\": {\n",
     );
 
-    assert_validation_message_contains(
+    assert_json_error_contains(
         RuntimeConfig::from_json(&json),
-        "unknown PnL valuation signal Midpoint:missing",
+        "unknown field `pnl_valuation`",
     );
 }
 
@@ -1105,22 +1127,23 @@ fn assert_json_error_contains<T>(result: Result<T, ConfigError>, expected: &str)
 }
 
 fn valid_runtime_json() -> String {
-    valid_runtime_json_with_strategy(VALID_STRATEGY)
+    let strategy = VALID_STRATEGY.replace(
+        "      \"pnl_monitor_params\": {",
+        "      \"pnl_valuation\": \"LinearCombination:fair\",\n      \"pnl_monitor_params\": {",
+    );
+    valid_runtime_json_with_strategy(&strategy)
 }
 
 fn valid_runtime_json_with_strategy(strategy: &str) -> String {
     format!(
         r#"{{
   "strategy_id": "Strategy:test",
-  "default_tick_size": 0.01,
-  "pnl_valuation": "LinearCombination:fair",
   "venue": {{
     "type": "Kuru",
     "instrument": "KURU.MONUSDC",
+    "tick_size": 0.01,
     "market_address": "0xmarket",
-    "symbol": "MON_USDC",
-    "ioc_fill_or_kill": false,
-    "ioc_use_margin": false
+    "symbol": "MON_USDC"
   }},
   "strategy": {strategy},
   "post_trade": {{

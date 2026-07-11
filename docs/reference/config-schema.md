@@ -70,15 +70,14 @@ Actor and Signal type-specific fields are validated by their registries. See
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `strategy_id` | no | Stable Strategy identifier. |
-| `default_tick_size` | no | Default tick size when no instrument-specific value is supplied. |
-| `pnl_valuation` | no | Top-level PnL valuation override. |
 | `venue` | yes | Venue config. Currently `{"type": "Kuru", ...}`. |
 | `strategy` | yes | `StrategyConfig`. |
 | `post_trade` | no | Post-trade output config, such as `jsonl_path`. |
 
 `venue` is tagged by `type`. The Kuru venue accepts fields such as
-`instrument`, `market_address`, `symbol`, `ioc_fill_or_kill`, and
-`ioc_use_margin`.
+`instrument`, `tick_size`, `market_address`, and `symbol`. `tick_size` is
+exchange/market metadata for the executable instrument; the runtime uses it to
+round Actor order prices to valid exchange ticks.
 
 ## DataCapture Config
 

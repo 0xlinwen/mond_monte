@@ -1,5 +1,5 @@
 use algo_mm_core::{ActorId, InstrumentId, SignalId, StrategyId};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, de};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
@@ -9,19 +9,16 @@ use validation::{
     AllowNegative, finish_validation, validate_actors, validate_capture_signals, validate_feeds,
     validate_global_position_projectors, validate_lookaheads, validate_optional_number,
     validate_output_format, validate_pnl_monitor_params, validate_pnl_valuation,
-    validate_positive_option, validate_post_trade, validate_samplers, validate_signals,
-    validate_strategy_id, validate_strategy_venue_compatibility, validate_venue,
+    validate_post_trade, validate_samplers, validate_signals, validate_strategy_id,
+    validate_strategy_venue_compatibility, validate_venue,
 };
 pub use validation::{ConfigError, ValidationError, ValidationRegistry};
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
     #[serde(default)]
     pub strategy_id: Option<StrategyId>,
-    #[serde(default)]
-    pub default_tick_size: Option<f64>,
-    #[serde(default)]
-    pub pnl_valuation: Option<PnlValuationConfig>,
     pub venue: VenueConfig,
     pub strategy: StrategyConfig,
     #[serde(default)]
@@ -41,7 +38,6 @@ impl RuntimeConfig {
     pub fn validate_with_registry(&self, registry: &ValidationRegistry) -> Result<(), ConfigError> {
         let mut errors = Vec::new();
         validate_strategy_id(self.strategy_id.as_ref(), &mut errors);
-        validate_positive_option(self.default_tick_size, "default_tick_size", &mut errors);
         if let Err(ConfigError::Validation(mut strategy_errors)) =
             self.strategy.validate_with_registry(registry)
         {
@@ -50,12 +46,6 @@ impl RuntimeConfig {
         validate_venue(&self.venue, &mut errors);
         validate_post_trade(self.post_trade.as_ref(), &mut errors);
         validate_strategy_venue_compatibility(&self.strategy, &self.venue, &mut errors);
-        validate_pnl_valuation(
-            self.pnl_valuation.as_ref(),
-            &self.strategy,
-            "pnl_valuation",
-            &mut errors,
-        );
         finish_validation(errors)
     }
 
@@ -68,10 +58,35 @@ impl RuntimeConfig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(tag = "type")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum VenueConfig {
     Kuru(KuruVenueConfig),
+}
+
+impl<'de> Deserialize<'de> for VenueConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let mut value = Value::deserialize(deserializer)?;
+        let object = value
+            .as_object_mut()
+            .ok_or_else(|| de::Error::custom("venue must be an object"))?;
+        let venue_type = object
+            .remove("type")
+            .ok_or_else(|| de::Error::custom("venue.type: missing string field"))?;
+        let venue_type = venue_type
+            .as_str()
+            .ok_or_else(|| de::Error::custom("venue.type: must be a string"))?;
+        match venue_type {
+            "Kuru" => {
+                let config = serde_json::from_value(Value::Object(object.clone()))
+                    .map_err(de::Error::custom)?;
+                Ok(Self::Kuru(config))
+            }
+            other => Err(de::Error::custom(format!("unknown venue type {other}"))),
+        }
+    }
 }
 
 impl VenueConfig {
@@ -99,13 +114,11 @@ pub struct KuruVenueConfig {
     #[serde(default)]
     pub instrument: Option<InstrumentId>,
     #[serde(default)]
+    pub tick_size: Option<f64>,
+    #[serde(default)]
     pub market_address: Option<String>,
     #[serde(default)]
     pub symbol: Option<String>,
-    #[serde(default)]
-    pub ioc_fill_or_kill: Option<bool>,
-    #[serde(default)]
-    pub ioc_use_margin: Option<bool>,
     #[serde(flatten)]
     pub params: Map<String, Value>,
 }

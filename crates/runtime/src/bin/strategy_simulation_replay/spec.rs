@@ -1,4 +1,4 @@
-use algo_mm_config::{PnlValuationConfig, StrategyConfig};
+use algo_mm_config::StrategyConfig;
 use algo_mm_core::{InstrumentId, Timestamp};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -9,9 +9,8 @@ use std::{
 };
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawSimulationSpec {
-    #[serde(default)]
-    strategy: Option<StrategyConfig>,
     #[serde(default)]
     strategy_path: Option<PathBuf>,
     market_data_root: PathBuf,
@@ -26,8 +25,6 @@ struct RawSimulationSpec {
     #[serde(default)]
     tick_sizes: BTreeMap<InstrumentId, f64>,
     #[serde(default)]
-    pnl_valuation: Option<PnlValuationConfig>,
-    #[serde(default)]
     simulator: Option<SimulatorSpec>,
     #[serde(default)]
     simulators: Vec<SimulatorSpec>,
@@ -38,15 +35,12 @@ struct RawSimulationSpec {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawSimulationCaseSpec {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
-    strategy: Option<StrategyConfig>,
-    #[serde(default)]
     strategy_path: Option<PathBuf>,
-    #[serde(default)]
-    pnl_valuation: Option<PnlValuationConfig>,
     output: OutputSpec,
 }
 
@@ -61,7 +55,6 @@ pub(crate) struct SimulationSpec {
     pub(crate) init_ns: Option<Timestamp>,
     pub(crate) default_tick_size: f64,
     pub(crate) tick_sizes: BTreeMap<InstrumentId, f64>,
-    pub(crate) pnl_valuation: Option<PnlValuationConfig>,
     pub(crate) simulators: Vec<SimulatorSpec>,
 }
 
@@ -69,7 +62,6 @@ pub(crate) struct SimulationSpec {
 pub(crate) struct SimulationStrategyCaseSpec {
     pub(crate) name: String,
     pub(crate) strategy: StrategyConfig,
-    pub(crate) pnl_valuation: Option<PnlValuationConfig>,
     pub(crate) output: OutputSpec,
 }
 
@@ -91,7 +83,6 @@ impl SimulationSpec {
             init_ns: raw.init_ns,
             default_tick_size: raw.default_tick_size,
             tick_sizes: raw.tick_sizes,
-            pnl_valuation: raw.pnl_valuation,
             simulators,
         };
         spec.validate()?;
@@ -149,23 +140,17 @@ impl RawSimulationSpec {
                 .output
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("simulation requires output"))?;
-            let strategy = load_strategy_choice(
-                config_path,
-                &self.strategy,
-                &self.strategy_path,
-                "simulation",
-            )?;
+            let strategy = load_strategy_choice(config_path, &self.strategy_path, "simulation")?;
             return Ok(vec![SimulationStrategyCaseSpec {
                 name: "default".to_owned(),
                 strategy,
-                pnl_valuation: None,
                 output,
             }]);
         }
 
-        if self.strategy.is_some() || self.strategy_path.is_some() || self.output.is_some() {
+        if self.strategy_path.is_some() || self.output.is_some() {
             bail!(
-                "simulation must specify either top-level strategy/output or strategy_cases, not both"
+                "simulation must specify either top-level strategy_path/output or strategy_cases, not both"
             );
         }
 
@@ -175,7 +160,6 @@ impl RawSimulationSpec {
             .map(|(index, case)| {
                 let strategy = load_strategy_choice(
                     config_path,
-                    &case.strategy,
                     &case.strategy_path,
                     "simulation strategy case",
                 )?;
@@ -185,7 +169,6 @@ impl RawSimulationSpec {
                         .clone()
                         .unwrap_or_else(|| format!("strategy_{}", index + 1)),
                     strategy,
-                    pnl_valuation: case.pnl_valuation.clone(),
                     output: case.output.clone(),
                 })
             })
@@ -195,15 +178,12 @@ impl RawSimulationSpec {
 
 fn load_strategy_choice(
     config_path: &Path,
-    strategy: &Option<StrategyConfig>,
     strategy_path: &Option<PathBuf>,
     context: &str,
 ) -> Result<StrategyConfig> {
-    match (strategy, strategy_path) {
-        (Some(_), Some(_)) => bail!("{context} must specify only one of strategy or strategy_path"),
-        (Some(strategy), None) => Ok(strategy.clone()),
-        (None, Some(strategy_path)) => load_strategy_config(config_path, strategy_path),
-        (None, None) => bail!("{context} requires strategy_path"),
+    match strategy_path {
+        Some(strategy_path) => load_strategy_config(config_path, strategy_path),
+        None => bail!("{context} requires strategy_path"),
     }
 }
 
@@ -389,8 +369,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_inline_strategy_with_strategy_path() {
-        let dir = test_dir("rejects-duplicate-strategy");
+    fn rejects_inline_strategy() {
+        let dir = test_dir("rejects-inline-strategy");
         let strategy_path = dir.join("strategy.json");
         let simulation_path = dir.join("simulation.json");
         std::fs::write(&strategy_path, minimal_strategy_json()).unwrap();
@@ -418,11 +398,44 @@ mod tests {
         )
         .unwrap();
 
-        let error = SimulationSpec::from_path(&simulation_path)
-            .unwrap_err()
-            .to_string();
+        let error = SimulationSpec::from_path(&simulation_path).unwrap_err();
+        let message = format!("{error:#}");
 
-        assert!(error.contains("only one of strategy or strategy_path"));
+        assert!(message.contains("unknown field `strategy`"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_top_level_pnl_valuation() {
+        let dir = test_dir("rejects-top-level-pnl-valuation");
+        let strategy_path = dir.join("strategy.json");
+        let simulation_path = dir.join("simulation.json");
+        std::fs::write(&strategy_path, minimal_strategy_json()).unwrap();
+        std::fs::write(
+            &simulation_path,
+            r#"{
+              "strategy_path": "strategy.json",
+              "market_data_root": "/data/market_data",
+              "instruments": ["KURU.MONUSDC"],
+              "start_ns": 1,
+              "end_ns": 2,
+              "default_tick_size": 0.000001,
+              "pnl_valuation": "Midpoint:fair",
+              "simulator": {
+                "instrument": "KURU.MONUSDC"
+              },
+              "output": {
+                "actions_csv": "actions.csv",
+                "responses_csv": "responses.csv"
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let error = SimulationSpec::from_path(&simulation_path).unwrap_err();
+        let message = format!("{error:#}");
+
+        assert!(message.contains("unknown field `pnl_valuation`"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -47,6 +47,9 @@ fn main() -> ExitCode {
 
 fn run(args: impl IntoIterator<Item = String>) -> Result<String, CliError> {
     let args = CliArgs::parse(args)?;
+    if let Some(path) = &args.secrets_env_path {
+        load_secrets_env(path)?;
+    }
     let config = read_config(&args.config_path)?;
 
     match args.mode {
@@ -77,14 +80,64 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<String, CliError> {
     }
 }
 
+fn load_secrets_env(path: &PathBuf) -> Result<(), CliError> {
+    dotenvy::from_path_override(path)?;
+    Ok(())
+}
+
 fn read_config(path: &PathBuf) -> Result<RuntimeConfig, CliError> {
     let input = fs::read_to_string(path)?;
+    let input = resolve_runtime_strategy_path(&input, path)?;
     Ok(RuntimeConfig::from_json(&input)?)
+}
+
+fn resolve_runtime_strategy_path(input: &str, config_path: &PathBuf) -> Result<String, CliError> {
+    let mut value =
+        serde_json::from_str::<Value>(input).map_err(algo_mm_config::ConfigError::from)?;
+    let Some(object) = value.as_object_mut() else {
+        return Ok(input.to_owned());
+    };
+    let has_inline_strategy = object.contains_key("strategy");
+    let Some(strategy_path_value) = object.remove("strategy_path") else {
+        if has_inline_strategy {
+            return Err(CliError::Usage(
+                "runtime config files must specify strategy_path instead of inline strategy"
+                    .to_owned(),
+            ));
+        }
+        return Ok(input.to_owned());
+    };
+    if has_inline_strategy {
+        return Err(CliError::Usage(
+            "runtime config must specify only one of strategy or strategy_path".to_owned(),
+        ));
+    }
+    let Some(strategy_path) = strategy_path_value.as_str() else {
+        return Err(CliError::Usage(
+            "runtime config strategy_path must be a string".to_owned(),
+        ));
+    };
+    let resolved_path = if PathBuf::from(strategy_path).is_absolute() {
+        PathBuf::from(strategy_path)
+    } else {
+        config_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join(strategy_path)
+    };
+    let strategy_input = fs::read_to_string(&resolved_path)?;
+    let strategy = serde_json::from_str::<Value>(&strategy_input)
+        .map_err(algo_mm_config::ConfigError::from)?;
+    object.insert("strategy".to_owned(), strategy);
+    serde_json::to_string(&value)
+        .map_err(algo_mm_config::ConfigError::from)
+        .map_err(Into::into)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CliArgs {
     config_path: PathBuf,
+    secrets_env_path: Option<PathBuf>,
     mode: CliMode,
     prod_strategy_id: u64,
 }
@@ -92,6 +145,7 @@ struct CliArgs {
 impl CliArgs {
     fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, CliError> {
         let mut config_path = None;
+        let mut secrets_env_path = None;
         let mut mode = None;
         let mut prod_strategy_id = 0;
         let mut nats_label = env::var("NATS_URL")
@@ -109,6 +163,12 @@ impl CliArgs {
                         return Err(CliError::Usage("--config requires a path".to_owned()));
                     };
                     config_path = Some(PathBuf::from(path));
+                }
+                "--secrets-env" | "--env-file" => {
+                    let Some(path) = args.next() else {
+                        return Err(CliError::Usage(format!("{arg} requires a path")));
+                    };
+                    secrets_env_path = Some(PathBuf::from(path));
                 }
                 "--prod-strategy-id" => {
                     let Some(value) = args.next() else {
@@ -199,6 +259,7 @@ impl CliArgs {
         Ok(Self {
             config_path: config_path
                 .ok_or_else(|| CliError::Usage(format!("missing --config <PATH>\n{}", usage())))?,
+            secrets_env_path,
             mode: mode.ok_or_else(|| {
                 CliError::Usage(format!(
                     "choose exactly one mode: --validate-only, --dry-run, --shadow-live, or --kuru-live\n{}",
@@ -238,7 +299,7 @@ fn set_mode(mode: &mut Option<CliMode>, next: CliMode) -> Result<(), CliError> {
 }
 
 fn usage() -> &'static str {
-    "usage: algo_mm_bot --config <PATH> [--prod-strategy-id ID] (--validate-only | --dry-run | --shadow-live | --kuru-live [--nats-url URL] [--subject SUBJECT]... [--max-messages N])"
+    "usage: algo_mm_bot --config <PATH> [--secrets-env PATH] [--prod-strategy-id ID] (--validate-only | --dry-run | --shadow-live | --kuru-live [--nats-url URL] [--subject SUBJECT]... [--max-messages N])"
 }
 
 #[derive(Debug)]
@@ -246,6 +307,7 @@ enum CliError {
     Usage(String),
     Io(std::io::Error),
     Config(algo_mm_config::ConfigError),
+    Dotenv(dotenvy::Error),
     Build(RuntimeBuildError),
     KuruClient(KuruClientError),
     Shadow(String),
@@ -258,6 +320,7 @@ impl fmt::Display for CliError {
             Self::Usage(message) => message.fmt(f),
             Self::Io(error) => error.fmt(f),
             Self::Config(error) => error.fmt(f),
+            Self::Dotenv(error) => error.fmt(f),
             Self::Build(error) => error.fmt(f),
             Self::KuruClient(error) => error.fmt(f),
             Self::Shadow(message) => message.fmt(f),
@@ -275,6 +338,12 @@ impl From<std::io::Error> for CliError {
 impl From<algo_mm_config::ConfigError> for CliError {
     fn from(error: algo_mm_config::ConfigError) -> Self {
         Self::Config(error)
+    }
+}
+
+impl From<dotenvy::Error> for CliError {
+    fn from(error: dotenvy::Error) -> Self {
+        Self::Dotenv(error)
     }
 }
 
@@ -836,6 +905,7 @@ mod tests {
             .unwrap(),
             CliArgs {
                 config_path: PathBuf::from("bot.json"),
+                secrets_env_path: None,
                 mode: CliMode::ValidateOnly,
                 prod_strategy_id: 0,
             }
@@ -853,6 +923,7 @@ mod tests {
             .unwrap(),
             CliArgs {
                 config_path: PathBuf::from("bot.json"),
+                secrets_env_path: None,
                 mode: CliMode::DryRun,
                 prod_strategy_id: 0,
             }
@@ -872,6 +943,7 @@ mod tests {
             .unwrap(),
             CliArgs {
                 config_path: PathBuf::from("bot.json"),
+                secrets_env_path: None,
                 mode: CliMode::DryRun,
                 prod_strategy_id: 42,
             }
@@ -897,6 +969,7 @@ mod tests {
             .unwrap(),
             CliArgs {
                 config_path: PathBuf::from("bot.json"),
+                secrets_env_path: None,
                 mode: CliMode::ShadowLive(ShadowLiveSettings {
                     nats_label: "nats://localhost:4223".to_owned(),
                     nats_addr: "localhost:4223".to_owned(),
@@ -924,6 +997,7 @@ mod tests {
             .unwrap(),
             CliArgs {
                 config_path: PathBuf::from("bot.json"),
+                secrets_env_path: None,
                 mode: CliMode::KuruLive(ShadowLiveSettings {
                     nats_label: "nats://localhost:4223".to_owned(),
                     nats_addr: "localhost:4223".to_owned(),
@@ -933,6 +1007,85 @@ mod tests {
                 }),
                 prod_strategy_id: 0,
             }
+        );
+    }
+
+    #[test]
+    fn parses_strategy_secrets_env_path() {
+        assert_eq!(
+            CliArgs::parse([
+                "--config".to_owned(),
+                "bot.json".to_owned(),
+                "--secrets-env".to_owned(),
+                "/data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/secrets.env".to_owned(),
+                "--kuru-live".to_owned(),
+            ])
+            .unwrap(),
+            CliArgs {
+                config_path: PathBuf::from("bot.json"),
+                secrets_env_path: Some(PathBuf::from(
+                    "/data/runtime/kuru_xaut0usdc/qty_0p05_edge_2bps/secrets.env"
+                )),
+                mode: CliMode::KuruLive(ShadowLiveSettings {
+                    nats_label: "nats://127.0.0.1:4222".to_owned(),
+                    nats_addr: "127.0.0.1:4222".to_owned(),
+                    subjects: Vec::new(),
+                    max_messages: None,
+                    status_every_messages: 1_000,
+                }),
+                prod_strategy_id: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn read_config_loads_strategy_path_relative_to_runtime_config() {
+        let dir = test_dir("bot-runtime-strategy-path");
+        let strategy_path = dir.join("strategy.json");
+        let runtime_path = dir.join("runtime.json");
+        std::fs::write(&strategy_path, strategy_json()).unwrap();
+        std::fs::write(&runtime_path, runtime_config_with_strategy_path_json()).unwrap();
+
+        let config = read_config(&runtime_path).unwrap();
+
+        assert_eq!(config.strategy.actors.len(), 1);
+        assert_eq!(config.strategy.signals.len(), 1);
+    }
+
+    #[test]
+    fn read_config_rejects_inline_strategy_and_strategy_path() {
+        let dir = test_dir("bot-runtime-duplicate-strategy-path");
+        let runtime_path = dir.join("runtime.json");
+        std::fs::write(
+            &runtime_path,
+            runtime_config_json().replace(
+                r#""strategy": "#,
+                r#""strategy_path": "strategy.json", "strategy": "#,
+            ),
+        )
+        .unwrap();
+
+        let error = read_config(&runtime_path).unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("only one of strategy or strategy_path")
+        );
+    }
+
+    #[test]
+    fn read_config_rejects_inline_strategy_without_strategy_path() {
+        let dir = test_dir("bot-runtime-inline-strategy");
+        let runtime_path = dir.join("runtime.json");
+        std::fs::write(&runtime_path, runtime_config_json()).unwrap();
+
+        let error = read_config(&runtime_path).unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("must specify strategy_path instead of inline strategy")
         );
     }
 
@@ -1065,15 +1218,12 @@ mod tests {
         r#"
         {
           "strategy_id": "Strategy:test",
-          "default_tick_size": 0.000001,
-          "pnl_valuation": "Midpoint:fair",
           "venue": {
             "type": "Kuru",
             "instrument": "KURU.XAUT0USDC",
+            "tick_size": 0.000001,
             "market_address": "0xmarket",
-            "symbol": "XAUT0_USDC",
-            "ioc_fill_or_kill": false,
-            "ioc_use_margin": false
+            "symbol": "XAUT0_USDC"
           },
           "strategy": {
             "actors": [
@@ -1115,5 +1265,74 @@ mod tests {
           }
         }
         "#
+    }
+
+    fn runtime_config_with_strategy_path_json() -> &'static str {
+        r#"
+        {
+          "strategy_id": "Strategy:test",
+          "venue": {
+            "type": "Kuru",
+            "instrument": "KURU.XAUT0USDC",
+            "tick_size": 0.000001,
+            "market_address": "0xmarket",
+            "symbol": "XAUT0_USDC"
+          },
+          "strategy_path": "strategy.json",
+          "post_trade": {
+            "jsonl_path": "target/test-post-trade.jsonl"
+          }
+        }
+        "#
+    }
+
+    fn strategy_json() -> &'static str {
+        r#"
+        {
+          "actors": [
+            {
+              "id": "Quoter:q",
+              "type": "Quoter",
+              "valuation": "Midpoint:fair",
+              "instrument": "KURU.XAUT0USDC",
+              "quantity": 0.05,
+              "max_position": 0.4,
+              "baseline_edge_bps": 2,
+              "prop_skew_entry": 0.3,
+              "prop_skew_exit": 0.15,
+              "prop_maintain": 0.1,
+              "price_change_mode": "cancel_and_submit"
+            }
+          ],
+          "signals": [
+            {
+              "id": "Midpoint:fair",
+              "type": "Midpoint",
+              "instrument": "KURU.XAUT0USDC"
+            }
+          ],
+          "feeds": [
+            {"instrument": "KURU.XAUT0USDC"},
+            {"instrument": "OKX.XAUUSDTP"},
+            {"instrument": "BINANCE.XAUTUSDTP"}
+          ],
+          "starting_position": 0,
+          "pnl_valuation": "Midpoint:fair",
+          "pnl_monitor_params": {
+            "drawdown_reduce": 500,
+            "drawdown_shutdown": 1000
+          }
+        }
+        "#
+    }
+
+    fn test_dir(name: &str) -> PathBuf {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("algo-mm-{name}-{id}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 }
