@@ -181,7 +181,10 @@ Simulator timing fields:
 | `submit_latency_to_md_ms` | `0` | Delay from Strategy submit decision to simulated exchange visibility. |
 | `cancel_latency_to_md_ms` | `0` | Delay from Strategy cancel decision to simulated exchange visibility. |
 | `modify_latency_to_md_ms` | `cancel_latency_to_md_ms` | Delay for modify-style requests. |
-| `fill_delta_vs_md_ms` | `0` | Timestamp delta between the market-data event that caused a fill and when the fill response is visible to Strategy. May be positive or negative. |
+| `fill_delta_vs_md_ms` | `0` | Timestamp delta between the market-data event that caused a fill and when the fill response is visible to Strategy. May be positive or negative, but negative values do not rewind replay before already-processed packets or clock ticks. |
+
+See [Execution And Simulator Semantics](../concepts/execution-and-simulator-semantics.md)
+for how these fields interact with replay timestamps, fills, and response CSVs.
 
 Simulation outputs:
 

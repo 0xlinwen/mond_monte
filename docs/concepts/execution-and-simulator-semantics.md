@@ -1,0 +1,190 @@
+# Execution And Simulator Semantics
+
+This page explains how historical simulation turns Strategy decisions into
+simulated exchange responses, how request latency is modeled, and how simulator
+time relates to replayed market data.
+
+## Table of Contents
+
+- [Core Objects](#core-objects)
+- [Request Lifecycle](#request-lifecycle)
+- [Simulator Time](#simulator-time)
+- [Latency Parameters](#latency-parameters)
+- [Submit, Cancel, Modify, And Fill Behavior](#submit-cancel-modify-and-fill-behavior)
+- [Outputs](#outputs)
+- [Batch And Multi-Instrument Simulation](#batch-and-multi-instrument-simulation)
+- [Practical Interpretation](#practical-interpretation)
+
+## Core Objects
+
+Execution uses three layers of objects:
+
+- `OrderIntent`: an Actor-level wish, such as submit, cancel, or modify.
+- `OrderRequest`: a venue-facing request accepted by Strategy risk gates and
+  `OrderManager`.
+- `OrderEvent`: a venue response consumed by the Strategy, such as accepted,
+  cancel accepted, modify accepted, fill, expiry, or rejection.
+
+`actions.csv` records venue-facing `OrderRequest`s and their decision context.
+`responses.csv` records simulated exchange responses and fills. The Strategy
+consumes `OrderEvent`s from the simulator in the same shape as it consumes live
+venue events.
+
+## Request Lifecycle
+
+A normal simulation cycle looks like this:
+
+1. Historical replay emits a market-data packet or `TimeClock` tick.
+2. The simulation handler advances the simulator to that timestamp and polls
+   any due order events.
+3. The Strategy processes the packet or tick through the same Signal, Actor,
+   and `OrderManager` path used by live trading.
+4. Accepted Actor intents become `OrderRequest`s.
+5. `StrategyRunner` sends those requests to the simulator and writes action
+   records.
+6. The simulation handler advances the simulator again to the same timestamp
+   and polls newly due responses.
+
+Order-event callbacks may generate follow-up intents. For example, a fill can
+cause an Actor to cancel, replace, or submit another order. Those follow-up
+requests go through the same `OrderManager`, simulator, action-record, and
+response path.
+
+## Simulator Time
+
+The simulator does not run on wall-clock time. It runs on the replay timeline:
+nanosecond timestamps from historical market-data packets and scheduled
+`TimeClock` ticks.
+
+Pending simulator work becomes visible when the handler calls
+`advance_to(timestamp)` with a timestamp greater than or equal to that pending
+work's visibility time. If no packet or clock tick lands exactly on a visibility
+timestamp, the event is emitted on the next replay timestamp that advances past
+it. At the end of a simulation, the runner advances the simulator to `end_ns`
+and polls once more, so responses due before the end of the window are flushed.
+
+For market-data packets, the simulator sees the packet before the Strategy sees
+it. That lets fills caused by the current packet be polled before the Strategy
+processes the same packet's Signal updates when the fill response is visible at
+or before that packet timestamp.
+
+## Latency Parameters
+
+Each simulator config has one executable instrument and these timing fields:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `submit_latency_to_md_ms` | `0` | Delay from a Strategy submit decision to when the simulated order becomes visible on the replay timeline. |
+| `cancel_latency_to_md_ms` | `0` | Delay from a Strategy cancel decision to when the cancel reaches the simulated exchange. |
+| `modify_latency_to_md_ms` | `cancel_latency_to_md_ms` | Delay from a Strategy modify decision to when the modify reaches the simulated exchange. |
+| `fill_delta_vs_md_ms` | `0` | Timestamp delta between the market-data event that caused a fill and the fill response timestamp visible to the Strategy. May be positive or negative, with the negative-value limitation below. |
+
+The `*_latency_to_md_ms` fields are nonnegative request delays. If a submit is
+sent at timestamp `t` with `submit_latency_to_md_ms = 400`, the order can be
+accepted, matched, or rest in the simulated book when replay time reaches
+`t + 400ms`.
+
+`fill_delta_vs_md_ms` is different: it shifts fill response timestamps relative
+to the market-data event that caused the fill. A positive value delays fill
+visibility. A negative value gives the fill an earlier timestamp, but the fill
+is still only discovered after the simulator processes the market-data update
+that caused it.
+
+Important limitation: negative `fill_delta_vs_md_ms` does not rewind the replay
+loop. It can stamp the fill with an earlier timestamp and make it available
+immediately after the causing market-data update is processed, but any packets
+or clock ticks between that earlier timestamp and the causing update have
+already run. Treat negative values as a timestamp/order-display approximation,
+not a fully causal early-fill simulation.
+
+## Submit, Cancel, Modify, And Fill Behavior
+
+Submits support GTC limit orders and IOC orders.
+
+- A submit request is scheduled at `request.timestamp +
+  submit_latency_to_md_ms`.
+- At visibility time, the simulator emits `Accepted` unless the local order id
+  is a duplicate.
+- A newly accepted order is attached behind the last real order currently known
+  at the same price level.
+- A crossing order immediately matches against real resting liquidity at
+  visibility time.
+- IOC orders match immediately at visibility time and then emit `Expired` for
+  any unfilled remainder.
+
+Cancels are also scheduled:
+
+- If the target order is live or still pending submission, the cancel is
+  scheduled at `request.timestamp + cancel_latency_to_md_ms`.
+- If the cancel arrives before a pending submit becomes visible, the pending
+  submit is removed and `CancelAccepted` is emitted.
+- If the order is unknown at request time, the simulator emits
+  `CancelRejected` immediately.
+- If the order disappears before the scheduled cancel arrives, the simulator
+  emits `CancelRejected` at cancel visibility time.
+
+Modifies behave like cancels with a replacement price and quantity:
+
+- The default modify latency is the cancel latency.
+- At visibility time, the order's side, price, size, remaining size, and queue
+  attachment are updated.
+- A modified crossing order can match immediately.
+- Unknown orders produce `ModifyRejected`.
+
+Fills are driven by market data:
+
+- Trades through a resting simulated limit price fill eligible simulated
+  orders.
+- Trades at a simulated order's price can fill the order when its queue
+  attachment is no longer ahead of it.
+- Order-book venues such as Kuru and Perpl use order-level queue information
+  when available.
+- Fully filled orders are removed from the simulator, and pending cancels or
+  modifies for that order are removed.
+
+## Outputs
+
+Historical simulation writes three main CSV streams:
+
+- `actions.csv`: Strategy submit, cancel, modify, and IOC decisions with
+  decision context.
+- `responses.csv`: simulated `accepted`, `cancel_accepted`,
+  `modify_accepted`, `expired`, and `fill` rows.
+- `states.csv`: Strategy mode, position, PnL, drawdown, and fair-value validity
+  snapshots.
+
+Rejected order events are still consumed by the Strategy event path. They are
+not currently written to `responses.csv`.
+
+The summary JSON reports aggregate PnL and instrument stats. For single-case
+simulations, the top-level fields are `pnl`, `closed_usd`, and `instr_stats`.
+
+## Batch And Multi-Instrument Simulation
+
+A simulation config can specify either `simulator` for one executable
+instrument or `simulators` for multiple executable instruments. Each simulator
+owns the simulated book and pending requests for exactly one instrument.
+
+In batch simulation, market data and Signal evaluation are shared across cases,
+but each case has its own Strategy state, `OrderManager`, and simulator copy.
+One strategy case cannot consume simulated liquidity from another case.
+
+When multiple instrument simulators emit events, the multi-instrument wrapper
+sorts polled events by event timestamp before returning them to the Strategy.
+
+## Practical Interpretation
+
+Use zero submit/cancel latency when you want an optimistic, event-ordering
+smoke test. Use positive submit and cancel latency when you want the Strategy
+to experience queue and cancellation risk on the replay timeline.
+
+Use `fill_delta_vs_md_ms = 0` when the fill response should be visible at the
+same timestamp as the market-data event that caused it. Use a positive fill
+delta to model slower fill reports. Avoid negative fill deltas for production
+research assumptions until the simulator can insert those fills into the replay
+timeline before intervening packets and clock ticks. Today, a negative value
+only changes the fill timestamp and the immediate post-discovery ordering.
+
+See [Build A Strategy](../core-workflow/build-a-strategy.md),
+[Config Schema](../reference/config-schema.md), and
+[`crates/simulator/README.md`](../../crates/simulator/README.md).

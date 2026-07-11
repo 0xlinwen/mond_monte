@@ -118,7 +118,10 @@ reaches `start_ns`, the same packet/clock ordering drives simulated trading.
 
 Orders are applied to `algo-mm-simulator`, which emits normalized accepts,
 rejects, cancels, and fills. The Strategy consumes those order events just as it
-would consume events from a live exchange adapter.
+would consume events from a live exchange adapter. See
+[Execution And Simulator Semantics](../concepts/execution-and-simulator-semantics.md)
+for the order lifecycle, simulator latency parameters, fill timing, and
+response CSV semantics.
 
 For batch simulation, the replay path is still one `VenueEventLoop` and one
 shared `MarketDataEngine`; only strategy/order state and simulated liquidity are
@@ -130,11 +133,12 @@ Simulation writes:
 
 - `actions.csv`: strategy submits, cancels, and IOC submits with the decision
   context.
-- `responses.csv`: simulated order acceptances, cancel acceptances, and fills.
+- `responses.csv`: simulated order acceptances, cancel/modify acceptances,
+  expiries, and fills.
 - a summary JSON containing aggregate counts, PnL, and ending position.
 
-See [`crates/simulator/README.md`](../../crates/simulator/README.md) for
-simulator queue and fill assumptions.
+See [`crates/simulator/README.md`](../../crates/simulator/README.md) for lower
+level simulator queue and fill assumptions.
 
 ## Run A Historical Simulation
 
@@ -189,7 +193,11 @@ simulation = StrategySimulation(
     start_ns=1782694800000000000,
     end_ns=1782694860000000000,
     output=output,
-    simulator=SimulatorConfig("KURU.MONUSDC", fill_delta_vs_md_ms=-25),
+    simulator=SimulatorConfig(
+        "KURU.MONUSDC",
+        submit_latency_to_md_ms=400,
+        cancel_latency_to_md_ms=400,
+    ),
     instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
     tick_sizes={"KURU.MONUSDC": 0.000001},
 )

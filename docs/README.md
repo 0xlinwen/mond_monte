@@ -25,11 +25,13 @@ Start with the full research workflow in
 
 ## Core Concepts
 
+- [Market Data](concepts/market-data.md)
 - [Market Updates And Packets](concepts/market-updates-and-packets.md)
 - [Callback Structure](concepts/callback-structure.md)
 - [Signals](concepts/signals.md)
 - [Actors](concepts/actors.md)
 - [Strategies](concepts/strategies/README.md)
+- [Execution And Simulator Semantics](concepts/execution-and-simulator-semantics.md)
 - [Replay vs Live](concepts/replay-vs-live.md)
 
 ## Core Workflow
