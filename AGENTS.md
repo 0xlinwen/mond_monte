@@ -1,4 +1,4 @@
-# Codex Instructions
+# Repository Instructions
 
 ## Git Commit Messages
 
@@ -47,6 +47,8 @@
 - If the fixture outputs change, inspect the action, response, state, and result
   diffs from the perspective of an independent reviewer. Confirm the change is
   explained by the actor or strategy behavior change before committing.
+- If a change causes any simulation test to become much worse, currently
+  defined as new PnL <= -1000, especially point this out to the user.
 
 ## Performance Optimization Workflow
 
