@@ -1,0 +1,125 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+
+SCRIPT_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "scripts/research/kuru_xaut0usdc/build_kuru_xaut0usdc_runtime_config.py"
+)
+SPEC = importlib.util.spec_from_file_location("build_kuru_xaut0usdc_runtime_config", SCRIPT_PATH)
+assert SPEC is not None
+runtime_config = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = runtime_config
+assert SPEC.loader is not None
+SPEC.loader.exec_module(runtime_config)
+
+
+class KuruXaut0RuntimeConfigTests(unittest.TestCase):
+    def test_default_runtime_config_targets_the_selected_hetzner_strategy(self) -> None:
+        payload = runtime_config.build_runtime_config_payload()
+
+        self.assertEqual(
+            payload["strategy_id"],
+            "Strategy:kuru_xaut0usdc_qty_0p05_edge_2bps",
+        )
+        self.assertEqual(payload["default_tick_size"], 0.000001)
+        self.assertEqual(
+            payload["post_trade"]["jsonl_path"],
+            "/data/post_trade/kuru_xaut0usdc/qty_0p05_edge_2bps.jsonl",
+        )
+        self.assertEqual(
+            payload["venue"],
+            {
+                "type": "Kuru",
+                "instrument": "KURU.XAUT0USDC",
+                "market_address": "0x851145eaefdc37956b08da829fa31722199f3f07",
+                "symbol": "XAUT0_USDC",
+                "limit_post_only": True,
+                "ioc_fill_or_kill": False,
+                "ioc_use_margin": False,
+            },
+        )
+
+        strategy = payload["strategy"]
+        self.assertEqual(payload["pnl_valuation"], strategy["pnl_valuation"])
+        self.assertEqual(len(strategy["actors"]), 1)
+        actor = strategy["actors"][0]
+        self.assertEqual(actor["type"], "Quoter")
+        self.assertEqual(actor["instrument"], "KURU.XAUT0USDC")
+        self.assertEqual(actor["quantity"], 0.05)
+        self.assertEqual(actor["max_position"], 0.4)
+        self.assertEqual(actor["baseline_edge_bps"], 2)
+        self.assertEqual(actor["price_change_mode"], "cancel_and_submit")
+
+        feed_instruments = {feed["instrument"] for feed in strategy["feeds"]}
+        self.assertEqual(
+            feed_instruments,
+            {"KURU.XAUT0USDC", "OKX.XAUUSDTP", "BINANCE.XAUTUSDTP"},
+        )
+        signal_ids = {signal["id"] for signal in strategy["signals"]}
+        self.assertIn(payload["pnl_valuation"], signal_ids)
+        self.assertIn(actor["valuation"], signal_ids)
+
+    def test_runtime_config_write_round_trips_as_json(self) -> None:
+        payload = runtime_config.build_runtime_config_payload(
+            post_trade_jsonl="target/post_trade/{case_name}.jsonl",
+        )
+
+        with TemporaryDirectory() as tmp:
+            output = runtime_config.write_runtime_config(
+                Path(tmp) / "runtime.json",
+                payload,
+            )
+            written = json.loads(output.read_text(encoding="utf-8"))
+
+        self.assertEqual(written, payload)
+        self.assertEqual(
+            written["post_trade"]["jsonl_path"],
+            "target/post_trade/qty_0p05_edge_2bps.jsonl",
+        )
+
+    def test_validation_command_points_at_algo_mm_bot(self) -> None:
+        self.assertEqual(
+            runtime_config.validation_command(
+                "target/live/kuru_xaut0usdc/runtime.json",
+                prod_strategy_id=17,
+                mode="dry-run",
+            ),
+            [
+                "cargo",
+                "run",
+                "-q",
+                "-p",
+                "algo-mm-runtime",
+                "--bin",
+                "algo_mm_bot",
+                "--",
+                "--config",
+                "target/live/kuru_xaut0usdc/runtime.json",
+                "--prod-strategy-id",
+                "17",
+                "--dry-run",
+            ],
+        )
+
+    def test_entrypoint_help(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "--help"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Build a live Kuru RuntimeConfig", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

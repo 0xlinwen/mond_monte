@@ -34,6 +34,7 @@ Keep these direct entrypoints working:
 - `scripts/market_data/hourly_volume.py`
 - `scripts/notebooks/start_notebook_server.sh`
 - `scripts/presentations/build_demo_presentation.py`
+- `scripts/research/kuru_xaut0usdc/build_kuru_xaut0usdc_runtime_config.py`
 - `scripts/research/kuru_xaut0usdc/fit_kuru_xaut0usdc_valuation.py`
 - `scripts/research/kuru_xaut0usdc/kuru_xaut0usdc_valuation.json`
 - `scripts/research/kuru_xaut0usdc/run_kuru_xaut0usdc_sims.py`
