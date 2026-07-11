@@ -14,9 +14,12 @@ use algo_mm_engine::{
 use algo_mm_feed::{BookUpdate, Feed};
 use algo_mm_valuation::SignalNotification;
 use anyhow::{Result, anyhow, bail};
-use std::collections::{BTreeMap, BTreeSet};
 #[cfg(feature = "profiling")]
 use std::time::Instant;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 pub(crate) struct SignalDumpCsvHandler<'a> {
     pub(crate) market_data: &'a mut MarketDataEngine,
@@ -994,46 +997,64 @@ impl DataCaptureProcess {
 
     #[cfg_attr(feature = "profiling", allow(dead_code))]
     pub(crate) fn to_csv(&self) -> String {
-        let mut rows = Vec::with_capacity(self.rows.len() + 1);
-        rows.push(self.columns.join(","));
-        rows.extend(self.rows.iter().map(CaptureRow::to_csv));
-        rows.join("\n") + "\n"
+        let mut csv = String::new();
+        self.write_csv_header(&mut csv);
+        for row in &self.rows {
+            row.write_csv_line(&mut csv);
+        }
+        csv
     }
 
     #[cfg(feature = "profiling")]
     pub(crate) fn to_csv_profiled(&mut self) -> String {
         let start = self.profile.enabled().then(Instant::now);
-        let mut rows = Vec::with_capacity(self.rows.len() + 1);
-        rows.push(self.columns.join(","));
+        let mut csv = String::new();
+        self.write_csv_header(&mut csv);
         for row in &self.rows {
             let row_start = self.profile.enabled().then(Instant::now);
-            rows.push(row.to_csv());
+            row.write_csv_line(&mut csv);
             if let Some(row_start) = row_start {
                 self.profile.csv_rows.record(row_start.elapsed());
             }
         }
-        let csv = rows.join("\n") + "\n";
         if let Some(start) = start {
             self.profile.csv_total.record(start.elapsed());
         }
         csv
     }
+
+    fn write_csv_header(&self, csv: &mut String) {
+        write_csv_cells(csv, self.columns.iter().map(String::as_str));
+        csv.push('\n');
+    }
 }
 
 impl CaptureRow {
-    fn to_csv(&self) -> String {
-        let mut columns = vec![self.timestamp_ns.to_string()];
-        columns.extend(
-            self.sampler_fired
-                .iter()
-                .map(|fired| if *fired { "1" } else { "0" }.to_owned()),
-        );
-        columns.extend(self.signal_values.iter().cloned());
-        columns.extend(
-            self.lookahead_values
-                .iter()
-                .map(|value| value.clone().unwrap_or_default()),
-        );
-        columns.join(",")
+    fn write_csv_line(&self, csv: &mut String) {
+        write!(csv, "{}", self.timestamp_ns).expect("write to string");
+        for fired in &self.sampler_fired {
+            csv.push(',');
+            csv.push_str(if *fired { "1" } else { "0" });
+        }
+        for value in &self.signal_values {
+            csv.push(',');
+            csv.push_str(value);
+        }
+        for value in &self.lookahead_values {
+            csv.push(',');
+            if let Some(value) = value {
+                csv.push_str(value);
+            }
+        }
+        csv.push('\n');
+    }
+}
+
+fn write_csv_cells<'a>(csv: &mut String, cells: impl IntoIterator<Item = &'a str>) {
+    for (index, cell) in cells.into_iter().enumerate() {
+        if index > 0 {
+            csv.push(',');
+        }
+        csv.push_str(cell);
     }
 }
