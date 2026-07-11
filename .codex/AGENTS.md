@@ -48,6 +48,20 @@
   diffs from the perspective of an independent reviewer. Confirm the change is
   explained by the actor or strategy behavior change before committing.
 
+## Performance Optimization Workflow
+
+- When optimizing code performance, the user will usually name one or more
+  target capture or simulation fixtures.
+- Profile the named target fixtures before changing code and record the
+  baseline timing/profile numbers.
+- Make the optimization, then rerun profiling on the same target fixtures with
+  the same command, data, and build mode.
+- If the change improves performance, run all capture and simulation fixture
+  tests and ensure none broke before committing:
+  `PYTHONPATH=src python3 -m unittest tests.test_data_capture tests.test_strategy_simulation`.
+- Commit the optimization only after the profile comparison is positive and the
+  fixture suites pass.
+
 ## Capture Test Diffs
 
 - When changing or regenerating capture tests, review the fixture and snapshot
