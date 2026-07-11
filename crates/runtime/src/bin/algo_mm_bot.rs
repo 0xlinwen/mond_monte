@@ -1,16 +1,27 @@
 use algo_mm_config::RuntimeConfig;
 use algo_mm_core::{InstrumentId, VenueOrderId};
+use algo_mm_engine::{
+    ClockTick, EventLoopClockConfig, EventLoopHandler, MarketDataPacket, VenueEventLoop,
+};
+use algo_mm_execution::{
+    CancelOrderRequest, ExecutionError, ExecutionVenue, ModifyOrderRequest, OrderEvent,
+    SubmitOrderRequest,
+};
 use algo_mm_market_data::live_consume::{
     EnvelopeMeta, NatsClient, market_data_subject_for_instrument, parse_market_data_envelope,
 };
 use algo_mm_market_data::live_publish::nats_addr_from_url;
 use algo_mm_runtime::{
-    KuruRuntime, RuntimeBuildError, build_kuru_runner_with_prod_strategy_id, open_post_trade_sink,
+    RuntimeBuildError, RuntimeJsonlPostTradeSink, build_kuru_runner_with_prod_strategy_id,
+    build_strategy_engine_with_prod_strategy_id, open_post_trade_sink,
+};
+use algo_mm_strategy::{
+    StrategyEngineCycle, StrategyEngineOrderEventCycle, StrategyRunner, StrategyRunnerError,
 };
 use algo_mm_valuation::SignalRegistry;
 use algo_mm_venues::kuru::{
     KuruCancelOrderRequest, KuruClientError, KuruExecutionClient, KuruIocOrderRequest,
-    KuruLimitOrderRequest, KuruModifyOrderRequest, KuruOrderEvent, KuruTradeSideMode,
+    KuruLimitOrderRequest, KuruModifyOrderRequest, KuruOrderEvent,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -263,14 +274,7 @@ fn run_shadow_live(
 ) -> Result<String, CliError> {
     let sink = open_post_trade_sink(config)?;
     let subjects = shadow_subjects(config, &settings.subjects)?;
-    let mut runtime = KuruRuntime::from_config_with_prod_strategy_id(
-        config,
-        ShadowKuruClient::default(),
-        sink,
-        &SignalRegistry::with_builtins(),
-        KuruTradeSideMode::MakerOrder,
-        prod_strategy_id,
-    )?;
+    let mut runtime = ShadowRuntime::from_config(config, sink, prod_strategy_id)?;
 
     if settings.max_messages == Some(0) {
         return Ok(format!(
@@ -335,7 +339,7 @@ fn run_shadow_live(
 }
 
 fn drain_shadow_venue(
-    runtime: &mut KuruRuntime<ShadowKuruClient, algo_mm_runtime::RuntimeJsonlPostTradeSink>,
+    runtime: &mut ShadowRuntime,
     stats: &mut ShadowLiveStats,
 ) -> Result<(), CliError> {
     loop {
@@ -347,6 +351,86 @@ fn drain_shadow_venue(
         }
         stats.record_order_event_cycles(&cycles);
     }
+}
+
+struct ShadowRuntime {
+    runner: StrategyRunner<ShadowExecutionVenue, RuntimeJsonlPostTradeSink>,
+    event_loop: VenueEventLoop,
+}
+
+impl ShadowRuntime {
+    fn from_config(
+        config: &RuntimeConfig,
+        sink: RuntimeJsonlPostTradeSink,
+        prod_strategy_id: u64,
+    ) -> Result<Self, RuntimeBuildError> {
+        let signal_registry = SignalRegistry::with_builtins();
+        let engine = build_strategy_engine_with_prod_strategy_id(
+            config,
+            &signal_registry,
+            prod_strategy_id,
+        )?;
+        let event_loop = VenueEventLoop::live(EventLoopClockConfig::from_signal_configs(
+            &config.strategy.signals,
+        )?);
+        Ok(Self {
+            runner: StrategyRunner::new(engine, ShadowExecutionVenue::default(), sink),
+            event_loop,
+        })
+    }
+
+    fn on_market_data_packet(
+        &mut self,
+        packet: MarketDataPacket,
+    ) -> Result<Vec<StrategyEngineCycle>, CliError> {
+        let mut handler = ShadowRuntimeLoopHandler {
+            runner: &mut self.runner,
+            cycles: Vec::new(),
+        };
+        self.event_loop
+            .process_live_packet(packet, &mut handler)
+            .map_err(|error| CliError::Shadow(format!("{error:?}")))?;
+        Ok(handler.cycles)
+    }
+
+    fn poll_venue(&mut self) -> Result<Vec<StrategyEngineOrderEventCycle>, CliError> {
+        self.runner
+            .poll_venue()
+            .map_err(|error| CliError::Shadow(format!("{error:?}")))
+    }
+}
+
+struct ShadowRuntimeLoopHandler<'a> {
+    runner: &'a mut StrategyRunner<ShadowExecutionVenue, RuntimeJsonlPostTradeSink>,
+    cycles: Vec<StrategyEngineCycle>,
+}
+
+impl EventLoopHandler for ShadowRuntimeLoopHandler<'_> {
+    type Error = CliError;
+
+    fn on_clock_tick(&mut self, tick: ClockTick) -> Result<(), Self::Error> {
+        if tick.time_clock {
+            self.cycles.push(
+                self.runner
+                    .on_time_clock(tick.timestamp_ns)
+                    .map_err(runner_error)?,
+            );
+        }
+        Ok(())
+    }
+
+    fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<(), Self::Error> {
+        self.cycles.push(
+            self.runner
+                .on_market_data_packet(packet)
+                .map_err(runner_error)?,
+        );
+        Ok(())
+    }
+}
+
+fn runner_error(error: StrategyRunnerError<std::io::Error>) -> CliError {
+    CliError::Shadow(format!("{error:?}"))
 }
 
 fn shadow_subjects(
@@ -476,64 +560,57 @@ impl KuruExecutionClient for NoopKuruClient {
 }
 
 #[derive(Default)]
-struct ShadowKuruClient {
+struct ShadowExecutionVenue {
     next_venue_order_id: u64,
-    events: VecDeque<KuruOrderEvent>,
+    events: VecDeque<OrderEvent>,
 }
 
-impl ShadowKuruClient {
+impl ShadowExecutionVenue {
     fn next_venue_order_id(&mut self) -> VenueOrderId {
         self.next_venue_order_id += 1;
         VenueOrderId::from(format!("shadow-{}", self.next_venue_order_id))
     }
 }
 
-impl KuruExecutionClient for ShadowKuruClient {
-    fn submit_limit(&mut self, request: KuruLimitOrderRequest) -> Result<(), KuruClientError> {
-        let venue_order_id = self.next_venue_order_id();
-        self.events.push_back(KuruOrderEvent::Accepted {
-            timestamp: request.timestamp,
-            client_order_id: request.client_order_id,
-            venue_order_id,
-        });
-        Ok(())
-    }
-
-    fn submit_ioc(&mut self, request: KuruIocOrderRequest) -> Result<(), KuruClientError> {
+impl ExecutionVenue for ShadowExecutionVenue {
+    fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError> {
         let venue_order_id = self.next_venue_order_id();
         let timestamp = request.timestamp;
         let client_order_id = request.client_order_id;
-        self.events.push_back(KuruOrderEvent::Accepted {
+        let time_in_force = request.time_in_force;
+        self.events.push_back(OrderEvent::Accepted {
             timestamp,
             client_order_id: client_order_id.clone(),
             venue_order_id,
         });
-        self.events.push_back(KuruOrderEvent::Expired {
-            timestamp,
-            client_order_id,
-        });
+        if time_in_force == algo_mm_core::TimeInForce::Ioc {
+            self.events.push_back(OrderEvent::Expired {
+                timestamp,
+                client_order_id,
+            });
+        }
         Ok(())
     }
 
-    fn modify_order(&mut self, request: KuruModifyOrderRequest) -> Result<(), KuruClientError> {
-        self.events.push_back(KuruOrderEvent::ModifyAccepted {
+    fn modify(&mut self, request: ModifyOrderRequest) -> Result<(), ExecutionError> {
+        self.events.push_back(OrderEvent::ModifyAccepted {
             timestamp: request.timestamp,
             client_order_id: request.client_order_id,
             price: request.price,
-            quantity: request.size,
+            quantity: request.quantity,
         });
         Ok(())
     }
 
-    fn cancel_order(&mut self, request: KuruCancelOrderRequest) -> Result<(), KuruClientError> {
-        self.events.push_back(KuruOrderEvent::CancelAccepted {
+    fn cancel(&mut self, request: CancelOrderRequest) -> Result<(), ExecutionError> {
+        self.events.push_back(OrderEvent::CancelAccepted {
             timestamp: request.timestamp,
             client_order_id: request.client_order_id,
         });
         Ok(())
     }
 
-    fn poll_events(&mut self) -> Vec<KuruOrderEvent> {
+    fn poll(&mut self) -> Vec<OrderEvent> {
         self.events.drain(..).collect()
     }
 }
@@ -641,46 +718,45 @@ mod tests {
     }
 
     #[test]
-    fn shadow_client_accepts_submits_and_cancels_locally() {
-        let mut client = ShadowKuruClient::default();
-        client
-            .submit_limit(KuruLimitOrderRequest {
+    fn shadow_venue_accepts_submits_and_cancels_without_venue_ids() {
+        let mut venue = ShadowExecutionVenue::default();
+        venue
+            .submit(SubmitOrderRequest {
                 timestamp: 10,
                 client_order_id: "client-1".into(),
+                actor_id: "Quoter:q".into(),
                 instrument: "KURU.XAUT0USDC".into(),
-                market_address: "0xmarket".to_owned(),
                 side: algo_mm_core::Side::Buy,
-                is_buy: true,
+                order_type: algo_mm_core::OrderType::Limit,
+                time_in_force: algo_mm_core::TimeInForce::Gtc,
                 price: 1.0,
-                size: 2.0,
-                post_only: true,
+                quantity: 2.0,
             })
             .unwrap();
 
         assert_eq!(
-            client.poll_events(),
-            vec![KuruOrderEvent::Accepted {
+            venue.poll(),
+            vec![OrderEvent::Accepted {
                 timestamp: 10,
                 client_order_id: "client-1".into(),
                 venue_order_id: "shadow-1".into(),
             }]
         );
 
-        client
-            .cancel_order(KuruCancelOrderRequest {
+        venue
+            .cancel(CancelOrderRequest {
                 timestamp: 11,
                 client_order_id: "client-1".into(),
-                venue_order_id: "shadow-1".into(),
+                venue_order_id: None,
+                actor_id: "Quoter:q".into(),
                 instrument: "KURU.XAUT0USDC".into(),
-                market_address: "0xmarket".to_owned(),
                 side: algo_mm_core::Side::Buy,
-                is_buy: true,
             })
             .unwrap();
 
         assert_eq!(
-            client.poll_events(),
-            vec![KuruOrderEvent::CancelAccepted {
+            venue.poll(),
+            vec![OrderEvent::CancelAccepted {
                 timestamp: 11,
                 client_order_id: "client-1".into(),
             }]
