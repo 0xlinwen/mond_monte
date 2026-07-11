@@ -37,6 +37,7 @@ pub struct StrategyEngineCycle {
     pub signal_notifications: Vec<SignalNotification>,
     pub end_of_packet_signal_notifications: Vec<SignalNotification>,
     pub metrics: Option<StrategyMetrics>,
+    pub pnl_valuation_values: Option<BTreeMap<InstrumentId, f64>>,
     pub order_intents: Vec<OrderIntent>,
     pub order_requests: Vec<OrderRequest>,
     pub action_records: Vec<ActionRecord>,
@@ -205,6 +206,7 @@ impl StrategyEngine {
             signal_notifications,
             end_of_packet_signal_notifications,
             metrics: None,
+            pnl_valuation_values: None,
             order_intents: Vec::new(),
             order_requests: Vec::new(),
             action_records: Vec::new(),
@@ -236,6 +238,7 @@ impl StrategyEngine {
             signal_notifications,
             end_of_packet_signal_notifications,
             metrics: None,
+            pnl_valuation_values: None,
             order_intents: Vec::new(),
             order_requests: Vec::new(),
             action_records: Vec::new(),
@@ -290,6 +293,7 @@ impl StrategyEngine {
                 signal_notifications: Vec::new(),
                 end_of_packet_signal_notifications: Vec::new(),
                 metrics: None,
+                pnl_valuation_values: None,
                 order_intents: Vec::new(),
                 order_requests: Vec::new(),
                 action_records: Vec::new(),
@@ -320,6 +324,7 @@ impl StrategyEngine {
                 signal_notifications: Vec::new(),
                 end_of_packet_signal_notifications: Vec::new(),
                 metrics: None,
+                pnl_valuation_values: None,
                 order_intents: Vec::new(),
                 order_requests: Vec::new(),
                 action_records: Vec::new(),
@@ -478,6 +483,7 @@ impl StrategyEngine {
         let cycle_start = profile_start(self.profile.enabled());
         let prior_mode = self.strategy.state.mode;
         let metrics = self.mark_to_fair_value_from(fair_values, timestamp);
+        let pnl_valuation_values = self.pnl_valuation_values_from(fair_values);
         let force_all = force_actor_evaluation || self.strategy.state.mode != prior_mode;
         let notifications = signal_notifications.as_slice();
         if !force_all
@@ -489,6 +495,7 @@ impl StrategyEngine {
                 signal_notifications: signal_notifications.into_stored(),
                 end_of_packet_signal_notifications: Vec::new(),
                 metrics,
+                pnl_valuation_values,
                 order_intents: Vec::new(),
                 order_requests: Vec::new(),
                 action_records: Vec::new(),
@@ -528,6 +535,7 @@ impl StrategyEngine {
             signal_notifications: signal_notifications.into_stored(),
             end_of_packet_signal_notifications: Vec::new(),
             metrics,
+            pnl_valuation_values,
             order_intents,
             order_requests,
             action_records,
@@ -624,6 +632,7 @@ impl StrategyEngine {
             cycle.action_records.extend(action_records);
         }
 
+        cycle.pnl_valuation_values = self.pnl_valuation_values_from(fair_values);
         cycle.end_of_packet_signal_notifications = signal_notifications.into_stored();
         #[cfg(feature = "profiling")]
         match trigger_type {

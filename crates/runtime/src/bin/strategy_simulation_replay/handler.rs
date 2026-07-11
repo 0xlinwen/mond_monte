@@ -74,7 +74,7 @@ impl SimulationReplayHandler {
             &mut self.last_metrics,
             &mut self.state_records,
         );
-        self.record_latest_pnl_valuations_from_engine();
+        self.record_latest_pnl_valuations(cycle.pnl_valuation_values.as_ref());
         count_order_requests(
             &cycle.order_requests,
             &mut self.submitted_orders,
@@ -149,6 +149,12 @@ impl SimulationReplayHandler {
         self.record_latest_pnl_valuations_from_engine();
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.record_order_event_cycle, record_start);
+    }
+
+    fn record_latest_pnl_valuations(&mut self, valuations: Option<&BTreeMap<InstrumentId, f64>>) {
+        if let Some(valuations) = valuations {
+            self.last_pnl_valuations = Some(valuations.clone());
+        }
     }
 
     fn record_latest_pnl_valuations_from_engine(&mut self) {
