@@ -53,7 +53,7 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
                 "instrument": "KURU.XAUT0USDC",
                 "market_address": "0x851145eaefdc37956b08da829fa31722199f3f07",
                 "symbol": "XAUT0_USDC",
-                "tick_size": 0.000001,
+                "tick_size": 0.01,
                 "max_order_quantity": 0.002,
                 "max_order_quote_notional": 10.0,
             },
