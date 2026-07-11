@@ -16,6 +16,7 @@ pub(crate) struct SimulationProfile {
     pub(crate) final_venue_poll: TimedCounter,
     pub(crate) csv_write: TimedCounter,
     pub(crate) summary_validation: TimedCounter,
+    pub(crate) summary_generation: TimedCounter,
     pub(crate) packets_loaded: u64,
     pub(crate) updates_loaded: u64,
     pub(crate) packets_seen: u64,
@@ -60,6 +61,7 @@ impl SimulationProfile {
         write_profile_counter_line(&mut output, "final_venue_poll", &self.final_venue_poll);
         write_profile_counter_line(&mut output, "csv_write", &self.csv_write);
         write_profile_counter_line(&mut output, "summary_validation", &self.summary_validation);
+        write_profile_counter_line(&mut output, "summary_generation", &self.summary_generation);
         output
     }
 }
