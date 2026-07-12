@@ -60,9 +60,10 @@ impl SharedState {
         self.broadcast(event);
     }
 
-    pub(crate) fn apply_strategy(&self, strategy: ViewerStrategy) {
+    pub(crate) fn apply_strategy(&self, mut strategy: ViewerStrategy) {
         let event = {
             let mut state = self.inner.lock().expect("viewer state poisoned");
+            strategy.received_unix_ms = unix_time_ms();
             state
                 .strategies
                 .insert(strategy.strategy_id.clone(), strategy);
@@ -121,6 +122,7 @@ impl ViewerState {
     pub(crate) fn snapshot(&self) -> ViewerSnapshot {
         ViewerSnapshot {
             sequence: self.snapshot_sequence,
+            now_unix_ms: unix_time_ms(),
             book_depth: self.config.book_depth,
             status: self.status.clone(),
             feeds: self.feeds.values().cloned().collect(),
@@ -133,6 +135,7 @@ impl ViewerState {
 #[derive(Clone, Serialize)]
 pub(crate) struct ViewerSnapshot {
     pub(crate) sequence: u64,
+    pub(crate) now_unix_ms: u128,
     pub(crate) book_depth: usize,
     pub(crate) status: ViewerStatus,
     pub(crate) feeds: Vec<ViewerFeed>,
@@ -193,6 +196,8 @@ pub(crate) struct ViewerStrategy {
     pub(crate) control_subject: String,
     pub(crate) timestamp_ns: u64,
     pub(crate) sequence: u64,
+    #[serde(default)]
+    pub(crate) received_unix_ms: u128,
     pub(crate) mode: String,
     pub(crate) position: f64,
     #[serde(default)]

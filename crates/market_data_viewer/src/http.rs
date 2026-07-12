@@ -38,17 +38,18 @@ fn handle_http_client(
     config: ViewerConfig,
 ) -> Result<()> {
     let request = HttpRequest::read(&stream)?;
-    let cors_headers = match cors_headers(&config, request.origin.as_deref()) {
-        Ok(headers) => headers,
-        Err(_) => {
-            return send_response(
-                &mut stream,
-                "403 Forbidden",
-                "text/plain; charset=utf-8",
-                b"forbidden\n",
-            );
-        }
-    };
+    let cors_headers =
+        match cors_headers(&config, request.origin.as_deref(), request.host.as_deref()) {
+            Ok(headers) => headers,
+            Err(_) => {
+                return send_response(
+                    &mut stream,
+                    "403 Forbidden",
+                    "text/plain; charset=utf-8",
+                    b"forbidden\n",
+                );
+            }
+        };
     if request.method == "OPTIONS" {
         let preflight_headers = format!(
             "{cors_headers}Access-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Accept, Content-Type\r\nAccess-Control-Max-Age: 600\r\n"
@@ -132,6 +133,7 @@ fn handle_http_client(
 struct HttpRequest {
     method: String,
     path: String,
+    host: Option<String>,
     origin: Option<String>,
     body: Vec<u8>,
 }
@@ -152,6 +154,7 @@ impl HttpRequest {
         }
         let method = parts[0].to_owned();
         let path = parts[1].split('?').next().unwrap_or(parts[1]).to_owned();
+        let mut host = None;
         let mut origin = None;
         let mut content_length = 0_usize;
         loop {
@@ -163,7 +166,9 @@ impl HttpRequest {
                 break;
             }
             if let Some((name, value)) = line.trim_end().split_once(':') {
-                if name.eq_ignore_ascii_case("origin") {
+                if name.eq_ignore_ascii_case("host") {
+                    host = Some(value.trim().to_owned());
+                } else if name.eq_ignore_ascii_case("origin") {
                     origin = Some(value.trim().to_owned());
                 } else if name.eq_ignore_ascii_case("content-length") {
                     content_length = value
@@ -186,6 +191,7 @@ impl HttpRequest {
         Ok(Self {
             method,
             path,
+            host,
             origin,
             body,
         })
@@ -220,7 +226,11 @@ fn send_response_with_headers(
     Ok(())
 }
 
-pub(crate) fn cors_headers(config: &ViewerConfig, origin: Option<&str>) -> Result<String> {
+pub(crate) fn cors_headers(
+    config: &ViewerConfig,
+    origin: Option<&str>,
+    host: Option<&str>,
+) -> Result<String> {
     let Some(origin) = origin else {
         return Ok(String::new());
     };
@@ -228,12 +238,30 @@ pub(crate) fn cors_headers(config: &ViewerConfig, origin: Option<&str>) -> Resul
         .allowed_origins
         .iter()
         .any(|allowed| allowed == origin)
+        || origin_matches_host(origin, host)
     {
         return Ok(format!(
             "Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true\r\nVary: Origin\r\n"
         ));
     }
     bail!("origin {origin} is not allowed")
+}
+
+fn origin_matches_host(origin: &str, host: Option<&str>) -> bool {
+    let Some(host) = host else {
+        return false;
+    };
+    origin_authority(origin).is_some_and(|authority| authority.eq_ignore_ascii_case(host.trim()))
+}
+
+fn origin_authority(origin: &str) -> Option<&str> {
+    let (_, rest) = origin.split_once("://")?;
+    let authority = rest.split('/').next().unwrap_or(rest);
+    if authority.is_empty() {
+        None
+    } else {
+        Some(authority)
+    }
 }
 
 fn send_sse(mut stream: TcpStream, shared: SharedState, cors_headers: &str) -> Result<()> {

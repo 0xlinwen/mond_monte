@@ -108,14 +108,36 @@ fn cors_headers_require_an_allowed_origin() {
         show_help: false,
     };
 
-    assert_eq!(cors_headers(&config, None).unwrap(), "");
-    assert!(cors_headers(&config, Some("https://viewer.example.com")).is_err());
+    assert_eq!(cors_headers(&config, None, None).unwrap(), "");
+    assert!(
+        cors_headers(
+            &config,
+            Some("https://viewer.example.com"),
+            Some("127.0.0.1:8787")
+        )
+        .is_err()
+    );
+
+    let same_origin = cors_headers(
+        &config,
+        Some("http://127.0.0.1:8787"),
+        Some("127.0.0.1:8787"),
+    )
+    .unwrap();
+    assert!(same_origin.contains("Access-Control-Allow-Origin: http://127.0.0.1:8787"));
 
     config
         .allowed_origins
         .push("https://viewer.example.com".to_owned());
-    let headers = cors_headers(&config, Some("https://viewer.example.com")).unwrap();
+    let headers = cors_headers(&config, Some("https://viewer.example.com"), None).unwrap();
     assert!(headers.contains("Access-Control-Allow-Origin: https://viewer.example.com"));
     assert!(headers.contains("Access-Control-Allow-Credentials: true"));
-    assert!(cors_headers(&config, Some("https://evil.example.com")).is_err());
+    assert!(
+        cors_headers(
+            &config,
+            Some("https://evil.example.com"),
+            Some("127.0.0.1:8787")
+        )
+        .is_err()
+    );
 }

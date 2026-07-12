@@ -185,6 +185,30 @@ main {
   font-weight: 750;
   padding: 3px 8px;
 }
+.telemetry-badge {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 750;
+  padding: 3px 8px;
+}
+.telemetry-live {
+  background: rgba(15, 118, 110, 0.12);
+  color: var(--good);
+}
+.telemetry-stale {
+  background: rgba(161, 98, 7, 0.12);
+  color: var(--warn);
+}
+.telemetry-offline {
+  background: var(--ask-soft);
+  color: var(--ask);
+}
+.telemetry-unknown {
+  background: var(--nav-bg);
+  color: var(--muted);
+}
 .strategy-metrics {
   display: grid;
   gap: 8px;
@@ -459,15 +483,20 @@ const ladders = new Set(initialMarkets());
 const MIN_LEVELS = 1;
 const MAX_LEVELS = 200;
 const DEFAULT_LEVELS = 15;
+const STRATEGY_STALE_MS = 3000;
+const STRATEGY_OFFLINE_MS = 10000;
 let latestStatus = { connection: "starting", message: "starting" };
 let serverBookDepth = 50;
 let maxLevels = initialMaxLevels();
 let maxLevelsIsUserSet = urlHasParam(URL_PARAM_LEVELS);
+let viewerClockOffsetMs = 0;
 let selectedAsset = "";
 let renderedAvailableKey = "";
 let renderedDatalistKey = "";
 let pendingAvailableRender = false;
 let emptyLaddersRendered = false;
+let strategyPanelRenderDeferred = false;
+let strategyPanelInteractionUntil = 0;
 
 const ASSET_GROUPS = [
   { key: "BTC", aliases: ["BTC"] },
@@ -498,6 +527,12 @@ els.themeToggle.addEventListener("click", () => {
   applyTheme(current === "dark" ? "light" : "dark");
 });
 applyTheme("light");
+
+window.setInterval(() => {
+  if (strategies.size > 0) {
+    renderStrategyPanel();
+  }
+}, 1000);
 
 els.levelsInput.value = String(maxLevels);
 
@@ -542,26 +577,25 @@ els.available.addEventListener("click", event => {
 els.strategyPanel.addEventListener("input", event => {
   const control = event.target.closest("[data-strategy-control]");
   if (!control) return;
-  const strategyId = control.dataset.strategyId;
-  const field = control.dataset.strategyControl;
-  const draft = strategyControlDrafts.get(strategyId) || {};
-  draft[field] = event.target.value;
-  strategyControlDrafts.set(strategyId, draft);
+  updateStrategyDraftField(control.dataset.strategyId, control.dataset.strategyControl, event.target.value);
 });
 
 els.strategyPanel.addEventListener("change", event => {
   const control = event.target.closest("[data-strategy-control]");
   if (!control) return;
-  const strategyId = control.dataset.strategyId;
-  const field = control.dataset.strategyControl;
-  const draft = strategyControlDrafts.get(strategyId) || {};
-  draft[field] = event.target.value;
-  strategyControlDrafts.set(strategyId, draft);
+  updateStrategyDraftField(control.dataset.strategyId, control.dataset.strategyControl, event.target.value);
+});
+
+els.strategyPanel.addEventListener("pointerdown", event => {
+  if (event.target.closest("[data-strategy-control], button[data-strategy-action]")) {
+    markStrategyPanelInteraction();
+  }
 });
 
 els.strategyPanel.addEventListener("click", event => {
   const button = event.target.closest("button[data-strategy-action]");
   if (!button) return;
+  markStrategyPanelInteraction();
   const strategyId = button.dataset.strategyId;
   const action = button.dataset.strategyAction;
   const draft = draftForStrategy(strategyId);
@@ -578,6 +612,14 @@ els.strategyPanel.addEventListener("click", event => {
   }
 });
 
+els.strategyPanel.addEventListener("focusout", () => {
+  window.setTimeout(() => {
+    if (strategyPanelRenderDeferred && !strategyPanelHasActiveControl()) {
+      renderStrategyPanel();
+    }
+  }, 0);
+});
+
 els.ladders.addEventListener("pointerdown", event => {
   if (event.button !== 0) return;
   removeLadderFromEvent(event);
@@ -592,6 +634,9 @@ function canonicalInstrument(value) {
 }
 
 function applySnapshot(snapshot) {
+  if (snapshot.now_unix_ms != null && Number.isFinite(Number(snapshot.now_unix_ms))) {
+    viewerClockOffsetMs = Date.now() - Number(snapshot.now_unix_ms);
+  }
   serverBookDepth = parseMaxLevels(snapshot.book_depth) || serverBookDepth;
   if (!maxLevelsIsUserSet) {
     maxLevels = Math.min(DEFAULT_LEVELS, serverBookDepth);
@@ -625,12 +670,28 @@ function render() {
 }
 
 function renderStrategyPanel() {
+  if (strategyPanelHasActiveControl()) {
+    strategyPanelRenderDeferred = true;
+    return;
+  }
+  strategyPanelRenderDeferred = false;
   const items = Array.from(strategies.values()).sort((a, b) => a.strategy_id.localeCompare(b.strategy_id));
   els.strategyPanel.innerHTML = items.map(renderStrategyCard).join("");
 }
 
+function strategyPanelHasActiveControl() {
+  const active = document.activeElement;
+  return Boolean(active && els.strategyPanel.contains(active) && active.closest("[data-strategy-control]"))
+    || Date.now() < strategyPanelInteractionUntil;
+}
+
+function markStrategyPanelInteraction() {
+  strategyPanelInteractionUntil = Date.now() + 1000;
+}
+
 function renderStrategyCard(strategy) {
   const draft = draftForStrategy(strategy.strategy_id);
+  const telemetry = strategyTelemetryStatus(strategy);
   const pnlValid = strategy.pnl_valuation_valid ? "valid" : "invalid";
   const openOrders = (strategy.active_orders || []).length;
   const actors = (strategy.actors || []).map(actor => `<tr>
@@ -643,11 +704,14 @@ function renderStrategyCard(strategy) {
     <div class="strategy-header">
       <span class="strategy-title">${escapeHtml(strategy.strategy_id)}</span>
       <span class="mode-badge">${escapeHtml(strategy.mode)}</span>
+      <span class="telemetry-badge ${telemetry.className}" title="${escapeHtml(telemetry.title)}">${escapeHtml(telemetry.label)}</span>
     </div>
     <div class="strategy-metrics">
       ${metric("PnL", formatMaybeNumber(strategy.pnl))}
       ${metric("Position", formatMaybeNumber(strategy.position))}
       ${metric("State", strategy.mode)}
+      ${metric("Seq", formatInteger(strategy.sequence))}
+      ${metric("Last Seen", telemetry.ageLabel)}
       ${metric("High Water", formatMaybeNumber(strategy.high_water_mark))}
       ${metric("Drawdown", formatMaybeNumber(strategy.drawdown))}
       ${metric("Fair Value", `${pnlValid} ${formatMaybeNumber(strategy.fair_value)}`)}
@@ -683,14 +747,76 @@ function metric(label, value) {
   return `<div class="metric"><div class="metric-label">${escapeHtml(label)}</div><div class="metric-value">${escapeHtml(value)}</div></div>`;
 }
 
+function strategyTelemetryStatus(strategy) {
+  const received = Number(strategy.received_unix_ms ?? 0);
+  if (!Number.isFinite(received) || received <= 0) {
+    return {
+      label: "Unknown",
+      className: "telemetry-unknown",
+      ageLabel: "unknown",
+      title: "No strategy telemetry receive time",
+    };
+  }
+  const ageMs = Math.max(0, currentViewerUnixMs() - received);
+  const ageLabel = `${formatDuration(ageMs)} ago`;
+  if (ageMs <= STRATEGY_STALE_MS) {
+    return {
+      label: "Live",
+      className: "telemetry-live",
+      ageLabel,
+      title: `Strategy telemetry received ${ageLabel}`,
+    };
+  }
+  if (ageMs <= STRATEGY_OFFLINE_MS) {
+    return {
+      label: "Stale",
+      className: "telemetry-stale",
+      ageLabel,
+      title: `Strategy telemetry received ${ageLabel}`,
+    };
+  }
+  return {
+    label: "Offline",
+    className: "telemetry-offline",
+    ageLabel,
+    title: `Strategy telemetry received ${ageLabel}`,
+  };
+}
+
+function currentViewerUnixMs() {
+  return Date.now() - viewerClockOffsetMs;
+}
+
+function updateStrategyDraftField(strategyId, field, value) {
+  const draft = draftForStrategy(strategyId);
+  draft[field] = value;
+  draft.dirty = { ...(draft.dirty || {}), [field]: true };
+  strategyControlDrafts.set(strategyId, draft);
+}
+
 function syncStrategyDraft(strategy) {
+  const fresh = draftFromStrategyStatus(strategy);
   const existing = strategyControlDrafts.get(strategy.strategy_id);
-  if (existing && document.activeElement?.dataset?.strategyId === strategy.strategy_id) return;
+  if (!existing) {
+    strategyControlDrafts.set(strategy.strategy_id, fresh);
+    return;
+  }
+  const dirty = existing.dirty || {};
   strategyControlDrafts.set(strategy.strategy_id, {
+    mode: dirty.mode ? existing.mode : fresh.mode,
+    drawdown_reduce: dirty.drawdown_reduce ? existing.drawdown_reduce : fresh.drawdown_reduce,
+    drawdown_shutdown: dirty.drawdown_shutdown ? existing.drawdown_shutdown : fresh.drawdown_shutdown,
+    dirty,
+  });
+}
+
+function draftFromStrategyStatus(strategy) {
+  return {
     mode: settableMode(strategy.mode),
     drawdown_reduce: String(strategy.drawdown_reduce ?? ""),
     drawdown_shutdown: String(strategy.drawdown_shutdown ?? ""),
-  });
+    dirty: {},
+  };
 }
 
 function draftForStrategy(strategyId) {
@@ -698,11 +824,7 @@ function draftForStrategy(strategyId) {
   if (!strategyControlDrafts.has(strategyId)) {
     syncStrategyDraft(strategy);
   }
-  return strategyControlDrafts.get(strategyId) || {
-    mode: settableMode(strategy.mode),
-    drawdown_reduce: String(strategy.drawdown_reduce ?? ""),
-    drawdown_shutdown: String(strategy.drawdown_shutdown ?? ""),
-  };
+  return strategyControlDrafts.get(strategyId) || draftFromStrategyStatus(strategy);
 }
 
 function settableMode(mode) {
@@ -715,19 +837,25 @@ async function sendStrategyControl(strategyId, payload) {
   if (strategyControlBusy.has(strategyId)) return;
   strategyControlBusy.add(strategyId);
   renderStrategyPanel();
+  const appliedFields = strategyControlFieldsForPayload(payload);
   try {
     const response = await fetch("/strategy-control", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ strategy_id: strategyId, ...payload }),
     });
-    const body = await response.json();
+    const body = await parseControlResponse(response);
     if (body.status) {
+      body.status.received_unix_ms = currentViewerUnixMs();
       strategies.set(body.status.strategy_id, body.status);
-      syncStrategyDraft(body.status);
     }
     if (!response.ok || !body.accepted) {
       window.alert(body.message || "strategy control rejected");
+    } else {
+      clearStrategyDraftDirtyFields(strategyId, appliedFields);
+      if (body.status) {
+        syncStrategyDraft(body.status);
+      }
     }
   } catch (error) {
     window.alert(String(error));
@@ -735,6 +863,35 @@ async function sendStrategyControl(strategyId, payload) {
     strategyControlBusy.delete(strategyId);
     render();
   }
+}
+
+async function parseControlResponse(response) {
+  const text = await response.text();
+  if (!text.trim()) {
+    return { accepted: response.ok, message: response.statusText || `HTTP ${response.status}` };
+  }
+  try {
+    return JSON.parse(text);
+  } catch (_) {
+    return { accepted: false, message: text.trim() || response.statusText || `HTTP ${response.status}` };
+  }
+}
+
+function strategyControlFieldsForPayload(payload) {
+  if (payload.command === "set_mode") return ["mode"];
+  if (payload.command === "set_drawdown_params") return ["drawdown_reduce", "drawdown_shutdown"];
+  return [];
+}
+
+function clearStrategyDraftDirtyFields(strategyId, fields) {
+  const draft = strategyControlDrafts.get(strategyId);
+  if (!draft || fields.length === 0) return;
+  const dirty = { ...(draft.dirty || {}) };
+  for (const field of fields) {
+    delete dirty[field];
+  }
+  draft.dirty = dirty;
+  strategyControlDrafts.set(strategyId, draft);
 }
 
 function renderStatus() {
@@ -899,6 +1056,21 @@ function formatQuantity(value) {
 function formatMaybeNumber(value) {
   if (value == null || !Number.isFinite(Number(value))) return "";
   return formatNumber(value, quantityDecimals(value));
+}
+
+function formatInteger(value) {
+  if (value == null || !Number.isFinite(Number(value))) return "";
+  return String(Math.trunc(Number(value)));
+}
+
+function formatDuration(ms) {
+  const seconds = Math.max(0, Math.floor(Number(ms) / 1000));
+  if (seconds <= 0) return "now";
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h`;
 }
 
 function formatNumber(value, decimals) {
