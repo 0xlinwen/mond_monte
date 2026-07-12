@@ -127,7 +127,7 @@ class SignalSerializationTests(unittest.TestCase):
                 target_notional=1000,
                 invalid_if_out_of_size=False,
             ),
-            PriceForRestingQuantity("COINBASE.MONUSD", levels=2),
+            PriceForRestingQuantity("COINBASE.MONUSD", max_depth_bps=25, levels=2),
             trade_price,
             TradePacketAccumulatorImpulse("BINANCE.MONUSDTP", "quantity"),
             BlockchainAttr("KURU.MONUSDC", "BlockNumber"),

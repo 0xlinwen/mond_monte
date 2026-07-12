@@ -1089,6 +1089,21 @@ pub(crate) fn required_f64_param(config: &SignalConfig, field: &str) -> Result<f
     }
 }
 
+pub(crate) fn optional_f64_param(
+    config: &SignalConfig,
+    field: &str,
+) -> Result<Option<f64>, BuildError> {
+    match config.params.get(field).and_then(Value::as_f64) {
+        Some(value) => Ok(Some(value)),
+        None if config.params.contains_key(field) => Err(BuildError::InvalidField {
+            signal: config.id.clone(),
+            field: field.to_owned(),
+            message: "must be a number".to_owned(),
+        }),
+        None => Ok(None),
+    }
+}
+
 pub(crate) fn optional_bool_param(
     config: &SignalConfig,
     field: &str,

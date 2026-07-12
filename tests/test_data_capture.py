@@ -409,8 +409,10 @@ class DataCaptureSpecTests(unittest.TestCase):
     def test_price_for_resting_quantity_serializes_metric_and_levels(self) -> None:
         signal = PriceForRestingQuantity(
             instrument="COINBASE.MONUSD",
+            max_depth_bps=25,
             metric="ask",
             levels=3,
+            max_size=1000,
         )
 
         payload = signal.to_json()
@@ -421,18 +423,27 @@ class DataCaptureSpecTests(unittest.TestCase):
         self.assertEqual(payload["instrument"], "COINBASE.MONUSD")
         self.assertEqual(payload["metric"], "ask")
         self.assertEqual(payload["levels"], 3)
+        self.assertEqual(payload["max_depth_bps"], 25)
+        self.assertEqual(payload["max_size"], 1000)
         self.assertEqual(signal.required_instruments, {"COINBASE.MONUSD"})
-        self.assertEqual(PriceForRestingQuantity("COINBASE.MONUSD").metric, "mean")
-        self.assertEqual(PriceForRestingQuantity("COINBASE.MONUSD").levels, 1)
+        defaulted = PriceForRestingQuantity("COINBASE.MONUSD", max_depth_bps=25)
+        self.assertEqual(defaulted.metric, "mean")
+        self.assertEqual(defaulted.levels, 1)
+        self.assertIsNone(defaulted.max_size)
         with self.assertRaisesRegex(ValueError, "metric"):
-            PriceForRestingQuantity("COINBASE.MONUSD", metric="mid")
+            PriceForRestingQuantity("COINBASE.MONUSD", max_depth_bps=25, metric="mid")
         with self.assertRaisesRegex(ValueError, "levels"):
-            PriceForRestingQuantity("COINBASE.MONUSD", levels=0)
+            PriceForRestingQuantity("COINBASE.MONUSD", max_depth_bps=25, levels=0)
         with self.assertRaisesRegex(ValueError, "levels"):
             PriceForRestingQuantity(  # type: ignore[arg-type]
                 "COINBASE.MONUSD",
+                max_depth_bps=25,
                 levels="1",
             )
+        with self.assertRaisesRegex(ValueError, "max_depth_bps"):
+            PriceForRestingQuantity("COINBASE.MONUSD", max_depth_bps=-1)
+        with self.assertRaisesRegex(ValueError, "max_size"):
+            PriceForRestingQuantity("COINBASE.MONUSD", max_depth_bps=25, max_size=0)
 
     def test_market_data_counter_serializes_mode_and_instrument(self) -> None:
         signal = MarketDataCounter("KURU.MONUSDC", "packets")
@@ -1280,11 +1291,12 @@ output_path.write_text("timestamp,value\\n1,2\\n")
         bid_quantity = BookField(instrument, "bid", "quantity", 0)
         ask_price = BookField(instrument, "ask", "price", 0)
         ask_quantity = BookField(instrument, "ask", "quantity", 0)
-        resting_bid = PriceForRestingQuantity(instrument, metric="bid")
-        resting_ask = PriceForRestingQuantity(instrument, metric="ask")
-        resting_mean = PriceForRestingQuantity(instrument)
+        resting_bid = PriceForRestingQuantity(instrument, max_depth_bps=25, metric="bid")
+        resting_ask = PriceForRestingQuantity(instrument, max_depth_bps=25, metric="ask")
+        resting_mean = PriceForRestingQuantity(instrument, max_depth_bps=25)
         resting_ask_two_levels = PriceForRestingQuantity(
             instrument,
+            max_depth_bps=25,
             metric="ask",
             levels=2,
         )
@@ -1670,6 +1682,107 @@ output_path.write_text("timestamp,value\\n1,2\\n")
 
             self.assertEqual(
                 output_path.read_text(),
+                (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
+            )
+
+    def test_binance_xaut_price_for_resting_quantity_eop_capture_uses_rust_engine(
+        self,
+    ) -> None:
+        instrument = "BINANCE.XAUTUSDTP"
+        bp0 = BookField(instrument, "bid", "price", 0)
+        bq0 = BookField(instrument, "bid", "quantity", 0)
+        aq0 = BookField(instrument, "ask", "quantity", 0)
+        ap0 = BookField(instrument, "ask", "price", 0)
+        bp1 = BookField(instrument, "bid", "price", 1)
+        bq1 = BookField(instrument, "bid", "quantity", 1)
+        aq1 = BookField(instrument, "ask", "quantity", 1)
+        ap1 = BookField(instrument, "ask", "price", 1)
+        trade_sqty = TradeAttrImpulse(instrument, "signed_quantity")
+        trade_price = TradeAttrImpulse(instrument, "price")
+        liquidity_ok = Expression("max(s0+s1,s2+s3)>=10", [bq0, bq1, aq0, aq1])
+        pfrq_mean_l1_d25 = PriceForRestingQuantity(
+            instrument,
+            max_depth_bps=25,
+        )
+        pfrq_mean_l2_d25 = PriceForRestingQuantity(
+            instrument,
+            max_depth_bps=25,
+            levels=2,
+        )
+        pfrq_mean_l2_d5 = PriceForRestingQuantity(
+            instrument,
+            max_depth_bps=5,
+            levels=2,
+        )
+        pfrq_mean_l2_d25_max10 = PriceForRestingQuantity(
+            instrument,
+            max_depth_bps=25,
+            levels=2,
+            max_size=10,
+        )
+        pfrq_bid_l2_d25 = PriceForRestingQuantity(
+            instrument,
+            max_depth_bps=25,
+            metric="bid",
+            levels=2,
+        )
+        pfrq_ask_l2_d25 = PriceForRestingQuantity(
+            instrument,
+            max_depth_bps=25,
+            metric="ask",
+            levels=2,
+        )
+        signals = [
+            bp0,
+            bq0,
+            aq0,
+            ap0,
+            bp1,
+            bq1,
+            aq1,
+            ap1,
+            trade_sqty,
+            trade_price,
+            liquidity_ok,
+            pfrq_mean_l1_d25,
+            pfrq_mean_l2_d25,
+            pfrq_mean_l2_d5,
+            pfrq_mean_l2_d25_max10,
+            pfrq_bid_l2_d25,
+            pfrq_ask_l2_d25,
+        ]
+        fixture_stem = (
+            "binance_perp_xautusdt_price_for_resting_quantity_"
+            "2026-07-11_015500_015633"
+        )
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=signals,
+                capture_signals=signals,
+                samplers=[
+                    EOPSignalSampler(liquidity_ok, 1, "absolute"),
+                ],
+                start_ts="2026-07-11T01:55:00 GMT",
+                end_ts="2026-07-11T01:56:33 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                },
+            )
+
+            output = output_path.read_text()
+            lines = output.splitlines()
+            self.assertGreaterEqual(len(lines) - 1, 200)
+            self.assertIn("EOPSignalSampler:", lines[0])
+            self.assertEqual(
+                output,
                 (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
             )
 

@@ -532,26 +532,30 @@ fn book_sampler_captures_price_for_resting_quantity_signals() {
               "type": "PriceForRestingQuantity",
               "instrument": "KURU.MONUSDC",
               "metric": "bid",
-              "levels": 2
+              "levels": 2,
+              "max_depth_bps": 10000
             },
             {
               "id": "PriceForRestingQuantity:ask_l2",
               "type": "PriceForRestingQuantity",
               "instrument": "KURU.MONUSDC",
               "metric": "ask",
-              "levels": 2
+              "levels": 2,
+              "max_depth_bps": 10000
             },
             {
               "id": "PriceForRestingQuantity:mean_l2",
               "type": "PriceForRestingQuantity",
               "instrument": "KURU.MONUSDC",
-              "levels": 2
+              "levels": 2,
+              "max_depth_bps": 10000
             },
             {
               "id": "PriceForRestingQuantity:ask_l1",
               "type": "PriceForRestingQuantity",
               "instrument": "KURU.MONUSDC",
-              "metric": "ask"
+              "metric": "ask",
+              "max_depth_bps": 10000
             }
           ],
           "capture_signals": [

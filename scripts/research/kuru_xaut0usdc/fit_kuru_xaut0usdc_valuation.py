@@ -125,7 +125,7 @@ def build_reference_signals(
     signal_families.extend(
         [
             get_pfn_signals(instrument, notionals=PFN_NOTIONALS),
-            get_pfrq_signals(instrument, max_levels=PFRQ_MAX_LEVELS),
+            get_pfrq_signals(instrument, max_depth_bps=25, max_levels=PFRQ_MAX_LEVELS),
             get_event_weighted_ema_trade_price_signals(instrument, lengths=TRADE_EMA_LENGTHS),
             get_relative_price_signals_static_ratio(
                 traded,

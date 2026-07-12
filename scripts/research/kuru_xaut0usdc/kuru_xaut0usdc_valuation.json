@@ -154,9 +154,10 @@
       "type": "Expression"
     },
     {
-      "id": "PriceForRestingQuantity:83bfaa70a275a5de",
+      "id": "PriceForRestingQuantity:f00365caef2bbbf7",
       "instrument": "BINANCE.XAUTUSDTP",
       "levels": 2,
+      "max_depth_bps": 25,
       "metric": "mean",
       "type": "PriceForRestingQuantity"
     },
@@ -247,12 +248,12 @@
       "type": "Expression"
     },
     {
-      "id": "LinearCombination:a2a1b7a5e5496514",
+      "id": "LinearCombination:021ca9a9b905b89e",
       "signals": [
         "Cond:b60d1b39d183fb63",
         "PriceForNotional:17a52c37bcab8c0c",
         "Expression:545af80d6724f5de",
-        "PriceForRestingQuantity:83bfaa70a275a5de",
+        "PriceForRestingQuantity:f00365caef2bbbf7",
         "Expression:98950892325e02bd",
         "Expression:df66d1e0d1256a71",
         "Expression:5ed1f236095538e3"
@@ -269,5 +270,5 @@
       ]
     }
   ],
-  "valuation_id": "LinearCombination:a2a1b7a5e5496514"
+  "valuation_id": "LinearCombination:021ca9a9b905b89e"
 }

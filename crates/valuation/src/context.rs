@@ -156,4 +156,17 @@ impl SignalContext {
             .borrow_mut()
             .resting_quantity(feed, side, levels)
     }
+
+    pub fn price_for_resting_quantity(
+        &self,
+        feed: &Feed,
+        resting_side: Side,
+        levels: usize,
+        max_size: Option<f64>,
+        max_depth_bps: f64,
+    ) -> Option<f64> {
+        self.book_pricing_cache
+            .borrow_mut()
+            .price_for_resting_quantity(feed, resting_side, levels, max_size, max_depth_bps)
+    }
 }

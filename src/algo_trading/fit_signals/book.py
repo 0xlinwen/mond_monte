@@ -112,18 +112,26 @@ class PriceForRestingQuantityFitSignal(FitSignal):
     """Fit signal for a resting-quantity book price across book levels."""
 
     instrument: str
+    max_depth_bps: int | float
     levels: int = 1
     metric: str = "mean"
+    max_size: int | float | None = None
 
     price_centered: ClassVar[bool] = True
 
     @property
     def name(self) -> str:
-        return f"pfrq_{self.metric}_l{self.levels}_{self.instrument}"
+        suffix = "" if self.max_size is None else f"_max{self.max_size}"
+        return (
+            f"pfrq_{self.metric}_l{self.levels}_d{self.max_depth_bps}"
+            f"{suffix}_{self.instrument}"
+        )
 
     def get_signal(self) -> PriceForRestingQuantity:
         return PriceForRestingQuantity(
             self.instrument,
+            max_depth_bps=self.max_depth_bps,
             metric=self.metric,
             levels=self.levels,
+            max_size=self.max_size,
         )

@@ -56,8 +56,10 @@ def get_pfs_signals(
 
 def get_pfrq_signals(
     instrument: str,
+    max_depth_bps: int | float,
     max_levels: int = 1,
     metric: str = "mean",
+    max_size: int | float | None = None,
 ) -> list[PriceForRestingQuantityFitSignal]:
     """Return PriceForRestingQuantity fit signals for levels 1 through max_levels."""
     if not isinstance(max_levels, int) or isinstance(max_levels, bool) or max_levels <= 0:
@@ -65,8 +67,10 @@ def get_pfrq_signals(
     return [
         PriceForRestingQuantityFitSignal(
             instrument=instrument,
+            max_depth_bps=max_depth_bps,
             metric=metric,
             levels=levels,
+            max_size=max_size,
         )
         for levels in range(1, max_levels + 1)
     ]

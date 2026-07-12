@@ -81,6 +81,44 @@ impl BookPricingCache {
         resting_quantity(feed_levels, levels)
     }
 
+    pub(crate) fn price_for_resting_quantity(
+        &mut self,
+        feed: &Feed,
+        resting_side: Side,
+        levels: usize,
+        max_size: Option<f64>,
+        max_depth_bps: f64,
+    ) -> Option<f64> {
+        self.ensure_feed(feed);
+        let resting_levels = match resting_side {
+            Side::Buy => feed.buy_book().levels(),
+            Side::Sell => feed.sell_book().levels(),
+        };
+        let (target_qty, reference_price) =
+            resting_quantity_and_average_price(resting_levels, levels, max_size)?;
+        let depth_multiplier = max_depth_bps / 10_000.0;
+        match resting_side {
+            Side::Buy => {
+                let fallback_price = reference_price * (1.0 + depth_multiplier);
+                capped_price_for_size(
+                    feed.sell_book().levels(),
+                    Side::Sell,
+                    target_qty,
+                    fallback_price,
+                )
+            }
+            Side::Sell => {
+                let fallback_price = reference_price * (1.0 - depth_multiplier);
+                capped_price_for_size(
+                    feed.buy_book().levels(),
+                    Side::Buy,
+                    target_qty,
+                    fallback_price,
+                )
+            }
+        }
+    }
+
     fn ensure_feed(&mut self, feed: &Feed) {
         if self.instrument.as_ref() != Some(feed.instrument()) {
             self.instrument = Some(feed.instrument().clone());
@@ -198,4 +236,70 @@ fn resting_quantity(feed_levels: &[FeedBookLevel], levels: usize) -> Option<f64>
         .map(FeedBookLevel::quantity)
         .sum::<f64>();
     (quantity > 0.0).then_some(quantity)
+}
+
+fn resting_quantity_and_average_price(
+    feed_levels: &[FeedBookLevel],
+    levels: usize,
+    max_size: Option<f64>,
+) -> Option<(f64, f64)> {
+    if levels == 0 || feed_levels.len() < levels {
+        return None;
+    }
+    let (quantity, notional) =
+        feed_levels
+            .iter()
+            .take(levels)
+            .fold((0.0, 0.0), |(quantity, notional), level| {
+                let level_quantity = level.quantity();
+                (
+                    quantity + level_quantity,
+                    notional + level.price * level_quantity,
+                )
+            });
+    if quantity <= 0.0 {
+        return None;
+    }
+    let target_qty = max_size.map_or(quantity, |max_size| quantity.min(max_size));
+    (target_qty > 0.0).then_some((target_qty, notional / quantity))
+}
+
+fn capped_price_for_size(
+    feed_levels: &[FeedBookLevel],
+    side: Side,
+    target_qty: f64,
+    fallback_price: f64,
+) -> Option<f64> {
+    if target_qty <= 0.0 {
+        return None;
+    }
+
+    let mut filled_qty = 0.0;
+    let mut filled_notional = 0.0;
+    for level in feed_levels {
+        if is_beyond_depth(side, level.price, fallback_price) {
+            break;
+        }
+        let remaining_qty = target_qty - filled_qty;
+        if remaining_qty <= 0.0 {
+            break;
+        }
+        let level_qty = level.quantity();
+        let fill_qty = remaining_qty.min(level_qty);
+        filled_qty += fill_qty;
+        filled_notional += fill_qty * level.price;
+    }
+
+    if filled_qty < target_qty {
+        filled_notional += (target_qty - filled_qty) * fallback_price;
+    }
+
+    Some(filled_notional / target_qty)
+}
+
+fn is_beyond_depth(side: Side, price: f64, fallback_price: f64) -> bool {
+    match side {
+        Side::Buy => price < fallback_price,
+        Side::Sell => price > fallback_price,
+    }
 }

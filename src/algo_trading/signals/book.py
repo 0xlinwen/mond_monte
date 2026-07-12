@@ -207,20 +207,38 @@ class PriceForRestingQuantity(Signal):
     def __init__(
         self,
         instrument: str,
+        max_depth_bps: int | float,
         metric: str = "mean",
         levels: int = 1,
+        max_size: int | float | None = None,
     ) -> None:
         if metric not in {"bid", "ask", "mean"}:
             raise ValueError("metric must be 'bid', 'ask', or 'mean'")
         if not isinstance(levels, int) or isinstance(levels, bool) or levels <= 0:
             raise ValueError("levels must be a positive integer")
+        if (
+            not isinstance(max_depth_bps, int | float)
+            or isinstance(max_depth_bps, bool)
+            or max_depth_bps < 0
+        ):
+            raise ValueError("max_depth_bps must be a non-negative number")
+        if max_size is not None and (
+            not isinstance(max_size, int | float)
+            or isinstance(max_size, bool)
+            or max_size <= 0
+        ):
+            raise ValueError("max_size must be a positive number")
+        params = {
+            "instrument": instrument,
+            "metric": metric,
+            "levels": levels,
+            "max_depth_bps": max_depth_bps,
+        }
+        if max_size is not None:
+            params["max_size"] = max_size
         super().__init__(
             name="PriceForRestingQuantity",
-            params={
-                "instrument": instrument,
-                "metric": metric,
-                "levels": levels,
-            },
+            params=params,
         )
 
     @property
@@ -235,10 +253,21 @@ class PriceForRestingQuantity(Signal):
     def levels(self) -> int:
         return int(self.params["levels"])
 
+    @property
+    def max_depth_bps(self) -> int | float:
+        return self.params["max_depth_bps"]
+
+    @property
+    def max_size(self) -> int | float | None:
+        value = self.params.get("max_size")
+        return None if value is None else value
+
     def _readable_str(self) -> str:
+        max_size = "" if self.max_size is None else f", max_size={self.max_size}"
         return (
             "PriceForRestingQuantity("
-            f"{self.instrument}, metric={self.metric}, levels={self.levels}"
+            f"{self.instrument}, metric={self.metric}, levels={self.levels}, "
+            f"max_depth_bps={self.max_depth_bps}{max_size}"
             ")"
         )
 

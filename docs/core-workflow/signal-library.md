@@ -84,7 +84,9 @@ around a single underlying Signal:
 - `PriceForSizeFitSignal`: size-aware book price for a target base quantity,
   backed by `PriceForSize`.
 - `PriceForRestingQuantityFitSignal`: book price inferred from resting quantity
-  across one or more levels, backed by `PriceForRestingQuantity`.
+  across one or more levels, backed by `PriceForRestingQuantity`. The underlying
+  signal requires `max_depth_bps`, and can optionally cap resting quantity with
+  `max_size`.
 
 ### Construction Recipes
 

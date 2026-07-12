@@ -50,7 +50,7 @@ Common starting points:
 - `PriceForNotionalFitSignal`: size-aware book price for a quote notional.
 - `PriceForSizeFitSignal`: size-aware book price for a base quantity.
 - `PriceForRestingQuantityFitSignal`: price implied by resting quantity across
-  the top book levels.
+  the top book levels, with a required maximum depth in basis points.
 - `StaticRatioRelativePriceFitSignal`: reference price adjusted by a fixed
   traded/reference ratio.
 - `AutoRatioRelativePriceFitSignal`: reference price adjusted by an observed

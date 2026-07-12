@@ -154,30 +154,55 @@ class SignalFamiliesTests(unittest.TestCase):
             get_pfs_signals("OKX.MONUSDT", quantities=[0])
 
     def test_get_pfrq_signals_returns_ordered_metric_options(self) -> None:
-        fit_signals = get_pfrq_signals("OKX.MONUSDT", max_levels=3, metric="ask")
+        fit_signals = get_pfrq_signals(
+            "OKX.MONUSDT",
+            max_depth_bps=25,
+            max_levels=3,
+            metric="ask",
+        )
 
         self.assert_fit_signal_names(
             fit_signals,
             [
-                "pfrq_ask_l1_OKX.MONUSDT",
-                "pfrq_ask_l2_OKX.MONUSDT",
-                "pfrq_ask_l3_OKX.MONUSDT",
+                "pfrq_ask_l1_d25_OKX.MONUSDT",
+                "pfrq_ask_l2_d25_OKX.MONUSDT",
+                "pfrq_ask_l3_d25_OKX.MONUSDT",
             ],
         )
         self.assertEqual(
             fit_signals[0],
-            PriceForRestingQuantityFitSignal("OKX.MONUSDT", levels=1, metric="ask"),
+            PriceForRestingQuantityFitSignal(
+                "OKX.MONUSDT",
+                max_depth_bps=25,
+                levels=1,
+                metric="ask",
+            ),
         )
         self.assertEqual(
             self.concrete_signals(fit_signals),
             [
-                PriceForRestingQuantity("OKX.MONUSDT", metric="ask", levels=1),
-                PriceForRestingQuantity("OKX.MONUSDT", metric="ask", levels=2),
-                PriceForRestingQuantity("OKX.MONUSDT", metric="ask", levels=3),
+                PriceForRestingQuantity(
+                    "OKX.MONUSDT",
+                    max_depth_bps=25,
+                    metric="ask",
+                    levels=1,
+                ),
+                PriceForRestingQuantity(
+                    "OKX.MONUSDT",
+                    max_depth_bps=25,
+                    metric="ask",
+                    levels=2,
+                ),
+                PriceForRestingQuantity(
+                    "OKX.MONUSDT",
+                    max_depth_bps=25,
+                    metric="ask",
+                    levels=3,
+                ),
             ],
         )
         with self.assertRaisesRegex(ValueError, "max_levels"):
-            get_pfrq_signals("OKX.MONUSDT", max_levels=0)
+            get_pfrq_signals("OKX.MONUSDT", max_depth_bps=25, max_levels=0)
 
     def test_get_event_weighted_ema_trade_price_signals_returns_average_price_signals(
         self,
