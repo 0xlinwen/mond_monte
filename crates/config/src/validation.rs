@@ -423,6 +423,7 @@ pub(crate) fn validate_actors(
 
         if actor_type == "Quoter" {
             validate_non_negative_param(&actor.params, &owner, "prop_maintain", errors);
+            validate_optional_non_negative_param(&actor.params, &owner, "prop_improve", errors);
             validate_quoter_price_change_mode(&actor.params, &owner, errors);
             validate_optional_bool_param(&actor.params, &owner, "post_only", errors);
         }
@@ -990,6 +991,19 @@ fn validate_non_negative_param(
     let path = format!("{owner}.{field}");
     let Some(value) = params.get(field) else {
         errors.push(ValidationError::new(path, "missing numeric field"));
+        return None;
+    };
+    validate_non_negative_value(value, &path, errors)
+}
+
+fn validate_optional_non_negative_param(
+    params: &Map<String, Value>,
+    owner: &str,
+    field: &str,
+    errors: &mut Vec<ValidationError>,
+) -> Option<f64> {
+    let path = format!("{owner}.{field}");
+    let Some(value) = params.get(field) else {
         return None;
     };
     validate_non_negative_value(value, &path, errors)

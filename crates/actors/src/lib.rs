@@ -807,6 +807,48 @@ mod tests {
     }
 
     #[test]
+    fn quoter_keeps_quotes_inside_prop_improve_band() {
+        let quoter = Quoter::with_price_change_mode_prop_improve_and_post_only(
+            sample_actor_params("Quoter:q1"),
+            0.5,
+            1.0,
+            QuoterPriceChangeMode::Modify,
+            false,
+        );
+
+        let kept_intents = quoter.on_signal_update(&ctx(
+            0.0,
+            StrategyMode::Normal,
+            true,
+            vec![
+                resting_order(Side::Buy, 99.97, 1000.0),
+                resting_order(Side::Sell, 100.02, 1000.0),
+            ],
+        ));
+        assert!(kept_intents.is_empty());
+
+        let reprice_intents = quoter.on_signal_update(&ctx(
+            0.0,
+            StrategyMode::Normal,
+            true,
+            vec![
+                resting_order(Side::Buy, 99.95, 1000.0),
+                resting_order(Side::Sell, 100.02, 1000.0),
+            ],
+        ));
+        assert_eq!(
+            reprice_intents,
+            vec![OrderIntent::ModifyLimit {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+                price: 99.98,
+                quantity: 1000.0,
+            }]
+        );
+    }
+
+    #[test]
     fn quoter_can_wait_for_cancel_before_resubmitting() {
         let quoter = Quoter::with_price_change_mode(
             sample_actor_params("Quoter:q1"),

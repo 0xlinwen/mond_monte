@@ -106,6 +106,7 @@ Each Quoter has these parameters:
 - prop_skew_entry
 - prop_skew_exit
 - prop_maintain
+- prop_improve
 - post_only
 
 Parameter meanings:
@@ -123,6 +124,9 @@ Parameter meanings:
   reduce position.
 - `prop_maintain` controls how much edge the Strategy is willing to give up
   before canceling an existing passive order.
+- `prop_improve` defaults to `0`. It controls how much extra edge the Strategy
+  will tolerate before canceling an existing passive order to replace it with a
+  tighter quote.
 - `post_only` defaults to `False`. When set to `True`, submitted limit orders
   are marked post-only at venues that support it.
 
@@ -242,16 +246,26 @@ To avoid this, Quoters use separate submit and maintain thresholds:
 bid_submit_edge_bps = bid_edge_bps
 ask_submit_edge_bps = ask_edge_bps
 
-bid_cancel_edge_bps = bid_edge_bps * (1 - prop_maintain)
-ask_cancel_edge_bps = ask_edge_bps * (1 - prop_maintain)
+bid_cancel_outward_edge_bps = bid_edge_bps * (1 - prop_maintain)
+ask_cancel_outward_edge_bps = ask_edge_bps * (1 - prop_maintain)
+
+bid_cancel_inward_edge_bps = bid_edge_bps * (1 + prop_improve)
+ask_cancel_inward_edge_bps = ask_edge_bps * (1 + prop_improve)
 ```
 
 New orders are submitted at the submit edge. Existing orders are kept as long as
-their edge remains at least as good as the cancel edge.
+their edge remains between the cancel_outward edge and the cancel_inward edge,
+inclusive. (If the edge of this order drops below the cancel_outward edge, we
+should cancel and submit a wider order. If the edge of this order goes above the
+cancel_inward edge, we should cancel and submit a tighter order.)
 
-For bids, an existing bid can be maintained if it is not too high relative to
-fair value. For asks, an existing ask can be maintained if it is not too low
-relative to fair value.
+For example, an existing bid can be maintained if it is not too high or too low
+relative to fair value. If it is too high relative to fair value, we'll cancel
+and put a new, lower bid. If it is too low relative to fair value, we'll cancel
+and put a new, higher bid.
+
+This logic makes orders "stickier" and reduces the amount of messaging sent by
+the Quoter.
 
 ## Aggressor
 

@@ -147,10 +147,10 @@ pub(crate) fn clipped_quantity(
     }
 }
 
-pub(crate) fn maintains_edge(side: Side, price: f64, fair_value: f64, min_edge_bps: f64) -> bool {
+pub(crate) fn edge_bps(side: Side, price: f64, fair_value: f64) -> f64 {
     match side {
-        Side::Buy => ((fair_value / price) - 1.0) * 10_000.0 >= min_edge_bps,
-        Side::Sell => ((price / fair_value) - 1.0) * 10_000.0 >= min_edge_bps,
+        Side::Buy => ((fair_value / price) - 1.0) * 10_000.0,
+        Side::Sell => ((price / fair_value) - 1.0) * 10_000.0,
     }
 }
 

@@ -133,6 +133,34 @@ class StrategyDefinitionTests(unittest.TestCase):
         self.assertEqual(post_only_quoter.to_json()["post_only"], True)
         self.assertNotEqual(default_quoter.id, post_only_quoter.id)
 
+    def test_quoter_prop_improve_serializes_only_when_nonzero(self) -> None:
+        fair_value = Midpoint("COINBASE.MONUSD")
+        default_quoter = Quoter(
+            valuation=fair_value,
+            instrument="KURU.MONUSDC",
+            quantity=1000,
+            max_position=100_000,
+            baseline_edge_bps=2,
+            prop_skew_entry=0.5,
+            prop_skew_exit=0.25,
+            prop_maintain=0.3,
+        )
+        improved_quoter = Quoter(
+            valuation=fair_value,
+            instrument="KURU.MONUSDC",
+            quantity=1000,
+            max_position=100_000,
+            baseline_edge_bps=2,
+            prop_skew_entry=0.5,
+            prop_skew_exit=0.25,
+            prop_maintain=0.3,
+            prop_improve=0.5,
+        )
+
+        self.assertNotIn("prop_improve", default_quoter.to_json())
+        self.assertEqual(improved_quoter.to_json()["prop_improve"], 0.5)
+        self.assertNotEqual(default_quoter.id, improved_quoter.id)
+
     def test_actor_ids_are_deterministic(self) -> None:
         valuation = Midpoint("OKX.MONUSDT")
         first = Quoter(

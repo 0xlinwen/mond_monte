@@ -814,9 +814,10 @@ fn build_actor_slot(
         "Quoter" => {
             let owner = actor_owner(config, index);
             Box::new(
-                algo_mm_actors::Quoter::with_price_change_mode_and_post_only(
+                algo_mm_actors::Quoter::with_price_change_mode_prop_improve_and_post_only(
                     params,
                     required_numeric_param(&config.params, &owner, "prop_maintain")?,
+                    optional_numeric_param(&config.params, &owner, "prop_improve", 0.0)?,
                     optional_quoter_price_change_mode(&config.params, &owner)?,
                     optional_bool_param(&config.params, "post_only"),
                 ),
@@ -957,6 +958,32 @@ fn required_numeric_param(
             owner: owner.to_owned(),
             field,
         })?
+        .as_f64()
+        .ok_or_else(|| StrategyBuildError::InvalidNumericField {
+            owner: owner.to_owned(),
+            field,
+        })?;
+
+    if !value.is_finite() {
+        return Err(StrategyBuildError::InvalidNumericField {
+            owner: owner.to_owned(),
+            field,
+        });
+    }
+
+    Ok(value)
+}
+
+fn optional_numeric_param(
+    params: &Map<String, Value>,
+    owner: &str,
+    field: &'static str,
+    default: f64,
+) -> Result<f64, StrategyBuildError> {
+    let Some(value) = params.get(field) else {
+        return Ok(default);
+    };
+    let value = value
         .as_f64()
         .ok_or_else(|| StrategyBuildError::InvalidNumericField {
             owner: owner.to_owned(),

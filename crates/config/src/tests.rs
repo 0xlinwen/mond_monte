@@ -544,6 +544,19 @@ fn rejects_quoter_without_prop_maintain() {
 }
 
 #[test]
+fn rejects_negative_quoter_prop_improve() {
+    let json = VALID_STRATEGY.replace(
+        "\"prop_maintain\": 0.3",
+        "\"prop_maintain\": 0.3, \"prop_improve\": -0.1",
+    );
+
+    assert_validation_message_contains(
+        StrategyConfig::from_json(&json),
+        "Quoter:q1.prop_improve: must be non-negative",
+    );
+}
+
+#[test]
 fn rejects_invalid_quoter_price_change_mode() {
     let json = VALID_STRATEGY.replace(
         "\"prop_maintain\": 0.3",

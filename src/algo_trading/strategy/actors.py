@@ -169,6 +169,7 @@ def _normalize_global_position_params(
 @dataclass(frozen=True)
 class Quoter(Actor):
     prop_maintain: int | float
+    prop_improve: int | float
     price_change_mode: str
     post_only: bool
 
@@ -189,6 +190,7 @@ class Quoter(Actor):
         prop_skew_global_exit: int | float | None = None,
         global_position_projector: GlobalPositionProjector | str | None = None,
         global_position_projector_output_index: int | None = None,
+        prop_improve: int | float = 0,
     ) -> None:
         (
             global_position_projector,
@@ -213,6 +215,7 @@ class Quoter(Actor):
         object.__setattr__(self, "prop_skew_entry", prop_skew_entry)
         object.__setattr__(self, "prop_skew_exit", prop_skew_exit)
         object.__setattr__(self, "prop_maintain", prop_maintain)
+        object.__setattr__(self, "prop_improve", prop_improve)
         object.__setattr__(self, "price_change_mode", price_change_mode)
         object.__setattr__(self, "post_only", post_only)
         object.__setattr__(self, "max_global_position", max_global_position)
@@ -233,6 +236,8 @@ class Quoter(Actor):
             "prop_maintain": self.prop_maintain,
             "price_change_mode": self.price_change_mode,
         }
+        if self.prop_improve != 0:
+            payload["prop_improve"] = self.prop_improve
         if self.post_only:
             payload["post_only"] = True
         return payload

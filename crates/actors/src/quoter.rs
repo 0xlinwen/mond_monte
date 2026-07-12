@@ -1,8 +1,7 @@
 use algo_mm_core::{ActorId, Side};
 
 use crate::helpers::{
-    clipped_quantity, maintains_edge, round_down_to_tick, round_up_to_tick, side_allowed,
-    skewed_edges,
+    clipped_quantity, edge_bps, round_down_to_tick, round_up_to_tick, side_allowed, skewed_edges,
 };
 use crate::{
     Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, ActorParams,
@@ -21,6 +20,7 @@ pub enum QuoterPriceChangeMode {
 pub struct Quoter {
     params: ActorParams,
     prop_maintain: f64,
+    prop_improve: f64,
     price_change_mode: QuoterPriceChangeMode,
     post_only: bool,
 }
@@ -49,9 +49,26 @@ impl Quoter {
         price_change_mode: QuoterPriceChangeMode,
         post_only: bool,
     ) -> Self {
+        Self::with_price_change_mode_prop_improve_and_post_only(
+            params,
+            prop_maintain,
+            0.0,
+            price_change_mode,
+            post_only,
+        )
+    }
+
+    pub fn with_price_change_mode_prop_improve_and_post_only(
+        params: ActorParams,
+        prop_maintain: f64,
+        prop_improve: f64,
+        price_change_mode: QuoterPriceChangeMode,
+        post_only: bool,
+    ) -> Self {
         Self {
             params,
             prop_maintain,
+            prop_improve,
             price_change_mode,
             post_only,
         }
@@ -193,9 +210,12 @@ impl Quoter {
             return;
         };
 
-        let cancel_edge_bps = submit_edge_bps * (1.0 - self.prop_maintain);
-        if improves_quote(side, resting.price, desired_price)
-            || !maintains_edge(side, resting.price, fair_value, cancel_edge_bps)
+        let resting_edge_bps = edge_bps(side, resting.price, fair_value);
+        let cancel_outward_edge_bps = submit_edge_bps * (1.0 - self.prop_maintain);
+        let cancel_inward_edge_bps = submit_edge_bps * (1.0 + self.prop_improve);
+        if resting_edge_bps < cancel_outward_edge_bps
+            || (resting_edge_bps > cancel_inward_edge_bps
+                && improves_quote(side, resting.price, desired_price))
             || resting.quantity > desired_quantity
         {
             self.reprice_side(ctx, side, desired_price, desired_quantity, intents);

@@ -36,6 +36,15 @@
       "strategy_path": "edge_3_clone/strategy.json"
     },
     {
+      "name": "edge_3_prop_improve_0_2",
+      "output": {
+        "actions_csv": "tests/fixtures/simulations/kuru_monusdc_20260628_multi_strategy/edge_3_prop_improve_0_2/actions.csv",
+        "responses_csv": "tests/fixtures/simulations/kuru_monusdc_20260628_multi_strategy/edge_3_prop_improve_0_2/responses.csv",
+        "states_csv": "tests/fixtures/simulations/kuru_monusdc_20260628_multi_strategy/edge_3_prop_improve_0_2/states.csv"
+      },
+      "strategy_path": "edge_3_prop_improve_0_2/strategy.json"
+    },
+    {
       "name": "edge_5",
       "output": {
         "actions_csv": "tests/fixtures/simulations/kuru_monusdc_20260628_multi_strategy/edge_5/actions.csv",

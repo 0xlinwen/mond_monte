@@ -939,7 +939,7 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertNotIn("output", expected_config)
         self.assertEqual(
             [case["name"] for case in expected_config["strategy_cases"]],
-            ["edge_3", "edge_3_clone", "edge_5"],
+            ["edge_3", "edge_3_clone", "edge_3_prop_improve_0_2", "edge_5"],
         )
         self.assertEqual(
             expected_summary["strategies"]["edge_3"],
@@ -949,6 +949,10 @@ class StrategySimulationTests(unittest.TestCase):
             expected_summary["strategies"]["edge_3"],
             expected_summary["strategies"]["edge_5"],
         )
+        self.assertNotEqual(
+            expected_summary["strategies"]["edge_3"],
+            expected_summary["strategies"]["edge_3_prop_improve_0_2"],
+        )
         for strategy_summary in expected_summary["strategies"].values():
             self.assert_summary_pnl_identity(strategy_summary)
         self.assertEqual(
@@ -956,6 +960,12 @@ class StrategySimulationTests(unittest.TestCase):
                 "num_submit_attempts"
             ],
             146,
+        )
+        self.assertEqual(
+            expected_summary["strategies"]["edge_3_prop_improve_0_2"]["instr_stats"][
+                "KURU.MONUSDC"
+            ]["num_submit_attempts"],
+            121,
         )
         self.assertEqual(
             expected_summary["strategies"]["edge_5"]["instr_stats"]["KURU.MONUSDC"][
@@ -1009,7 +1019,12 @@ class StrategySimulationTests(unittest.TestCase):
             )
 
             self.assertEqual(json.loads(completed.stdout), expected_summary)
-            for case_name in ["edge_3", "edge_3_clone", "edge_5"]:
+            for case_name in [
+                "edge_3",
+                "edge_3_clone",
+                "edge_3_prop_improve_0_2",
+                "edge_5",
+            ]:
                 for filename in ["actions.csv", "responses.csv", "states.csv"]:
                     self.assertEqual(
                         (tmp_path / case_name / filename).read_text(),
@@ -1022,6 +1037,10 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(
                 (tmp_path / "edge_3" / "responses.csv").read_text(),
                 (tmp_path / "edge_3_clone" / "responses.csv").read_text(),
+            )
+            self.assertNotEqual(
+                (tmp_path / "edge_3" / "actions.csv").read_text(),
+                (tmp_path / "edge_3_prop_improve_0_2" / "actions.csv").read_text(),
             )
             self.assertNotEqual(
                 (tmp_path / "edge_3" / "actions.csv").read_text(),
