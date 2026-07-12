@@ -32,6 +32,7 @@ MAX_POSITION = 0.016
 PROP_SKEW_ENTRY = 0.30
 PROP_SKEW_EXIT = 0.15
 PROP_MAINTAIN = 0.10
+PROP_IMPROVE = 0.20
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,7 @@ class StrategyCaseConfig:
     prop_skew_entry: float
     prop_skew_exit: float
     prop_maintain: float
+    prop_improve: float
 
 
 def case_name(quantity: float, edge_bps: int | float) -> str:
@@ -60,6 +62,7 @@ CASE_CONFIGS = [
         prop_skew_entry=PROP_SKEW_ENTRY,
         prop_skew_exit=PROP_SKEW_EXIT,
         prop_maintain=PROP_MAINTAIN,
+        prop_improve=PROP_IMPROVE,
     )
     for quantity in QUANTITIES
     for edge_bps in BASELINE_EDGE_BPS
@@ -80,6 +83,7 @@ def build_strategy(config: StrategyCaseConfig, valuation_path: Path) -> Strategy
                 prop_skew_entry=config.prop_skew_entry,
                 prop_skew_exit=config.prop_skew_exit,
                 prop_maintain=config.prop_maintain,
+                prop_improve=config.prop_improve,
                 price_change_mode="cancel_and_submit",
             )
         ],

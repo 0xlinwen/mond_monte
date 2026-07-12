@@ -67,6 +67,7 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
         self.assertEqual(actor["quantity"], 0.002)
         self.assertEqual(actor["max_position"], 0.016)
         self.assertEqual(actor["baseline_edge_bps"], 2)
+        self.assertEqual(actor["prop_improve"], 0.2)
         self.assertEqual(actor["price_change_mode"], "cancel_and_submit")
 
         feed_instruments = {feed["instrument"] for feed in strategy["feeds"]}
