@@ -10,7 +10,7 @@ pub use csv::{
 use algo_mm_actors::StrategyMode;
 use algo_mm_core::{
     ActorId, BookEvent, ClientOrderId, InstrumentId, OrderType, Side, SignalId, StrategyId,
-    TimeInForce, Timestamp,
+    TimeInForce, Timestamp, VenueOrderId,
 };
 use algo_mm_execution::{FillLiquidity, LiveOrder, OrderEvent, OrderRequest};
 use algo_mm_valuation::SignalSnapshot;
@@ -177,6 +177,7 @@ pub struct ActionRecord {
     pub action_type: ActionType,
     pub trigger_type: ActionTriggerType,
     pub client_order_id: Option<ClientOrderId>,
+    pub venue_order_id: Option<VenueOrderId>,
     pub instrument: InstrumentId,
     pub side: Side,
     pub price: Option<f64>,
@@ -239,6 +240,7 @@ impl ActionRecord {
                 },
                 trigger_type,
                 client_order_id: Some(request.client_order_id.clone()),
+                venue_order_id: None,
                 instrument: request.instrument.clone(),
                 side: request.side,
                 price: Some(request.price),
@@ -268,6 +270,7 @@ impl ActionRecord {
                     action_type: ActionType::Cancel,
                     trigger_type,
                     client_order_id: Some(request.client_order_id.clone()),
+                    venue_order_id: request.venue_order_id.clone(),
                     instrument: request.instrument.clone(),
                     side: request.side,
                     price: order_price,
@@ -293,6 +296,7 @@ impl ActionRecord {
                 action_type: ActionType::Modify,
                 trigger_type,
                 client_order_id: Some(request.client_order_id.clone()),
+                venue_order_id: request.venue_order_id.clone(),
                 instrument: request.instrument.clone(),
                 side: request.side,
                 price: Some(request.price),
@@ -432,6 +436,16 @@ pub trait PostTradeSink {
         _prod_strategy_id: u64,
     ) -> Result<(), Self::Error> {
         Ok(())
+    }
+
+    fn write_order_response_with_bbo(
+        &mut self,
+        event: &OrderEvent,
+        fill_record: Option<&FillRecord>,
+        prod_strategy_id: u64,
+        _bbo: Option<BboRecord>,
+    ) -> Result<(), Self::Error> {
+        self.write_order_response(event, fill_record, prod_strategy_id)
     }
 }
 
@@ -790,6 +804,7 @@ mod tests {
                 timestamp: 101,
                 client_order_id: client_order_id.clone(),
                 venue_order_id: VenueOrderId::from("venue-1"),
+                transaction_hash: None,
             })
             .unwrap();
         manager

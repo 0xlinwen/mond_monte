@@ -77,6 +77,7 @@ pub enum PostTradeResponseRecord {
         prod_strategy_id: u64,
         client_order_id: String,
         venue_order_id: String,
+        transaction_hash: Option<String>,
         bbo: Option<BboRecord>,
     },
     Rejected {
@@ -84,12 +85,14 @@ pub enum PostTradeResponseRecord {
         prod_strategy_id: u64,
         client_order_id: String,
         reject_reason: String,
+        transaction_hash: Option<String>,
         bbo: Option<BboRecord>,
     },
     CancelAccepted {
         timestamp: Timestamp,
         prod_strategy_id: u64,
         client_order_id: String,
+        transaction_hash: Option<String>,
         bbo: Option<BboRecord>,
     },
     CancelRejected {
@@ -97,12 +100,14 @@ pub enum PostTradeResponseRecord {
         prod_strategy_id: u64,
         client_order_id: String,
         reject_reason: String,
+        transaction_hash: Option<String>,
         bbo: Option<BboRecord>,
     },
     ModifyAccepted {
         timestamp: Timestamp,
         prod_strategy_id: u64,
         client_order_id: String,
+        transaction_hash: Option<String>,
         bbo: Option<BboRecord>,
     },
     ModifyRejected {
@@ -110,12 +115,14 @@ pub enum PostTradeResponseRecord {
         prod_strategy_id: u64,
         client_order_id: String,
         reject_reason: String,
+        transaction_hash: Option<String>,
         bbo: Option<BboRecord>,
     },
     Expired {
         timestamp: Timestamp,
         prod_strategy_id: u64,
         client_order_id: String,
+        transaction_hash: Option<String>,
         bbo: Option<BboRecord>,
     },
     Fill(FillRecord),
@@ -141,72 +148,86 @@ impl PostTradeResponseRecord {
                 timestamp,
                 client_order_id,
                 venue_order_id,
+                transaction_hash,
             } => Some(Self::Accepted {
                 timestamp: *timestamp,
                 prod_strategy_id,
                 client_order_id: client_order_id.to_string(),
                 venue_order_id: venue_order_id.to_string(),
+                transaction_hash: transaction_hash.clone(),
                 bbo,
             }),
             OrderEvent::Rejected {
                 timestamp,
                 client_order_id,
                 reason,
+                transaction_hash,
             } => Some(Self::Rejected {
                 timestamp: *timestamp,
                 prod_strategy_id,
                 client_order_id: client_order_id.to_string(),
                 reject_reason: reason.clone(),
+                transaction_hash: transaction_hash.clone(),
                 bbo,
             }),
             OrderEvent::CancelAccepted {
                 timestamp,
                 client_order_id,
+                transaction_hash,
             } => Some(Self::CancelAccepted {
                 timestamp: *timestamp,
                 prod_strategy_id,
                 client_order_id: client_order_id.to_string(),
+                transaction_hash: transaction_hash.clone(),
                 bbo,
             }),
             OrderEvent::CancelRejected {
                 timestamp,
                 client_order_id,
                 reason,
+                transaction_hash,
             } => Some(Self::CancelRejected {
                 timestamp: *timestamp,
                 prod_strategy_id,
                 client_order_id: client_order_id.to_string(),
                 reject_reason: reason.clone(),
+                transaction_hash: transaction_hash.clone(),
                 bbo,
             }),
             OrderEvent::ModifyAccepted {
                 timestamp,
                 client_order_id,
+                transaction_hash,
                 ..
             } => Some(Self::ModifyAccepted {
                 timestamp: *timestamp,
                 prod_strategy_id,
                 client_order_id: client_order_id.to_string(),
+                transaction_hash: transaction_hash.clone(),
                 bbo,
             }),
             OrderEvent::ModifyRejected {
                 timestamp,
                 client_order_id,
                 reason,
+                transaction_hash,
             } => Some(Self::ModifyRejected {
                 timestamp: *timestamp,
                 prod_strategy_id,
                 client_order_id: client_order_id.to_string(),
                 reject_reason: reason.clone(),
+                transaction_hash: transaction_hash.clone(),
                 bbo,
             }),
             OrderEvent::Expired {
                 timestamp,
                 client_order_id,
+                transaction_hash,
             } => Some(Self::Expired {
                 timestamp: *timestamp,
                 prod_strategy_id,
                 client_order_id: client_order_id.to_string(),
+                transaction_hash: transaction_hash.clone(),
                 bbo,
             }),
             OrderEvent::Filled { .. } => fill_record.cloned().map(Self::Fill),
@@ -305,6 +326,24 @@ impl<A: Write, R: Write> PostTradeSink for CsvPostTradeWriter<A, R> {
         }
         Ok(())
     }
+
+    fn write_order_response_with_bbo(
+        &mut self,
+        event: &OrderEvent,
+        fill_record: Option<&FillRecord>,
+        prod_strategy_id: u64,
+        bbo: Option<BboRecord>,
+    ) -> Result<(), Self::Error> {
+        if let Some(record) = PostTradeResponseRecord::from_order_event_with_bbo(
+            event,
+            fill_record,
+            prod_strategy_id,
+            bbo,
+        ) {
+            self.write_response(&record)?;
+        }
+        Ok(())
+    }
 }
 
 pub struct PostTradeLogWriter<J, A, R> {
@@ -337,6 +376,17 @@ impl<J: Write, A: Write, R: Write> PostTradeSink for PostTradeLogWriter<J, A, R>
     ) -> Result<(), Self::Error> {
         self.csv
             .write_order_response(event, fill_record, prod_strategy_id)
+    }
+
+    fn write_order_response_with_bbo(
+        &mut self,
+        event: &OrderEvent,
+        fill_record: Option<&FillRecord>,
+        prod_strategy_id: u64,
+        bbo: Option<BboRecord>,
+    ) -> Result<(), Self::Error> {
+        self.csv
+            .write_order_response_with_bbo(event, fill_record, prod_strategy_id, bbo)
     }
 }
 
@@ -543,6 +593,7 @@ fn write_response_csv_row(
             prod_strategy_id,
             client_order_id,
             venue_order_id,
+            transaction_hash,
             bbo,
         } => write_response_event_csv_row(
             row,
@@ -552,6 +603,7 @@ fn write_response_csv_row(
             client_order_id,
             Some(venue_order_id.as_str()),
             None,
+            transaction_hash.as_deref(),
             context.submit_action(client_order_id),
             bbo.as_ref(),
             context,
@@ -561,6 +613,7 @@ fn write_response_csv_row(
             prod_strategy_id,
             client_order_id,
             reject_reason,
+            transaction_hash,
             bbo,
         } => write_response_event_csv_row(
             row,
@@ -570,6 +623,7 @@ fn write_response_csv_row(
             client_order_id,
             None,
             Some(reject_reason.as_str()),
+            transaction_hash.as_deref(),
             context.submit_action(client_order_id),
             bbo.as_ref(),
             context,
@@ -578,24 +632,31 @@ fn write_response_csv_row(
             timestamp,
             prod_strategy_id,
             client_order_id,
+            transaction_hash,
             bbo,
-        } => write_response_event_csv_row(
-            row,
-            *timestamp,
-            "cancel_accepted",
-            *prod_strategy_id,
-            client_order_id,
-            None,
-            None,
-            context.cancel_action(client_order_id),
-            bbo.as_ref(),
-            context,
-        ),
+        } => {
+            let action = context.cancel_action(client_order_id);
+            let venue_order_id = action.and_then(|action| action.venue_order_id.as_ref());
+            write_response_event_csv_row(
+                row,
+                *timestamp,
+                "cancel_accepted",
+                *prod_strategy_id,
+                client_order_id,
+                venue_order_id.map(|venue_order_id| venue_order_id.as_str()),
+                None,
+                transaction_hash.as_deref(),
+                action,
+                bbo.as_ref(),
+                context,
+            )
+        }
         PostTradeResponseRecord::CancelRejected {
             timestamp,
             prod_strategy_id,
             client_order_id,
             reject_reason,
+            transaction_hash,
             bbo,
         } => write_response_event_csv_row(
             row,
@@ -605,6 +666,7 @@ fn write_response_csv_row(
             client_order_id,
             None,
             Some(reject_reason.as_str()),
+            transaction_hash.as_deref(),
             context.cancel_action(client_order_id),
             bbo.as_ref(),
             context,
@@ -613,6 +675,7 @@ fn write_response_csv_row(
             timestamp,
             prod_strategy_id,
             client_order_id,
+            transaction_hash,
             bbo,
         } => write_response_event_csv_row(
             row,
@@ -622,6 +685,7 @@ fn write_response_csv_row(
             client_order_id,
             None,
             None,
+            transaction_hash.as_deref(),
             context.modify_action(client_order_id),
             bbo.as_ref(),
             context,
@@ -631,6 +695,7 @@ fn write_response_csv_row(
             prod_strategy_id,
             client_order_id,
             reject_reason,
+            transaction_hash,
             bbo,
         } => write_response_event_csv_row(
             row,
@@ -640,6 +705,7 @@ fn write_response_csv_row(
             client_order_id,
             None,
             Some(reject_reason.as_str()),
+            transaction_hash.as_deref(),
             context.modify_action(client_order_id),
             bbo.as_ref(),
             context,
@@ -648,6 +714,7 @@ fn write_response_csv_row(
             timestamp,
             prod_strategy_id,
             client_order_id,
+            transaction_hash,
             bbo,
         } => write_response_event_csv_row(
             row,
@@ -657,6 +724,7 @@ fn write_response_csv_row(
             client_order_id,
             None,
             None,
+            transaction_hash.as_deref(),
             context.submit_action(client_order_id),
             bbo.as_ref(),
             context,
@@ -700,6 +768,7 @@ fn write_response_event_csv_row(
     client_order_id: &str,
     venue_order_id: Option<&str>,
     reject_reason: Option<&str>,
+    transaction_hash: Option<&str>,
     action: Option<&ActionRecord>,
     response_bbo: Option<&BboRecord>,
     context: &PostTradeCsvContext,
@@ -714,7 +783,7 @@ fn write_response_event_csv_row(
         row.field_str(&action.actor_type)?;
         context.write_display_client_order_id(row, client_order_id)?;
         row.field_option_str(venue_order_id)?;
-        row.empty_field()?;
+        row.field_option_str(transaction_hash)?;
         row.field_display_escaped(&action.instrument)?;
         row.field_str(side_text(action.side))?;
         row.field_option_display(action.price)?;
@@ -742,10 +811,14 @@ fn write_response_event_csv_row(
     row.empty_field()?;
     context.write_display_client_order_id(row, client_order_id)?;
     row.field_option_str(venue_order_id)?;
-    for _ in 0..17 {
+    row.field_option_str(transaction_hash)?;
+    for _ in 0..12 {
         row.empty_field()?;
     }
-    Ok(())
+    row.field_option_display(response_bbo.and_then(|bbo| bbo.best_bid_price))?;
+    row.field_option_display(response_bbo.and_then(|bbo| bbo.best_bid_quantity))?;
+    row.field_option_display(response_bbo.and_then(|bbo| bbo.best_ask_price))?;
+    row.field_option_display(response_bbo.and_then(|bbo| bbo.best_ask_quantity))
 }
 
 fn write_response_event_remaining_quantity(
@@ -988,6 +1061,7 @@ mod tests {
             action_type: ActionType::Submit,
             trigger_type: ActionTriggerType::MarketData,
             client_order_id: Some(ClientOrderId::from("Strategy:s|Quoter:q|buy|1")),
+            venue_order_id: None,
             instrument: InstrumentId::from("KURU.MONUSDC"),
             side: Side::Buy,
             price: Some(99.98),
@@ -1017,6 +1091,7 @@ mod tests {
                     timestamp: 101,
                     client_order_id: action.client_order_id.clone().unwrap(),
                     venue_order_id: VenueOrderId::from("venue-1"),
+                    transaction_hash: Some("0xsubmit".to_owned()),
                 },
                 None,
                 42,
@@ -1035,6 +1110,7 @@ mod tests {
                     timestamp: 103,
                     client_order_id: rejected_action.client_order_id.clone().unwrap(),
                     reason: "post_only_would_cross_resting_liquidity".to_owned(),
+                    transaction_hash: Some("0xrejected".to_owned()),
                 },
                 None,
                 42,
@@ -1044,6 +1120,7 @@ mod tests {
         cancel_action.timestamp = 104;
         cancel_action.action_type = ActionType::Cancel;
         cancel_action.trigger_type = ActionTriggerType::MarketData;
+        cancel_action.venue_order_id = Some(VenueOrderId::from("venue-1"));
         writer
             .write_record(PostTradeRecord::Action(cancel_action.clone()))
             .unwrap();
@@ -1053,6 +1130,22 @@ mod tests {
                     timestamp: 105,
                     client_order_id: cancel_action.client_order_id.clone().unwrap(),
                     reason: "unknown_simulated_order".to_owned(),
+                    transaction_hash: Some("0xcancel-rejected".to_owned()),
+                },
+                None,
+                42,
+            )
+            .unwrap();
+
+        writer
+            .write_record(PostTradeRecord::Action(cancel_action.clone()))
+            .unwrap();
+        writer
+            .write_order_response(
+                &OrderEvent::CancelAccepted {
+                    timestamp: 106,
+                    client_order_id: cancel_action.client_order_id.clone().unwrap(),
+                    transaction_hash: Some("0xcancel".to_owned()),
                 },
                 None,
                 42,
@@ -1063,16 +1156,22 @@ mod tests {
         assert!(actions.contains("timestamp,strategy_id,prod_strategy_id"));
         assert!(actions.contains("100,Strategy:s,42,Quoter:q,Quoter,normal,submit"));
         assert!(responses.contains("timestamp,response_type,response_detail,strategy_id"));
-        assert!(responses.contains("101,accepted,,Strategy:s,42,Quoter:q,Quoter,1,venue-1"));
+        assert!(
+            responses.contains("101,accepted,,Strategy:s,42,Quoter:q,Quoter,1,venue-1,0xsubmit")
+        );
         assert!(responses.contains(
-            "101,accepted,,Strategy:s,42,Quoter:q,Quoter,1,venue-1,,KURU.MONUSDC,buy,99.98,1000,1000,0,0,0,Midpoint:fair,100,true,,,,"
+            "101,accepted,,Strategy:s,42,Quoter:q,Quoter,1,venue-1,0xsubmit,KURU.MONUSDC,buy,99.98,1000,1000,0,0,0,Midpoint:fair,100,true,,,,"
         ));
         assert!(responses.contains(
-            "103,rejected,post_only_would_cross_resting_liquidity,Strategy:s,42,Quoter:q,Quoter,2,"
+            "103,rejected,post_only_would_cross_resting_liquidity,Strategy:s,42,Quoter:q,Quoter,2,,0xrejected"
         ));
         assert!(responses.contains(
-            "105,cancel_rejected,unknown_simulated_order,Strategy:s,42,Quoter:q,Quoter,1,"
+            "105,cancel_rejected,unknown_simulated_order,Strategy:s,42,Quoter:q,Quoter,1,,0xcancel-rejected"
         ));
+        assert!(
+            responses
+                .contains("106,cancel_accepted,,Strategy:s,42,Quoter:q,Quoter,1,venue-1,0xcancel")
+        );
     }
 
     #[test]
@@ -1088,6 +1187,7 @@ mod tests {
             action_type: ActionType::Submit,
             trigger_type: ActionTriggerType::MarketData,
             client_order_id: Some(ClientOrderId::from("Strategy:s|Quoter:q|buy|1")),
+            venue_order_id: None,
             instrument: InstrumentId::from("KURU.MONUSDC"),
             side: Side::Buy,
             price: Some(99.98),
@@ -1117,6 +1217,7 @@ mod tests {
                 prod_strategy_id: 42,
                 client_order_id: action.client_order_id.unwrap().to_string(),
                 venue_order_id: "venue-1".to_owned(),
+                transaction_hash: Some("0xsubmit".to_owned()),
                 bbo: Some(BboRecord {
                     best_bid_price: Some(98.5),
                     best_bid_quantity: Some(9.0),
@@ -1128,7 +1229,7 @@ mod tests {
 
         let (_actions, responses) = writer.into_strings();
         assert!(responses.contains(
-            "101,accepted,,Strategy:s,42,Quoter:q,Quoter,1,venue-1,,KURU.MONUSDC,buy,99.98,1000,1000,0,0,0,Midpoint:fair,100,true,,98.5,9,100.5,19"
+            "101,accepted,,Strategy:s,42,Quoter:q,Quoter,1,venue-1,0xsubmit,KURU.MONUSDC,buy,99.98,1000,1000,0,0,0,Midpoint:fair,100,true,,98.5,9,100.5,19"
         ));
         assert!(!responses.contains("99,10,101,20"));
     }

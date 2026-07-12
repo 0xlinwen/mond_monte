@@ -355,6 +355,7 @@ impl OrderBookExchangeSimulator {
                 timestamp,
                 client_order_id: cancel.local_order_id,
                 reason: reject_reason.id().to_owned(),
+                transaction_hash: None,
             });
         }
         Ok(request)
@@ -407,6 +408,7 @@ impl OrderBookExchangeSimulator {
                 timestamp,
                 client_order_id: modify.local_order_id,
                 reason: reject_reason.id().to_owned(),
+                transaction_hash: None,
             });
         }
         Ok(request)
@@ -1050,6 +1052,7 @@ impl OrderBookExchangeSimulator {
                 timestamp: pending.visible_timestamp,
                 client_order_id: pending.order.local_order_id,
                 reason: reject_reason.id().to_owned(),
+                transaction_hash: None,
             });
             return;
         }
@@ -1077,6 +1080,7 @@ impl OrderBookExchangeSimulator {
                 timestamp: pending.visible_timestamp,
                 client_order_id: local_order_id.clone(),
                 reason: reject_reason.id().to_owned(),
+                transaction_hash: None,
             });
             self.remove_pending_cancels_for(&local_order_id);
             self.remove_pending_modifies_for(&local_order_id);
@@ -1112,6 +1116,7 @@ impl OrderBookExchangeSimulator {
             timestamp: pending.visible_timestamp,
             client_order_id: pending.order.local_order_id.clone(),
             venue_order_id: exchange_order_id,
+            transaction_hash: None,
         });
         self.match_crossing_order(pending.visible_timestamp, &local_order_id);
         if pending.immediate_or_cancel {
@@ -1176,6 +1181,7 @@ impl OrderBookExchangeSimulator {
         let event = OrderEvent::Expired {
             timestamp: visible_timestamp,
             client_order_id: local_order_id.clone(),
+            transaction_hash: None,
         };
         if visible_timestamp <= timestamp {
             self.events.push_back(event);
@@ -1295,6 +1301,7 @@ impl OrderBookExchangeSimulator {
             self.events.push_back(OrderEvent::CancelAccepted {
                 timestamp: pending.visible_timestamp,
                 client_order_id: pending.cancel.local_order_id,
+                transaction_hash: None,
             });
             return;
         }
@@ -1312,6 +1319,7 @@ impl OrderBookExchangeSimulator {
             self.events.push_back(OrderEvent::CancelAccepted {
                 timestamp: pending.visible_timestamp,
                 client_order_id: pending.cancel.local_order_id,
+                transaction_hash: None,
             });
         } else {
             let reject_reason = RejectReason::UnknownSimulatedOrder;
@@ -1328,6 +1336,7 @@ impl OrderBookExchangeSimulator {
                 timestamp: pending.visible_timestamp,
                 client_order_id: pending.cancel.local_order_id,
                 reason: reject_reason.id().to_owned(),
+                transaction_hash: None,
             });
         }
     }
@@ -1348,6 +1357,7 @@ impl OrderBookExchangeSimulator {
                 timestamp: pending.visible_timestamp,
                 client_order_id: pending.modify.local_order_id,
                 reason: reject_reason.id().to_owned(),
+                transaction_hash: None,
             });
             return;
         };
@@ -1377,6 +1387,7 @@ impl OrderBookExchangeSimulator {
             client_order_id: local_order_id.clone(),
             price,
             quantity: size,
+            transaction_hash: None,
         });
         self.match_crossing_order(pending.visible_timestamp, &local_order_id);
     }

@@ -14,7 +14,7 @@ use algo_mm_execution::{
 };
 use algo_mm_feed::{BookUpdate, TradeUpdate};
 use algo_mm_post_trade::{
-    ActionRecord, ActionTriggerType, DecisionContextRecord, FillRecord, SignalRecord,
+    ActionRecord, ActionTriggerType, BboRecord, DecisionContextRecord, FillRecord, SignalRecord,
 };
 use algo_mm_valuation::{
     BuildError as ValuationBuildError, SignalNotification, SignalRegistry, SignalSnapshot,
@@ -49,6 +49,7 @@ pub struct StrategyEngineCycle {
 pub struct StrategyEngineOrderEventCycle {
     pub applied_order_event: Option<OrderEvent>,
     pub metrics: Option<StrategyMetrics>,
+    pub response_bbo: Option<BboRecord>,
     pub order_intents: Vec<OrderIntent>,
     pub order_requests: Vec<OrderRequest>,
     pub action_records: Vec<ActionRecord>,
@@ -445,6 +446,7 @@ impl StrategyEngine {
         let mut order_requests = Vec::new();
         let mut action_records = Vec::new();
         let mut fill_record = None;
+        let mut response_bbo = None;
         if let Some(applied_order_event) = &applied_order_event {
             self.mark_resting_orders_dirty();
             let client_order_id = applied_order_event.client_order_id();
@@ -452,6 +454,7 @@ impl StrategyEngine {
                 return Err(OrderManagerError::UnknownOrder(client_order_id.clone()));
             };
             let order = order.clone();
+            response_bbo = books.get(&order.instrument).map(BboRecord::from_book);
             if let OrderEvent::Filled {
                 side,
                 price,
@@ -497,6 +500,7 @@ impl StrategyEngine {
         let cycle = StrategyEngineOrderEventCycle {
             applied_order_event,
             metrics,
+            response_bbo,
             order_intents,
             order_requests,
             action_records,

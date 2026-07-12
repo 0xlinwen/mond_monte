@@ -15,31 +15,37 @@ pub enum OrderEvent {
         timestamp: Timestamp,
         client_order_id: ClientOrderId,
         venue_order_id: VenueOrderId,
+        transaction_hash: Option<String>,
     },
     Rejected {
         timestamp: Timestamp,
         client_order_id: ClientOrderId,
         reason: String,
+        transaction_hash: Option<String>,
     },
     CancelAccepted {
         timestamp: Timestamp,
         client_order_id: ClientOrderId,
+        transaction_hash: Option<String>,
     },
     CancelRejected {
         timestamp: Timestamp,
         client_order_id: ClientOrderId,
         reason: String,
+        transaction_hash: Option<String>,
     },
     ModifyAccepted {
         timestamp: Timestamp,
         client_order_id: ClientOrderId,
         price: f64,
         quantity: f64,
+        transaction_hash: Option<String>,
     },
     ModifyRejected {
         timestamp: Timestamp,
         client_order_id: ClientOrderId,
         reason: String,
+        transaction_hash: Option<String>,
     },
     Filled {
         timestamp: Timestamp,
@@ -54,6 +60,7 @@ pub enum OrderEvent {
     Expired {
         timestamp: Timestamp,
         client_order_id: ClientOrderId,
+        transaction_hash: Option<String>,
     },
 }
 

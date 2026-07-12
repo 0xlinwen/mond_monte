@@ -245,10 +245,11 @@ where
         }
         if let Some(event) = cycle.applied_order_event.as_ref() {
             self.post_trade_sink
-                .write_order_response(
+                .write_order_response_with_bbo(
                     event,
                     cycle.fill_record.as_ref(),
                     self.engine.prod_strategy_id,
+                    cycle.response_bbo,
                 )
                 .map_err(StrategyRunnerError::PostTrade)?;
         }

@@ -2214,6 +2214,7 @@ fn engine_applies_order_events_to_execution_and_strategy_state() {
             timestamp: 6,
             client_order_id: buy_order_id.clone(),
             venue_order_id: VenueOrderId::from("venue-buy-1"),
+            transaction_hash: None,
         })
         .unwrap();
     let fill_cycle = engine
@@ -2375,6 +2376,7 @@ fn runner_dispatches_requests_and_writes_post_trade_records() {
         timestamp: 6,
         client_order_id: buy_request.client_order_id.clone(),
         venue_order_id: VenueOrderId::from("venue-buy-1"),
+        transaction_hash: None,
     });
     runner.venue.push_event(OrderEvent::Filled {
         timestamp: 7,
@@ -2420,6 +2422,7 @@ fn runner_shutdown_cancels_open_orders_and_records_shutdown_actions() {
             timestamp: 6 + index as u64,
             client_order_id: request.client_order_id.clone(),
             venue_order_id: VenueOrderId::from(format!("venue-{index}")),
+            transaction_hash: None,
         });
     }
     runner.poll_venue().unwrap();
@@ -2467,6 +2470,7 @@ fn stopped_runner_cancels_late_accepted_venue_order_id_submit() {
         timestamp: 7,
         client_order_id: submit_request.client_order_id,
         venue_order_id: VenueOrderId::from("late-venue-order"),
+        transaction_hash: None,
     });
     let cycles = runner.poll_venue().unwrap();
 

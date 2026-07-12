@@ -1,4 +1,4 @@
-use crate::{FillRecord, PostTradeRecord, PostTradeSink};
+use crate::{BboRecord, FillRecord, PostTradeRecord, PostTradeSink};
 use algo_mm_execution::OrderEvent;
 use std::convert::Infallible;
 use std::fmt;
@@ -109,6 +109,23 @@ where
             event: event.clone(),
             fill_record: fill_record.cloned(),
             prod_strategy_id,
+            bbo: None,
+        });
+        Ok(())
+    }
+
+    fn write_order_response_with_bbo(
+        &mut self,
+        event: &OrderEvent,
+        fill_record: Option<&FillRecord>,
+        prod_strategy_id: u64,
+        bbo: Option<BboRecord>,
+    ) -> Result<(), Self::Error> {
+        self.enqueue(PostTradeWriteCommand::OrderResponse {
+            event: event.clone(),
+            fill_record: fill_record.cloned(),
+            prod_strategy_id,
+            bbo,
         });
         Ok(())
     }
@@ -129,6 +146,7 @@ enum PostTradeWriteCommand {
         event: OrderEvent,
         fill_record: Option<FillRecord>,
         prod_strategy_id: u64,
+        bbo: Option<BboRecord>,
     },
 }
 
@@ -147,7 +165,13 @@ fn run_writer<S>(
                 event,
                 fill_record,
                 prod_strategy_id,
-            } => sink.write_order_response(&event, fill_record.as_ref(), prod_strategy_id),
+                bbo,
+            } => sink.write_order_response_with_bbo(
+                &event,
+                fill_record.as_ref(),
+                prod_strategy_id,
+                bbo,
+            ),
         };
         if let Err(error) = result {
             counters.write_errors.fetch_add(1, Ordering::Relaxed);
@@ -184,6 +208,7 @@ mod tests {
                 action_type: ActionType::Submit,
                 trigger_type: ActionTriggerType::MarketData,
                 client_order_id: Some(ClientOrderId::from("Strategy:s|Quoter:q|buy|1")),
+                venue_order_id: None,
                 instrument: InstrumentId::from("KURU.MONUSDC"),
                 side: Side::Buy,
                 price: Some(99.98),
@@ -305,6 +330,7 @@ mod tests {
             action_type: ActionType::Submit,
             trigger_type: ActionTriggerType::MarketData,
             client_order_id: Some(ClientOrderId::from("Strategy:s|Quoter:q|buy|1")),
+            venue_order_id: None,
             instrument: InstrumentId::from("KURU.MONUSDC"),
             side: Side::Buy,
             price: Some(99.98),

@@ -90,6 +90,7 @@ fn submit_accepts_when_market_data_reaches_submit_latency() {
             timestamp: 5_001_000,
             client_order_id: local_order_id,
             venue_order_id: VenueOrderId::from("sim-1"),
+            transaction_hash: None,
         }]
     );
 }
@@ -338,6 +339,7 @@ fn fill_event_timestamp_allows_negative_fill_delta_after_acceptance() {
                 timestamp: 5_000_000,
                 client_order_id: local_order_id.clone(),
                 venue_order_id: VenueOrderId::from("sim-1"),
+                transaction_hash: None,
             },
             OrderEvent::Filled {
                 timestamp: 5_000_000,
@@ -444,6 +446,7 @@ fn crossing_submit_matches_resting_orders_at_resting_price_and_caps_liquidity() 
                 timestamp: 1,
                 client_order_id: first.clone(),
                 venue_order_id: VenueOrderId::from("sim-1"),
+                transaction_hash: None,
             },
             OrderEvent::Filled {
                 timestamp: 1,
@@ -480,6 +483,7 @@ fn crossing_submit_matches_resting_orders_at_resting_price_and_caps_liquidity() 
                 timestamp: 3,
                 client_order_id: second.clone(),
                 venue_order_id: VenueOrderId::from("sim-2"),
+                transaction_hash: None,
             },
             OrderEvent::Filled {
                 timestamp: 3,
@@ -517,6 +521,7 @@ fn crossing_submit_matches_resting_orders_at_resting_price_and_caps_liquidity() 
             timestamp: 5,
             client_order_id: third.clone(),
             venue_order_id: VenueOrderId::from("sim-3"),
+            transaction_hash: None,
         }]
     );
     assert_eq!(simulator.live_order(&third).unwrap().remaining_size, 1.0);
@@ -560,6 +565,7 @@ fn post_only_submit_rejects_instead_of_crossing_resting_liquidity() {
             reason: RejectReason::PostOnlyWouldCrossRestingLiquidity
                 .id()
                 .to_owned(),
+            transaction_hash: None,
         }]
     );
     assert!(simulator.live_order(&local_order_id).is_none());
@@ -587,6 +593,7 @@ fn post_only_submit_reports_crossing_simulated_only_liquidity() {
             timestamp: 1,
             client_order_id: passive_order_id.clone(),
             venue_order_id: VenueOrderId::from("sim-1"),
+            transaction_hash: None,
         }]
     );
     add_real_order(&mut simulator, 2, Side::Sell, 100.0, "real-a", 3.0);
@@ -642,6 +649,7 @@ fn post_only_submit_reports_crossing_simulated_only_liquidity() {
             reason: RejectReason::PostOnlyWouldCrossSimulatedLiquidity
                 .id()
                 .to_owned(),
+            transaction_hash: None,
         }]
     );
 }
@@ -683,6 +691,7 @@ fn ioc_submit_crosses_real_liquidity_and_expires_unfilled_remainder() {
                 timestamp: 1,
                 client_order_id: local_order_id.clone(),
                 venue_order_id: VenueOrderId::from("sim-1"),
+                transaction_hash: None,
             },
             OrderEvent::Filled {
                 timestamp: 1,
@@ -697,6 +706,7 @@ fn ioc_submit_crosses_real_liquidity_and_expires_unfilled_remainder() {
             OrderEvent::Expired {
                 timestamp: 1,
                 client_order_id: local_order_id.clone(),
+                transaction_hash: None,
             },
         ]
     );
@@ -781,6 +791,7 @@ fn cancel_accepts_when_market_data_reaches_cancel_latency() {
         vec![OrderEvent::CancelAccepted {
             timestamp: 5_000_010,
             client_order_id: local_order_id.clone(),
+            transaction_hash: None,
         }]
     );
     assert!(simulator.live_order(&local_order_id).is_none());
@@ -822,6 +833,7 @@ fn modify_accepts_when_market_data_reaches_modify_latency() {
             client_order_id: local_order_id.clone(),
             price: 99.5,
             quantity: 4.0,
+            transaction_hash: None,
         }]
     );
     let order = simulator.live_order(&local_order_id).unwrap();

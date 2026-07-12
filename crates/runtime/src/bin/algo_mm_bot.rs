@@ -955,11 +955,13 @@ impl ExecutionVenue for ShadowExecutionVenue {
             timestamp,
             client_order_id: client_order_id.clone(),
             venue_order_id,
+            transaction_hash: None,
         });
         if time_in_force == algo_mm_core::TimeInForce::Ioc {
             self.events.push_back(OrderEvent::Expired {
                 timestamp,
                 client_order_id,
+                transaction_hash: None,
             });
         }
         Ok(())
@@ -971,6 +973,7 @@ impl ExecutionVenue for ShadowExecutionVenue {
             client_order_id: request.client_order_id,
             price: request.price,
             quantity: request.quantity,
+            transaction_hash: None,
         });
         Ok(())
     }
@@ -979,6 +982,7 @@ impl ExecutionVenue for ShadowExecutionVenue {
         self.events.push_back(OrderEvent::CancelAccepted {
             timestamp: request.timestamp,
             client_order_id: request.client_order_id,
+            transaction_hash: None,
         });
         Ok(())
     }
@@ -1251,6 +1255,7 @@ mod tests {
                 timestamp: 10,
                 client_order_id: "client-1".into(),
                 venue_order_id: "shadow-1".into(),
+                transaction_hash: None,
             }]
         );
 
@@ -1270,6 +1275,7 @@ mod tests {
             vec![OrderEvent::CancelAccepted {
                 timestamp: 11,
                 client_order_id: "client-1".into(),
+                transaction_hash: None,
             }]
         );
     }

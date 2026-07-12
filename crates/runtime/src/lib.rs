@@ -807,6 +807,7 @@ mod tests {
             timestamp: 101,
             client_order_id: ClientOrderId::from("Strategy:test|Quoter:q1|buy|1"),
             venue_order_id: VenueOrderId::from("11560335"),
+            transaction_hash: None,
         });
         let mut runner = build_kuru_runner(
             &config,

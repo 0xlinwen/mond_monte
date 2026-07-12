@@ -256,31 +256,37 @@ pub enum KuruOrderEvent {
         timestamp: Timestamp,
         client_order_id: ClientOrderId,
         venue_order_id: VenueOrderId,
+        transaction_hash: Option<String>,
     },
     Rejected {
         timestamp: Timestamp,
         client_order_id: ClientOrderId,
         reason: String,
+        transaction_hash: Option<String>,
     },
     CancelAccepted {
         timestamp: Timestamp,
         client_order_id: ClientOrderId,
+        transaction_hash: Option<String>,
     },
     CancelRejected {
         timestamp: Timestamp,
         client_order_id: ClientOrderId,
         reason: String,
+        transaction_hash: Option<String>,
     },
     ModifyAccepted {
         timestamp: Timestamp,
         client_order_id: ClientOrderId,
         price: f64,
         quantity: f64,
+        transaction_hash: Option<String>,
     },
     ModifyRejected {
         timestamp: Timestamp,
         client_order_id: ClientOrderId,
         reason: String,
+        transaction_hash: Option<String>,
     },
     Filled {
         timestamp: Timestamp,
@@ -294,6 +300,7 @@ pub enum KuruOrderEvent {
     Expired {
         timestamp: Timestamp,
         client_order_id: ClientOrderId,
+        transaction_hash: Option<String>,
     },
 }
 
@@ -509,55 +516,67 @@ impl From<KuruOrderEvent> for OrderEvent {
                 timestamp,
                 client_order_id,
                 venue_order_id,
+                transaction_hash,
             } => Self::Accepted {
                 timestamp,
                 client_order_id,
                 venue_order_id,
+                transaction_hash,
             },
             KuruOrderEvent::Rejected {
                 timestamp,
                 client_order_id,
                 reason,
+                transaction_hash,
             } => Self::Rejected {
                 timestamp,
                 client_order_id,
                 reason,
+                transaction_hash,
             },
             KuruOrderEvent::CancelAccepted {
                 timestamp,
                 client_order_id,
+                transaction_hash,
             } => Self::CancelAccepted {
                 timestamp,
                 client_order_id,
+                transaction_hash,
             },
             KuruOrderEvent::CancelRejected {
                 timestamp,
                 client_order_id,
                 reason,
+                transaction_hash,
             } => Self::CancelRejected {
                 timestamp,
                 client_order_id,
                 reason,
+                transaction_hash,
             },
             KuruOrderEvent::ModifyAccepted {
                 timestamp,
                 client_order_id,
                 price,
                 quantity,
+                transaction_hash,
             } => Self::ModifyAccepted {
                 timestamp,
                 client_order_id,
                 price,
                 quantity,
+                transaction_hash,
             },
             KuruOrderEvent::ModifyRejected {
                 timestamp,
                 client_order_id,
                 reason,
+                transaction_hash,
             } => Self::ModifyRejected {
                 timestamp,
                 client_order_id,
                 reason,
+                transaction_hash,
             },
             KuruOrderEvent::Filled {
                 timestamp,
@@ -580,9 +599,11 @@ impl From<KuruOrderEvent> for OrderEvent {
             KuruOrderEvent::Expired {
                 timestamp,
                 client_order_id,
+                transaction_hash,
             } => Self::Expired {
                 timestamp,
                 client_order_id,
+                transaction_hash,
             },
         }
     }
@@ -1138,7 +1159,11 @@ impl<C: KuruTransactionClient> KuruExecutionClient for KuruOnchainExecutionClien
                 continue;
             };
             if !receipt.success {
-                events.push(pending.rejected(receipt.timestamp, "transaction reverted"));
+                events.push(pending.rejected(
+                    receipt.timestamp,
+                    "transaction reverted",
+                    receipt.tx_hash,
+                ));
                 continue;
             }
             events.extend(events_from_receipt(&pending, &receipt, &self.params));
@@ -1671,18 +1696,25 @@ impl PendingKuruTransaction {
         }
     }
 
-    fn rejected(&self, timestamp: Timestamp, reason: impl Into<String>) -> KuruOrderEvent {
+    fn rejected(
+        &self,
+        timestamp: Timestamp,
+        reason: impl Into<String>,
+        transaction_hash: String,
+    ) -> KuruOrderEvent {
         match self.action {
             KuruOnchainAction::Cancel => KuruOrderEvent::CancelRejected {
                 timestamp,
                 client_order_id: self.client_order_id.clone(),
                 reason: reason.into(),
+                transaction_hash: Some(transaction_hash),
             },
             KuruOnchainAction::SubmitLimit | KuruOnchainAction::SubmitIoc => {
                 KuruOrderEvent::Rejected {
                     timestamp,
                     client_order_id: self.client_order_id.clone(),
                     reason: reason.into(),
+                    transaction_hash: Some(transaction_hash),
                 }
             }
         }
@@ -1702,6 +1734,7 @@ fn events_from_receipt(
         KuruOnchainAction::Cancel => vec![KuruOrderEvent::CancelAccepted {
             timestamp: receipt.timestamp,
             client_order_id: pending.client_order_id.clone(),
+            transaction_hash: Some(receipt.tx_hash.clone()),
         }],
     }
 }
@@ -1722,6 +1755,7 @@ fn submit_limit_events_from_receipt(
                 timestamp: receipt.timestamp,
                 client_order_id: pending.client_order_id.clone(),
                 venue_order_id: VenueOrderId::from(order_id.to_string()),
+                transaction_hash: Some(receipt.tx_hash.clone()),
             });
         } else if log.topic0.eq_ignore_ascii_case(&event_topic_hex(
             "Trade(uint40,address,bool,uint256,uint96,address,address,uint96)",
@@ -1735,6 +1769,7 @@ fn submit_limit_events_from_receipt(
             timestamp: receipt.timestamp,
             client_order_id: pending.client_order_id.clone(),
             reason: "transaction succeeded without OrderCreated event".to_owned(),
+            transaction_hash: Some(receipt.tx_hash.clone()),
         });
     }
     events
@@ -1749,6 +1784,7 @@ fn submit_ioc_events_from_receipt(
         timestamp: receipt.timestamp,
         client_order_id: pending.client_order_id.clone(),
         venue_order_id: VenueOrderId::from(receipt.tx_hash.clone()),
+        transaction_hash: Some(receipt.tx_hash.clone()),
     }];
     for log in &receipt.logs {
         if log.topic0.eq_ignore_ascii_case(&event_topic_hex(
@@ -1761,6 +1797,7 @@ fn submit_ioc_events_from_receipt(
     events.push(KuruOrderEvent::Expired {
         timestamp: receipt.timestamp,
         client_order_id: pending.client_order_id.clone(),
+        transaction_hash: Some(receipt.tx_hash.clone()),
     });
     events
 }
@@ -2841,6 +2878,7 @@ mod tests {
             timestamp: 101,
             client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
             venue_order_id: VenueOrderId::from("11560335"),
+            transaction_hash: None,
         });
         venue.client_mut().push_event(KuruOrderEvent::Filled {
             timestamp: 102,
@@ -2859,6 +2897,7 @@ mod tests {
                     timestamp: 101,
                     client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
                     venue_order_id: VenueOrderId::from("11560335"),
+                    transaction_hash: None,
                 },
                 OrderEvent::Filled {
                     timestamp: 102,
@@ -3076,6 +3115,7 @@ mod tests {
                 timestamp: 300,
                 client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
                 venue_order_id: VenueOrderId::from("42"),
+                transaction_hash: Some("0xtx1".to_owned()),
             }]
         );
     }
@@ -3104,6 +3144,7 @@ mod tests {
                     timestamp: 300,
                     client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
                     venue_order_id: VenueOrderId::from("42"),
+                    transaction_hash: Some("0xtx1".to_owned()),
                 },
                 KuruOrderEvent::Filled {
                     timestamp: 300,
@@ -3141,6 +3182,7 @@ mod tests {
                 timestamp: 300,
                 client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
                 reason: "transaction reverted".to_owned(),
+                transaction_hash: Some("0xtx1".to_owned()),
             }]
         );
     }

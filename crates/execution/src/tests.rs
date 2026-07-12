@@ -80,6 +80,7 @@ fn accepted_and_cancel_lifecycle_updates_status() {
         .apply_order_event(OrderEvent::CancelAccepted {
             timestamp: 130,
             client_order_id: client_order_id.clone(),
+            transaction_hash: None,
         })
         .unwrap();
 
@@ -143,6 +144,7 @@ fn modify_limit_marks_pending_and_updates_on_acceptance() {
             client_order_id: client_order_id.clone(),
             price: 99.25,
             quantity: 6.0,
+            transaction_hash: None,
         })
         .unwrap();
 
@@ -205,6 +207,7 @@ fn default_client_order_id_cancel_policy_can_cancel_before_submit_acceptance() {
             timestamp: 102,
             client_order_id: client_order_id.clone(),
             venue_order_id: VenueOrderId::from("venue-1"),
+            transaction_hash: None,
         })
         .unwrap();
 
@@ -218,6 +221,7 @@ fn default_client_order_id_cancel_policy_can_cancel_before_submit_acceptance() {
         .apply_order_event(OrderEvent::CancelAccepted {
             timestamp: 103,
             client_order_id: client_order_id.clone(),
+            transaction_hash: None,
         })
         .unwrap();
     assert_eq!(
@@ -266,6 +270,7 @@ fn venue_order_id_cancel_policy_waits_for_submit_acceptance() {
             timestamp: 102,
             client_order_id: client_order_id.clone(),
             venue_order_id: VenueOrderId::from("venue-1"),
+            transaction_hash: None,
         })
         .unwrap();
 
@@ -321,6 +326,7 @@ fn pending_cancel_remains_cancelable_after_partial_fill() {
             timestamp: 101,
             client_order_id: client_order_id.clone(),
             venue_order_id: VenueOrderId::from("venue-1"),
+            transaction_hash: None,
         })
         .unwrap();
     let cancel_requests = manager
@@ -355,6 +361,7 @@ fn pending_cancel_remains_cancelable_after_partial_fill() {
         .apply_order_event(OrderEvent::CancelAccepted {
             timestamp: 104,
             client_order_id: client_order_id.clone(),
+            transaction_hash: None,
         })
         .unwrap();
     let order = manager.live_order(&client_order_id).unwrap();
@@ -402,6 +409,7 @@ fn submit_rejection_after_pending_submit_cancel_marks_order_rejected() {
             timestamp: 102,
             client_order_id: client_order_id.clone(),
             reason: "post-only simulated order would cross resting liquidity".to_owned(),
+            transaction_hash: None,
         })
         .unwrap();
 
@@ -434,6 +442,7 @@ fn late_cancel_responses_after_full_fill_are_idempotent() {
                 timestamp: 101,
                 client_order_id: client_order_id.clone(),
                 venue_order_id: VenueOrderId::from("venue-1"),
+                transaction_hash: None,
             })
             .unwrap();
         manager
@@ -467,12 +476,14 @@ fn late_cancel_responses_after_full_fill_are_idempotent() {
             manager.apply_order_event(OrderEvent::CancelAccepted {
                 timestamp: 104,
                 client_order_id: client_order_id.clone(),
+                transaction_hash: None,
             })
         } else {
             manager.apply_order_event(OrderEvent::CancelRejected {
                 timestamp: 104,
                 client_order_id: client_order_id.clone(),
                 reason: "already filled".to_owned(),
+                transaction_hash: None,
             })
         }
         .unwrap();
@@ -526,6 +537,7 @@ fn cancel_all_for_actor_only_cancels_matching_open_resting_orders() {
                 timestamp: 101,
                 client_order_id,
                 venue_order_id: VenueOrderId::from("venue"),
+                transaction_hash: None,
             })
             .unwrap();
     }
@@ -580,6 +592,7 @@ fn ioc_submit_can_fill_partially_and_expire_remaining_quantity() {
             timestamp: 101,
             client_order_id: client_order_id.clone(),
             venue_order_id: VenueOrderId::from("venue-ioc"),
+            transaction_hash: None,
         })
         .unwrap();
     manager
@@ -604,6 +617,7 @@ fn ioc_submit_can_fill_partially_and_expire_remaining_quantity() {
         .apply_order_event(OrderEvent::Expired {
             timestamp: 103,
             client_order_id: client_order_id.clone(),
+            transaction_hash: None,
         })
         .unwrap();
 
@@ -740,6 +754,7 @@ fn manager_with_live_bid() -> OrderManager {
             timestamp: 110,
             client_order_id,
             venue_order_id: VenueOrderId::from("venue-1"),
+            transaction_hash: None,
         })
         .unwrap();
     manager
@@ -766,6 +781,7 @@ fn recording_venue_records_requests_and_drains_events() {
         timestamp: 101,
         client_order_id: submit.client_order_id.clone(),
         venue_order_id: VenueOrderId::from("venue-1"),
+        transaction_hash: None,
     });
 
     assert_eq!(venue.requests(), &[OrderRequest::Submit(submit.clone())]);
@@ -775,6 +791,7 @@ fn recording_venue_records_requests_and_drains_events() {
             timestamp: 101,
             client_order_id: submit.client_order_id,
             venue_order_id: VenueOrderId::from("venue-1"),
+            transaction_hash: None,
         }]
     );
     assert!(venue.poll().is_empty());
