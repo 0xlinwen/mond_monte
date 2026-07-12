@@ -283,6 +283,9 @@ print(batch_result.summary["strategies"])
 Before live trading:
 
 - simulate on an out-of-sample period from fitting.
+- review valuation outliers and the percentage of time the valuation is invalid;
+  repeated issues often point to underlying signal behavior that should be
+  understood before promotion.
 - inspect action and response records for bad fills, unexpected cancels, and
   periods where the strategy was active with stale or invalid fair value.
 - use interesting fills as starting points for investigation in

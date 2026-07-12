@@ -92,7 +92,9 @@ Start simple:
 - validate out of sample.
 - compare against simple baselines.
 
-The fitted model produces fair value or edge.
+The fitted model produces fair value or edge. Before advancing that valuation,
+inspect its outliers and measure what percentage of time or sampled rows it is
+invalid; this often exposes undesirable behavior in the underlying signals.
 
 See [Fitting A Model](core-workflow/fitting-a-model.md).
 

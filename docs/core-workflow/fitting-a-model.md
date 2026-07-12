@@ -190,6 +190,24 @@ JSON should include metadata that explains:
 - selected coefficients or feature summary.
 - instruments and market-data root used to produce the capture.
 
+## Analyze Valuation Quality
+
+Before moving a valuation forward, analyze the valuation itself over replayed
+market data, not only the cleaned training rows:
+
+- inspect valuation outliers and the packets or market states that produced
+  them.
+- measure what percentage of replay time or sampled rows the valuation is
+  invalid.
+- when possible, break invalidity down by dependency so the source signal is
+  visible.
+
+Recurring outliers or invalid periods can surface behavioral quirks in the
+underlying Signals, such as depth fallbacks, spread filters, stale references,
+missing book levels, or clocked Signals holding old values. Treat those as
+signal-design issues to understand before relying on the valuation in simulation
+or live trading.
+
 ## Simulate Before Promotion
 
 After saving the valuation:
@@ -213,6 +231,7 @@ Before treating a fit as usable:
 - the capture spec can be regenerated from code.
 - captured Signals are the same Signals used by the Strategy.
 - feature invalidity is understood and documented.
+- valuation outliers and invalid-time percentage have been reviewed.
 - the selected target horizon has enough fulfilled lookaheads.
 - the fitted Signal artifact has metadata.
 - the Strategy simulation is out of sample relative to the fit window.
