@@ -90,6 +90,7 @@ fn parses_cli_subjects_and_nats_url() {
     assert_eq!(config.bind_addr, "0.0.0.0:9000");
     assert_eq!(config.nats_addr, "localhost:4222");
     assert_eq!(config.subjects, vec!["md.kuru.monusdc.default"]);
+    assert_eq!(config.strategy_subjects, vec!["strategy.*.status"]);
     assert_eq!(config.book_depth, 25);
     assert_eq!(config.allowed_origins, vec!["https://viewer.example.com"]);
 }
@@ -101,6 +102,7 @@ fn cors_headers_require_an_allowed_origin() {
         nats_addr: "127.0.0.1:4222".to_owned(),
         nats_label: "127.0.0.1:4222".to_owned(),
         subjects: vec!["md.*.*.*".to_owned()],
+        strategy_subjects: vec!["strategy.*.status".to_owned()],
         book_depth: 50,
         allowed_origins: Vec::new(),
         show_help: false,

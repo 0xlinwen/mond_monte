@@ -1,5 +1,6 @@
 mod apply;
 mod config;
+mod control;
 mod http;
 mod nats;
 mod state;

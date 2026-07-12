@@ -237,6 +237,18 @@ impl StrategyEngine {
         Ok(strategy_cycle)
     }
 
+    pub fn on_manual_control(
+        &mut self,
+        timestamp: Timestamp,
+    ) -> Result<StrategyEngineCycle, OrderManagerError> {
+        self.collect_cycle(
+            Vec::new(),
+            timestamp,
+            true,
+            ActionTriggerType::ManualControl,
+        )
+    }
+
     pub fn warm_up_time_clock(&mut self, timestamp: Timestamp) -> StrategyEngineCycle {
         let signal_notifications = self.market_data.on_time_clock(timestamp);
         let end_of_packet_signal_notifications = self.market_data.on_before_end_of_packet();

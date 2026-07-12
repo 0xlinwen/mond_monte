@@ -16,7 +16,8 @@ use algo_mm_runtime::{
     build_kuru_market, build_strategy_engine_with_prod_strategy_id, open_post_trade_sink,
 };
 use algo_mm_strategy::{
-    StrategyEngineCycle, StrategyEngineOrderEventCycle, StrategyRunner, StrategyRunnerError,
+    StrategyEngine, StrategyEngineCycle, StrategyEngineOrderEventCycle, StrategyMetrics,
+    StrategyMode, StrategyRunner, StrategyRunnerError,
 };
 use algo_mm_valuation::SignalRegistry;
 use algo_mm_venues::kuru::{
@@ -36,8 +37,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[path = "algo_mm_bot/strategy_control.rs"]
+mod strategy_control;
+
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const STRATEGY_STATUS_INTERVAL: Duration = Duration::from_millis(250);
+const LIVE_NATS_POLL_TIMEOUT: Duration = Duration::from_millis(100);
 const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
 
@@ -185,6 +191,9 @@ impl CliArgs {
         let mut subjects = Vec::new();
         let mut max_messages = None;
         let mut status_every_messages = 1_000;
+        let mut strategy_status_subject = None;
+        let mut strategy_control_subject = None;
+        let mut initial_strategy_mode = None;
         let mut args = args.into_iter();
 
         while let Some(arg) = args.next() {
@@ -250,6 +259,21 @@ impl CliArgs {
                         )
                     })?;
                 }
+                "--strategy-status-subject" => {
+                    strategy_status_subject =
+                        Some(next_cli_value(&mut args, "--strategy-status-subject")?);
+                }
+                "--strategy-control-subject" => {
+                    strategy_control_subject =
+                        Some(next_cli_value(&mut args, "--strategy-control-subject")?);
+                }
+                "--start-stopped" => {
+                    initial_strategy_mode = Some(StrategyMode::Stopped);
+                }
+                "--initial-strategy-mode" => {
+                    let value = next_cli_value(&mut args, "--initial-strategy-mode")?;
+                    initial_strategy_mode = Some(parse_initial_strategy_mode(&value)?);
+                }
                 "--validate-only" => set_mode(&mut mode, CliMode::ValidateOnly)?,
                 "--dry-run" => set_mode(&mut mode, CliMode::DryRun)?,
                 "--shadow-live" => set_mode(
@@ -279,6 +303,9 @@ impl CliArgs {
                 subjects,
                 max_messages,
                 status_every_messages,
+                strategy_status_subject,
+                strategy_control_subject,
+                initial_strategy_mode,
             };
             mode = Some(match mode {
                 Some(CliMode::ShadowLive(_)) => CliMode::ShadowLive(settings),
@@ -317,6 +344,9 @@ struct ShadowLiveSettings {
     subjects: Vec<String>,
     max_messages: Option<u64>,
     status_every_messages: u64,
+    strategy_status_subject: Option<String>,
+    strategy_control_subject: Option<String>,
+    initial_strategy_mode: Option<StrategyMode>,
 }
 
 fn set_mode(mode: &mut Option<CliMode>, next: CliMode) -> Result<(), CliError> {
@@ -329,8 +359,26 @@ fn set_mode(mode: &mut Option<CliMode>, next: CliMode) -> Result<(), CliError> {
     Ok(())
 }
 
+fn next_cli_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, CliError> {
+    args.next()
+        .ok_or_else(|| CliError::Usage(format!("{flag} requires a value")))
+}
+
+fn parse_initial_strategy_mode(value: &str) -> Result<StrategyMode, CliError> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "normal" => Ok(StrategyMode::Normal),
+        "reduceposition" | "reduce_position" | "reduce-position" => {
+            Ok(StrategyMode::ReducePosition)
+        }
+        "stopped" => Ok(StrategyMode::Stopped),
+        _ => Err(CliError::Usage(format!(
+            "--initial-strategy-mode must be Normal, ReducePosition, or Stopped; got {value}"
+        ))),
+    }
+}
+
 fn usage() -> &'static str {
-    "usage: algo_mm_bot --config <PATH> [--secrets-env PATH] [--prod-strategy-id ID] (--validate-only | --dry-run | --shadow-live | --kuru-live [--nats-url URL] [--subject SUBJECT]... [--max-messages N])"
+    "usage: algo_mm_bot --config <PATH> [--secrets-env PATH] [--prod-strategy-id ID] (--validate-only | --dry-run | --shadow-live | --kuru-live [--nats-url URL] [--subject SUBJECT]... [--max-messages N] [--start-stopped] [--initial-strategy-mode MODE] [--strategy-status-subject SUBJECT] [--strategy-control-subject SUBJECT])"
 }
 
 #[derive(Debug)]
@@ -399,6 +447,7 @@ fn run_shadow_live(
     let sink = open_post_trade_sink(config)?;
     let subjects = shadow_subjects(config, &settings.subjects)?;
     let mut runtime = ShadowRuntime::from_config(config, sink, prod_strategy_id)?;
+    runtime.apply_initial_mode(settings.initial_strategy_mode);
 
     if settings.max_messages == Some(0) {
         return Ok(format!(
@@ -416,11 +465,17 @@ fn run_shadow_live(
     let mut client = NatsClient::connect(&settings.nats_addr, "algo-mm-shadow-bot", &subjects)
         .map_err(|error| CliError::Shadow(format!("{error:#}")))?;
     let mut stats = ShadowLiveStats::default();
+    let comms = start_strategy_comms(config, prod_strategy_id, &settings)?;
+    runtime.publish_status_force(&comms, now_timestamp_ns());
 
     loop {
-        let message = client
-            .next_message()
-            .map_err(|error| CliError::Shadow(format!("{error:#}")))?;
+        drain_shadow_controls(&mut runtime, &comms, &mut stats)?;
+        let Some(message) = client
+            .next_message_timeout(LIVE_NATS_POLL_TIMEOUT)
+            .map_err(|error| CliError::Shadow(format!("{error:#}")))?
+        else {
+            continue;
+        };
         stats.messages += 1;
 
         match parse_market_data_envelope(&message.payload) {
@@ -433,6 +488,7 @@ fn run_shadow_live(
                         .map_err(|error| CliError::Shadow(format!("{error:?}")))?;
                     stats.record_market_cycles(&cycles);
                     drain_shadow_venue(&mut runtime, &mut stats)?;
+                    runtime.publish_status_if_due(&comms, now_timestamp_ns());
                 }
             }
             Ok(None) => stats.heartbeats += 1,
@@ -457,6 +513,7 @@ fn run_shadow_live(
             .max_messages
             .is_some_and(|max_messages| stats.messages >= max_messages)
         {
+            runtime.publish_status_force(&comms, now_timestamp_ns());
             return Ok(stats.status_line(runtime.post_trade_metrics()));
         }
     }
@@ -477,6 +534,33 @@ fn drain_shadow_venue(
     }
 }
 
+fn drain_shadow_controls(
+    runtime: &mut ShadowRuntime,
+    comms: &strategy_control::StrategyComms,
+    stats: &mut ShadowLiveStats,
+) -> Result<(), CliError> {
+    loop {
+        let pending = match comms.control_rx.try_recv() {
+            Ok(pending) => pending,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return Ok(()),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return Ok(()),
+        };
+        let timestamp = now_timestamp_ns();
+        let response = match runtime.apply_control_command(pending.command, comms, timestamp) {
+            Ok((response, cycle)) => {
+                stats.record_market_cycles(std::slice::from_ref(&cycle));
+                if let Some(status) = response.status.clone() {
+                    publish_status_snapshot(comms, status, &mut runtime.last_status_publish);
+                }
+                response
+            }
+            Err(error) => strategy_control::rejected_response(error),
+        };
+        let _ = pending.response_tx.send(response);
+        drain_shadow_venue(runtime, stats)?;
+    }
+}
+
 fn run_kuru_live(
     config: &RuntimeConfig,
     config_path: &PathBuf,
@@ -487,6 +571,7 @@ fn run_kuru_live(
     let sink = open_post_trade_sink(config)?;
     let subjects = shadow_subjects(config, &settings.subjects)?;
     let mut runtime = KuruLiveRuntime::from_config(config, sink, prod_strategy_id)?;
+    runtime.apply_initial_mode(settings.initial_strategy_mode);
 
     if settings.max_messages == Some(0) {
         return Ok(format!(
@@ -504,14 +589,18 @@ fn run_kuru_live(
     let mut client = NatsClient::connect(&settings.nats_addr, "algo-mm-kuru-live-bot", &subjects)
         .map_err(|error| CliError::Live(format!("{error:#}")))?;
     let mut stats = ShadowLiveStats::default();
+    let comms = start_strategy_comms(config, prod_strategy_id, &settings)?;
+    runtime.publish_status_force(&comms, now_timestamp_ns());
 
     loop {
         if shutdown_requested() {
             return graceful_shutdown_kuru_live(&mut runtime, &mut stats, "signal");
         }
+        drain_kuru_live_controls(&mut runtime, &comms, &mut stats)?;
 
-        let message = match client.next_message() {
-            Ok(message) => message,
+        let message = match client.next_message_timeout(LIVE_NATS_POLL_TIMEOUT) {
+            Ok(Some(message)) => message,
+            Ok(None) => continue,
             Err(_) if shutdown_requested() => {
                 return graceful_shutdown_kuru_live(&mut runtime, &mut stats, "signal");
             }
@@ -529,6 +618,7 @@ fn run_kuru_live(
                         .map_err(|error| CliError::Live(format!("{error:?}")))?;
                     stats.record_market_cycles(&cycles);
                     drain_kuru_live_venue(&mut runtime, &mut stats)?;
+                    runtime.publish_status_if_due(&comms, now_timestamp_ns());
                 }
             }
             Ok(None) => stats.heartbeats += 1,
@@ -553,6 +643,7 @@ fn run_kuru_live(
             .max_messages
             .is_some_and(|max_messages| stats.messages >= max_messages)
         {
+            runtime.publish_status_force(&comms, now_timestamp_ns());
             return graceful_shutdown_kuru_live(&mut runtime, &mut stats, "max_messages");
         }
 
@@ -604,6 +695,33 @@ fn drain_kuru_live_venue(
     }
 }
 
+fn drain_kuru_live_controls(
+    runtime: &mut KuruLiveRuntime,
+    comms: &strategy_control::StrategyComms,
+    stats: &mut ShadowLiveStats,
+) -> Result<(), CliError> {
+    loop {
+        let pending = match comms.control_rx.try_recv() {
+            Ok(pending) => pending,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return Ok(()),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return Ok(()),
+        };
+        let timestamp = now_timestamp_ns();
+        let response = match runtime.apply_control_command(pending.command, comms, timestamp) {
+            Ok((response, cycle)) => {
+                stats.record_market_cycles(std::slice::from_ref(&cycle));
+                if let Some(status) = response.status.clone() {
+                    publish_status_snapshot(comms, status, &mut runtime.last_status_publish);
+                }
+                response
+            }
+            Err(error) => strategy_control::rejected_response(error),
+        };
+        let _ = pending.response_tx.send(response);
+        drain_kuru_live_venue(runtime, stats)?;
+    }
+}
+
 type KuruLiveClient =
     GuardedKuruExecutionClient<KuruOnchainExecutionClient<KuruRpcTransactionClient>>;
 type KuruLiveRunner = StrategyRunner<KuruExecutionVenue<KuruLiveClient>, RuntimePostTradeSink>;
@@ -611,6 +729,9 @@ type KuruLiveRunner = StrategyRunner<KuruExecutionVenue<KuruLiveClient>, Runtime
 struct KuruLiveRuntime {
     runner: KuruLiveRunner,
     event_loop: VenueEventLoop,
+    last_metrics: Option<StrategyMetrics>,
+    status_sequence: u64,
+    last_status_publish: Option<Instant>,
 }
 
 impl KuruLiveRuntime {
@@ -634,26 +755,40 @@ impl KuruLiveRuntime {
         let clock_config = EventLoopClockConfig::from_signal_configs(&config.strategy.signals)
             .map_err(RuntimeBuildError::from)?;
         let event_loop = VenueEventLoop::live(clock_config);
-        Ok(Self { runner, event_loop })
+        Ok(Self {
+            runner,
+            event_loop,
+            last_metrics: None,
+            status_sequence: 0,
+            last_status_publish: None,
+        })
     }
 
     fn on_market_data_packet(
         &mut self,
         packet: MarketDataPacket,
     ) -> Result<Vec<StrategyEngineCycle>, CliError> {
-        let mut handler = KuruLiveRuntimeLoopHandler {
-            runner: &mut self.runner,
-            cycles: Vec::new(),
+        let cycles = {
+            let mut handler = KuruLiveRuntimeLoopHandler {
+                runner: &mut self.runner,
+                cycles: Vec::new(),
+            };
+            self.event_loop
+                .process_live_packet(packet, &mut handler)
+                .map_err(|error| CliError::Live(format!("{error:?}")))?;
+            handler.cycles
         };
-        self.event_loop
-            .process_live_packet(packet, &mut handler)
-            .map_err(|error| CliError::Live(format!("{error:?}")))?;
-        Ok(handler.cycles)
+        self.record_market_cycles(&cycles);
+        Ok(cycles)
     }
 
     fn poll_venue(&mut self) -> Result<Vec<StrategyEngineOrderEventCycle>, CliError> {
         self.runner
             .poll_venue()
+            .map(|cycles| {
+                self.record_order_event_cycles(&cycles);
+                cycles
+            })
             .map_err(|error| CliError::Live(format!("{error:?}")))
     }
 
@@ -663,6 +798,10 @@ impl KuruLiveRuntime {
     ) -> Result<StrategyEngineCycle, CliError> {
         self.runner
             .request_shutdown_cancels(timestamp)
+            .map(|cycle| {
+                self.record_market_cycles(std::slice::from_ref(&cycle));
+                cycle
+            })
             .map_err(|error| CliError::Live(format!("{error:?}")))
     }
 
@@ -679,6 +818,76 @@ impl KuruLiveRuntime {
     fn post_trade_metrics(&self) -> algo_mm_post_trade::AsyncPostTradeMetrics {
         self.runner.post_trade_sink.metrics()
     }
+
+    fn apply_initial_mode(&mut self, mode: Option<StrategyMode>) {
+        if let Some(mode) = mode {
+            self.runner.engine.strategy.state.mode = mode;
+        }
+    }
+
+    fn publish_status_force(&mut self, comms: &strategy_control::StrategyComms, timestamp: u64) {
+        let snapshot = next_status_snapshot(
+            &self.runner.engine,
+            self.last_metrics,
+            &mut self.status_sequence,
+            comms,
+            timestamp,
+        );
+        publish_status_snapshot(comms, snapshot, &mut self.last_status_publish);
+    }
+
+    fn publish_status_if_due(&mut self, comms: &strategy_control::StrategyComms, timestamp: u64) {
+        if status_publish_due(self.last_status_publish) {
+            self.publish_status_force(comms, timestamp);
+        }
+    }
+
+    fn apply_control_command(
+        &mut self,
+        command: strategy_control::StrategyControlCommand,
+        comms: &strategy_control::StrategyComms,
+        timestamp: u64,
+    ) -> Result<
+        (
+            strategy_control::StrategyControlResponse,
+            StrategyEngineCycle,
+        ),
+        String,
+    > {
+        let message = strategy_control::apply_control_command(
+            &mut self.runner.engine,
+            self.last_metrics,
+            &command,
+        )?;
+        let cycle = self
+            .runner
+            .on_manual_control(timestamp)
+            .map_err(|error| format!("{error:?}"))?;
+        self.record_market_cycles(std::slice::from_ref(&cycle));
+        let snapshot = next_status_snapshot(
+            &self.runner.engine,
+            self.last_metrics,
+            &mut self.status_sequence,
+            comms,
+            timestamp,
+        );
+        Ok((
+            strategy_control::accepted_response(message, snapshot),
+            cycle,
+        ))
+    }
+
+    fn record_market_cycles(&mut self, cycles: &[StrategyEngineCycle]) {
+        for cycle in cycles {
+            self.last_metrics = cycle.metrics;
+        }
+    }
+
+    fn record_order_event_cycles(&mut self, cycles: &[StrategyEngineOrderEventCycle]) {
+        for cycle in cycles {
+            self.last_metrics = cycle.metrics;
+        }
+    }
 }
 
 fn now_timestamp_ns() -> u64 {
@@ -687,6 +896,58 @@ fn now_timestamp_ns() -> u64 {
         .unwrap_or_default()
         .as_nanos()
         .min(u128::from(u64::MAX)) as u64
+}
+
+fn strategy_id_for_config(config: &RuntimeConfig) -> Result<String, CliError> {
+    config
+        .strategy_id
+        .as_ref()
+        .map(ToString::to_string)
+        .ok_or_else(|| CliError::Usage("runtime config is missing strategy_id".to_owned()))
+}
+
+fn start_strategy_comms(
+    config: &RuntimeConfig,
+    prod_strategy_id: u64,
+    settings: &ShadowLiveSettings,
+) -> Result<strategy_control::StrategyComms, CliError> {
+    Ok(strategy_control::StrategyComms::start(
+        settings.nats_addr.clone(),
+        strategy_id_for_config(config)?,
+        prod_strategy_id,
+        settings.strategy_status_subject.clone(),
+        settings.strategy_control_subject.clone(),
+    ))
+}
+
+fn next_status_snapshot(
+    engine: &StrategyEngine,
+    last_metrics: Option<StrategyMetrics>,
+    status_sequence: &mut u64,
+    comms: &strategy_control::StrategyComms,
+    timestamp: u64,
+) -> strategy_control::StrategyStatusSnapshot {
+    *status_sequence = status_sequence.saturating_add(1);
+    strategy_control::build_status_snapshot(
+        engine,
+        &comms.context,
+        *status_sequence,
+        timestamp,
+        last_metrics,
+    )
+}
+
+fn publish_status_snapshot(
+    comms: &strategy_control::StrategyComms,
+    snapshot: strategy_control::StrategyStatusSnapshot,
+    last_status_publish: &mut Option<Instant>,
+) {
+    comms.telemetry.publish(snapshot);
+    *last_status_publish = Some(Instant::now());
+}
+
+fn status_publish_due(last_status_publish: Option<Instant>) -> bool {
+    last_status_publish.is_none_or(|instant| instant.elapsed() >= STRATEGY_STATUS_INTERVAL)
 }
 
 struct KuruLiveRuntimeLoopHandler<'a> {
@@ -721,6 +982,9 @@ impl EventLoopHandler for KuruLiveRuntimeLoopHandler<'_> {
 struct ShadowRuntime {
     runner: StrategyRunner<ShadowExecutionVenue, RuntimePostTradeSink>,
     event_loop: VenueEventLoop,
+    last_metrics: Option<StrategyMetrics>,
+    status_sequence: u64,
+    last_status_publish: Option<Instant>,
 }
 
 impl ShadowRuntime {
@@ -741,6 +1005,9 @@ impl ShadowRuntime {
         Ok(Self {
             runner: StrategyRunner::new(engine, ShadowExecutionVenue::default(), sink),
             event_loop,
+            last_metrics: None,
+            status_sequence: 0,
+            last_status_publish: None,
         })
     }
 
@@ -748,24 +1015,102 @@ impl ShadowRuntime {
         &mut self,
         packet: MarketDataPacket,
     ) -> Result<Vec<StrategyEngineCycle>, CliError> {
-        let mut handler = ShadowRuntimeLoopHandler {
-            runner: &mut self.runner,
-            cycles: Vec::new(),
+        let cycles = {
+            let mut handler = ShadowRuntimeLoopHandler {
+                runner: &mut self.runner,
+                cycles: Vec::new(),
+            };
+            self.event_loop
+                .process_live_packet(packet, &mut handler)
+                .map_err(|error| CliError::Shadow(format!("{error:?}")))?;
+            handler.cycles
         };
-        self.event_loop
-            .process_live_packet(packet, &mut handler)
-            .map_err(|error| CliError::Shadow(format!("{error:?}")))?;
-        Ok(handler.cycles)
+        self.record_market_cycles(&cycles);
+        Ok(cycles)
     }
 
     fn poll_venue(&mut self) -> Result<Vec<StrategyEngineOrderEventCycle>, CliError> {
         self.runner
             .poll_venue()
+            .map(|cycles| {
+                self.record_order_event_cycles(&cycles);
+                cycles
+            })
             .map_err(|error| CliError::Shadow(format!("{error:?}")))
     }
 
     fn post_trade_metrics(&self) -> algo_mm_post_trade::AsyncPostTradeMetrics {
         self.runner.post_trade_sink.metrics()
+    }
+
+    fn apply_initial_mode(&mut self, mode: Option<StrategyMode>) {
+        if let Some(mode) = mode {
+            self.runner.engine.strategy.state.mode = mode;
+        }
+    }
+
+    fn publish_status_force(&mut self, comms: &strategy_control::StrategyComms, timestamp: u64) {
+        let snapshot = next_status_snapshot(
+            &self.runner.engine,
+            self.last_metrics,
+            &mut self.status_sequence,
+            comms,
+            timestamp,
+        );
+        publish_status_snapshot(comms, snapshot, &mut self.last_status_publish);
+    }
+
+    fn publish_status_if_due(&mut self, comms: &strategy_control::StrategyComms, timestamp: u64) {
+        if status_publish_due(self.last_status_publish) {
+            self.publish_status_force(comms, timestamp);
+        }
+    }
+
+    fn apply_control_command(
+        &mut self,
+        command: strategy_control::StrategyControlCommand,
+        comms: &strategy_control::StrategyComms,
+        timestamp: u64,
+    ) -> Result<
+        (
+            strategy_control::StrategyControlResponse,
+            StrategyEngineCycle,
+        ),
+        String,
+    > {
+        let message = strategy_control::apply_control_command(
+            &mut self.runner.engine,
+            self.last_metrics,
+            &command,
+        )?;
+        let cycle = self
+            .runner
+            .on_manual_control(timestamp)
+            .map_err(|error| format!("{error:?}"))?;
+        self.record_market_cycles(std::slice::from_ref(&cycle));
+        let snapshot = next_status_snapshot(
+            &self.runner.engine,
+            self.last_metrics,
+            &mut self.status_sequence,
+            comms,
+            timestamp,
+        );
+        Ok((
+            strategy_control::accepted_response(message, snapshot),
+            cycle,
+        ))
+    }
+
+    fn record_market_cycles(&mut self, cycles: &[StrategyEngineCycle]) {
+        for cycle in cycles {
+            self.last_metrics = cycle.metrics;
+        }
+    }
+
+    fn record_order_event_cycles(&mut self, cycles: &[StrategyEngineOrderEventCycle]) {
+        for cycle in cycles {
+            self.last_metrics = cycle.metrics;
+        }
     }
 }
 
@@ -1078,6 +1423,9 @@ mod tests {
                     subjects: vec!["md.kuru.xaut0usdc.default".to_owned()],
                     max_messages: Some(10),
                     status_every_messages: 5,
+                    strategy_status_subject: None,
+                    strategy_control_subject: None,
+                    initial_strategy_mode: None,
                 }),
                 prod_strategy_id: 0,
             }
@@ -1106,6 +1454,66 @@ mod tests {
                     subjects: Vec::new(),
                     max_messages: Some(10),
                     status_every_messages: 1_000,
+                    strategy_status_subject: None,
+                    strategy_control_subject: None,
+                    initial_strategy_mode: None,
+                }),
+                prod_strategy_id: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn parses_start_stopped_for_live_mode() {
+        assert_eq!(
+            CliArgs::parse([
+                "--config".to_owned(),
+                "bot.json".to_owned(),
+                "--kuru-live".to_owned(),
+                "--start-stopped".to_owned(),
+            ])
+            .unwrap(),
+            CliArgs {
+                config_path: PathBuf::from("bot.json"),
+                secrets_env_path: None,
+                mode: CliMode::KuruLive(ShadowLiveSettings {
+                    nats_label: "nats://127.0.0.1:4222".to_owned(),
+                    nats_addr: "127.0.0.1:4222".to_owned(),
+                    subjects: Vec::new(),
+                    max_messages: None,
+                    status_every_messages: 1_000,
+                    strategy_status_subject: None,
+                    strategy_control_subject: None,
+                    initial_strategy_mode: Some(StrategyMode::Stopped),
+                }),
+                prod_strategy_id: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn parses_initial_strategy_mode_for_live_mode() {
+        assert_eq!(
+            CliArgs::parse([
+                "--config".to_owned(),
+                "bot.json".to_owned(),
+                "--shadow-live".to_owned(),
+                "--initial-strategy-mode".to_owned(),
+                "ReducePosition".to_owned(),
+            ])
+            .unwrap(),
+            CliArgs {
+                config_path: PathBuf::from("bot.json"),
+                secrets_env_path: None,
+                mode: CliMode::ShadowLive(ShadowLiveSettings {
+                    nats_label: "nats://127.0.0.1:4222".to_owned(),
+                    nats_addr: "127.0.0.1:4222".to_owned(),
+                    subjects: Vec::new(),
+                    max_messages: None,
+                    status_every_messages: 1_000,
+                    strategy_status_subject: None,
+                    strategy_control_subject: None,
+                    initial_strategy_mode: Some(StrategyMode::ReducePosition),
                 }),
                 prod_strategy_id: 0,
             }
@@ -1134,6 +1542,9 @@ mod tests {
                     subjects: Vec::new(),
                     max_messages: None,
                     status_every_messages: 1_000,
+                    strategy_status_subject: None,
+                    strategy_control_subject: None,
+                    initial_strategy_mode: None,
                 }),
                 prod_strategy_id: 0,
             }

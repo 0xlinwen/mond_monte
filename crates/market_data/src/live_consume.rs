@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value as JsonValue;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug)]
 pub struct ParsedEnvelope {
@@ -34,6 +34,7 @@ pub struct EnvelopeMeta {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NatsMessage {
     pub subject: String,
+    pub reply: Option<String>,
     pub payload: Vec<u8>,
 }
 
@@ -70,12 +71,23 @@ impl NatsClient {
     }
 
     pub fn next_message(&mut self) -> Result<NatsMessage> {
+        self.next_message_inner(false)
+            .map(|message| message.expect("blocking NATS read cannot idle-timeout"))
+    }
+
+    pub fn next_message_timeout(&mut self, timeout: Duration) -> Result<Option<NatsMessage>> {
+        self.set_read_timeout(Some(timeout))?;
+        self.next_message_inner(true)
+    }
+
+    fn next_message_inner(&mut self, allow_idle_timeout: bool) -> Result<Option<NatsMessage>> {
         loop {
             let mut line = String::new();
-            let bytes = self
-                .reader
-                .read_line(&mut line)
-                .context("failed to read NATS protocol line")?;
+            let bytes = match self.reader.read_line(&mut line) {
+                Ok(bytes) => bytes,
+                Err(error) if allow_idle_timeout && is_timeout_error(&error) => return Ok(None),
+                Err(error) => return Err(error).context("failed to read NATS protocol line"),
+            };
             if bytes == 0 {
                 bail!("NATS connection closed");
             }
@@ -89,12 +101,42 @@ impl NatsClient {
                 continue;
             }
             if let Some(message) = self.read_message(line)? {
-                return Ok(message);
+                return Ok(Some(message));
             }
             if line.starts_with("-ERR") {
                 bail!("NATS server error: {line}");
             }
         }
+    }
+
+    pub fn publish(&mut self, subject: &str, payload: &[u8]) -> Result<()> {
+        self.publish_with_reply(subject, None, payload)
+    }
+
+    pub fn publish_with_reply(
+        &mut self,
+        subject: &str,
+        reply: Option<&str>,
+        payload: &[u8],
+    ) -> Result<()> {
+        match reply {
+            Some(reply) => self.write_line(&format!("PUB {subject} {reply} {}", payload.len()))?,
+            None => self.write_line(&format!("PUB {subject} {}", payload.len()))?,
+        }
+        self.writer
+            .write_all(payload)
+            .context("failed to write NATS payload")?;
+        self.writer
+            .write_all(b"\r\n")
+            .context("failed to write NATS payload terminator")?;
+        self.flush()
+    }
+
+    pub fn set_read_timeout(&mut self, timeout: Option<Duration>) -> Result<()> {
+        self.reader
+            .get_ref()
+            .set_read_timeout(timeout)
+            .context("failed to set NATS read timeout")
     }
 
     fn read_info_line(&mut self) -> Result<()> {
@@ -131,6 +173,11 @@ impl NatsClient {
             bail!("invalid NATS MSG line: {line}");
         }
         let subject = parts[1].to_owned();
+        let reply = if parts.len() == 5 {
+            Some(parts[3].to_owned())
+        } else {
+            None
+        };
         let size_index = parts.len() - 1;
         let size = parts[size_index]
             .parse::<usize>()
@@ -146,8 +193,19 @@ impl NatsClient {
         if terminator != *b"\r\n" {
             bail!("invalid NATS payload terminator");
         }
-        Ok(Some(NatsMessage { subject, payload }))
+        Ok(Some(NatsMessage {
+            subject,
+            reply,
+            payload,
+        }))
     }
+}
+
+fn is_timeout_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    )
 }
 
 pub fn market_data_subject_for_instrument(instrument: &InstrumentId, channel: &str) -> String {

@@ -1,5 +1,5 @@
 use crate::config::ViewerConfig;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -60,6 +60,27 @@ impl SharedState {
         self.broadcast(event);
     }
 
+    pub(crate) fn apply_strategy(&self, strategy: ViewerStrategy) {
+        let event = {
+            let mut state = self.inner.lock().expect("viewer state poisoned");
+            state
+                .strategies
+                .insert(strategy.strategy_id.clone(), strategy);
+            state.snapshot_sequence = state.snapshot_sequence.saturating_add(1);
+            sse_event("strategies", &state.snapshot())
+        };
+        self.broadcast(event);
+    }
+
+    pub(crate) fn strategy_control_subject(&self, strategy_id: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .expect("viewer state poisoned")
+            .strategies
+            .get(strategy_id)
+            .map(|strategy| strategy.control_subject.clone())
+    }
+
     fn broadcast(&self, event: String) {
         let mut state = self.inner.lock().expect("viewer state poisoned");
         state
@@ -73,6 +94,7 @@ struct ViewerState {
     pub(crate) status: ViewerStatus,
     pub(crate) books: BTreeMap<String, ViewerBook>,
     pub(crate) feeds: BTreeMap<String, ViewerFeed>,
+    pub(crate) strategies: BTreeMap<String, ViewerStrategy>,
     clients: Vec<Sender<String>>,
     snapshot_sequence: u64,
 }
@@ -90,6 +112,7 @@ impl ViewerState {
             config,
             books: BTreeMap::new(),
             feeds: BTreeMap::new(),
+            strategies: BTreeMap::new(),
             clients: Vec::new(),
             snapshot_sequence: 0,
         }
@@ -102,6 +125,7 @@ impl ViewerState {
             status: self.status.clone(),
             feeds: self.feeds.values().cloned().collect(),
             books: self.books.values().cloned().collect(),
+            strategies: self.strategies.values().cloned().collect(),
         }
     }
 }
@@ -113,6 +137,7 @@ pub(crate) struct ViewerSnapshot {
     pub(crate) status: ViewerStatus,
     pub(crate) feeds: Vec<ViewerFeed>,
     pub(crate) books: Vec<ViewerBook>,
+    pub(crate) strategies: Vec<ViewerStrategy>,
 }
 
 #[derive(Clone, Serialize)]
@@ -155,6 +180,71 @@ pub(crate) struct ViewerBook {
 pub(crate) struct ViewerLevel {
     pub(crate) price: f64,
     pub(crate) quantity: f64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct ViewerStrategy {
+    pub(crate) schema_version: u64,
+    pub(crate) message_type: String,
+    pub(crate) strategy_id: String,
+    pub(crate) prod_strategy_id: u64,
+    pub(crate) session_id: String,
+    pub(crate) status_subject: String,
+    pub(crate) control_subject: String,
+    pub(crate) timestamp_ns: u64,
+    pub(crate) sequence: u64,
+    pub(crate) mode: String,
+    pub(crate) position: f64,
+    #[serde(default)]
+    pub(crate) positions: Vec<ViewerStrategyPosition>,
+    pub(crate) pnl: Option<f64>,
+    pub(crate) high_water_mark: f64,
+    pub(crate) drawdown: Option<f64>,
+    pub(crate) drawdown_reduce: f64,
+    pub(crate) drawdown_shutdown: f64,
+    pub(crate) pnl_valuation_valid: bool,
+    pub(crate) fair_value: Option<f64>,
+    #[serde(default)]
+    pub(crate) actors: Vec<ViewerStrategyActor>,
+    #[serde(default)]
+    pub(crate) active_orders: Vec<ViewerStrategyOrder>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct ViewerStrategyPosition {
+    pub(crate) instrument: String,
+    pub(crate) position: f64,
+    pub(crate) starting_position: f64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct ViewerStrategyActor {
+    pub(crate) actor_id: String,
+    pub(crate) actor_type: String,
+    pub(crate) instrument: String,
+    pub(crate) valuation: String,
+    pub(crate) fair_value: Option<serde_json::Value>,
+    pub(crate) fair_value_number: Option<f64>,
+    pub(crate) fair_value_is_valid: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct ViewerStrategyOrder {
+    pub(crate) client_order_id: String,
+    pub(crate) venue_order_id: Option<String>,
+    pub(crate) actor_id: String,
+    pub(crate) instrument: String,
+    pub(crate) side: String,
+    pub(crate) order_type: String,
+    pub(crate) time_in_force: String,
+    pub(crate) price: f64,
+    pub(crate) quantity: f64,
+    pub(crate) remaining_quantity: f64,
+    pub(crate) filled_quantity: f64,
+    pub(crate) fee_quote: f64,
+    pub(crate) status: String,
+    pub(crate) created_timestamp: u64,
+    pub(crate) updated_timestamp: u64,
 }
 
 pub(crate) struct AppliedEnvelope {

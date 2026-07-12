@@ -115,6 +115,15 @@ where
         Ok(cycle)
     }
 
+    pub fn on_manual_control(
+        &mut self,
+        timestamp: Timestamp,
+    ) -> Result<StrategyEngineCycle, StrategyRunnerError<S::Error>> {
+        let cycle = self.engine.on_manual_control(timestamp)?;
+        self.handle_market_data_cycle_outputs(&cycle)?;
+        Ok(cycle)
+    }
+
     pub fn on_time_clock_with_start_time(
         &mut self,
         timestamp: Timestamp,

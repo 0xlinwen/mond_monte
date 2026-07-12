@@ -1,6 +1,6 @@
 use crate::apply::apply_envelope;
 use crate::config::ViewerConfig;
-use crate::state::SharedState;
+use crate::state::{SharedState, ViewerStrategy};
 use algo_mm_core::InstrumentId;
 use algo_mm_engine::MarketDataEngine;
 use algo_mm_market_data::live_consume::{NatsClient, parse_market_data_envelope};
@@ -38,18 +38,23 @@ fn run_nats_once(
     shared: &SharedState,
     engine: &mut MarketDataEngine,
 ) -> Result<()> {
-    let mut client = NatsClient::connect(
-        &config.nats_addr,
-        "algo-mm-market-data-viewer",
-        &config.subjects,
-    )?;
+    let mut subjects = config.subjects.clone();
+    subjects.extend(config.strategy_subjects.clone());
+    subjects.sort();
+    subjects.dedup();
+    let mut client =
+        NatsClient::connect(&config.nats_addr, "algo-mm-market-data-viewer", &subjects)?;
     shared.set_connection(
         "connected",
-        format!("subscribed to {}", config.subjects.join(", ")),
+        format!("subscribed to {}", subjects.join(", ")),
     );
 
     loop {
         let message = client.next_message()?;
+        if let Ok(Some(strategy)) = parse_strategy_status(&message.payload) {
+            shared.apply_strategy(strategy);
+            continue;
+        }
         match parse_market_data_envelope(&message.payload) {
             Ok(Some(envelope)) => {
                 if let Some(applied) = apply_envelope(envelope, engine, config.book_depth)? {
@@ -66,4 +71,16 @@ fn run_nats_once(
             }
         }
     }
+}
+
+fn parse_strategy_status(payload: &[u8]) -> Result<Option<ViewerStrategy>> {
+    let value: serde_json::Value = serde_json::from_slice(payload)?;
+    let message_type = value
+        .get("message_type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if message_type != "strategy_status" {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_value(value)?))
 }

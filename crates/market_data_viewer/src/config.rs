@@ -4,6 +4,7 @@ use std::env;
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8787";
 const DEFAULT_NATS_ADDR: &str = "127.0.0.1:4222";
 const DEFAULT_SUBJECT: &str = "md.*.*.*";
+const DEFAULT_STRATEGY_SUBJECT: &str = "strategy.*.status";
 const DEFAULT_BOOK_DEPTH: usize = 50;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,6 +13,7 @@ pub(crate) struct ViewerConfig {
     pub(crate) nats_addr: String,
     pub(crate) nats_label: String,
     pub(crate) subjects: Vec<String>,
+    pub(crate) strategy_subjects: Vec<String>,
     pub(crate) book_depth: usize,
     pub(crate) allowed_origins: Vec<String>,
     pub(crate) show_help: bool,
@@ -27,6 +29,8 @@ impl ViewerConfig {
                 .unwrap_or_else(|_| DEFAULT_NATS_ADDR.to_owned()),
             nats_addr: String::new(),
             subjects: parse_subjects_env().unwrap_or_else(|| vec![DEFAULT_SUBJECT.to_owned()]),
+            strategy_subjects: parse_strategy_subjects_env()
+                .unwrap_or_else(|| vec![DEFAULT_STRATEGY_SUBJECT.to_owned()]),
             book_depth: env::var("MARKET_DATA_VIEWER_BOOK_DEPTH")
                 .ok()
                 .map(|value| parse_book_depth(&value))
@@ -50,8 +54,16 @@ impl ViewerConfig {
                 "--subject" => {
                     config.subjects.push(next_arg(&mut args, "--subject")?);
                 }
+                "--strategy-subject" => {
+                    config
+                        .strategy_subjects
+                        .push(next_arg(&mut args, "--strategy-subject")?);
+                }
                 "--clear-subjects" => {
                     config.subjects.clear();
+                }
+                "--clear-strategy-subjects" => {
+                    config.strategy_subjects.clear();
                 }
                 "--book-depth" => {
                     config.book_depth = parse_book_depth(&next_arg(&mut args, "--book-depth")?)?;
@@ -89,8 +101,16 @@ fn parse_subjects_env() -> Option<Vec<String>> {
         .filter(|items| !items.is_empty())
 }
 
+fn parse_strategy_subjects_env() -> Option<Vec<String>> {
+    parse_csv_env("MARKET_DATA_VIEWER_STRATEGY_SUBJECTS")
+}
+
 fn parse_allowed_origins_env() -> Option<Vec<String>> {
-    env::var("MARKET_DATA_VIEWER_ALLOWED_ORIGINS")
+    parse_csv_env("MARKET_DATA_VIEWER_ALLOWED_ORIGINS")
+}
+
+fn parse_csv_env(name: &str) -> Option<Vec<String>> {
+    env::var(name)
         .ok()
         .map(|raw| {
             raw.split(',')
@@ -137,5 +157,5 @@ fn nats_addr_from_url(value: &str) -> Result<String> {
 }
 
 pub(crate) fn usage() -> &'static str {
-    "usage: market_data_viewer [--bind HOST:PORT] [--nats-url nats://HOST:PORT] [--clear-subjects] [--subject SUBJECT] [--book-depth N] [--allowed-origin ORIGIN]"
+    "usage: market_data_viewer [--bind HOST:PORT] [--nats-url nats://HOST:PORT] [--clear-subjects] [--subject SUBJECT] [--clear-strategy-subjects] [--strategy-subject SUBJECT] [--book-depth N] [--allowed-origin ORIGIN]"
 }

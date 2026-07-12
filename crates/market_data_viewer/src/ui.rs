@@ -72,7 +72,7 @@ h1 {
   font-weight: 650;
   margin: 0;
 }
-button, input {
+button, input, select {
   font: inherit;
 }
 button {
@@ -97,6 +97,14 @@ input {
   height: 32px;
   min-width: 18ch;
   padding: 0 9px;
+}
+select {
+  background: var(--button-bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  height: 32px;
+  padding: 0 8px;
 }
 .levels-control {
   align-items: center;
@@ -142,6 +150,104 @@ main {
   display: grid;
   gap: 6px;
   margin-bottom: 12px;
+}
+.strategy-panel {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.strategy-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 1px 2px var(--shadow);
+  display: grid;
+  gap: 10px;
+  padding: 10px;
+}
+.strategy-header {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.strategy-title {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 750;
+}
+.mode-badge {
+  background: var(--accent-soft);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 750;
+  padding: 3px 8px;
+}
+.strategy-metrics {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+}
+.metric {
+  border-top: 1px solid var(--soft-line);
+  display: grid;
+  gap: 2px;
+  padding-top: 6px;
+}
+.metric-label {
+  color: var(--muted);
+  font-size: 11px;
+}
+.metric-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 700;
+}
+.strategy-controls {
+  align-items: end;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.strategy-control {
+  display: grid;
+  gap: 4px;
+}
+.strategy-control label {
+  color: var(--muted);
+  font-size: 11px;
+}
+.strategy-control input {
+  min-width: 12ch;
+  width: 14ch;
+}
+.actor-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  width: 100%;
+}
+.actor-table th,
+.actor-table td {
+  border-bottom: 1px solid var(--soft-line);
+  font-size: 12px;
+  overflow: hidden;
+  padding: 4px 6px;
+  text-align: right;
+  white-space: nowrap;
+}
+.actor-table th {
+  color: var(--muted);
+  font-weight: 650;
+}
+.actor-table td {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.actor-table th:first-child,
+.actor-table td:first-child {
+  text-align: left;
 }
 .asset-selector, .feed-selector {
   display: flex;
@@ -253,6 +359,10 @@ main {
 .qty { width: 27.2%; }
 .price { width: 27.2%; }
 .depth { position: relative; width: 45.6%; }
+.orders { color: var(--accent); width: 20%; }
+.book-table.has-orders .qty { width: 24%; }
+.book-table.has-orders .price { width: 24%; }
+.book-table.has-orders .depth { width: 32%; }
 .number {
   display: inline-grid;
   grid-template-columns: minmax(0, auto);
@@ -333,6 +443,7 @@ main {
   </div>
 </header>
 <main>
+  <section class="strategy-panel" id="strategy-panel"></section>
   <div class="available" id="available"></div>
   <div class="ladders" id="ladders"></div>
 </main>
@@ -341,6 +452,9 @@ const URL_PARAM_LEVELS = "levels";
 const URL_PARAM_MARKETS = "markets";
 const books = new Map();
 const feeds = new Map();
+const strategies = new Map();
+const strategyControlDrafts = new Map();
+const strategyControlBusy = new Set();
 const ladders = new Set(initialMarkets());
 const MIN_LEVELS = 1;
 const MAX_LEVELS = 200;
@@ -367,6 +481,7 @@ const els = {
   input: document.getElementById("instrument-input"),
   options: document.getElementById("feed-options"),
   levelsInput: document.getElementById("levels-input"),
+  strategyPanel: document.getElementById("strategy-panel"),
   available: document.getElementById("available"),
   ladders: document.getElementById("ladders"),
   statusText: document.getElementById("status-text"),
@@ -424,6 +539,45 @@ els.available.addEventListener("click", event => {
   renderLadders();
 });
 
+els.strategyPanel.addEventListener("input", event => {
+  const control = event.target.closest("[data-strategy-control]");
+  if (!control) return;
+  const strategyId = control.dataset.strategyId;
+  const field = control.dataset.strategyControl;
+  const draft = strategyControlDrafts.get(strategyId) || {};
+  draft[field] = event.target.value;
+  strategyControlDrafts.set(strategyId, draft);
+});
+
+els.strategyPanel.addEventListener("change", event => {
+  const control = event.target.closest("[data-strategy-control]");
+  if (!control) return;
+  const strategyId = control.dataset.strategyId;
+  const field = control.dataset.strategyControl;
+  const draft = strategyControlDrafts.get(strategyId) || {};
+  draft[field] = event.target.value;
+  strategyControlDrafts.set(strategyId, draft);
+});
+
+els.strategyPanel.addEventListener("click", event => {
+  const button = event.target.closest("button[data-strategy-action]");
+  if (!button) return;
+  const strategyId = button.dataset.strategyId;
+  const action = button.dataset.strategyAction;
+  const draft = draftForStrategy(strategyId);
+  if (action === "set-mode") {
+    sendStrategyControl(strategyId, { command: "set_mode", mode: draft.mode });
+  } else if (action === "set-drawdown") {
+    sendStrategyControl(strategyId, {
+      command: "set_drawdown_params",
+      drawdown_reduce: Number(draft.drawdown_reduce),
+      drawdown_shutdown: Number(draft.drawdown_shutdown),
+    });
+  } else if (action === "reset-hwm") {
+    sendStrategyControl(strategyId, { command: "reset_high_water_mark" });
+  }
+});
+
 els.ladders.addEventListener("pointerdown", event => {
   if (event.button !== 0) return;
   removeLadderFromEvent(event);
@@ -456,13 +610,131 @@ function applySnapshot(snapshot) {
       feeds.set(book.instrument, { instrument: book.instrument, feed_id: book.instrument, channel: "default" });
     }
   }
+  for (const strategy of snapshot.strategies || []) {
+    strategies.set(strategy.strategy_id, strategy);
+    syncStrategyDraft(strategy);
+  }
   render();
 }
 
 function render() {
   renderStatus();
+  renderStrategyPanel();
   renderAvailable();
   renderLadders();
+}
+
+function renderStrategyPanel() {
+  const items = Array.from(strategies.values()).sort((a, b) => a.strategy_id.localeCompare(b.strategy_id));
+  els.strategyPanel.innerHTML = items.map(renderStrategyCard).join("");
+}
+
+function renderStrategyCard(strategy) {
+  const draft = draftForStrategy(strategy.strategy_id);
+  const pnlValid = strategy.pnl_valuation_valid ? "valid" : "invalid";
+  const openOrders = (strategy.active_orders || []).length;
+  const actors = (strategy.actors || []).map(actor => `<tr>
+    <td>${escapeHtml(actor.actor_id)}</td>
+    <td>${escapeHtml(actor.instrument)}</td>
+    <td>${escapeHtml(actor.valuation)}</td>
+    <td>${actor.fair_value_is_valid ? formatMaybeNumber(actor.fair_value_number) : "invalid"}</td>
+  </tr>`).join("");
+  return `<section class="strategy-card">
+    <div class="strategy-header">
+      <span class="strategy-title">${escapeHtml(strategy.strategy_id)}</span>
+      <span class="mode-badge">${escapeHtml(strategy.mode)}</span>
+    </div>
+    <div class="strategy-metrics">
+      ${metric("PnL", formatMaybeNumber(strategy.pnl))}
+      ${metric("Position", formatMaybeNumber(strategy.position))}
+      ${metric("State", strategy.mode)}
+      ${metric("High Water", formatMaybeNumber(strategy.high_water_mark))}
+      ${metric("Drawdown", formatMaybeNumber(strategy.drawdown))}
+      ${metric("Fair Value", `${pnlValid} ${formatMaybeNumber(strategy.fair_value)}`)}
+      ${metric("Open Orders", String(openOrders))}
+    </div>
+    <div class="strategy-controls">
+      <div class="strategy-control">
+        <label>Mode</label>
+        <select data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-control="mode">
+          ${["Normal", "ReducePosition", "Stopped"].map(mode => `<option value="${mode}"${draft.mode === mode ? " selected" : ""}>${mode}</option>`).join("")}
+        </select>
+      </div>
+      <button type="button" data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-action="set-mode"${strategyControlBusy.has(strategy.strategy_id) ? " disabled" : ""}>Apply</button>
+      <div class="strategy-control">
+        <label>Drawdown Reduce</label>
+        <input type="number" step="any" inputmode="decimal" value="${escapeHtml(draft.drawdown_reduce)}" data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-control="drawdown_reduce">
+      </div>
+      <div class="strategy-control">
+        <label>Drawdown Shutdown</label>
+        <input type="number" step="any" inputmode="decimal" value="${escapeHtml(draft.drawdown_shutdown)}" data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-control="drawdown_shutdown">
+      </div>
+      <button type="button" data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-action="set-drawdown"${strategyControlBusy.has(strategy.strategy_id) ? " disabled" : ""}>Apply</button>
+      <button type="button" data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-action="reset-hwm"${strategyControlBusy.has(strategy.strategy_id) ? " disabled" : ""}>Reset HWM</button>
+    </div>
+    ${actors ? `<table class="actor-table">
+      <thead><tr><th>Actor</th><th>Instrument</th><th>Valuation</th><th>Fair Value</th></tr></thead>
+      <tbody>${actors}</tbody>
+    </table>` : ""}
+  </section>`;
+}
+
+function metric(label, value) {
+  return `<div class="metric"><div class="metric-label">${escapeHtml(label)}</div><div class="metric-value">${escapeHtml(value)}</div></div>`;
+}
+
+function syncStrategyDraft(strategy) {
+  const existing = strategyControlDrafts.get(strategy.strategy_id);
+  if (existing && document.activeElement?.dataset?.strategyId === strategy.strategy_id) return;
+  strategyControlDrafts.set(strategy.strategy_id, {
+    mode: settableMode(strategy.mode),
+    drawdown_reduce: String(strategy.drawdown_reduce ?? ""),
+    drawdown_shutdown: String(strategy.drawdown_shutdown ?? ""),
+  });
+}
+
+function draftForStrategy(strategyId) {
+  const strategy = strategies.get(strategyId) || {};
+  if (!strategyControlDrafts.has(strategyId)) {
+    syncStrategyDraft(strategy);
+  }
+  return strategyControlDrafts.get(strategyId) || {
+    mode: settableMode(strategy.mode),
+    drawdown_reduce: String(strategy.drawdown_reduce ?? ""),
+    drawdown_shutdown: String(strategy.drawdown_shutdown ?? ""),
+  };
+}
+
+function settableMode(mode) {
+  if (mode === "ReducePosition" || mode === "ReducePositionPaused") return "ReducePosition";
+  if (mode === "Stopped") return "Stopped";
+  return "Normal";
+}
+
+async function sendStrategyControl(strategyId, payload) {
+  if (strategyControlBusy.has(strategyId)) return;
+  strategyControlBusy.add(strategyId);
+  renderStrategyPanel();
+  try {
+    const response = await fetch("/strategy-control", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ strategy_id: strategyId, ...payload }),
+    });
+    const body = await response.json();
+    if (body.status) {
+      strategies.set(body.status.strategy_id, body.status);
+      syncStrategyDraft(body.status);
+    }
+    if (!response.ok || !body.accepted) {
+      window.alert(body.message || "strategy control rejected");
+    }
+  } catch (error) {
+    window.alert(String(error));
+  } finally {
+    strategyControlBusy.delete(strategyId);
+    render();
+  }
 }
 
 function renderStatus() {
@@ -560,26 +832,53 @@ function renderBookRows(book) {
   const asks = (book.asks || []).slice(0, depth).reverse();
   const bids = (book.bids || []).slice(0, depth);
   const levels = [...asks, ...bids];
+  const orderLevels = orderLevelsForInstrument(book.instrument);
+  const hasOrders = orderLevels.size > 0;
   const qtyFractionDigits = maxFractionDigits(levels, level => formatQuantity(level.quantity));
   const priceFractionDigits = maxFractionDigits(levels, level => formatPrice(level.price));
+  const orderFractionDigits = maxFractionDigits(Array.from(orderLevels.values()), value => formatQuantity(value.quantity));
   const maxQty = Math.max(1, ...asks.map(l => l.quantity || 0), ...bids.map(l => l.quantity || 0));
-  return `<table class="book-table">
-    <thead><tr><th class="qty">Qty</th><th class="price">Price</th><th class="depth">Depth</th></tr></thead>
+  return `<table class="book-table${hasOrders ? " has-orders" : ""}">
+    <thead><tr><th class="qty">Qty</th><th class="price">Price</th>${hasOrders ? `<th class="orders">Orders</th>` : ""}<th class="depth">Depth</th></tr></thead>
     <tbody>
-      ${asks.map(level => renderLevel(level, maxQty, "ask-row", qtyFractionDigits, priceFractionDigits)).join("")}
-      <tr class="mid-row"><td colspan="3">${midLabel(book)}</td></tr>
-      ${bids.map(level => renderLevel(level, maxQty, "bid-row", qtyFractionDigits, priceFractionDigits)).join("")}
+      ${asks.map(level => renderLevel(level, maxQty, "ask-row", "sell", qtyFractionDigits, priceFractionDigits, orderFractionDigits, orderLevels, hasOrders)).join("")}
+      <tr class="mid-row"><td colspan="${hasOrders ? 4 : 3}">${midLabel(book)}</td></tr>
+      ${bids.map(level => renderLevel(level, maxQty, "bid-row", "buy", qtyFractionDigits, priceFractionDigits, orderFractionDigits, orderLevels, hasOrders)).join("")}
     </tbody>
   </table>`;
 }
 
-function renderLevel(level, maxQty, cls, qtyFractionDigits, priceFractionDigits) {
+function renderLevel(level, maxQty, cls, side, qtyFractionDigits, priceFractionDigits, orderFractionDigits, orderLevels, hasOrders) {
   const width = Math.max(2, Math.min(100, (Number(level.quantity || 0) / maxQty) * 100));
+  const order = orderLevels.get(orderKey(side, level.price));
   return `<tr class="${cls}">
     <td class="qty">${renderAlignedNumber(formatQuantity(level.quantity), qtyFractionDigits)}</td>
     <td class="price">${renderAlignedNumber(formatPrice(level.price), priceFractionDigits)}</td>
+    ${hasOrders ? `<td class="orders">${order ? renderAlignedNumber(formatQuantity(order.quantity), orderFractionDigits) : ""}</td>` : ""}
     <td class="depth"><span class="bar" style="width:${width}%"></span></td>
   </tr>`;
+}
+
+function orderLevelsForInstrument(instrument) {
+  const levels = new Map();
+  for (const strategy of strategies.values()) {
+    for (const order of strategy.active_orders || []) {
+      if (canonicalInstrument(order.instrument) !== canonicalInstrument(instrument)) continue;
+      const remaining = Number(order.remaining_quantity ?? order.quantity ?? 0);
+      if (!Number.isFinite(remaining) || remaining <= 0) continue;
+      const side = String(order.side || "").toLowerCase();
+      const key = orderKey(side, order.price);
+      const current = levels.get(key) || { quantity: 0, count: 0 };
+      current.quantity += remaining;
+      current.count += 1;
+      levels.set(key, current);
+    }
+  }
+  return levels;
+}
+
+function orderKey(side, price) {
+  return `${side}|${formatPrice(price)}`;
 }
 
 function midLabel(book) {
@@ -594,6 +893,11 @@ function formatPrice(value) {
 }
 
 function formatQuantity(value) {
+  return formatNumber(value, quantityDecimals(value));
+}
+
+function formatMaybeNumber(value) {
+  if (value == null || !Number.isFinite(Number(value))) return "";
   return formatNumber(value, quantityDecimals(value));
 }
 
@@ -692,6 +996,7 @@ const events = new EventSource("/events");
 events.addEventListener("snapshot", event => applySnapshot(JSON.parse(event.data)));
 events.addEventListener("books", event => applySnapshot(JSON.parse(event.data)));
 events.addEventListener("status", event => applySnapshot(JSON.parse(event.data)));
+events.addEventListener("strategies", event => applySnapshot(JSON.parse(event.data)));
 events.onerror = () => {
   latestStatus = { connection: "disconnected", message: "event stream reconnecting" };
   renderStatus();

@@ -1008,6 +1008,7 @@ fn trigger_type_text(trigger_type: ActionTriggerType) -> &'static str {
         ActionTriggerType::MarketData => "market_data",
         ActionTriggerType::EndOfPacket => "end_of_packet",
         ActionTriggerType::TimeClock => "time_clock",
+        ActionTriggerType::ManualControl => "manual_control",
         ActionTriggerType::Shutdown => "shutdown",
         ActionTriggerType::Accepted => "accepted",
         ActionTriggerType::Rejected => "rejected",

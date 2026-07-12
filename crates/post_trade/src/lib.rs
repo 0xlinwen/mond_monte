@@ -54,6 +54,7 @@ pub enum ActionTriggerType {
     MarketData,
     EndOfPacket,
     TimeClock,
+    ManualControl,
     Shutdown,
     Accepted,
     Rejected,

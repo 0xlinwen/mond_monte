@@ -1,4 +1,5 @@
 use crate::config::ViewerConfig;
+use crate::control::send_strategy_control;
 use crate::state::{SharedState, sse_event};
 use crate::ui::INDEX_HTML;
 use anyhow::{Context, Result, bail};
@@ -50,7 +51,7 @@ fn handle_http_client(
     };
     if request.method == "OPTIONS" {
         let preflight_headers = format!(
-            "{cors_headers}Access-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: Accept, Content-Type\r\nAccess-Control-Max-Age: 600\r\n"
+            "{cors_headers}Access-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Accept, Content-Type\r\nAccess-Control-Max-Age: 600\r\n"
         );
         return send_response_with_headers(
             &mut stream,
@@ -59,6 +60,38 @@ fn handle_http_client(
             b"",
             &preflight_headers,
         );
+    }
+    if request.method == "POST" {
+        return match request.path.as_str() {
+            "/strategy-control" => match send_strategy_control(&config, &shared, &request.body) {
+                Ok(body) => send_response_with_headers(
+                    &mut stream,
+                    "200 OK",
+                    "application/json; charset=utf-8",
+                    &body,
+                    &cors_headers,
+                ),
+                Err(error) => {
+                    let body = serde_json::to_vec(&serde_json::json!({
+                        "accepted": false,
+                        "message": format!("{error:#}"),
+                    }))?;
+                    send_response_with_headers(
+                        &mut stream,
+                        "502 Bad Gateway",
+                        "application/json; charset=utf-8",
+                        &body,
+                        &cors_headers,
+                    )
+                }
+            },
+            _ => send_response(
+                &mut stream,
+                "404 Not Found",
+                "text/plain; charset=utf-8",
+                b"not found\n",
+            ),
+        };
     }
     if request.method != "GET" {
         return send_response(
@@ -100,6 +133,7 @@ struct HttpRequest {
     method: String,
     path: String,
     origin: Option<String>,
+    body: Vec<u8>,
 }
 
 impl HttpRequest {
@@ -119,6 +153,7 @@ impl HttpRequest {
         let method = parts[0].to_owned();
         let path = parts[1].split('?').next().unwrap_or(parts[1]).to_owned();
         let mut origin = None;
+        let mut content_length = 0_usize;
         loop {
             let mut line = String::new();
             reader
@@ -130,13 +165,29 @@ impl HttpRequest {
             if let Some((name, value)) = line.trim_end().split_once(':') {
                 if name.eq_ignore_ascii_case("origin") {
                     origin = Some(value.trim().to_owned());
+                } else if name.eq_ignore_ascii_case("content-length") {
+                    content_length = value
+                        .trim()
+                        .parse::<usize>()
+                        .context("invalid Content-Length")?;
                 }
             }
+        }
+        if content_length > 64 * 1024 {
+            bail!("HTTP request body is too large");
+        }
+        let mut body = vec![0_u8; content_length];
+        if content_length > 0 {
+            use std::io::Read;
+            reader
+                .read_exact(&mut body)
+                .context("failed to read HTTP request body")?;
         }
         Ok(Self {
             method,
             path,
             origin,
+            body,
         })
     }
 }

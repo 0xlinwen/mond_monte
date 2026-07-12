@@ -1,0 +1,208 @@
+use algo_mm_core::Timestamp;
+use algo_mm_execution::{LiveOrder, OrderStatus};
+use algo_mm_strategy::{StrategyEngine, StrategyMetrics, StrategyMode};
+use algo_mm_valuation::{SignalSnapshot, SignalValue};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
+
+#[derive(Clone, Debug)]
+pub(crate) struct StrategyStatusContext {
+    pub(crate) strategy_id: String,
+    pub(crate) prod_strategy_id: u64,
+    pub(crate) session_id: String,
+    pub(crate) status_subject: String,
+    pub(crate) control_subject: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct StrategyStatusSnapshot {
+    pub(crate) schema_version: u64,
+    pub(crate) message_type: String,
+    pub(crate) strategy_id: String,
+    pub(crate) prod_strategy_id: u64,
+    pub(crate) session_id: String,
+    pub(crate) status_subject: String,
+    pub(crate) control_subject: String,
+    pub(crate) timestamp_ns: Timestamp,
+    pub(crate) sequence: u64,
+    pub(crate) mode: String,
+    pub(crate) position: f64,
+    pub(crate) positions: Vec<StrategyPositionSnapshot>,
+    pub(crate) pnl: Option<f64>,
+    pub(crate) high_water_mark: f64,
+    pub(crate) drawdown: Option<f64>,
+    pub(crate) drawdown_reduce: f64,
+    pub(crate) drawdown_shutdown: f64,
+    pub(crate) pnl_valuation_valid: bool,
+    pub(crate) fair_value: Option<f64>,
+    pub(crate) actors: Vec<StrategyActorSnapshot>,
+    pub(crate) active_orders: Vec<StrategyOrderSnapshot>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct StrategyPositionSnapshot {
+    pub(crate) instrument: String,
+    pub(crate) position: f64,
+    pub(crate) starting_position: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct StrategyActorSnapshot {
+    pub(crate) actor_id: String,
+    pub(crate) actor_type: String,
+    pub(crate) instrument: String,
+    pub(crate) valuation: String,
+    pub(crate) fair_value: Option<JsonValue>,
+    pub(crate) fair_value_number: Option<f64>,
+    pub(crate) fair_value_is_valid: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct StrategyOrderSnapshot {
+    pub(crate) client_order_id: String,
+    pub(crate) venue_order_id: Option<String>,
+    pub(crate) actor_id: String,
+    pub(crate) instrument: String,
+    pub(crate) side: String,
+    pub(crate) order_type: String,
+    pub(crate) time_in_force: String,
+    pub(crate) price: f64,
+    pub(crate) quantity: f64,
+    pub(crate) remaining_quantity: f64,
+    pub(crate) filled_quantity: f64,
+    pub(crate) fee_quote: f64,
+    pub(crate) status: String,
+    pub(crate) created_timestamp: Timestamp,
+    pub(crate) updated_timestamp: Timestamp,
+}
+
+pub(crate) fn build_status_snapshot(
+    engine: &StrategyEngine,
+    context: &StrategyStatusContext,
+    sequence: u64,
+    timestamp_ns: Timestamp,
+    last_metrics: Option<StrategyMetrics>,
+) -> StrategyStatusSnapshot {
+    let drawdown_params = engine.strategy.state.drawdown_params;
+    StrategyStatusSnapshot {
+        schema_version: 1,
+        message_type: "strategy_status".to_owned(),
+        strategy_id: context.strategy_id.clone(),
+        prod_strategy_id: context.prod_strategy_id,
+        session_id: context.session_id.clone(),
+        status_subject: context.status_subject.clone(),
+        control_subject: context.control_subject.clone(),
+        timestamp_ns,
+        sequence,
+        mode: strategy_mode_text(engine.strategy.state.mode).to_owned(),
+        position: engine.strategy.state.position,
+        positions: positions(engine),
+        pnl: last_metrics.map(|metrics| metrics.pnl),
+        high_water_mark: engine.strategy.state.high_water_mark,
+        drawdown: last_metrics.map(|metrics| metrics.drawdown),
+        drawdown_reduce: drawdown_params.drawdown_reduce,
+        drawdown_shutdown: drawdown_params.drawdown_shutdown,
+        pnl_valuation_valid: last_metrics.is_some(),
+        fair_value: last_metrics.map(|metrics| metrics.fair_value),
+        actors: actor_snapshots(engine),
+        active_orders: engine
+            .order_manager
+            .orders()
+            .values()
+            .filter(|order| order.is_open())
+            .map(order_snapshot)
+            .collect(),
+    }
+}
+
+fn positions(engine: &StrategyEngine) -> Vec<StrategyPositionSnapshot> {
+    engine
+        .strategy
+        .traded_instruments()
+        .into_iter()
+        .map(|instrument| StrategyPositionSnapshot {
+            starting_position: engine
+                .strategy
+                .starting_positions_by_instrument()
+                .get(&instrument)
+                .copied()
+                .unwrap_or(0.0),
+            position: engine.strategy.position_for_instrument(&instrument),
+            instrument: instrument.to_string(),
+        })
+        .collect()
+}
+
+fn actor_snapshots(engine: &StrategyEngine) -> Vec<StrategyActorSnapshot> {
+    engine
+        .strategy
+        .actors()
+        .iter()
+        .map(|slot| {
+            let snapshot = engine.market_data.signal_snapshot(&slot.valuation);
+            StrategyActorSnapshot {
+                actor_id: slot.actor.id().to_string(),
+                actor_type: slot.actor_type.clone(),
+                instrument: slot.instrument.to_string(),
+                valuation: slot.valuation.to_string(),
+                fair_value: snapshot.as_ref().map(signal_snapshot_value),
+                fair_value_number: snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.value.as_f64()),
+                fair_value_is_valid: snapshot.is_some_and(|snapshot| snapshot.is_valid),
+            }
+        })
+        .collect()
+}
+
+fn signal_snapshot_value(snapshot: &SignalSnapshot) -> JsonValue {
+    match &snapshot.value {
+        SignalValue::Number(value) => serde_json::json!(value),
+        SignalValue::Integer(value) => serde_json::json!(value.to_string()),
+        SignalValue::Text(value) => serde_json::json!(value),
+    }
+}
+
+fn order_snapshot(order: &LiveOrder) -> StrategyOrderSnapshot {
+    StrategyOrderSnapshot {
+        client_order_id: order.client_order_id.to_string(),
+        venue_order_id: order.venue_order_id.as_ref().map(ToString::to_string),
+        actor_id: order.actor_id.to_string(),
+        instrument: order.instrument.to_string(),
+        side: format!("{:?}", order.side).to_ascii_lowercase(),
+        order_type: format!("{:?}", order.order_type).to_ascii_lowercase(),
+        time_in_force: format!("{:?}", order.time_in_force).to_ascii_lowercase(),
+        price: order.pending_price.unwrap_or(order.price),
+        quantity: order.pending_quantity.unwrap_or(order.quantity),
+        remaining_quantity: order.remaining_quantity,
+        filled_quantity: order.filled_quantity,
+        fee_quote: order.fee_quote,
+        status: order_status_text(order.status).to_owned(),
+        created_timestamp: order.created_timestamp,
+        updated_timestamp: order.updated_timestamp,
+    }
+}
+
+fn strategy_mode_text(mode: StrategyMode) -> &'static str {
+    match mode {
+        StrategyMode::Normal => "Normal",
+        StrategyMode::ReducePosition => "ReducePosition",
+        StrategyMode::NormalPaused => "NormalPaused",
+        StrategyMode::ReducePositionPaused => "ReducePositionPaused",
+        StrategyMode::Stopped => "Stopped",
+    }
+}
+
+fn order_status_text(status: OrderStatus) -> &'static str {
+    match status {
+        OrderStatus::PendingSubmit => "pending_submit",
+        OrderStatus::Live => "live",
+        OrderStatus::PartiallyFilled => "partially_filled",
+        OrderStatus::Filled => "filled",
+        OrderStatus::PendingCancel => "pending_cancel",
+        OrderStatus::PendingModify => "pending_modify",
+        OrderStatus::Canceled => "canceled",
+        OrderStatus::Rejected => "rejected",
+        OrderStatus::Expired => "expired",
+    }
+}
