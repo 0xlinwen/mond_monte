@@ -65,19 +65,25 @@ Actor and Signal type-specific fields are validated by their registries. See
 
 ## Runtime Config
 
-`RuntimeConfig` wraps a `StrategyConfig` for live or service runtime:
+`RuntimeConfig` wraps live or service runtime concerns such as venue and
+post-trade settings. For `algo_mm_bot`, keep the behavior-only `StrategyConfig`
+in a separate strategy JSON file and pass it on the command line with
+`--strategy`.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `strategy_id` | no | Stable Strategy identifier. |
+| `strategy_id` | yes | Stable Strategy identifier. |
 | `venue` | yes | Venue config. Currently `{"type": "Kuru", ...}`. |
-| `strategy` | yes | `StrategyConfig`. |
 | `post_trade` | no | Post-trade output config, such as `jsonl_path`. |
 
 `venue` is tagged by `type`. The Kuru venue accepts fields such as
 `instrument`, `tick_size`, `market_address`, and `symbol`. `tick_size` is
 exchange/market metadata for the executable instrument; the runtime uses it to
 round Actor order prices to valid exchange ticks.
+
+The bot injects the separately supplied strategy JSON in memory before schema
+validation and runner construction. Runtime JSON files should not contain
+`strategy` or `strategy_path`.
 
 ## DataCapture Config
 

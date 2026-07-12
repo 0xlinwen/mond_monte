@@ -99,7 +99,6 @@ def build_runtime_config_payload(
     *,
     case_name: str = DEFAULT_CASE_NAME,
     valuation_path: str | Path = DEFAULT_VALUATION_PATH,
-    strategy_path: str | Path = DEFAULT_STRATEGY_JSON_FILENAME,
     strategy_id: str | None = None,
     post_trade_jsonl: str | Path | None = None,
     post_trade_actions_csv: str | Path | None = None,
@@ -141,7 +140,6 @@ def build_runtime_config_payload(
 
     return {
         "strategy_id": strategy_id or f"Strategy:kuru_xaut0usdc_{case_name}",
-        "strategy_path": str(strategy_path),
         "venue": venue,
         "post_trade": {
             "jsonl_path": str(post_trade_jsonl),
@@ -174,6 +172,7 @@ def _write_json(path: str | Path, payload: JsonObject) -> Path:
 
 def validation_command(
     config_path: str | Path,
+    strategy_path: str | Path | None = None,
     *,
     prod_strategy_id: int = DEFAULT_PROD_STRATEGY_ID,
     mode: str = "validate-only",
@@ -192,6 +191,8 @@ def validation_command(
         "--",
         "--config",
         str(config_path),
+        "--strategy",
+        str(strategy_path or strategy_json_path(config_path)),
         "--prod-strategy-id",
         str(prod_strategy_id),
         f"--{mode}",
@@ -201,6 +202,7 @@ def validation_command(
 def live_command(
     config_path: str | Path,
     *,
+    strategy_path: str | Path | None = None,
     secrets_env: str | Path | None = None,
     prod_strategy_id: int = DEFAULT_PROD_STRATEGY_ID,
     nats_url: str = "nats://127.0.0.1:4222",
@@ -214,6 +216,8 @@ def live_command(
         "target/release/algo_mm_bot",
         "--config",
         str(config_path),
+        "--strategy",
+        str(strategy_path or strategy_json_path(config_path)),
         "--secrets-env",
         str(secrets_env),
         "--prod-strategy-id",
@@ -337,7 +341,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     payload = build_runtime_config_payload(
         case_name=args.case_name,
         valuation_path=args.valuation_path.expanduser(),
-        strategy_path=strategy_path.name,
         strategy_id=args.strategy_id,
         post_trade_jsonl=args.post_trade_jsonl,
         post_trade_actions_csv=args.post_trade_actions_csv,
@@ -364,11 +367,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode = "dry-run" if args.dry_run else "validate-only"
     command = validation_command(
         output,
+        strategy_output,
         prod_strategy_id=args.prod_strategy_id,
         mode=mode,
     )
     print("validation_command=" + " ".join(command), flush=True)
-    print("live_command=" + " ".join(live_command(output)), flush=True)
+    print(
+        "live_command=" + " ".join(live_command(output, strategy_path=strategy_output)),
+        flush=True,
+    )
     if args.validate or args.dry_run:
         subprocess.run(command, cwd=REPO_ROOT, check=True)
     return 0

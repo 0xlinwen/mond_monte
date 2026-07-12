@@ -147,7 +147,7 @@ strategy_json = strategy.to_json()
 
 # Validate or assemble locally before deployment.
 cargo run -q -p algo-mm-runtime --bin algo_mm_bot -- \\
-  --config strategy.json --dry-run
+  --config runtime.json --strategy strategy.json --dry-run
 
 # Production target:
 # Market Data Publisher -> MarketDataEngine -> same Signals -> Actors -> venue"""

@@ -22,6 +22,7 @@ Then run the bot on the same host:
 ```sh
 target/release/algo_mm_bot \
   --config /path/to/runtime.json \
+  --strategy /path/to/strategy.json \
   --prod-strategy-id 0 \
   --shadow-live \
   --nats-url nats://127.0.0.1:4222
@@ -46,6 +47,7 @@ strategy assembly, and NATS subject derivation without connecting to NATS:
 ```sh
 target/release/algo_mm_bot \
   --config /path/to/runtime.json \
+  --strategy /path/to/strategy.json \
   --shadow-live \
   --max-messages 0
 ```
@@ -78,9 +80,10 @@ and prod. It contains Actors, Signals, feeds, PnL valuation, and PnL monitor
 parameters. Its canonical JSON hash is the strategy identity to compare across
 simulation and live runs.
 
-`runtime.json` is the non-secret prod wrapper. It points at `strategy.json` via
-`strategy_path` and contains prod/runtime concerns such as venue address,
-post-trade output paths, tick size, and live order guardrails.
+`runtime.json` is the non-secret prod wrapper. It contains prod/runtime concerns
+such as venue address, post-trade output paths, tick size, and live order
+guardrails. It does not embed or point at `strategy.json`; pass the strategy file
+to `algo_mm_bot` with `--strategy`.
 
 `secrets.env` is host-local and should be owned by the strategy service user
 with restrictive permissions, for example `0600`. It should contain the private
@@ -97,6 +100,7 @@ Run live mode with the strategy secret file explicitly:
 ```sh
 target/release/algo_mm_bot \
   --config /data/runtime/kuru_xaut0usdc/qty_0p002_edge_2bps/runtime.json \
+  --strategy /data/runtime/kuru_xaut0usdc/qty_0p002_edge_2bps/strategy.json \
   --secrets-env /data/runtime/kuru_xaut0usdc/qty_0p002_edge_2bps/secrets.env \
   --prod-strategy-id 0 \
   --kuru-live \

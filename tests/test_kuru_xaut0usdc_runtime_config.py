@@ -29,7 +29,7 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
             payload["strategy_id"],
             "Strategy:kuru_xaut0usdc_qty_0p002_edge_2bps",
         )
-        self.assertEqual(payload["strategy_path"], "strategy.json")
+        self.assertNotIn("strategy_path", payload)
         self.assertNotIn("strategy", payload)
         self.assertNotIn("default_tick_size", payload)
         self.assertNotIn("pnl_valuation", payload)
@@ -132,6 +132,8 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
                 "--",
                 "--config",
                 "target/live/kuru_xaut0usdc/runtime.json",
+                "--strategy",
+                "target/live/kuru_xaut0usdc/strategy.json",
                 "--prod-strategy-id",
                 "17",
                 "--dry-run",
@@ -165,6 +167,8 @@ class KuruXaut0RuntimeConfigTests(unittest.TestCase):
                 "target/release/algo_mm_bot",
                 "--config",
                 "/data/runtime/kuru_xaut0usdc/qty_0p002_edge_2bps/runtime.json",
+                "--strategy",
+                "/data/runtime/kuru_xaut0usdc/qty_0p002_edge_2bps/strategy.json",
                 "--secrets-env",
                 "/data/runtime/kuru_xaut0usdc/qty_0p002_edge_2bps/secrets.env",
                 "--prod-strategy-id",

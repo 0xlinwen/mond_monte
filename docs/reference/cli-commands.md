@@ -321,6 +321,7 @@ Dry-run the live bot config parser:
 ```sh
 cargo run -q -p algo-mm-runtime --bin algo_mm_bot -- \
   --config /path/to/runtime-config.json \
+  --strategy /path/to/strategy.json \
   --dry-run
 ```
 
