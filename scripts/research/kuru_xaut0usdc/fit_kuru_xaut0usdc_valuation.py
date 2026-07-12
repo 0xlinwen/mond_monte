@@ -25,7 +25,14 @@ if str(SRC_DIR) not in sys.path:
 
 import pandas as pd
 
-from algo_trading.capture import BookSampler, Capturer, DataCaptureSpec, TimeLookahead, TradeSampler
+from algo_trading.capture import (
+    BookSampler,
+    ClockSampler,
+    Capturer,
+    DataCaptureSpec,
+    TimeLookahead,
+    TradeSampler,
+)
 from algo_trading.capture.historical_research import (
     RemoteHistoricalResearchClient,
     RemoteHistoricalResearchConfig,
@@ -60,9 +67,12 @@ REFERENCE_INSTRUMENTS = {
 FIT_LOOKAHEAD_SECONDS = [1.0, 2.0, 4.0, 8.0, 16.0]
 STRATEGY_FIT_INDEX = 0
 MAX_SIGNAL_INVALID_FRACTION = 0.05
+MAX_SELECTED_VALUATION_INVALID_FRACTION = 0.02
+VALUATION_INVALIDITY_CLOCK_MS = 1_000
 
 PFN_NOTIONALS = [10_000, 25_000, 50_000, 100_000, 250_000]
 PFRQ_MAX_LEVELS = 2
+PFRQ_MAX_SIZE = 10
 TRADE_EMA_LENGTHS = [5, 10, 20, 40, 100]
 RELATIVE_NOTIONALS = [10_000]
 RELATIVE_EMA_LENGTHS = [2, 20, 100]
@@ -125,7 +135,12 @@ def build_reference_signals(
     signal_families.extend(
         [
             get_pfn_signals(instrument, notionals=PFN_NOTIONALS),
-            get_pfrq_signals(instrument, max_depth_bps=25, max_levels=PFRQ_MAX_LEVELS),
+            get_pfrq_signals(
+                instrument,
+                max_depth_bps=25,
+                max_levels=PFRQ_MAX_LEVELS,
+                max_size=PFRQ_MAX_SIZE,
+            ),
             get_event_weighted_ema_trade_price_signals(instrument, lengths=TRADE_EMA_LENGTHS),
             get_relative_price_signals_static_ratio(
                 traded,
@@ -260,18 +275,88 @@ def build_fitted_valuation(
     return LinearCombination(weights=valuation_weights, signals=valuation_signals)
 
 
+def unique_signals(signals: Sequence[Signal]) -> list[Signal]:
+    unique: dict[str, Signal] = {}
+    for signal in signals:
+        unique.setdefault(signal.id, signal)
+    return list(unique.values())
+
+
+def build_valuation_invalidity_spec(
+    valuations_by_seconds: Mapping[float, Signal],
+    *,
+    fit_start: pd.Timestamp,
+    fit_end: pd.Timestamp,
+    output_path: Path,
+) -> DataCaptureSpec:
+    valuations = unique_signals(list(valuations_by_seconds.values()))
+    return DataCaptureSpec(
+        name="kuru_xaut0usdc_valuation_invalidity",
+        signals=valuations,
+        capture_signals=valuations,
+        samplers=[ClockSampler(interval_ms=VALUATION_INVALIDITY_CLOCK_MS)],
+        start_ts=signal_dump_timestamp(fit_start),
+        end_ts=signal_dump_timestamp(fit_end),
+        output_path=output_path,
+        output_format="csv",
+    )
+
+
+def summarize_valuation_invalidity(
+    capture_path: Path,
+    valuations_by_seconds: Mapping[float, Signal],
+    labels_by_seconds: Mapping[float, str],
+) -> pd.DataFrame:
+    frame = pd.read_csv(capture_path)
+    if frame.empty:
+        raise RuntimeError(f"valuation invalidity capture produced no rows: {capture_path}")
+
+    rows = []
+    for seconds in FIT_LOOKAHEAD_SECONDS:
+        valuation = valuations_by_seconds[seconds]
+        if valuation.id not in frame.columns:
+            raise RuntimeError(
+                "valuation invalidity capture is missing column "
+                f"{valuation.id!r} for lookahead {labels_by_seconds[seconds]}"
+            )
+        invalid_rows = int(frame[valuation.id].isna().sum())
+        total_rows = int(len(frame))
+        rows.append(
+            {
+                "lookahead_seconds": seconds,
+                "lookahead_label": labels_by_seconds[seconds],
+                "valuation_id": valuation.id,
+                "rows": total_rows,
+                "invalid_rows": invalid_rows,
+                "invalid_fraction": invalid_rows / total_rows,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def print_valuation_invalidity(invalidity_summary: pd.DataFrame) -> None:
+    for row in invalidity_summary.itertuples(index=False):
+        print(
+            f"valuation_invalidity[{row.lookahead_label}]="
+            f"{row.invalid_fraction:.6f} ({row.invalid_fraction:.2%}) "
+            f"invalid_rows={row.invalid_rows} rows={row.rows}"
+        )
+
+
 def run_capture(
     args: argparse.Namespace,
     spec: DataCaptureSpec,
     *,
     output_path: Path,
+    allow_skip_capture: bool = True,
+    force_refresh: bool = False,
 ) -> None:
-    if args.skip_capture:
+    if allow_skip_capture and args.skip_capture:
         if not output_path.exists():
             raise FileNotFoundError(f"--skip-capture requested but {output_path} does not exist")
         print(f"using_existing_capture={output_path}")
         return
-    if output_path.exists() and not args.refresh_capture:
+    if output_path.exists() and not (args.refresh_capture or force_refresh):
         print(f"using_existing_capture={output_path}")
         return
 
@@ -344,6 +429,9 @@ def main() -> int:
     ).expanduser()
     spec_path = output_dir / "capture_spec.json"
     labels_path = output_dir / "column_labels.json"
+    invalidity_capture_path = output_dir / "valuation_invalidity_capture.csv"
+    invalidity_spec_path = output_dir / "valuation_invalidity_spec.json"
+    invalidity_summary_path = output_dir / "valuation_invalidity.csv"
 
     spec, column_labels, signals_by_label, fit_signals_by_label = build_capture_spec(
         fit_start=fit_start,
@@ -405,13 +493,17 @@ def main() -> int:
     )
 
     selected_result = fit_results[selected_seconds]
-    valuation = build_fitted_valuation(
-        selected_result,
-        feature_columns=regression_data.feature_columns,
-        feature_specs=regression_data.feature_specs,
-        signals_by_label=signals_by_label,
-        target_source_col=target_columns.source_col,
-    )
+    valuations_by_seconds = {
+        seconds: build_fitted_valuation(
+            fit_results[seconds],
+            feature_columns=regression_data.feature_columns,
+            feature_specs=regression_data.feature_specs,
+            signals_by_label=signals_by_label,
+            target_source_col=target_columns.source_col,
+        )
+        for seconds in FIT_LOOKAHEAD_SECONDS
+    }
+    valuation = valuations_by_seconds[selected_seconds]
     metadata = {
         "target_instrument": TARGET_INSTRUMENT,
         "reference_instruments": REFERENCE_INSTRUMENTS,
@@ -426,8 +518,6 @@ def main() -> int:
         "feature_columns": list(regression_data.feature_columns),
         "script": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
     }
-    save_signal(valuation_path, valuation, metadata=metadata)
-
     signal_quality.to_csv(output_dir / "signal_quality.csv")
     target_row_counts.to_csv(output_dir / "target_row_counts.csv", index=False)
     fit_results_summary_frame(fit_results).to_csv(output_dir / "fit_results.csv", index=False)
@@ -435,6 +525,48 @@ def main() -> int:
         output_dir / "selected_fit_features.csv",
         index=False,
     )
+
+    invalidity_spec = build_valuation_invalidity_spec(
+        valuations_by_seconds,
+        fit_start=fit_start,
+        fit_end=fit_end,
+        output_path=invalidity_capture_path,
+    )
+    write_json(invalidity_spec_path, invalidity_spec.to_dict())
+    print(f"valuation_invalidity_capture_path={invalidity_capture_path}")
+    print(f"valuation_invalidity_spec_path={invalidity_spec_path}")
+    before = time.perf_counter()
+    run_capture(
+        args,
+        invalidity_spec,
+        output_path=invalidity_capture_path,
+        allow_skip_capture=False,
+        force_refresh=True,
+    )
+    print(f"valuation_invalidity_capture_elapsed_seconds={time.perf_counter() - before:.3f}")
+    invalidity_summary = summarize_valuation_invalidity(
+        invalidity_capture_path,
+        valuations_by_seconds,
+        labels_by_seconds,
+    )
+    invalidity_summary.to_csv(invalidity_summary_path, index=False)
+    print(f"valuation_invalidity_summary_path={invalidity_summary_path}")
+    print_valuation_invalidity(invalidity_summary)
+    selected_invalid_fraction = float(
+        invalidity_summary.loc[
+            invalidity_summary["lookahead_seconds"] == selected_seconds,
+            "invalid_fraction",
+        ].iloc[0]
+    )
+    if selected_invalid_fraction > MAX_SELECTED_VALUATION_INVALID_FRACTION:
+        raise RuntimeError(
+            "selected valuation invalid fraction "
+            f"{selected_invalid_fraction:.2%} exceeds "
+            f"{MAX_SELECTED_VALUATION_INVALID_FRACTION:.2%}"
+        )
+
+    save_signal(valuation_path, valuation, metadata=metadata)
+
     print(f"raw_rows={len(raw_df)}")
     print(f"fit_rows={len(df)}")
     print(f"features_used={len(regression_data.feature_columns)}")
