@@ -27,10 +27,41 @@ use algo_mm_venues::kuru::{
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::env;
+use std::ffi::c_void;
 use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const SIGINT: i32 = 2;
+const SIGTERM: i32 = 15;
+
+static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" {
+    fn signal(signum: i32, handler: extern "C" fn(i32)) -> *mut c_void;
+}
+
+extern "C" fn handle_shutdown_signal(_signal: i32) {
+    SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+fn install_shutdown_signal_handlers() {
+    SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
+    unsafe {
+        signal(SIGINT, handle_shutdown_signal);
+        signal(SIGTERM, handle_shutdown_signal);
+    }
+}
+
+fn shutdown_requested() -> bool {
+    SHUTDOWN_REQUESTED.load(Ordering::SeqCst)
+}
 
 fn main() -> ExitCode {
     match run(env::args().skip(1)) {
@@ -452,6 +483,7 @@ fn run_kuru_live(
     prod_strategy_id: u64,
     settings: ShadowLiveSettings,
 ) -> Result<String, CliError> {
+    install_shutdown_signal_handlers();
     let sink = open_post_trade_sink(config)?;
     let subjects = shadow_subjects(config, &settings.subjects)?;
     let mut runtime = KuruLiveRuntime::from_config(config, sink, prod_strategy_id)?;
@@ -474,9 +506,17 @@ fn run_kuru_live(
     let mut stats = ShadowLiveStats::default();
 
     loop {
-        let message = client
-            .next_message()
-            .map_err(|error| CliError::Live(format!("{error:#}")))?;
+        if shutdown_requested() {
+            return graceful_shutdown_kuru_live(&mut runtime, &mut stats, "signal");
+        }
+
+        let message = match client.next_message() {
+            Ok(message) => message,
+            Err(_) if shutdown_requested() => {
+                return graceful_shutdown_kuru_live(&mut runtime, &mut stats, "signal");
+            }
+            Err(error) => return Err(CliError::Live(format!("{error:#}"))),
+        };
         stats.messages += 1;
 
         match parse_market_data_envelope(&message.payload) {
@@ -513,8 +553,39 @@ fn run_kuru_live(
             .max_messages
             .is_some_and(|max_messages| stats.messages >= max_messages)
         {
-            return Ok(stats.status_line(runtime.post_trade_metrics()));
+            return graceful_shutdown_kuru_live(&mut runtime, &mut stats, "max_messages");
         }
+
+        if shutdown_requested() {
+            return graceful_shutdown_kuru_live(&mut runtime, &mut stats, "signal");
+        }
+    }
+}
+
+fn graceful_shutdown_kuru_live(
+    runtime: &mut KuruLiveRuntime,
+    stats: &mut ShadowLiveStats,
+    reason: &str,
+) -> Result<String, CliError> {
+    eprintln!(
+        "kuru-live graceful shutdown requested ({reason}); canceling open orders for up to {}s",
+        SHUTDOWN_GRACE.as_secs()
+    );
+    let deadline = Instant::now() + SHUTDOWN_GRACE;
+    loop {
+        let cycle = runtime.request_shutdown_cancels(now_timestamp_ns())?;
+        stats.record_market_cycles(std::slice::from_ref(&cycle));
+        drain_kuru_live_venue(runtime, stats)?;
+
+        let open_orders = runtime.open_order_count();
+        if open_orders == 0 || Instant::now() >= deadline {
+            return Ok(format!(
+                "kuru-live graceful shutdown reason={reason} open_orders={open_orders} {}",
+                stats.status_line(runtime.post_trade_metrics())
+            ));
+        }
+
+        thread::sleep(SHUTDOWN_POLL_INTERVAL);
     }
 }
 
@@ -586,9 +657,36 @@ impl KuruLiveRuntime {
             .map_err(|error| CliError::Live(format!("{error:?}")))
     }
 
+    fn request_shutdown_cancels(
+        &mut self,
+        timestamp: u64,
+    ) -> Result<StrategyEngineCycle, CliError> {
+        self.runner
+            .request_shutdown_cancels(timestamp)
+            .map_err(|error| CliError::Live(format!("{error:?}")))
+    }
+
+    fn open_order_count(&self) -> usize {
+        self.runner
+            .engine
+            .order_manager
+            .orders()
+            .values()
+            .filter(|order| order.is_open())
+            .count()
+    }
+
     fn post_trade_metrics(&self) -> algo_mm_post_trade::AsyncPostTradeMetrics {
         self.runner.post_trade_sink.metrics()
     }
+}
+
+fn now_timestamp_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+        .min(u128::from(u64::MAX)) as u64
 }
 
 struct KuruLiveRuntimeLoopHandler<'a> {

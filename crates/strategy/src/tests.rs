@@ -8,10 +8,11 @@ use algo_mm_core::{
     ActorId, BookEvent, BookLevel, ClientOrderId, OrderType, Side, TimeInForce, VenueOrderId,
 };
 use algo_mm_execution::{
-    FillLiquidity, OrderEvent, OrderManager, OrderRequest, RecordingExecutionVenue,
+    CancelOrderIdentifier, FillLiquidity, OrderEvent, OrderManager, OrderRequest,
+    RecordingExecutionVenue,
 };
 use algo_mm_feed::{BookOrder, BookUpdate, FeedBookLevel, TradeUpdate};
-use algo_mm_post_trade::{ActionType, InMemoryPostTradeSink, PostTradeRecord};
+use algo_mm_post_trade::{ActionTriggerType, ActionType, InMemoryPostTradeSink, PostTradeRecord};
 use algo_mm_valuation::{
     SignalNotification, SignalRegistry, SignalSnapshot, SignalUpdate, SignalValue,
 };
@@ -2397,6 +2398,182 @@ fn runner_dispatches_requests_and_writes_post_trade_records() {
         PostTradeRecord::Fill(_)
     ));
     assert_eq!(runner.engine.strategy.state.position(), 100.0);
+}
+
+#[test]
+fn runner_shutdown_cancels_open_orders_and_records_shutdown_actions() {
+    let mut runner = runner_with_two_pending_quotes(
+        RuntimeBuildOptions::new(0.01).with_strategy_id("Strategy:runner"),
+    );
+
+    let submit_requests = runner
+        .venue
+        .requests()
+        .iter()
+        .map(|request| match request {
+            OrderRequest::Submit(request) => request.clone(),
+            _ => panic!("expected submit request"),
+        })
+        .collect::<Vec<_>>();
+    for (index, request) in submit_requests.iter().enumerate() {
+        runner.venue.push_event(OrderEvent::Accepted {
+            timestamp: 6 + index as u64,
+            client_order_id: request.client_order_id.clone(),
+            venue_order_id: VenueOrderId::from(format!("venue-{index}")),
+        });
+    }
+    runner.poll_venue().unwrap();
+
+    let shutdown_cycle = runner.request_shutdown_cancels(10).unwrap();
+
+    assert_eq!(runner.engine.strategy.state.mode, StrategyMode::Stopped);
+    assert_eq!(shutdown_cycle.order_requests.len(), 2);
+    assert!(
+        shutdown_cycle
+            .order_requests
+            .iter()
+            .all(|request| matches!(request, OrderRequest::Cancel(_)))
+    );
+    assert_eq!(shutdown_cycle.action_records.len(), 2);
+    assert!(shutdown_cycle.action_records.iter().all(|record| {
+        record.action_type == ActionType::Cancel
+            && record.trigger_type == ActionTriggerType::Shutdown
+    }));
+    assert_eq!(runner.venue.requests().len(), 4);
+    assert_eq!(runner.post_trade_sink.records().len(), 4);
+}
+
+#[test]
+fn stopped_runner_cancels_late_accepted_venue_order_id_submit() {
+    let mut runner = runner_with_two_pending_quotes(
+        RuntimeBuildOptions::new(0.01)
+            .with_strategy_id("Strategy:runner")
+            .with_cancel_identifier_for_instrument(
+                "KURU.MONUSDC",
+                CancelOrderIdentifier::VenueOrderId,
+            ),
+    );
+    let submit_request = match &runner.venue.requests()[0] {
+        OrderRequest::Submit(request) => request.clone(),
+        _ => panic!("expected submit request"),
+    };
+
+    let shutdown_cycle = runner.request_shutdown_cancels(6).unwrap();
+    assert_eq!(runner.engine.strategy.state.mode, StrategyMode::Stopped);
+    assert!(shutdown_cycle.order_requests.is_empty());
+    assert_eq!(runner.venue.requests().len(), 2);
+
+    runner.venue.push_event(OrderEvent::Accepted {
+        timestamp: 7,
+        client_order_id: submit_request.client_order_id,
+        venue_order_id: VenueOrderId::from("late-venue-order"),
+    });
+    let cycles = runner.poll_venue().unwrap();
+
+    assert_eq!(cycles.len(), 1);
+    assert_eq!(cycles[0].order_requests.len(), 1);
+    let cancel_request = match &cycles[0].order_requests[0] {
+        OrderRequest::Cancel(request) => request,
+        _ => panic!("expected cancel request"),
+    };
+    assert_eq!(
+        cancel_request.venue_order_id,
+        Some(VenueOrderId::from("late-venue-order"))
+    );
+    assert_eq!(cycles[0].action_records.len(), 1);
+    assert_eq!(cycles[0].action_records[0].action_type, ActionType::Cancel);
+    assert_eq!(
+        cycles[0].action_records[0].trigger_type,
+        ActionTriggerType::Accepted
+    );
+    assert_eq!(runner.venue.requests().len(), 3);
+}
+
+fn runner_with_two_pending_quotes(
+    options: RuntimeBuildOptions,
+) -> StrategyRunner<RecordingExecutionVenue, InMemoryPostTradeSink> {
+    let config = StrategyConfig::from_json(
+        r#"
+        {
+          "actors": [
+            {
+              "id": "Quoter:runner",
+              "type": "Quoter",
+              "valuation": "Midpoint:fair",
+              "instrument": "KURU.MONUSDC",
+              "quantity": 1000,
+              "max_position": 100000,
+              "baseline_edge_bps": 2,
+              "prop_skew_entry": 0.5,
+              "prop_skew_exit": 0.25,
+              "prop_maintain": 0.3
+            }
+          ],
+          "signals": [
+            {
+              "id": "Midpoint:fair",
+              "type": "Midpoint",
+              "instrument": "REF.MONUSDC"
+            }
+          ],
+          "feeds": [
+            {
+              "instrument": "KURU.MONUSDC"
+            },
+            {
+              "instrument": "REF.MONUSDC"
+            }
+          ],
+          "starting_position": 0,
+          "pnl_monitor_params": {
+            "drawdown_reduce": 500,
+            "drawdown_shutdown": 1500,
+            "pnl_valuation_resume_delay_seconds": 0
+          }
+        }
+        "#,
+    )
+    .unwrap();
+    let engine =
+        StrategyEngine::from_config(&config, &options, &SignalRegistry::with_builtins()).unwrap();
+    let mut runner = StrategyRunner::new(
+        engine,
+        RecordingExecutionVenue::new(),
+        InMemoryPostTradeSink::new(),
+    );
+
+    runner
+        .on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(1, Side::Buy, 99.0, 0.0, 10_000.0),
+        )
+        .unwrap();
+    runner
+        .on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(2, Side::Sell, 101.0, 0.0, 10_000.0),
+        )
+        .unwrap();
+    runner
+        .on_book_update(
+            "KURU.MONUSDC",
+            BookUpdate::new(3, Side::Buy, 99.0, 0.0, 10_000.0),
+        )
+        .unwrap();
+    runner
+        .on_book_update(
+            "KURU.MONUSDC",
+            BookUpdate::new(4, Side::Sell, 101.0, 0.0, 10_000.0),
+        )
+        .unwrap();
+    let quote_cycle = runner
+        .on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(5, Side::Buy, 100.0, 99.0, 10_000.0),
+        )
+        .unwrap();
+    assert_eq!(quote_cycle.order_requests.len(), 2);
+    runner
 }
 
 fn flat_state(drawdown_params: DrawdownParams) -> StrategyState {

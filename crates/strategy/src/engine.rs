@@ -4,7 +4,9 @@ use crate::{
     Fill, MarketDataEngine, MarketDataEngineCycle, MarketDataPacket, RuntimeBuildOptions,
     StrategyBuildError, StrategyMetrics, StrategyRuntime,
 };
-use algo_mm_actors::{ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, OrderIntent};
+use algo_mm_actors::{
+    ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, OrderIntent, StrategyMode,
+};
 use algo_mm_config::{PnlValuationConfig, StrategyConfig};
 use algo_mm_core::{ActorId, BookEvent, InstrumentId, SignalId, Timestamp};
 use algo_mm_execution::{
@@ -378,6 +380,55 @@ impl StrategyEngine {
         let fair_values = self.signal_snapshots();
         let books = self.aggregate_books();
         self.on_order_event_with_context(event, &fair_values, &books)
+    }
+
+    pub fn request_shutdown_cancels(
+        &mut self,
+        timestamp: Timestamp,
+    ) -> Result<StrategyEngineCycle, OrderManagerError> {
+        self.strategy.state.mode = StrategyMode::Stopped;
+        self.sync_resting_orders_if_dirty();
+
+        let actor_instruments = self
+            .order_manager
+            .orders()
+            .values()
+            .filter(|order| {
+                order
+                    .is_cancelable_with(self.order_manager.cancel_identifier_for(&order.instrument))
+            })
+            .map(|order| (order.actor_id.clone(), order.instrument.clone()))
+            .collect::<BTreeSet<_>>();
+
+        let order_intents = actor_instruments
+            .into_iter()
+            .map(|(actor_id, instrument)| OrderIntent::CancelAllForActor {
+                actor_id,
+                instrument,
+            })
+            .collect::<Vec<_>>();
+        let fair_values = self.signal_snapshots();
+        let books = self.aggregate_books();
+        let metrics = self.mark_to_fair_value_from(&fair_values, timestamp);
+        let pnl_valuation_values = self.pnl_valuation_values_from(&fair_values);
+        let order_requests = self.apply_order_intents(order_intents.clone(), timestamp)?;
+        let action_records = self.action_records_for_requests_from(
+            &order_requests,
+            &fair_values,
+            &books,
+            ActionTriggerType::Shutdown,
+        );
+        self.sync_resting_orders_if_dirty();
+
+        Ok(StrategyEngineCycle {
+            signal_notifications: Vec::new(),
+            end_of_packet_signal_notifications: Vec::new(),
+            metrics,
+            pnl_valuation_values,
+            order_intents,
+            order_requests,
+            action_records,
+        })
     }
 
     pub fn on_order_event_with_context(
