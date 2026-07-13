@@ -957,6 +957,9 @@ pub enum KuruOnchainAction {
     Cancel,
 }
 
+const KURU_SUBMIT_GAS_LIMIT: u64 = 375_000;
+const KURU_CANCEL_GAS_LIMIT: u64 = 315_000;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KuruTransactionRequest {
     pub timestamp: Timestamp,
@@ -1356,15 +1359,10 @@ impl KuruRpcTransactionClient {
         if let Some(gas_limit) = self.gas_limit {
             return Ok(gas_limit);
         }
-        self.rpc_hex_u64(
-            "eth_estimateGas",
-            json!([{
-                "from": self.signer.address_hex(),
-                "to": request.to,
-                "value": hex_quantity_u128(request.value),
-                "data": hex_data(&request.data),
-            }]),
-        )
+        Ok(match request.action {
+            KuruOnchainAction::SubmitLimit | KuruOnchainAction::SubmitIoc => KURU_SUBMIT_GAS_LIMIT,
+            KuruOnchainAction::Cancel => KURU_CANCEL_GAS_LIMIT,
+        })
     }
 
     fn rpc_hex_u64(&self, method: &str, params: serde_json::Value) -> Result<u64, KuruClientError> {
@@ -2048,10 +2046,6 @@ fn hex_body(value: &str) -> &str {
 
 fn hex_data(bytes: &[u8]) -> String {
     format!("0x{}", hex::encode(bytes))
-}
-
-fn hex_quantity_u128(value: u128) -> String {
-    format!("0x{value:x}")
 }
 
 fn now_timestamp_ns() -> Timestamp {
@@ -3090,6 +3084,70 @@ mod tests {
         assert_eq!(word_to_u128(&sent.data[4..36]).unwrap(), 32);
         assert_eq!(word_to_u128(&sent.data[36..68]).unwrap(), 1);
         assert_eq!(word_to_u128(&sent.data[68..100]).unwrap(), 11_560_335);
+    }
+
+    fn transaction_request(action: KuruOnchainAction) -> KuruTransactionRequest {
+        KuruTransactionRequest {
+            timestamp: 1,
+            client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+            action,
+            to: "0x0000000000000000000000000000000000000001".to_owned(),
+            data: vec![0xab, 0xcd],
+            value: 0,
+        }
+    }
+
+    fn rpc_transaction_client_config() -> KuruRpcTransactionClientConfig {
+        KuruRpcTransactionClientConfig::new(
+            "http://127.0.0.1:0",
+            "0x0000000000000000000000000000000000000000000000000000000000000001",
+        )
+        .with_chain_id(10_143)
+    }
+
+    #[test]
+    fn rpc_transaction_client_uses_action_specific_default_gas_limits() {
+        let client = KuruRpcTransactionClient::try_new(rpc_transaction_client_config()).unwrap();
+
+        assert_eq!(
+            client
+                .gas_limit(&transaction_request(KuruOnchainAction::SubmitLimit))
+                .unwrap(),
+            KURU_SUBMIT_GAS_LIMIT
+        );
+        assert_eq!(
+            client
+                .gas_limit(&transaction_request(KuruOnchainAction::SubmitIoc))
+                .unwrap(),
+            KURU_SUBMIT_GAS_LIMIT
+        );
+        assert_eq!(
+            client
+                .gas_limit(&transaction_request(KuruOnchainAction::Cancel))
+                .unwrap(),
+            KURU_CANCEL_GAS_LIMIT
+        );
+    }
+
+    #[test]
+    fn rpc_transaction_client_explicit_gas_limit_overrides_action_defaults() {
+        let client = KuruRpcTransactionClient::try_new(
+            rpc_transaction_client_config().with_gas_limit(123_456),
+        )
+        .unwrap();
+
+        assert_eq!(
+            client
+                .gas_limit(&transaction_request(KuruOnchainAction::SubmitLimit))
+                .unwrap(),
+            123_456
+        );
+        assert_eq!(
+            client
+                .gas_limit(&transaction_request(KuruOnchainAction::Cancel))
+                .unwrap(),
+            123_456
+        );
     }
 
     #[test]
