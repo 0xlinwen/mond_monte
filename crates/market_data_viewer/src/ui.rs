@@ -383,10 +383,45 @@ main {
 .qty { width: 27.2%; }
 .price { width: 27.2%; }
 .depth { position: relative; width: 45.6%; }
-.orders { color: var(--accent); width: 20%; }
+.orders { color: var(--text); width: 20%; }
 .book-table.has-orders .qty { width: 24%; }
 .book-table.has-orders .price { width: 24%; }
 .book-table.has-orders .depth { width: 32%; }
+.order-stack {
+  align-items: flex-end;
+  display: inline-grid;
+  gap: 1px;
+  justify-items: end;
+  max-width: 100%;
+}
+.order-entry {
+  align-items: center;
+  display: inline-flex;
+  gap: 3px;
+  justify-content: flex-end;
+  max-width: 100%;
+}
+.order-live {
+  color: var(--text);
+  font-weight: 750;
+}
+.order-submitted,
+.order-pending-cancel {
+  color: var(--text);
+  opacity: 0.42;
+}
+.order-cancel-box {
+  align-items: center;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  display: inline-flex;
+  font-size: 9px;
+  font-weight: 850;
+  height: 13px;
+  justify-content: center;
+  line-height: 1;
+  min-width: 12px;
+}
 .number {
   display: inline-grid;
   grid-template-columns: minmax(0, auto);
@@ -993,7 +1028,7 @@ function renderBookRows(book) {
   const hasOrders = orderLevels.size > 0;
   const qtyFractionDigits = maxFractionDigits(levels, level => formatQuantity(level.quantity));
   const priceFractionDigits = maxFractionDigits(levels, level => formatPrice(level.price));
-  const orderFractionDigits = maxFractionDigits(Array.from(orderLevels.values()), value => formatQuantity(value.quantity));
+  const orderFractionDigits = maxFractionDigits(orderLevelQuantities(orderLevels), value => formatQuantity(value));
   const maxQty = Math.max(1, ...asks.map(l => l.quantity || 0), ...bids.map(l => l.quantity || 0));
   return `<table class="book-table${hasOrders ? " has-orders" : ""}">
     <thead><tr><th class="qty">Qty</th><th class="price">Price</th>${hasOrders ? `<th class="orders">Orders</th>` : ""}<th class="depth">Depth</th></tr></thead>
@@ -1011,10 +1046,12 @@ function renderLevel(level, maxQty, cls, side, qtyFractionDigits, priceFractionD
   return `<tr class="${cls}">
     <td class="qty">${renderAlignedNumber(formatQuantity(level.quantity), qtyFractionDigits)}</td>
     <td class="price">${renderAlignedNumber(formatPrice(level.price), priceFractionDigits)}</td>
-    ${hasOrders ? `<td class="orders">${order ? renderAlignedNumber(formatQuantity(order.quantity), orderFractionDigits) : ""}</td>` : ""}
+    ${hasOrders ? `<td class="orders">${order ? renderOrderLevel(order, orderFractionDigits) : ""}</td>` : ""}
     <td class="depth"><span class="bar" style="width:${width}%"></span></td>
   </tr>`;
 }
+
+const ORDER_STATE_ORDER = ["submitted", "live", "pending_cancel"];
 
 function orderLevelsForInstrument(instrument) {
   const levels = new Map();
@@ -1025,13 +1062,70 @@ function orderLevelsForInstrument(instrument) {
       if (!Number.isFinite(remaining) || remaining <= 0) continue;
       const side = String(order.side || "").toLowerCase();
       const key = orderKey(side, order.price);
-      const current = levels.get(key) || { quantity: 0, count: 0 };
+      const current = levels.get(key) || emptyOrderLevel();
+      const state = orderDisplayState(order.status);
       current.quantity += remaining;
       current.count += 1;
+      current.states[state].quantity += remaining;
+      current.states[state].count += 1;
       levels.set(key, current);
     }
   }
   return levels;
+}
+
+function emptyOrderLevel() {
+  return {
+    quantity: 0,
+    count: 0,
+    states: {
+      submitted: { quantity: 0, count: 0 },
+      live: { quantity: 0, count: 0 },
+      pending_cancel: { quantity: 0, count: 0 },
+    },
+  };
+}
+
+function orderDisplayState(status) {
+  const normalized = String(status || "").toLowerCase();
+  if (normalized === "pending_submit" || normalized === "submitted") return "submitted";
+  if (normalized === "pending_cancel" || normalized === "pending-cancel") return "pending_cancel";
+  return "live";
+}
+
+function orderLevelQuantities(orderLevels) {
+  const quantities = [];
+  for (const level of orderLevels.values()) {
+    for (const state of ORDER_STATE_ORDER) {
+      const quantity = level.states[state].quantity;
+      if (quantity > 0) quantities.push(quantity);
+    }
+  }
+  return quantities;
+}
+
+function renderOrderLevel(order, fractionDigits) {
+  const entries = ORDER_STATE_ORDER
+    .map(state => renderOrderState(state, order.states[state], fractionDigits))
+    .filter(Boolean)
+    .join("");
+  return entries ? `<span class="order-stack">${entries}</span>` : "";
+}
+
+function renderOrderState(state, bucket, fractionDigits) {
+  if (!bucket || bucket.quantity <= 0) return "";
+  const quantity = renderAlignedNumber(formatQuantity(bucket.quantity), fractionDigits);
+  const label = orderStateLabel(state);
+  const cancelMark = state === "pending_cancel"
+    ? `<span class="order-cancel-box" aria-label="Pending cancel">C</span>`
+    : "";
+  return `<span class="order-entry order-${state.replace("_", "-")}" title="${escapeHtml(label)}">${cancelMark}<span class="order-qty">${quantity}</span></span>`;
+}
+
+function orderStateLabel(state) {
+  if (state === "submitted") return "Submitted, waiting for acknowledgement";
+  if (state === "pending_cancel") return "Pending cancel acknowledgement";
+  return "Submit acknowledged";
 }
 
 function orderKey(side, price) {
