@@ -215,10 +215,12 @@ where
     pub fn poll_venue(
         &mut self,
     ) -> Result<Vec<StrategyEngineOrderEventCycle>, StrategyRunnerError<S::Error>> {
+        self.venue.check_health()?;
         let mut cycles = Vec::new();
         for event in self.venue.poll() {
             cycles.push(self.on_order_event(event)?);
         }
+        self.venue.check_health()?;
         Ok(cycles)
     }
 
@@ -227,10 +229,12 @@ where
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,
     ) -> Result<Vec<StrategyEngineOrderEventCycle>, StrategyRunnerError<S::Error>> {
+        self.venue.check_health()?;
         let mut cycles = Vec::new();
         for event in self.venue.poll() {
             cycles.push(self.on_order_event_with_context(event, fair_values, books)?);
         }
+        self.venue.check_health()?;
         Ok(cycles)
     }
 

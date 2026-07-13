@@ -10,6 +10,9 @@ pub trait ExecutionVenue {
     fn modify(&mut self, request: ModifyOrderRequest) -> Result<(), ExecutionError>;
     fn cancel(&mut self, request: CancelOrderRequest) -> Result<(), ExecutionError>;
     fn poll(&mut self) -> Vec<OrderEvent>;
+    fn check_health(&mut self) -> Result<(), ExecutionError> {
+        Ok(())
+    }
 
     fn send(&mut self, request: OrderRequest) -> Result<(), ExecutionError> {
         match request {

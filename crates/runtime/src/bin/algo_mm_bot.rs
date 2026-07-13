@@ -21,9 +21,9 @@ use algo_mm_strategy::{
 };
 use algo_mm_valuation::SignalRegistry;
 use algo_mm_venues::kuru::{
-    GuardedKuruExecutionClient, KuruCancelOrderRequest, KuruClientError, KuruExecutionClient,
-    KuruExecutionVenue, KuruIocOrderRequest, KuruLimitOrderRequest, KuruModifyOrderRequest,
-    KuruOnchainExecutionClient, KuruOrderEvent, KuruRpcTransactionClient,
+    GuardedKuruExecutionClient, KuruAsyncExecutionClient, KuruCancelOrderRequest, KuruClientError,
+    KuruExecutionClient, KuruExecutionVenue, KuruIocOrderRequest, KuruLimitOrderRequest,
+    KuruModifyOrderRequest, KuruOrderEvent, KuruRpcTransactionClient,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -762,8 +762,7 @@ fn drain_kuru_live_controls(
     }
 }
 
-type KuruLiveClient =
-    GuardedKuruExecutionClient<KuruOnchainExecutionClient<KuruRpcTransactionClient>>;
+type KuruLiveClient = GuardedKuruExecutionClient<KuruAsyncExecutionClient>;
 type KuruLiveRunner = StrategyRunner<KuruExecutionVenue<KuruLiveClient>, RuntimePostTradeSink>;
 
 struct KuruLiveRuntime {
@@ -784,7 +783,7 @@ impl KuruLiveRuntime {
         let market = build_kuru_market(&config.venue)?;
         let tx_client = KuruRpcTransactionClient::from_env()?;
         let params = tx_client.fetch_orderbook_params(&market.market_address)?;
-        let onchain_client = KuruOnchainExecutionClient::new(tx_client, params);
+        let onchain_client = KuruAsyncExecutionClient::new(tx_client, params);
         let runner = build_guarded_kuru_runner_with_prod_strategy_id(
             config,
             onchain_client,
