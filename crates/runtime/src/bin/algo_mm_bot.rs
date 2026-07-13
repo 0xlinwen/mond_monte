@@ -14,6 +14,7 @@ use algo_mm_market_data::live_publish::nats_addr_from_url;
 use algo_mm_runtime::{
     RuntimeBuildError, RuntimePostTradeSink, build_guarded_kuru_runner_with_prod_strategy_id,
     build_kuru_market, build_strategy_engine_with_prod_strategy_id, open_post_trade_sink,
+    process_kuru_market_data_order_fills,
 };
 use algo_mm_strategy::{
     StrategyEngine, StrategyEngineCycle, StrategyEngineOrderEventCycle, StrategyMetrics,
@@ -807,16 +808,18 @@ impl KuruLiveRuntime {
         &mut self,
         packet: MarketDataPacket,
     ) -> Result<Vec<StrategyEngineCycle>, CliError> {
-        let cycles = {
+        let (cycles, order_event_cycles) = {
             let mut handler = KuruLiveRuntimeLoopHandler {
                 runner: &mut self.runner,
                 cycles: Vec::new(),
+                order_event_cycles: Vec::new(),
             };
             self.event_loop
                 .process_live_packet(packet, &mut handler)
                 .map_err(|error| CliError::Live(format!("{error:?}")))?;
-            handler.cycles
+            (handler.cycles, handler.order_event_cycles)
         };
+        self.record_order_event_cycles(&order_event_cycles);
         self.record_market_cycles(&cycles);
         Ok(cycles)
     }
@@ -992,6 +995,7 @@ fn status_publish_due(last_status_publish: Option<Instant>) -> bool {
 struct KuruLiveRuntimeLoopHandler<'a> {
     runner: &'a mut KuruLiveRunner,
     cycles: Vec<StrategyEngineCycle>,
+    order_event_cycles: Vec<StrategyEngineOrderEventCycle>,
 }
 
 impl EventLoopHandler for KuruLiveRuntimeLoopHandler<'_> {
@@ -1009,6 +1013,10 @@ impl EventLoopHandler for KuruLiveRuntimeLoopHandler<'_> {
     }
 
     fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<(), Self::Error> {
+        self.order_event_cycles.extend(
+            process_kuru_market_data_order_fills(self.runner, &packet)
+                .map_err(|error| CliError::Live(format!("{error:?}")))?,
+        );
         self.cycles.push(
             self.runner
                 .on_market_data_packet(packet)

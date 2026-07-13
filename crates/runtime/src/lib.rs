@@ -2,9 +2,9 @@ use algo_mm_config::{ConfigError, KuruVenueConfig, RuntimeConfig, VenueConfig};
 use algo_mm_core::InstrumentId;
 use algo_mm_engine::{
     ClockTick, EventLoopClockConfig, EventLoopConfigError, EventLoopHandler, MarketDataPacket,
-    MarketDataUpdate, VenueEventLoop,
+    MarketDataUpdate, MarketDataUpdatePayload, TradeOrderUpdate, VenueEventLoop,
 };
-use algo_mm_execution::CancelOrderIdentifier;
+use algo_mm_execution::{CancelOrderIdentifier, FillLiquidity, LiveOrder, OrderEvent};
 use algo_mm_feed::Feed;
 use algo_mm_post_trade::{
     AsyncPostTradeSink, JsonlPostTradeWriter, PostTradeLogWriter, PostTradeSink,
@@ -253,9 +253,91 @@ where
     }
 
     fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<(), Self::Error> {
+        process_kuru_market_data_order_fills(self.runner, &packet)?;
         self.cycles.push(self.runner.on_market_data_packet(packet)?);
         Ok(())
     }
+}
+
+pub fn process_kuru_market_data_order_fills<C, S>(
+    runner: &mut StrategyRunner<KuruExecutionVenue<C>, S>,
+    packet: &MarketDataPacket,
+) -> Result<Vec<StrategyEngineOrderEventCycle>, StrategyRunnerError<S::Error>>
+where
+    C: KuruExecutionClient,
+    S: PostTradeSink,
+{
+    let events = kuru_market_data_order_fill_events(
+        packet,
+        runner.engine.order_manager.orders().values().collect(),
+    );
+    let mut cycles = Vec::with_capacity(events.len());
+    for event in events {
+        cycles.push(runner.on_order_event(event)?);
+    }
+    Ok(cycles)
+}
+
+fn kuru_market_data_order_fill_events(
+    packet: &MarketDataPacket,
+    orders: Vec<&LiveOrder>,
+) -> Vec<OrderEvent> {
+    let mut events = Vec::new();
+    for update in packet.updates() {
+        let MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Kuru(trade)) = &update.payload
+        else {
+            continue;
+        };
+        let venue_order_id = trade.order_id.to_string();
+        let Some(order) = orders.iter().copied().find(|order| {
+            order.is_open()
+                && &order.instrument == update.instrument()
+                && order
+                    .venue_order_id
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == venue_order_id)
+        }) else {
+            continue;
+        };
+        events.push(OrderEvent::Filled {
+            timestamp: trade.trade_update.timestamp,
+            client_order_id: order.client_order_id.clone(),
+            fill_id: kuru_market_data_order_fill_id(trade),
+            liquidity: FillLiquidity::Passive,
+            side: trade.maker_side,
+            price: trade.price,
+            quantity: trade.filled_size,
+            fee_quote: 0.0,
+        });
+    }
+    events
+}
+
+fn kuru_market_data_order_fill_id(trade: &algo_mm_engine::KuruTradeOrderUpdate) -> String {
+    if let Some(attrs) = trade
+        .order_book_update
+        .book_update
+        .blockchain_attrs
+        .as_ref()
+    {
+        if let Some(transaction_hash) = attrs.transaction_hash.as_ref() {
+            return format!("{}:{}", transaction_hash, attrs.log_index);
+        }
+        if let Some(transaction_index) = attrs.transaction_index {
+            return format!(
+                "kuru:{}:{}:{}",
+                attrs.block_number, transaction_index, attrs.log_index
+            );
+        }
+        return format!("kuru:{}:{}", attrs.block_number, attrs.log_index);
+    }
+    format!(
+        "kuru:{}:{}:{}:{}",
+        trade.order_id,
+        trade.trade_update.timestamp,
+        trade.filled_size_raw,
+        trade.remaining_size_raw
+    )
 }
 
 impl fmt::Display for RuntimeBuildError {
@@ -575,7 +657,9 @@ fn ensure_kuru_venue(venue: &VenueConfig) -> Result<&KuruVenueConfig, RuntimeBui
 #[cfg(test)]
 mod tests {
     use super::*;
-    use algo_mm_core::{ClientOrderId, VenueOrderId};
+    use algo_mm_core::{ClientOrderId, Side, VenueOrderId};
+    use algo_mm_engine::KuruTradeOrderUpdate;
+    use algo_mm_feed::{BlockchainAttrs, BookUpdate, OrderBookUpdate, TradeUpdate};
     use algo_mm_post_trade::InMemoryPostTradeSink;
     use algo_mm_venues::kuru::{
         KuruCancelOrderRequest, KuruClientError, KuruIocOrderRequest, KuruLimitOrderRequest,
@@ -918,6 +1002,83 @@ mod tests {
 
         assert_eq!(cycles.len(), 1);
         assert!(cycles[0].order_requests.is_empty());
+    }
+
+    #[test]
+    fn kuru_runtime_records_market_data_trade_order_as_passive_fill() {
+        let config = valid_config();
+        let mut bot = KuruRuntime::from_config(
+            &config,
+            FakeKuruClient::default(),
+            InMemoryPostTradeSink::new(),
+            &SignalRegistry::with_builtins(),
+            KuruTradeSideMode::Taker,
+        )
+        .unwrap();
+
+        bot.on_depth_snapshot(&depth_snapshot()).unwrap();
+        let buy_client_order_id = match &bot.runner.venue.client().calls[0] {
+            KuruCall::SubmitLimit(request) => request.client_order_id.clone(),
+            call => panic!("expected first call to submit a limit order, got {call:?}"),
+        };
+        bot.runner
+            .venue
+            .client_mut()
+            .events
+            .push_back(KuruOrderEvent::Accepted {
+                timestamp: 1_711_000_000_000_000_000,
+                client_order_id: buy_client_order_id.clone(),
+                venue_order_id: VenueOrderId::from("12066455"),
+                transaction_hash: Some("0xsubmit".to_owned()),
+            });
+        bot.poll_venue().unwrap();
+
+        let timestamp = 1_711_000_000_100_000_000;
+        let attrs = BlockchainAttrs::new(54_467_392, 12, 34).with_transaction_hash(
+            "0xc6106519a757afe9d5b01a13e6026f490e8a94f5d45894269b5762d74b7f8f3b",
+        );
+        let order_book_update = OrderBookUpdate::new(
+            BookUpdate::new(timestamp, Side::Buy, 99.0, 1000.0, 999.998)
+                .with_blockchain_attrs(attrs),
+            "12066455",
+            999.998,
+        );
+        let packet = MarketDataPacket::single(MarketDataUpdate::kuru_trade_order(
+            "KURU.MONUSDC",
+            KuruTradeOrderUpdate {
+                order_book_update,
+                trade_update: TradeUpdate::new(timestamp, Side::Sell, 99.0, 0.002),
+                order_id: 12_066_455,
+                maker: "0xmaker".to_owned(),
+                taker: "0xtaker".to_owned(),
+                maker_side: Side::Buy,
+                taker_side: Side::Sell,
+                price_raw: "9900000".to_owned(),
+                price: 99.0,
+                filled_size_raw: "2000".to_owned(),
+                filled_size: 0.002,
+                remaining_size_raw: "999998000".to_owned(),
+                remaining_size: 999.998,
+                notional: 0.198,
+            },
+        ));
+
+        bot.on_market_data_packet(packet).unwrap();
+
+        let order = bot
+            .runner
+            .engine
+            .order_manager
+            .live_order(&buy_client_order_id)
+            .unwrap();
+        assert_eq!(order.filled_quantity, 0.002);
+        assert_eq!(
+            bot.runner
+                .engine
+                .strategy
+                .position_for_instrument(&InstrumentId::from("KURU.MONUSDC")),
+            0.002
+        );
     }
 
     fn valid_config() -> RuntimeConfig {

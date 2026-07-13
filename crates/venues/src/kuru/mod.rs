@@ -968,6 +968,9 @@ pub enum KuruOnchainAction {
 
 const KURU_SUBMIT_GAS_LIMIT: u64 = 375_000;
 const KURU_CANCEL_GAS_LIMIT: u64 = 315_000;
+const KURU_TRADE_TOPIC0: &str =
+    "0xf16924fba1c18c108912fcacaac7450c98eb3f2d8c0a3cdf3df7066c08f21581";
+const KURU_TRADE_PRICE_PRECISION: f64 = 1_000_000_000_000_000_000.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KuruTransactionRequest {
@@ -2251,9 +2254,8 @@ fn submit_limit_events_from_receipt(
                 venue_order_id: VenueOrderId::from(order_id.to_string()),
                 transaction_hash: Some(receipt.tx_hash.clone()),
             });
-        } else if log.topic0.eq_ignore_ascii_case(&event_topic_hex(
-            "Trade(uint40,address,bool,uint256,uint96,address,address,uint96)",
-        )) && let Some(event) = fill_event_from_trade_log(pending, receipt, log, params)
+        } else if log.topic0.eq_ignore_ascii_case(KURU_TRADE_TOPIC0)
+            && let Some(event) = fill_event_from_trade_log(pending, receipt, log, params)
         {
             events.push(event);
         }
@@ -2281,9 +2283,8 @@ fn submit_ioc_events_from_receipt(
         transaction_hash: Some(receipt.tx_hash.clone()),
     }];
     for log in &receipt.logs {
-        if log.topic0.eq_ignore_ascii_case(&event_topic_hex(
-            "Trade(uint40,address,bool,uint256,uint96,address,address,uint96)",
-        )) && let Some(event) = fill_event_from_trade_log(pending, receipt, log, params)
+        if log.topic0.eq_ignore_ascii_case(KURU_TRADE_TOPIC0)
+            && let Some(event) = fill_event_from_trade_log(pending, receipt, log, params)
         {
             events.push(event);
         }
@@ -2305,16 +2306,34 @@ fn fill_event_from_trade_log(
     let words = abi_words_from_bytes(&log.data).ok()?;
     let price_raw = words.get(3).and_then(|word| word_to_u128(word))?;
     let filled_raw = words.get(7).and_then(|word| word_to_u128(word))?;
-    let log_index = log.log_index.as_deref().unwrap_or("unknown");
     Some(KuruOrderEvent::Filled {
         timestamp: receipt.timestamp,
         client_order_id: pending.client_order_id.clone(),
-        fill_id: format!("{}:{log_index}", receipt.tx_hash),
+        fill_id: format!(
+            "{}:{}",
+            receipt.tx_hash,
+            normalized_receipt_log_index(log.log_index.as_deref())
+        ),
         side: pending.side?,
-        price: price_raw as f64 / params.price_precision as f64,
+        price: price_raw as f64 / KURU_TRADE_PRICE_PRECISION,
         quantity: filled_raw as f64 / params.size_precision as f64,
         fee_quote: 0.0,
     })
+}
+
+fn normalized_receipt_log_index(log_index: Option<&str>) -> String {
+    let Some(log_index) = log_index else {
+        return "unknown".to_owned();
+    };
+    let Some(hex) = log_index
+        .strip_prefix("0x")
+        .or_else(|| log_index.strip_prefix("0X"))
+    else {
+        return log_index.to_owned();
+    };
+    u64::from_str_radix(hex, 16)
+        .map(|value| value.to_string())
+        .unwrap_or_else(|_| log_index.to_owned())
 }
 
 fn encode_add_order_call(
@@ -3721,7 +3740,10 @@ mod tests {
                 tx_hash: "0xtx1".to_owned(),
                 timestamp: 300,
                 success: true,
-                logs: vec![order_created_log(42), trade_log(42, 99_500_000, 2_500_000)],
+                logs: vec![
+                    order_created_log(42),
+                    trade_log(42, 99_500_000_000_000_000_000, 2_500_000),
+                ],
             });
 
         assert_eq!(
@@ -3736,7 +3758,7 @@ mod tests {
                 KuruOrderEvent::Filled {
                     timestamp: 300,
                     client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
-                    fill_id: "0xtx1:0x7".to_owned(),
+                    fill_id: "0xtx1:7".to_owned(),
                     side: Side::Buy,
                     price: 99.5,
                     quantity: 2.5,
@@ -4099,9 +4121,7 @@ mod tests {
         push_word_u128(&mut data, filled_size_raw);
         KuruTransactionLog {
             address: "0xmarket".to_owned(),
-            topic0: event_topic_hex(
-                "Trade(uint40,address,bool,uint256,uint96,address,address,uint96)",
-            ),
+            topic0: KURU_TRADE_TOPIC0.to_owned(),
             data,
             log_index: Some("0x7".to_owned()),
         }
