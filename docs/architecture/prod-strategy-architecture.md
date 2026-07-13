@@ -1,0 +1,315 @@
+# Prod Strategy Architecture
+
+Status: describes the current production strategy runner shape, including
+artifact boundaries, operator controls, live threading, on-chain order
+submission, shutdown behavior, and post-trade records.
+
+## Table of Contents
+
+- [1. Scope](#1-scope)
+- [2. Artifact Ownership](#2-artifact-ownership)
+- [3. Runtime Startup](#3-runtime-startup)
+- [4. Live Data Path](#4-live-data-path)
+- [5. Threading Model](#5-threading-model)
+- [6. Strategy Telemetry And Control](#6-strategy-telemetry-and-control)
+- [7. Market Data Viewer](#7-market-data-viewer)
+- [8. Order Submission And Receipt Polling](#8-order-submission-and-receipt-polling)
+- [9. Risk And Shutdown Behavior](#9-risk-and-shutdown-behavior)
+- [10. Post-Trade Records](#10-post-trade-records)
+- [11. Operational Assumptions](#11-operational-assumptions)
+
+## 1. Scope
+
+A production strategy is a long-running live strategy runner process. It
+consumes normalized market data from the live bus, runs the shared strategy
+engine, sends orders through a venue adapter, publishes telemetry, accepts
+operator controls, and writes post-trade records.
+
+This document is about the production runtime architecture. It intentionally
+stays above any one product, market, or strategy recipe. The current on-chain
+venue implementation has venue-specific types and CLI mode names, but the main
+architectural decisions are general: keep market-data processing deterministic,
+keep blocking I/O off the core strategy loop, and make operator intervention
+explicit.
+
+## 2. Artifact Ownership
+
+The core repo stores libraries, runtime code, tests, and reusable build helpers.
+Team-specific production artifacts should live outside this repo in the owning
+team repo.
+
+Production deployment uses three separate artifact classes:
+
+| Artifact | Contents | Notes |
+| --- | --- | --- |
+| `strategy.json` | Behavior-only strategy definition: feeds, signals, actors, PnL valuation, and drawdown defaults. | Shared by simulation, shadow live, and prod live. |
+| `runtime.json` | Venue wiring, strategy id, post-trade output paths, and runtime limits. | Does not embed the strategy JSON and should not contain `strategy_path`. |
+| `secrets.env` | RPC URLs, private key material, chain settings, and fee overrides. | Lives beside the deployed runtime artifacts on the host and is not a repo artifact. |
+
+The bot CLI receives runtime and strategy files separately:
+
+```sh
+target/release/algo_mm_bot \
+  --config /data/runtime/<strategy_slug>/runtime.json \
+  --strategy /data/runtime/<strategy_slug>/strategy.json \
+  --secrets-env /data/runtime/<strategy_slug>/secrets.env \
+  --prod-strategy-id <id> \
+  --<live-mode>
+```
+
+Keeping `strategy.json` separate from `runtime.json` lets the same strategy
+payload be used in simulation and production while leaving host paths, limits,
+and secrets in the runtime layer.
+
+## 3. Runtime Startup
+
+Production startup should normally begin in stopped mode:
+
+```sh
+target/release/algo_mm_bot ... --<live-mode> --start-stopped
+```
+
+In stopped mode the process still connects to the live market-data bus, builds
+the signal graph, publishes strategy telemetry, accepts control commands, and
+can be inspected by the UI. It does not submit new orders until an operator
+switches the strategy to `Normal`.
+
+This separates deployment and telemetry startup from the decision to trade.
+
+## 4. Live Data Path
+
+The live process subscribes to normalized market data subjects for every feed
+needed by the strategy.
+
+The main thread reads live bus messages, decodes the normalized market-data
+envelope, and passes packets through `VenueEventLoop::live`. The live event loop
+is the same packet ordering boundary used by historical strategy replay, so
+live behavior stays close to simulation behavior.
+
+After each packet, the strategy runner:
+
+1. Updates feeds and dependent signals.
+2. Runs actor decisions.
+3. Enqueues any order requests to the venue.
+4. Polls venue events without blocking on RPC work.
+5. Publishes strategy status if the status interval has elapsed.
+
+The main loop also drains pending control commands before blocking on the next
+live bus message. This keeps operator commands serialized with strategy state
+changes instead of mutating state concurrently from a control thread.
+
+## 5. Threading Model
+
+The current on-chain live runner owns six explicit application threads:
+
+| Thread | Responsibility |
+| --- | --- |
+| Main thread | Read live market data, run `VenueEventLoop`, update signals, run actors, drain control commands, and poll venue events. |
+| Post-trade writer | Write JSONL, action CSV, and response CSV records off the main strategy thread. |
+| Strategy status publisher | Serialize and publish strategy telemetry to the live bus. |
+| Strategy control listener | Listen for UI control commands and forward them to the main thread. |
+| Transaction sender | Own transaction signing, nonce assignment, and raw transaction submission. |
+| Receipt poller | Poll transaction receipts and turn them into order events. |
+
+The architectural rule is that network or disk work should not block the core
+market-data, valuation, and actor loop.
+
+The strategy hot path uses bounded or non-blocking queues:
+
+| Queue | Capacity | Main-thread behavior |
+| --- | ---: | --- |
+| On-chain command queue | `4096` | Order enqueue uses `try_send`; a full queue becomes a venue error instead of blocking. |
+| Strategy telemetry queue | `32` | Status publish uses `try_send`; stale telemetry can be dropped. |
+| Strategy control queue | `16` | Control listener rejects commands if the queue is full. |
+| Post-trade queue | Runtime-configured. | Writes use `try_send` and expose dropped/write-error counters. |
+
+The receipt poller uses a `50ms` poll interval and supports multiple in-flight
+transactions. The sender thread owns nonce state. On nonce errors it pauses for
+`1s`, refreshes the pending nonce from RPC, and retries the same request.
+
+## 6. Strategy Telemetry And Control
+
+Strategy status is published as JSON to:
+
+```text
+strategy.<strategy_id_token>.status
+```
+
+Control commands are received on:
+
+```text
+strategy.<strategy_id_token>.control
+```
+
+The default subjects can be overridden with CLI flags, but the status payload
+also includes the actual status and control subjects, the `prod_strategy_id`,
+the strategy id, a session id, and a monotonically increasing sequence number.
+The UI should use status freshness, session id, and sequence to determine
+whether the strategy process is currently running and updating.
+
+Status includes:
+
+- Strategy mode, including internal paused modes.
+- Position, PnL, drawdown, high-water mark, and drawdown parameters.
+- PnL valuation validity and current fair value.
+- Per-actor valuation name, fair value, and validity.
+- Active strategy orders with client order id, venue order id, actor id,
+  instrument, side, price, quantity, remaining quantity, filled quantity, fee,
+  and status.
+
+Control commands are deliberately narrower than telemetry. Operators may set
+only:
+
+- `Normal`
+- `ReducePosition`
+- `Stopped`
+
+Internal paused modes, currently `NormalPaused` and `ReducePositionPaused`, are
+visible in telemetry but are not directly settable from the UI.
+
+Drawdown parameter changes are in-memory only. If an operator raises
+`drawdown_reduce` or `drawdown_shutdown` and switches the strategy back to
+`Normal`, that change is lost on restart unless the underlying strategy artifact
+is regenerated. The high-water mark reset command is also runtime state, not a
+config rewrite.
+
+## 7. Market Data Viewer
+
+The market data viewer is the primary operator UI for live strategy inspection
+and control. It is a separate process from the strategy runner. It subscribes to
+the same live market-data bus for order-book state and also subscribes to
+strategy status subjects, by default:
+
+```text
+strategy.*.status
+```
+
+The viewer backend maintains its own `MarketDataEngine` state for ladders and
+serves the browser UI over HTTP/SSE. Strategy telemetry is merged into that same
+browser state so the operator can see market ladders, strategy mode, PnL,
+position, drawdown, fair-value validity, active orders, status sequence, and
+last-seen freshness in one place.
+
+Controls from the browser are sent to the viewer backend through
+`/strategy-control`. The backend then publishes a NATS request to the strategy's
+control subject and waits for the strategy's response. The strategy itself
+remains the source of truth: the viewer does not mutate strategy state directly,
+and successful controls are reflected back through strategy status snapshots.
+
+The viewer is intentionally outside the strategy hot path:
+
+- If the viewer is down, the strategy can keep consuming market data and
+  trading.
+- If the strategy is down, the viewer can still show market data and mark
+  strategy telemetry stale or offline.
+- If the viewer restarts, it rebuilds its market ladders from fresh live data
+  and waits for the next strategy status snapshot.
+
+For details on running and exposing the viewer, see
+[Market Data Viewer](../core-workflow/market-data-viewer.md).
+
+## 8. Order Submission And Receipt Polling
+
+The on-chain execution path is the most venue-specific part of the current
+architecture, but the core decision is general: transaction submission and
+receipt polling are separated from the strategy loop.
+
+The strategy loop produces order requests. The venue adapter validates and
+encodes those requests, then enqueues transaction work to the sender thread. The
+sender thread signs transactions, assigns nonces, submits raw transactions, and
+passes submitted transaction hashes to the receipt poller. The receipt poller
+maps confirmed receipts back into order events that the main thread drains on
+future venue polls.
+
+This means the main strategy loop does not wait for:
+
+- Transaction signing.
+- RPC submission latency.
+- Nonce refresh after nonce errors.
+- Receipt polling.
+- Receipt decoding.
+
+The current on-chain path supports multiple actions in flight at the same time.
+Nonce errors are treated as a retryable sender-thread condition. Other fatal
+send failures are reported through an execution health channel and cause the
+live strategy to run its normal shutdown routine.
+
+Transaction gas limits are fixed by action unless explicitly overridden by
+environment:
+
+| Action | Default gas limit |
+| --- | ---: |
+| Submit limit | `375000` |
+| Submit IOC | `375000` |
+| Cancel | `315000` |
+
+The default path does not estimate gas before every action. This avoids a
+per-order RPC round trip and gives a predictable bound for live submission.
+
+The current quoter deployment uses post-only limit orders and cancel-and-submit
+price changes. More generally, strategy behavior should decide the order intent,
+while the venue adapter owns the mechanics of turning that intent into venue or
+chain-specific calls.
+
+## 9. Risk And Shutdown Behavior
+
+The strategy has five modes:
+
+| Mode | Behavior |
+| --- | --- |
+| `Normal` | Actors may place, cancel, or update orders normally. |
+| `ReducePosition` | New orders are allowed only when they reduce current position. Cancels remain allowed. |
+| `NormalPaused` | Entered from `Normal` when the PnL valuation is invalid. Only cancels are allowed. |
+| `ReducePositionPaused` | Entered from `ReducePosition` when the PnL valuation is invalid. Only cancels are allowed. |
+| `Stopped` | Only cancels are allowed until an operator changes the mode. |
+
+Drawdown logic compares current PnL to the high-water mark:
+
+- `drawdown_reduce` moves the strategy into `ReducePosition`.
+- `drawdown_shutdown` moves the strategy into `Stopped`.
+- An invalid PnL valuation pauses the active mode until valuation validity
+  resumes for the configured delay.
+
+On fatal live errors, the bot attempts the normal shutdown routine before
+returning the error. The current graceful shutdown path requests cancels for
+open orders and polls venue events for up to `5s`, sleeping `250ms` between
+polls. SIGINT and SIGTERM use the same graceful shutdown path.
+
+Fatal execution errors include non-nonce send failures and async execution
+health-channel failures. Nonce errors are retried in the sender thread and do
+not immediately stop the strategy.
+
+## 10. Post-Trade Records
+
+Post-trade output is treated as runtime data, not strategy definition data.
+The runtime config names the JSONL, actions CSV, responses CSV, and async queue
+capacity.
+
+The post-trade writer is intentionally off-thread. The main status line includes
+post-trade counters:
+
+```text
+post_trade_enqueued
+post_trade_dropped_full
+post_trade_dropped_disconnected
+post_trade_write_errors
+```
+
+These counters matter operationally because a slow or broken disk should be
+visible without silently stalling the strategy loop.
+
+## 11. Operational Assumptions
+
+Current assumptions:
+
+- Security on strategy control subjects is not solved in this layer yet.
+- The UI is an operator surface, not the source of truth for strategy state.
+  The strategy process owns mode, drawdown parameters, high-water mark, active
+  orders, and telemetry sequence.
+- Strategy status should be considered stale if no fresh status has arrived
+  within the UI's configured heartbeat window.
+- The live market-data publisher and live bus are external dependencies. If the
+  bus stops delivering market data, the strategy process stays alive but stops
+  receiving packets.
+- Production changes to strategy behavior should be made by regenerating and
+  redeploying `strategy.json`, not by editing live runtime state.

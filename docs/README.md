@@ -53,6 +53,7 @@ Start with the full research workflow in
 - [Object Configuration](architecture/object-configuration.md)
 - [System Layout](architecture/system-layout.md)
 - [Rust Architecture](architecture/rust-architecture.md)
+- [Prod Strategy Architecture](architecture/prod-strategy-architecture.md)
 
 ## Infrastructure
 
