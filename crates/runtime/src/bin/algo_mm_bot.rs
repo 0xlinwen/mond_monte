@@ -588,7 +588,14 @@ fn run_kuru_live(
         if shutdown_requested() {
             return graceful_shutdown_kuru_live(&mut runtime, &mut stats, "signal");
         }
-        drain_kuru_live_controls(&mut runtime, &comms, &mut stats)?;
+        if let Err(error) = drain_kuru_live_controls(&mut runtime, &comms, &mut stats) {
+            return Err(stop_kuru_live_after_error(
+                &mut runtime,
+                &mut stats,
+                "control_error",
+                error,
+            ));
+        }
 
         let message = match client.next_message_timeout(LIVE_NATS_POLL_TIMEOUT) {
             Ok(Some(message)) => message,
@@ -605,11 +612,26 @@ fn run_kuru_live(
                 stats.record_meta(&envelope.meta);
                 if let Some(packet) = envelope.packet {
                     stats.packets += 1;
-                    let cycles = runtime
-                        .on_market_data_packet(packet)
-                        .map_err(|error| CliError::Live(format!("{error:?}")))?;
+                    let cycles = match runtime.on_market_data_packet(packet) {
+                        Ok(cycles) => cycles,
+                        Err(error) => {
+                            return Err(stop_kuru_live_after_error(
+                                &mut runtime,
+                                &mut stats,
+                                "market_data_error",
+                                error,
+                            ));
+                        }
+                    };
                     stats.record_market_cycles(&cycles);
-                    drain_kuru_live_venue(&mut runtime, &mut stats)?;
+                    if let Err(error) = drain_kuru_live_venue(&mut runtime, &mut stats) {
+                        return Err(stop_kuru_live_after_error(
+                            &mut runtime,
+                            &mut stats,
+                            "venue_error",
+                            error,
+                        ));
+                    }
                     runtime.publish_status_if_due(&comms, now_timestamp_ns());
                 }
             }
@@ -642,6 +664,32 @@ fn run_kuru_live(
         if shutdown_requested() {
             return graceful_shutdown_kuru_live(&mut runtime, &mut stats, "signal");
         }
+    }
+}
+
+fn stop_kuru_live_after_error(
+    runtime: &mut KuruLiveRuntime,
+    stats: &mut ShadowLiveStats,
+    reason: &str,
+    error: CliError,
+) -> CliError {
+    eprintln!("kuru-live fatal error ({reason}): {error}; attempting graceful shutdown");
+    let shutdown_result = graceful_shutdown_kuru_live(runtime, stats, reason);
+    live_error_after_shutdown_result(error, shutdown_result)
+}
+
+fn live_error_after_shutdown_result(
+    error: CliError,
+    shutdown_result: Result<String, CliError>,
+) -> CliError {
+    let original = error.to_string();
+    match shutdown_result {
+        Ok(summary) => CliError::Live(format!(
+            "fatal live error: {original}; graceful shutdown completed: {summary}"
+        )),
+        Err(shutdown_error) => CliError::Live(format!(
+            "fatal live error: {original}; graceful shutdown failed: {shutdown_error}"
+        )),
     }
 }
 
@@ -1644,6 +1692,32 @@ mod tests {
         assert!(line.contains("post_trade_dropped_disconnected=2"));
         assert!(line.contains("post_trade_write_errors=3"));
         assert!(line.contains("last_event_ts=[KURU.XAUT0USDC:123]"));
+    }
+
+    #[test]
+    fn fatal_live_error_includes_successful_shutdown_summary() {
+        let error = live_error_after_shutdown_result(
+            CliError::Live("rpc send failed".to_owned()),
+            Ok("kuru-live graceful shutdown reason=venue_error open_orders=0".to_owned()),
+        );
+
+        assert_eq!(
+            error.to_string(),
+            "fatal live error: rpc send failed; graceful shutdown completed: kuru-live graceful shutdown reason=venue_error open_orders=0"
+        );
+    }
+
+    #[test]
+    fn fatal_live_error_includes_shutdown_failure() {
+        let error = live_error_after_shutdown_result(
+            CliError::Live("rpc send failed".to_owned()),
+            Err(CliError::Live("cancel failed".to_owned())),
+        );
+
+        assert_eq!(
+            error.to_string(),
+            "fatal live error: rpc send failed; graceful shutdown failed: cancel failed"
+        );
     }
 
     #[test]
