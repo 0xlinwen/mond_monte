@@ -37,6 +37,11 @@ from algo_trading.capture.historical_research import (
     RemoteHistoricalResearchClient,
     RemoteHistoricalResearchConfig,
 )
+from algo_trading.market_data.availability import (
+    AvailabilityWindow,
+    copy_remote_manifests_to_local_catalog,
+    select_available_window,
+)
 from algo_trading.fit_signals import FitSignal, SpreadFilteredMidpointFitSignal
 from algo_trading.fitting import (
     add_price_change_targets,
@@ -69,6 +74,9 @@ STRATEGY_FIT_INDEX = 0
 MAX_SIGNAL_INVALID_FRACTION = 0.05
 MAX_SELECTED_VALUATION_INVALID_FRACTION = 0.02
 VALUATION_INVALIDITY_CLOCK_MS = 1_000
+DEFAULT_MIN_AVAILABILITY_DAYS = 1.0
+DEFAULT_REFERENCE_TIME = "2026-07-12 12:00:00"
+NS_PER_DAY = 86_400 * 1_000_000_000
 
 PFN_NOTIONALS = [10_000, 25_000, 50_000, 100_000, 250_000]
 PFRQ_MAX_LEVELS = 2
@@ -98,21 +106,38 @@ def find_deploy_dir(repo_root: Path) -> Path:
     raise FileNotFoundError(f"Could not find production deploy files; checked: {checked}")
 
 
-def utc_midnight(value: str | None) -> pd.Timestamp:
+def utc_timestamp(value: str | None) -> pd.Timestamp:
     if value is None:
-        timestamp = pd.Timestamp.now(tz="UTC")
+        timestamp = pd.Timestamp(DEFAULT_REFERENCE_TIME)
     else:
         timestamp = pd.Timestamp(value)
-        if timestamp.tzinfo is None:
-            timestamp = timestamp.tz_localize("UTC")
-        else:
-            timestamp = timestamp.tz_convert("UTC")
-    return timestamp.normalize()
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.tz_localize("UTC")
+    else:
+        timestamp = timestamp.tz_convert("UTC")
+    return timestamp
 
 
-def fit_window(today: str | None) -> tuple[pd.Timestamp, pd.Timestamp, pd.Timestamp]:
-    t_day = utc_midnight(today)
-    return t_day, t_day - pd.Timedelta(days=20), t_day - pd.Timedelta(days=10)
+def fit_window(reference_time: str | None) -> tuple[pd.Timestamp, pd.Timestamp, pd.Timestamp]:
+    t_ref = utc_timestamp(reference_time)
+    return t_ref, t_ref - pd.Timedelta(days=20), t_ref - pd.Timedelta(days=10)
+
+
+def timestamp_ns(timestamp: pd.Timestamp) -> int:
+    timestamp = pd.Timestamp(timestamp)
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.tz_localize("UTC")
+    else:
+        timestamp = timestamp.tz_convert("UTC")
+    return int(timestamp.value)
+
+
+def timestamp_from_ns(timestamp_ns: int) -> pd.Timestamp:
+    return pd.to_datetime(timestamp_ns, unit="ns", utc=True)
+
+
+def required_fit_instruments() -> tuple[str, ...]:
+    return (TARGET_INSTRUMENT, *REFERENCE_INSTRUMENTS.values())
 
 
 def lookahead_labels() -> dict[float, str]:
@@ -343,6 +368,59 @@ def print_valuation_invalidity(invalidity_summary: pd.DataFrame) -> None:
         )
 
 
+def select_data_available_fit_window(
+    args: argparse.Namespace,
+    *,
+    requested_start: pd.Timestamp,
+    requested_end: pd.Timestamp,
+    output_dir: Path,
+) -> AvailabilityWindow:
+    requested_start_ns = timestamp_ns(requested_start)
+    requested_end_ns = timestamp_ns(requested_end)
+    min_duration_ns = int(float(args.min_availability_days) * NS_PER_DAY)
+    instruments = required_fit_instruments()
+
+    if args.skip_availability_check:
+        return AvailabilityWindow(
+            requested_start_ns=requested_start_ns,
+            requested_end_ns=requested_end_ns,
+            start_ns=requested_start_ns,
+            end_ns=requested_end_ns,
+            common_intervals=((requested_start_ns, requested_end_ns),),
+            instruments=(),
+        )
+
+    if args.local_market_data_root:
+        catalog_root = args.availability_catalog_root or (
+            Path(args.local_market_data_root).expanduser().parent / "algo-mm-catalog"
+        )
+    else:
+        deploy_dir = find_deploy_dir(REPO_ROOT)
+        remote_capture = RemoteHistoricalResearchClient(
+            RemoteHistoricalResearchConfig.from_deployment_files(
+                deploy_dir / "production-host.json",
+                deploy_dir / "production-services.json",
+            )
+        )
+        catalog_root = copy_remote_manifests_to_local_catalog(
+            remote_config=remote_capture.config,
+            instruments=instruments,
+            start=signal_dump_timestamp(requested_start),
+            end=signal_dump_timestamp(requested_end),
+            output_dir=output_dir,
+            refresh_manifests=not args.no_refresh_manifest and not args.no_prefetch,
+        )
+
+    print(f"availability_catalog_root={catalog_root}")
+    return select_available_window(
+        catalog_root=catalog_root,
+        instruments=instruments,
+        start_ns=requested_start_ns,
+        end_ns=requested_end_ns,
+        min_duration_ns=min_duration_ns,
+    )
+
+
 def run_capture(
     args: argparse.Namespace,
     spec: DataCaptureSpec,
@@ -352,6 +430,8 @@ def run_capture(
     force_refresh: bool = False,
 ) -> None:
     if allow_skip_capture and args.skip_capture:
+        if force_refresh:
+            raise RuntimeError("--skip-capture requested but the capture spec changed")
         if not output_path.exists():
             raise FileNotFoundError(f"--skip-capture requested but {output_path} does not exist")
         print(f"using_existing_capture={output_path}")
@@ -390,13 +470,30 @@ def write_json(path: Path, payload: object) -> None:
     path.write_text(f"{json.dumps(payload, indent=2, sort_keys=True)}\n", encoding="utf-8")
 
 
+def existing_json(path: Path) -> object | None:
+    if not path.exists():
+        return None
+    with path.open(encoding="utf-8") as handle:
+        return json.load(handle)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Fit a KURU.XAUT0USDC valuation from OKX and Binance XAU/XAUT references."
     )
     parser.add_argument(
+        "--reference-time",
+        help=(
+            "UTC timestamp to use as T. "
+            f"Defaults to the fixed reference time {DEFAULT_REFERENCE_TIME}."
+        ),
+    )
+    parser.add_argument(
         "--today",
-        help="UTC date to use as T, in YYYY-MM-DD form. Defaults to the current UTC day.",
+        help=(
+            "Compatibility alias for --reference-time. Date-only values still resolve "
+            "to UTC midnight."
+        ),
     )
     parser.add_argument(
         "--output-dir",
@@ -407,6 +504,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--valuation-path", type=Path)
     parser.add_argument("--refresh-capture", action="store_true")
     parser.add_argument("--skip-capture", action="store_true")
+    parser.add_argument("--skip-availability-check", action="store_true")
+    parser.add_argument(
+        "--availability-catalog-root",
+        type=Path,
+        help="Catalog root to use for local availability checks.",
+    )
+    parser.add_argument(
+        "--min-availability-days",
+        type=float,
+        default=DEFAULT_MIN_AVAILABILITY_DAYS,
+        help="Minimum shared data-availability window required for fitting.",
+    )
     parser.add_argument(
         "--local-market-data-root",
         type=Path,
@@ -422,7 +531,8 @@ def main() -> int:
     output_dir = args.output_dir.expanduser()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    t_day, fit_start, fit_end = fit_window(args.today)
+    reference_time_arg = args.reference_time or args.today
+    t_ref, fit_start, fit_end = fit_window(reference_time_arg)
     capture_path = (args.capture_path or output_dir / "fit_capture.csv").expanduser()
     valuation_path = (
         args.valuation_path or output_dir / "kuru_xaut0usdc_valuation.json"
@@ -432,26 +542,50 @@ def main() -> int:
     invalidity_capture_path = output_dir / "valuation_invalidity_capture.csv"
     invalidity_spec_path = output_dir / "valuation_invalidity_spec.json"
     invalidity_summary_path = output_dir / "valuation_invalidity.csv"
+    availability_path = output_dir / "availability_window.json"
+
+    requested_fit_start = fit_start
+    requested_fit_end = fit_end
+    availability_window = select_data_available_fit_window(
+        args,
+        requested_start=requested_fit_start,
+        requested_end=requested_fit_end,
+        output_dir=output_dir,
+    )
+    write_json(availability_path, availability_window.to_dict())
+    fit_start = timestamp_from_ns(availability_window.start_ns)
+    fit_end = timestamp_from_ns(availability_window.end_ns)
 
     spec, column_labels, signals_by_label, fit_signals_by_label = build_capture_spec(
         fit_start=fit_start,
         fit_end=fit_end,
         output_path=capture_path,
     )
-    write_json(spec_path, spec.to_dict())
+    spec_payload = spec.to_dict()
+    capture_spec_changed = existing_json(spec_path) != spec_payload
+    write_json(spec_path, spec_payload)
     write_json(labels_path, column_labels)
 
-    print(f"T_utc_day={t_day.isoformat()}")
+    print(f"T_utc_reference={t_ref.isoformat()}")
+    print(f"requested_fit_start={requested_fit_start.isoformat()}")
+    print(f"requested_fit_end={requested_fit_end.isoformat()}")
     print(f"fit_start={fit_start.isoformat()}")
     print(f"fit_end={fit_end.isoformat()}")
+    print(f"fit_window_adjusted_for_availability={availability_window.adjusted}")
     print(f"target_instrument={TARGET_INSTRUMENT}")
     print(f"reference_instruments={REFERENCE_INSTRUMENTS}")
     print(f"capture_path={capture_path}")
     print(f"valuation_path={valuation_path}")
     print(f"spec_path={spec_path}")
+    print(f"availability_path={availability_path}")
 
     before = time.perf_counter()
-    run_capture(args, spec, output_path=capture_path)
+    run_capture(
+        args,
+        spec,
+        output_path=capture_path,
+        force_refresh=capture_spec_changed,
+    )
     print(f"capture_elapsed_seconds={time.perf_counter() - before:.3f}")
 
     raw_df = read_labeled_capture(capture_path, column_labels)
@@ -507,7 +641,9 @@ def main() -> int:
     metadata = {
         "target_instrument": TARGET_INSTRUMENT,
         "reference_instruments": REFERENCE_INSTRUMENTS,
-        "t_utc_day": t_day.isoformat(),
+        "t_utc_reference": t_ref.isoformat(),
+        "requested_fit_start": requested_fit_start.isoformat(),
+        "requested_fit_end": requested_fit_end.isoformat(),
         "fit_start": fit_start.isoformat(),
         "fit_end": fit_end.isoformat(),
         "strategy_fit_index": STRATEGY_FIT_INDEX,
