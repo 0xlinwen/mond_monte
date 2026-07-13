@@ -373,7 +373,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     print("validation_command=" + " ".join(command), flush=True)
     print(
-        "live_command=" + " ".join(live_command(output, strategy_path=strategy_output)),
+        "live_command="
+        + " ".join(
+            live_command(
+                output,
+                strategy_path=strategy_output,
+                prod_strategy_id=args.prod_strategy_id,
+            )
+        ),
         flush=True,
     )
     if args.validate or args.dry_run:

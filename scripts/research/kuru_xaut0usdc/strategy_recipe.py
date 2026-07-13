@@ -85,6 +85,7 @@ def build_strategy(config: StrategyCaseConfig, valuation_path: Path) -> Strategy
                 prop_maintain=config.prop_maintain,
                 prop_improve=config.prop_improve,
                 price_change_mode="cancel_and_submit",
+                post_only=True,
             )
         ],
         pnl_valuation=pnl_valuation,
