@@ -461,7 +461,13 @@ mod tests {
     #[test]
     fn canonical_config_includes_requested_spot_markets() {
         let source = CoinbaseHistoricalSource::new(None).unwrap();
-        for instrument in ["COINBASE.MONUSD", "COINBASE.BTCUSD", "COINBASE.ETHUSD"] {
+        for instrument in [
+            "COINBASE.MONUSD",
+            "COINBASE.BTCUSD",
+            "COINBASE.ETHUSD",
+            "COINBASE.SOLUSD",
+            "COINBASE.HYPEUSD",
+        ] {
             assert!(
                 source
                     .market_for_instrument(&InstrumentId::from(instrument))

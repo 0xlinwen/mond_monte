@@ -502,9 +502,13 @@ mod tests {
             "OKX.MONUSDT",
             "OKX.BTCUSDT",
             "OKX.ETHUSDT",
+            "OKX.SOLUSDT",
+            "OKX.HYPEUSDT",
             "OKX.MONUSDTP",
             "OKX.BTCUSDTP",
             "OKX.ETHUSDTP",
+            "OKX.SOLUSDTP",
+            "OKX.HYPEUSDTP",
         ] {
             assert!(
                 source

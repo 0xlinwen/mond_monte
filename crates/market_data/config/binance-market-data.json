@@ -2,10 +2,13 @@
   "markets": [
     { "category": "spot", "symbol": "BTCUSDT" },
     { "category": "spot", "symbol": "ETHUSDT" },
+    { "category": "spot", "symbol": "SOLUSDT" },
     { "category": "spot", "symbol": "XAUTUSDT" },
     { "category": "perp", "symbol": "BTCUSDT" },
     { "category": "perp", "symbol": "ETHUSDT" },
+    { "category": "perp", "symbol": "HYPEUSDT" },
     { "category": "perp", "symbol": "MONUSDT" },
+    { "category": "perp", "symbol": "SOLUSDT" },
     { "category": "perp", "symbol": "XAUTUSDT" }
   ]
 }

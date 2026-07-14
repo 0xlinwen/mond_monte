@@ -597,6 +597,11 @@ fn default_markets() -> Vec<LighterMarketDataConfigMarket> {
             symbol: Some("ETH".to_string()),
             market_index: Some(0),
         },
+        LighterMarketDataConfigMarket {
+            market_type: Some("perp".to_string()),
+            symbol: Some("SOL".to_string()),
+            market_index: Some(2),
+        },
     ]
 }
 

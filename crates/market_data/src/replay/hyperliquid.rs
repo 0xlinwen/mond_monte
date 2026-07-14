@@ -421,6 +421,9 @@ mod tests {
             "HYPERLIQUID.MONUSDCP",
             "HYPERLIQUID.BTCUSDCP",
             "HYPERLIQUID.ETHUSDCP",
+            "HYPERLIQUID.SOLUSDCP",
+            "HYPERLIQUID.HYPEUSDC",
+            "HYPERLIQUID.HYPEUSDCP",
         ] {
             assert!(
                 source

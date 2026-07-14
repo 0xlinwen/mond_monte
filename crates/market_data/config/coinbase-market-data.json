@@ -11,6 +11,14 @@
     {
       "product_id": "ETH-USD",
       "symbol": "ETHUSD"
+    },
+    {
+      "product_id": "HYPE-USD",
+      "symbol": "HYPEUSD"
+    },
+    {
+      "product_id": "SOL-USD",
+      "symbol": "SOLUSD"
     }
   ]
 }

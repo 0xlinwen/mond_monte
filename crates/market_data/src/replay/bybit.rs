@@ -470,9 +470,13 @@ mod tests {
             "BYBIT.MONUSDT",
             "BYBIT.BTCUSDT",
             "BYBIT.ETHUSDT",
+            "BYBIT.SOLUSDT",
+            "BYBIT.HYPEUSDT",
             "BYBIT.MONUSDTP",
             "BYBIT.BTCUSDTP",
             "BYBIT.ETHUSDTP",
+            "BYBIT.SOLUSDTP",
+            "BYBIT.HYPEUSDTP",
         ] {
             assert!(
                 source

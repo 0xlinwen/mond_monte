@@ -596,6 +596,16 @@ fn default_markets() -> Vec<OkxMarketDataConfigMarket> {
             symbol: None,
         },
         OkxMarketDataConfigMarket {
+            category: Some("spot".to_string()),
+            inst_id: Some("SOL-USDT".to_string()),
+            symbol: None,
+        },
+        OkxMarketDataConfigMarket {
+            category: Some("spot".to_string()),
+            inst_id: Some("HYPE-USDT".to_string()),
+            symbol: None,
+        },
+        OkxMarketDataConfigMarket {
             category: Some("swap".to_string()),
             inst_id: Some("MON-USDT-SWAP".to_string()),
             symbol: None,
@@ -608,6 +618,16 @@ fn default_markets() -> Vec<OkxMarketDataConfigMarket> {
         OkxMarketDataConfigMarket {
             category: Some("swap".to_string()),
             inst_id: Some("ETH-USDT-SWAP".to_string()),
+            symbol: None,
+        },
+        OkxMarketDataConfigMarket {
+            category: Some("swap".to_string()),
+            inst_id: Some("SOL-USDT-SWAP".to_string()),
+            symbol: None,
+        },
+        OkxMarketDataConfigMarket {
+            category: Some("swap".to_string()),
+            inst_id: Some("HYPE-USDT-SWAP".to_string()),
             symbol: None,
         },
     ]

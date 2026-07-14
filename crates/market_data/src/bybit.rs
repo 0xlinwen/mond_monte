@@ -622,6 +622,14 @@ fn default_markets() -> Vec<BybitMarketDataConfigMarket> {
             symbol: Some("ETHUSDT".to_string()),
         },
         BybitMarketDataConfigMarket {
+            category: Some("spot".to_string()),
+            symbol: Some("SOLUSDT".to_string()),
+        },
+        BybitMarketDataConfigMarket {
+            category: Some("spot".to_string()),
+            symbol: Some("HYPEUSDT".to_string()),
+        },
+        BybitMarketDataConfigMarket {
             category: Some("linear".to_string()),
             symbol: Some("MONUSDT".to_string()),
         },
@@ -632,6 +640,14 @@ fn default_markets() -> Vec<BybitMarketDataConfigMarket> {
         BybitMarketDataConfigMarket {
             category: Some("linear".to_string()),
             symbol: Some("ETHUSDT".to_string()),
+        },
+        BybitMarketDataConfigMarket {
+            category: Some("linear".to_string()),
+            symbol: Some("SOLUSDT".to_string()),
+        },
+        BybitMarketDataConfigMarket {
+            category: Some("linear".to_string()),
+            symbol: Some("HYPEUSDT".to_string()),
         },
     ]
 }

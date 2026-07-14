@@ -606,6 +606,10 @@ fn default_markets() -> Vec<BinanceMarketDataConfigMarket> {
             symbol: Some("ETHUSDT".to_string()),
         },
         BinanceMarketDataConfigMarket {
+            category: Some("spot".to_string()),
+            symbol: Some("SOLUSDT".to_string()),
+        },
+        BinanceMarketDataConfigMarket {
             category: Some("perp".to_string()),
             symbol: Some("BTCUSDT".to_string()),
         },
@@ -616,6 +620,14 @@ fn default_markets() -> Vec<BinanceMarketDataConfigMarket> {
         BinanceMarketDataConfigMarket {
             category: Some("perp".to_string()),
             symbol: Some("MONUSDT".to_string()),
+        },
+        BinanceMarketDataConfigMarket {
+            category: Some("perp".to_string()),
+            symbol: Some("SOLUSDT".to_string()),
+        },
+        BinanceMarketDataConfigMarket {
+            category: Some("perp".to_string()),
+            symbol: Some("HYPEUSDT".to_string()),
         },
     ]
 }

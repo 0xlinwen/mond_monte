@@ -13,6 +13,18 @@
       "symbol": "ETHUSDCP"
     },
     {
+      "coin": "@107",
+      "symbol": "HYPEUSDC"
+    },
+    {
+      "coin": "HYPE",
+      "symbol": "HYPEUSDCP"
+    },
+    {
+      "coin": "SOL",
+      "symbol": "SOLUSDCP"
+    },
+    {
       "coin": "xyz:GOLD",
       "symbol": "GOLDUSDCP"
     }

@@ -511,6 +511,18 @@ impl HyperliquidMarketDataConfigFile {
                         coin: Some("ETH".to_string()),
                         symbol: Some("ETHUSDCP".to_string()),
                     },
+                    HyperliquidMarketDataConfigMarket {
+                        coin: Some("SOL".to_string()),
+                        symbol: Some("SOLUSDCP".to_string()),
+                    },
+                    HyperliquidMarketDataConfigMarket {
+                        coin: Some("@107".to_string()),
+                        symbol: Some("HYPEUSDC".to_string()),
+                    },
+                    HyperliquidMarketDataConfigMarket {
+                        coin: Some("HYPE".to_string()),
+                        symbol: Some("HYPEUSDCP".to_string()),
+                    },
                 ],
             });
         };

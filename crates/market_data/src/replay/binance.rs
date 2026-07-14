@@ -471,9 +471,12 @@ mod tests {
         for instrument in [
             "BINANCE.BTCUSDT",
             "BINANCE.ETHUSDT",
+            "BINANCE.SOLUSDT",
             "BINANCE.BTCUSDTP",
             "BINANCE.ETHUSDTP",
             "BINANCE.MONUSDTP",
+            "BINANCE.SOLUSDTP",
+            "BINANCE.HYPEUSDTP",
         ] {
             assert!(
                 source

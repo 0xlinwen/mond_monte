@@ -476,7 +476,12 @@ mod tests {
     #[test]
     fn canonical_config_includes_requested_perp_markets() {
         let source = LighterHistoricalSource::new(None).unwrap();
-        for instrument in ["LIGHTER.MONUSDCP", "LIGHTER.BTCUSDCP", "LIGHTER.ETHUSDCP"] {
+        for instrument in [
+            "LIGHTER.MONUSDCP",
+            "LIGHTER.BTCUSDCP",
+            "LIGHTER.ETHUSDCP",
+            "LIGHTER.SOLUSDCP",
+        ] {
             assert!(
                 source
                     .market_for_instrument(&InstrumentId::from(instrument))

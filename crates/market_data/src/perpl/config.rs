@@ -225,6 +225,12 @@ fn default_markets() -> Vec<PerplMarketDataConfigMarket> {
             price_decimals: Some(2),
             size_decimals: Some(3),
         },
+        PerplMarketDataConfigMarket {
+            id: Some(40),
+            symbol: Some("HYPEAUSDP".to_string()),
+            price_decimals: Some(4),
+            size_decimals: Some(2),
+        },
     ]
 }
 

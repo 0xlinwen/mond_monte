@@ -538,6 +538,14 @@ impl CoinbaseMarketDataConfigFile {
                         product_id: Some("ETH-USD".to_string()),
                         symbol: Some("ETHUSD".to_string()),
                     },
+                    CoinbaseMarketDataConfigMarket {
+                        product_id: Some("SOL-USD".to_string()),
+                        symbol: Some("SOLUSD".to_string()),
+                    },
+                    CoinbaseMarketDataConfigMarket {
+                        product_id: Some("HYPE-USD".to_string()),
+                        symbol: Some("HYPEUSD".to_string()),
+                    },
                 ],
             });
         };
