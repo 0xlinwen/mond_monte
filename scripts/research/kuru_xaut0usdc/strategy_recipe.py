@@ -84,7 +84,7 @@ def build_strategy(config: StrategyCaseConfig, valuation_path: Path) -> Strategy
                 prop_skew_exit=config.prop_skew_exit,
                 prop_maintain=config.prop_maintain,
                 prop_improve=config.prop_improve,
-                price_change_mode="cancel_and_submit",
+                price_change_mode="submit_then_cancel",
                 post_only=True,
             )
         ],
