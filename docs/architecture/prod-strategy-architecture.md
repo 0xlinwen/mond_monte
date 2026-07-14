@@ -63,16 +63,19 @@ and secrets in the runtime layer.
 
 ## 3. Runtime Startup
 
-Production startup should normally begin in stopped mode:
+Production startup begins in stopped mode by default:
 
 ```sh
-target/release/algo_mm_bot ... --<live-mode> --start-stopped
+target/release/algo_mm_bot ... --<live-mode>
 ```
 
 In stopped mode the process still connects to the live market-data bus, builds
 the signal graph, publishes strategy telemetry, accepts control commands, and
 can be inspected by the UI. It does not submit new orders until an operator
 switches the strategy to `Normal`.
+
+Pass `--start-running` only when the strategy should load directly in `Normal`
+mode and begin sending orders immediately.
 
 This separates deployment and telemetry startup from the decision to trade.
 

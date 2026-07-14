@@ -181,7 +181,7 @@ impl CliArgs {
         let mut status_every_messages = 1_000;
         let mut strategy_status_subject = None;
         let mut strategy_control_subject = None;
-        let mut initial_strategy_mode = None;
+        let mut initial_strategy_mode = Some(StrategyMode::Stopped);
         let mut args = args.into_iter();
 
         while let Some(arg) = args.next() {
@@ -258,8 +258,8 @@ impl CliArgs {
                     strategy_control_subject =
                         Some(next_cli_value(&mut args, "--strategy-control-subject")?);
                 }
-                "--start-stopped" => {
-                    initial_strategy_mode = Some(StrategyMode::Stopped);
+                "--start-running" => {
+                    initial_strategy_mode = Some(StrategyMode::Normal);
                 }
                 "--initial-strategy-mode" => {
                     let value = next_cli_value(&mut args, "--initial-strategy-mode")?;
@@ -372,7 +372,7 @@ fn parse_initial_strategy_mode(value: &str) -> Result<StrategyMode, CliError> {
 }
 
 fn usage() -> &'static str {
-    "usage: algo_mm_bot --config <RUNTIME_JSON> --strategy <STRATEGY_JSON> [--secrets-env PATH] [--prod-strategy-id ID] (--validate-only | --dry-run | --shadow-live | --kuru-live [--nats-url URL] [--subject SUBJECT]... [--max-messages N] [--start-stopped] [--initial-strategy-mode MODE] [--strategy-status-subject SUBJECT] [--strategy-control-subject SUBJECT])"
+    "usage: algo_mm_bot --config <RUNTIME_JSON> --strategy <STRATEGY_JSON> [--secrets-env PATH] [--prod-strategy-id ID] (--validate-only | --dry-run | --shadow-live | --kuru-live [--nats-url URL] [--subject SUBJECT]... [--max-messages N] [--start-running] [--initial-strategy-mode MODE] [--strategy-status-subject SUBJECT] [--strategy-control-subject SUBJECT])"
 }
 
 #[derive(Debug)]
@@ -1737,7 +1737,7 @@ mod tests {
                     status_every_messages: 5,
                     strategy_status_subject: None,
                     strategy_control_subject: None,
-                    initial_strategy_mode: None,
+                    initial_strategy_mode: Some(StrategyMode::Stopped),
                 }),
                 prod_strategy_id: 0,
             }
@@ -1771,7 +1771,7 @@ mod tests {
                     status_every_messages: 1_000,
                     strategy_status_subject: None,
                     strategy_control_subject: None,
-                    initial_strategy_mode: None,
+                    initial_strategy_mode: Some(StrategyMode::Stopped),
                 }),
                 prod_strategy_id: 0,
             }
@@ -1779,7 +1779,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_start_stopped_for_live_mode() {
+    fn parses_start_running_for_live_mode() {
         assert_eq!(
             CliArgs::parse([
                 "--config".to_owned(),
@@ -1787,7 +1787,7 @@ mod tests {
                 "--strategy".to_owned(),
                 "strategy.json".to_owned(),
                 "--kuru-live".to_owned(),
-                "--start-stopped".to_owned(),
+                "--start-running".to_owned(),
             ])
             .unwrap(),
             CliArgs {
@@ -1802,7 +1802,7 @@ mod tests {
                     status_every_messages: 1_000,
                     strategy_status_subject: None,
                     strategy_control_subject: None,
-                    initial_strategy_mode: Some(StrategyMode::Stopped),
+                    initial_strategy_mode: Some(StrategyMode::Normal),
                 }),
                 prod_strategy_id: 0,
             }
@@ -1868,7 +1868,7 @@ mod tests {
                     status_every_messages: 1_000,
                     strategy_status_subject: None,
                     strategy_control_subject: None,
-                    initial_strategy_mode: None,
+                    initial_strategy_mode: Some(StrategyMode::Stopped),
                 }),
                 prod_strategy_id: 0,
             }
@@ -2234,6 +2234,25 @@ mod tests {
         .unwrap_err();
 
         assert!(error.to_string().contains("choose only one mode"));
+    }
+
+    #[test]
+    fn rejects_start_stopped_flag() {
+        let error = CliArgs::parse([
+            "--config".to_owned(),
+            "bot.json".to_owned(),
+            "--strategy".to_owned(),
+            "strategy.json".to_owned(),
+            "--kuru-live".to_owned(),
+            "--start-stopped".to_owned(),
+        ])
+        .unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("unknown argument --start-stopped")
+        );
     }
 
     #[test]

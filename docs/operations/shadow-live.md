@@ -39,6 +39,9 @@ md.okx.xauusdtp.default
 
 Pass `--subject` one or more times to override the derived subjects.
 
+Live strategy modes load stopped by default. Pass `--start-running` only when
+the strategy should load in `Normal` mode immediately.
+
 ## Smoke Test
 
 Use `--max-messages 0` to validate config loading, post-trade sink opening,
@@ -106,6 +109,9 @@ target/release/algo_mm_bot \
   --kuru-live \
   --nats-url nats://127.0.0.1:4222
 ```
+
+Like shadow mode, Kuru live starts with the strategy stopped unless
+`--start-running` is passed.
 
 Use `--max-messages 0` as a no-NATS assembly check. In Kuru live mode this still
 loads the secret file, connects to RPC, and fetches Kuru market parameters, so it
