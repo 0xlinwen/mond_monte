@@ -1,6 +1,7 @@
 # Post-Trade Analysis
 
-Status: not yet implemented.
+Status: describes the current action, response, and fill records written by
+strategy simulation and live runtime.
 
 Post-trade analysis should record enough action and fill context to reconstruct
 why a Strategy acted and how fills performed relative to the information
@@ -9,9 +10,10 @@ logs explain what the system is doing now; post-trade analysis data supports
 later analysis of edge quality, adverse selection, fill quality, Actor
 behavior, and PnL attribution.
 
-There are two kinds of post-trade analysis data:
+There are three kinds of post-trade analysis data:
 
 - Action data.
+- Response data.
 - Fill data.
 
 ## Action Data
@@ -45,6 +47,35 @@ action record should include:
 - Fair value `is_valid`.
 - Book best bid, best bid quantity, best ask, and best ask quantity at action
   time.
+
+## Response Data
+
+Response data records what the venue, live adapter, or simulator returned for a
+previous order action.
+
+The response log is an audit trail of the action-response model. A response row
+should be written even if the response is stale by the time it is processed. For
+example, if the Strategy sends a cancel, the order fills before the cancel
+transaction lands, and the cancel transaction later rejects, `responses.csv`
+should still contain the `cancel_rejected` row. The order manager may treat that
+event as a no-op because the order is already filled, but the response remains
+useful for debugging and reconciliation.
+
+Response rows include:
+
+- Timestamp.
+- Response type: `accepted`, `rejected`, `cancel_accepted`,
+  `cancel_rejected`, `modify_accepted`, `modify_rejected`, `expired`, or
+  `fill`.
+- Response detail for rejects, when available.
+- Strategy, Actor, client-order, venue-order, and transaction identifiers.
+- Instrument, side, price, quantity, and remaining quantity when known from the
+  originating action or fill.
+- Fair value and best bid/offer context at response time when available.
+
+Only applied response events change order state or wake Actors. Stale responses
+that do not apply to current order state are logged but do not trigger new
+strategy decisions.
 
 ## Fill Data
 

@@ -214,6 +214,11 @@ Current execution boundary:
 - IOC sell orders are represented as base size equal to the desired base quantity, with `min_amount_out` equal to `limit_price * base_quantity`.
 - Cancel requests require a `VenueOrderId`; if the OrderManager has not seen an accepted venue ID yet, the Kuru adapter rejects the cancel before calling the client.
 - Kuru client events normalize into `execution::OrderEvent` before Strategy state, Actor callbacks, or post-trade records see them.
+- The production Kuru live runtime wraps the Kuru execution venue with an
+  on-chain order-book safety guard. The wrapper tracks venue order ids from
+  submit acknowledgements and order-level market data; if a cancel request
+  targets an order missing from that local book view, the runtime suppresses the
+  on-chain cancel and emits `Expired` locally.
 
 Current market-data boundary:
 

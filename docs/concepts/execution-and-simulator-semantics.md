@@ -30,6 +30,18 @@ Execution uses three layers of objects:
 consumes `OrderEvent`s from the simulator in the same shape as it consumes live
 venue events.
 
+An `OrderEvent` has two related roles:
+
+- The response role records what the venue or simulator returned for a prior
+  action.
+- The applied role changes local order state and can wake Actors.
+
+Usually those are the same event. They can differ when a late response is stale
+relative to local state. For example, if a cancel transaction rejects after the
+order has already been marked filled, the cancel reject is still written to
+`responses.csv`, but it does not revive the order, wake Actors, or change
+position.
+
 ## Request Lifecycle
 
 A normal simulation cycle looks like this:
@@ -158,13 +170,16 @@ Historical simulation writes three main CSV streams:
 
 - `actions.csv`: Strategy submit, cancel, modify, and IOC decisions with
   decision context.
-- `responses.csv`: simulated `accepted`, `cancel_accepted`,
-  `modify_accepted`, `expired`, and `fill` rows.
+- `responses.csv`: simulated `accepted`, `rejected`, `cancel_accepted`,
+  `cancel_rejected`, `modify_accepted`, `modify_rejected`, `expired`, and
+  `fill` rows.
 - `states.csv`: Strategy mode, position, PnL, drawdown, and fair-value validity
   snapshots.
 
-Rejected order events are still consumed by the Strategy event path. They are
-not currently written to `responses.csv`.
+Response rows preserve the action-response model: a venue-facing action should
+have a venue or simulator response row even when the response is stale and does
+not apply to current order state. Rejection rows include a `response_detail`
+reason id when the simulator has one.
 
 The summary JSON reports aggregate PnL and instrument stats. For single-case
 simulations, the top-level fields are `pnl`, `closed_usd`, and `instr_stats`.

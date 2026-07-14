@@ -251,6 +251,29 @@ price changes. More generally, strategy behavior should decide the order intent,
 while the venue adapter owns the mechanics of turning that intent into venue or
 chain-specific calls.
 
+For on-chain order-book venues, cancel requests have one extra local safety
+check before the transaction is sent. The live runtime maintains a local set of
+venue order ids from submit acknowledgements and order-level market data. Before
+sending a cancel, it checks that the venue order id is still present in that
+local view. If the order is already absent, the runtime suppresses the on-chain
+cancel and emits an `Expired` order event so local order state stops trying to
+cancel it.
+
+The local set is intentionally optimistic on submit acknowledgement and then
+corrected by market data. When an accepted submit response includes a venue
+order id, the runtime adds that id immediately, even if the corresponding
+order-level market-data add has not arrived yet. This lets an immediate
+post-ack cancel go out normally. Later order-level market data removes the id
+when the order's remaining size reaches zero because of a fill, cancel, or other
+book removal.
+
+This guard is deliberately separate from normal venue responses. If a cancel
+transaction was already sent and later reverts because the order filled first,
+the `CancelRejected` response is still written to post-trade responses for
+action-response auditability. If the order manager has already marked the order
+filled, that stale reject does not wake Actors, does not revive the order, and
+does not count as a surprising cancel failure.
+
 ## 9. Risk And Shutdown Behavior
 
 The strategy has five modes:
@@ -274,6 +297,13 @@ On fatal live errors, the bot attempts the normal shutdown routine before
 returning the error. The current graceful shutdown path requests cancels for
 open orders and polls venue events for up to `5s`, sleeping `250ms` between
 polls. SIGINT and SIGTERM use the same graceful shutdown path.
+
+Repeated applied cancel rejects are treated as a live safety condition for
+on-chain order-book venues. If the same order receives three applied cancel
+rejects, the bot starts graceful shutdown. If the same order reaches six applied
+cancel rejects, the bot stops immediately instead of continuing to send more
+cancels. Stale cancel rejects that arrive after the order is already terminal
+are still logged as responses but are not counted for this escalation policy.
 
 Fatal execution errors include non-nonce send failures and async execution
 health-channel failures. Nonce errors are retried in the sender thread and do

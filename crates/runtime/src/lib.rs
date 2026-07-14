@@ -4,7 +4,9 @@ use algo_mm_engine::{
     ClockTick, EventLoopClockConfig, EventLoopConfigError, EventLoopHandler, MarketDataPacket,
     MarketDataUpdate, MarketDataUpdatePayload, TradeOrderUpdate, VenueEventLoop,
 };
-use algo_mm_execution::{CancelOrderIdentifier, FillLiquidity, LiveOrder, OrderEvent};
+use algo_mm_execution::{
+    CancelOrderIdentifier, ExecutionVenue, FillLiquidity, LiveOrder, OrderEvent,
+};
 use algo_mm_feed::Feed;
 use algo_mm_post_trade::{
     AsyncPostTradeSink, JsonlPostTradeWriter, PostTradeLogWriter, PostTradeSink,
@@ -259,12 +261,12 @@ where
     }
 }
 
-pub fn process_kuru_market_data_order_fills<C, S>(
-    runner: &mut StrategyRunner<KuruExecutionVenue<C>, S>,
+pub fn process_kuru_market_data_order_fills<V, S>(
+    runner: &mut StrategyRunner<V, S>,
     packet: &MarketDataPacket,
 ) -> Result<Vec<StrategyEngineOrderEventCycle>, StrategyRunnerError<S::Error>>
 where
-    C: KuruExecutionClient,
+    V: ExecutionVenue,
     S: PostTradeSink,
 {
     let events = kuru_market_data_order_fill_events(

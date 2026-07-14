@@ -2254,7 +2254,7 @@ fn engine_applies_order_events_to_execution_and_strategy_state() {
     let duplicate_fill_cycle = engine
         .on_order_event(OrderEvent::Filled {
             timestamp: 8,
-            client_order_id: buy_order_id,
+            client_order_id: buy_order_id.clone(),
             fill_id: "fill-1".to_owned(),
             liquidity: FillLiquidity::Unknown,
             side: Side::Buy,
@@ -2270,6 +2270,23 @@ fn engine_applies_order_events_to_execution_and_strategy_state() {
     assert!(duplicate_fill_cycle.fill_record.is_none());
     assert_eq!(engine.strategy.state.position(), 100.0);
     assert_close(engine.strategy.state.quote_pnl, -(buy_price * 100.0 + 0.10));
+
+    let stale_cancel_reject_cycle = engine
+        .on_order_event(OrderEvent::CancelRejected {
+            timestamp: 9,
+            client_order_id: buy_order_id,
+            reason: "already filled".to_owned(),
+            transaction_hash: Some("0xcancel".to_owned()),
+        })
+        .unwrap();
+
+    assert!(stale_cancel_reject_cycle.applied_order_event.is_none());
+    assert!(matches!(
+        stale_cancel_reject_cycle.response_order_event,
+        Some(OrderEvent::CancelRejected { .. })
+    ));
+    assert!(stale_cancel_reject_cycle.order_intents.is_empty());
+    assert!(stale_cancel_reject_cycle.order_requests.is_empty());
 }
 
 #[test]

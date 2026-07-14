@@ -47,6 +47,7 @@ pub struct StrategyEngineCycle {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StrategyEngineOrderEventCycle {
+    pub response_order_event: Option<OrderEvent>,
     pub applied_order_event: Option<OrderEvent>,
     pub metrics: Option<StrategyMetrics>,
     pub response_bbo: Option<BboRecord>,
@@ -453,12 +454,16 @@ impl StrategyEngine {
         #[cfg(feature = "profiling")]
         let order_event_start = profile_start(self.profile.enabled());
         let timestamp = event.timestamp();
+        let response_order_event = event.clone();
         let applied_order_event = self.order_manager.apply_order_event(event)?;
         let mut order_intents = Vec::new();
         let mut order_requests = Vec::new();
         let mut action_records = Vec::new();
         let mut fill_record = None;
-        let mut response_bbo = None;
+        let response_bbo = self
+            .order_manager
+            .live_order(response_order_event.client_order_id())
+            .and_then(|order| books.get(&order.instrument).map(BboRecord::from_book));
         if let Some(applied_order_event) = &applied_order_event {
             self.mark_resting_orders_dirty();
             let client_order_id = applied_order_event.client_order_id();
@@ -466,7 +471,6 @@ impl StrategyEngine {
                 return Err(OrderManagerError::UnknownOrder(client_order_id.clone()));
             };
             let order = order.clone();
-            response_bbo = books.get(&order.instrument).map(BboRecord::from_book);
             if let OrderEvent::Filled {
                 side,
                 price,
@@ -510,6 +514,7 @@ impl StrategyEngine {
         }
         let metrics = self.mark_to_fair_value_from(fair_values, timestamp);
         let cycle = StrategyEngineOrderEventCycle {
+            response_order_event: Some(response_order_event),
             applied_order_event,
             metrics,
             response_bbo,

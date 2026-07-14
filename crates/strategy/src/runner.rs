@@ -256,7 +256,7 @@ where
                 .write_fill(fill_record.clone())
                 .map_err(StrategyRunnerError::PostTrade)?;
         }
-        if let Some(event) = cycle.applied_order_event.as_ref() {
+        if let Some(event) = cycle.response_order_event.as_ref() {
             self.post_trade_sink
                 .write_order_response_with_bbo(
                     event,

@@ -124,14 +124,15 @@ impl SimulationReplayHandler {
             &mut self.filled_orders,
         );
         self.runner.post_trade_sink.write_response_for_event(
-            cycle.applied_order_event.as_ref(),
+            cycle.response_order_event.as_ref(),
             cycle.fill_record.as_ref(),
             self.runner.engine.prod_strategy_id,
             books,
         )?;
         let event_timestamp = cycle
-            .applied_order_event
+            .response_order_event
             .as_ref()
+            .or(cycle.applied_order_event.as_ref())
             .map(OrderEvent::timestamp)
             .unwrap_or(fallback_timestamp);
         record_latest_metrics_and_state(
@@ -443,14 +444,15 @@ impl SimulationStrategyCase {
             &mut self.filled_orders,
         );
         self.runner.post_trade_sink.write_response_for_event(
-            cycle.applied_order_event.as_ref(),
+            cycle.response_order_event.as_ref(),
             cycle.fill_record.as_ref(),
             self.runner.engine.prod_strategy_id,
             books,
         )?;
         let event_timestamp = cycle
-            .applied_order_event
+            .response_order_event
             .as_ref()
+            .or(cycle.applied_order_event.as_ref())
             .map(OrderEvent::timestamp)
             .unwrap_or(fallback_timestamp);
         record_latest_metrics_and_state(

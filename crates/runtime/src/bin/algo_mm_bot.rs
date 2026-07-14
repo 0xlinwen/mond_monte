@@ -1,7 +1,8 @@
 use algo_mm_config::RuntimeConfig;
-use algo_mm_core::{InstrumentId, VenueOrderId};
+use algo_mm_core::{ClientOrderId, InstrumentId, VenueOrderId};
 use algo_mm_engine::{
-    ClockTick, EventLoopClockConfig, EventLoopHandler, MarketDataPacket, VenueEventLoop,
+    BookSnapshot, ClockTick, EventLoopClockConfig, EventLoopHandler, MarketDataPacket,
+    VenueEventLoop,
 };
 use algo_mm_execution::{
     CancelOrderRequest, ExecutionError, ExecutionVenue, ModifyOrderRequest, OrderEvent,
@@ -27,7 +28,7 @@ use algo_mm_venues::kuru::{
     KuruModifyOrderRequest, KuruOrderEvent, KuruRpcTransactionClient,
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
 use std::ffi::c_void;
 use std::fmt;
@@ -597,6 +598,9 @@ fn run_kuru_live(
                 error,
             ));
         }
+        if let Some(summary) = maybe_handle_kuru_cancel_reject_policy(&mut runtime, &mut stats)? {
+            return Ok(summary);
+        }
 
         let message = match client.next_message_timeout(LIVE_NATS_POLL_TIMEOUT) {
             Ok(Some(message)) => message,
@@ -632,6 +636,11 @@ fn run_kuru_live(
                             "venue_error",
                             error,
                         ));
+                    }
+                    if let Some(summary) =
+                        maybe_handle_kuru_cancel_reject_policy(&mut runtime, &mut stats)?
+                    {
+                        return Ok(summary);
                     }
                     runtime.publish_status_if_due(&comms, now_timestamp_ns());
                 }
@@ -705,9 +714,15 @@ fn graceful_shutdown_kuru_live(
     );
     let deadline = Instant::now() + SHUTDOWN_GRACE;
     loop {
+        if let Some(reason) = runtime.cancel_reject_stop_reason() {
+            return Err(CliError::Live(reason));
+        }
         let cycle = runtime.request_shutdown_cancels(now_timestamp_ns())?;
         stats.record_market_cycles(std::slice::from_ref(&cycle));
         drain_kuru_live_venue(runtime, stats)?;
+        if let Some(reason) = runtime.cancel_reject_stop_reason() {
+            return Err(CliError::Live(reason));
+        }
 
         let open_orders = runtime.open_order_count();
         if open_orders == 0 || Instant::now() >= deadline {
@@ -719,6 +734,19 @@ fn graceful_shutdown_kuru_live(
 
         thread::sleep(SHUTDOWN_POLL_INTERVAL);
     }
+}
+
+fn maybe_handle_kuru_cancel_reject_policy(
+    runtime: &mut KuruLiveRuntime,
+    stats: &mut ShadowLiveStats,
+) -> Result<Option<String>, CliError> {
+    if let Some(reason) = runtime.cancel_reject_stop_reason() {
+        return Err(CliError::Live(reason));
+    }
+    if let Some(reason) = runtime.take_cancel_reject_shutdown_reason() {
+        return graceful_shutdown_kuru_live(runtime, stats, &reason).map(Some);
+    }
+    Ok(None)
 }
 
 fn drain_kuru_live_venue(
@@ -764,7 +792,214 @@ fn drain_kuru_live_controls(
 }
 
 type KuruLiveClient = GuardedKuruExecutionClient<KuruAsyncExecutionClient>;
-type KuruLiveRunner = StrategyRunner<KuruExecutionVenue<KuruLiveClient>, RuntimePostTradeSink>;
+type KuruLiveVenue = KuruLiveSafetyVenue<KuruLiveClient>;
+type KuruLiveRunner = StrategyRunner<KuruLiveVenue, RuntimePostTradeSink>;
+
+struct KuruLiveSafetyVenue<C> {
+    inner: KuruExecutionVenue<C>,
+    live_venue_order_ids: BTreeSet<VenueOrderId>,
+    client_venue_order_ids: BTreeMap<ClientOrderId, VenueOrderId>,
+    pending_events: VecDeque<OrderEvent>,
+}
+
+impl<C> KuruLiveSafetyVenue<C> {
+    fn new(inner: KuruExecutionVenue<C>) -> Self {
+        Self {
+            inner,
+            live_venue_order_ids: BTreeSet::new(),
+            client_venue_order_ids: BTreeMap::new(),
+            pending_events: VecDeque::new(),
+        }
+    }
+
+    fn apply_market_data_packet(&mut self, packet: &MarketDataPacket) {
+        for update in packet.updates() {
+            if update.instrument() != &self.inner.market().instrument {
+                continue;
+            }
+            if let Some(snapshot) = update.as_book_snapshot() {
+                self.apply_book_snapshot(snapshot);
+            }
+            if let Some(order_update) = update.as_order_book_update() {
+                let venue_order_id = VenueOrderId::from(order_update.order_id.as_str());
+                if order_update.order_qty_after > f64::EPSILON {
+                    self.live_venue_order_ids.insert(venue_order_id);
+                } else {
+                    self.live_venue_order_ids.remove(&venue_order_id);
+                }
+            }
+        }
+    }
+
+    fn apply_book_snapshot(&mut self, snapshot: &BookSnapshot) {
+        let mut venue_order_ids = BTreeSet::new();
+        collect_named_venue_order_ids(&snapshot.bids, &mut venue_order_ids);
+        collect_named_venue_order_ids(&snapshot.asks, &mut venue_order_ids);
+        if !venue_order_ids.is_empty() {
+            self.live_venue_order_ids = venue_order_ids;
+        }
+    }
+
+    fn record_order_event(&mut self, event: &OrderEvent) {
+        match event {
+            OrderEvent::Accepted {
+                client_order_id,
+                venue_order_id,
+                ..
+            } => {
+                self.live_venue_order_ids.insert(venue_order_id.clone());
+                self.client_venue_order_ids
+                    .insert(client_order_id.clone(), venue_order_id.clone());
+            }
+            OrderEvent::CancelAccepted {
+                client_order_id, ..
+            }
+            | OrderEvent::Expired {
+                client_order_id, ..
+            } => self.forget_client_order(client_order_id),
+            _ => {}
+        }
+    }
+
+    fn forget_client_order(&mut self, client_order_id: &ClientOrderId) {
+        if let Some(venue_order_id) = self.client_venue_order_ids.remove(client_order_id) {
+            self.live_venue_order_ids.remove(&venue_order_id);
+        }
+    }
+
+    fn poll_events(&mut self) -> Vec<OrderEvent> {
+        let events = self.pending_events.drain(..).collect::<Vec<_>>();
+        for event in events.iter() {
+            self.record_order_event(event);
+        }
+        events
+    }
+}
+
+impl<C: KuruExecutionClient> ExecutionVenue for KuruLiveSafetyVenue<C> {
+    fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError> {
+        self.inner.submit(request)
+    }
+
+    fn modify(&mut self, request: ModifyOrderRequest) -> Result<(), ExecutionError> {
+        self.inner.modify(request)
+    }
+
+    fn cancel(&mut self, request: CancelOrderRequest) -> Result<(), ExecutionError> {
+        if let Some(venue_order_id) = request.venue_order_id.as_ref() {
+            if !self.live_venue_order_ids.contains(venue_order_id) {
+                eprintln!(
+                    "kuru-live suppressing cancel for {} venue_order_id={} because it is absent from the local order book",
+                    request.client_order_id, venue_order_id
+                );
+                self.forget_client_order(&request.client_order_id);
+                self.pending_events.push_back(OrderEvent::Expired {
+                    timestamp: request.timestamp,
+                    client_order_id: request.client_order_id,
+                    transaction_hash: None,
+                });
+                return Ok(());
+            }
+        }
+        self.inner.cancel(request)
+    }
+
+    fn poll(&mut self) -> Vec<OrderEvent> {
+        self.pending_events.extend(self.inner.poll());
+        self.poll_events()
+    }
+
+    fn check_health(&mut self) -> Result<(), ExecutionError> {
+        self.inner.check_health()
+    }
+}
+
+fn collect_named_venue_order_ids(
+    levels: &[algo_mm_feed::FeedBookLevel],
+    venue_order_ids: &mut BTreeSet<VenueOrderId>,
+) {
+    for level in levels {
+        for order in &level.orders {
+            if order.quantity > f64::EPSILON
+                && let Some(order_id) = order.order_id.as_ref()
+            {
+                venue_order_ids.insert(VenueOrderId::from(order_id.as_str()));
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct CancelRejectPolicy {
+    counts: BTreeMap<ClientOrderId, usize>,
+    shutdown_client_order_id: Option<ClientOrderId>,
+    stop_client_order_id: Option<ClientOrderId>,
+}
+
+impl CancelRejectPolicy {
+    fn record_cycles(&mut self, cycles: &[StrategyEngineOrderEventCycle]) {
+        for cycle in cycles {
+            if let Some(event) = cycle.applied_order_event.as_ref() {
+                self.record_applied_order_event(event);
+            }
+        }
+    }
+
+    fn record_applied_order_event(&mut self, event: &OrderEvent) {
+        match event {
+            OrderEvent::CancelRejected {
+                client_order_id, ..
+            } => {
+                let count = self.counts.entry(client_order_id.clone()).or_default();
+                *count += 1;
+                if *count == 3 && self.shutdown_client_order_id.is_none() {
+                    eprintln!(
+                        "kuru-live cancel rejected 3 times for {}; requesting graceful shutdown",
+                        client_order_id
+                    );
+                    self.shutdown_client_order_id = Some(client_order_id.clone());
+                }
+                if *count >= 6 && self.stop_client_order_id.is_none() {
+                    eprintln!(
+                        "kuru-live cancel rejected 6 times for {}; stopping immediately",
+                        client_order_id
+                    );
+                    self.stop_client_order_id = Some(client_order_id.clone());
+                }
+            }
+            OrderEvent::CancelAccepted {
+                client_order_id, ..
+            }
+            | OrderEvent::Expired {
+                client_order_id, ..
+            }
+            | OrderEvent::Rejected {
+                client_order_id, ..
+            } => {
+                self.counts.remove(client_order_id);
+            }
+            _ => {}
+        }
+    }
+
+    fn take_shutdown_reason(&mut self) -> Option<String> {
+        self.shutdown_client_order_id.take().map(|client_order_id| {
+            format!(
+                "cancel_rejected_threshold client_order_id={} rejects=3",
+                client_order_id
+            )
+        })
+    }
+
+    fn stop_reason(&self) -> Option<String> {
+        self.stop_client_order_id.as_ref().map(|client_order_id| {
+            format!(
+                "cancel_rejected_limit client_order_id={} rejects=6",
+                client_order_id
+            )
+        })
+    }
+}
 
 struct KuruLiveRuntime {
     runner: KuruLiveRunner,
@@ -772,6 +1007,7 @@ struct KuruLiveRuntime {
     last_metrics: Option<StrategyMetrics>,
     status_sequence: u64,
     last_status_publish: Option<Instant>,
+    cancel_reject_policy: CancelRejectPolicy,
 }
 
 impl KuruLiveRuntime {
@@ -792,6 +1028,11 @@ impl KuruLiveRuntime {
             &signal_registry,
             prod_strategy_id,
         )?;
+        let runner = StrategyRunner::new(
+            runner.engine,
+            KuruLiveSafetyVenue::new(runner.venue),
+            runner.post_trade_sink,
+        );
         let clock_config = EventLoopClockConfig::from_signal_configs(&config.strategy.signals)
             .map_err(RuntimeBuildError::from)?;
         let event_loop = VenueEventLoop::live(clock_config);
@@ -801,6 +1042,7 @@ impl KuruLiveRuntime {
             last_metrics: None,
             status_sequence: 0,
             last_status_publish: None,
+            cancel_reject_policy: CancelRejectPolicy::default(),
         })
     }
 
@@ -929,6 +1171,15 @@ impl KuruLiveRuntime {
         for cycle in cycles {
             self.last_metrics = cycle.metrics;
         }
+        self.cancel_reject_policy.record_cycles(cycles);
+    }
+
+    fn take_cancel_reject_shutdown_reason(&mut self) -> Option<String> {
+        self.cancel_reject_policy.take_shutdown_reason()
+    }
+
+    fn cancel_reject_stop_reason(&self) -> Option<String> {
+        self.cancel_reject_policy.stop_reason()
     }
 }
 
@@ -1013,6 +1264,7 @@ impl EventLoopHandler for KuruLiveRuntimeLoopHandler<'_> {
     }
 
     fn on_market_data_packet(&mut self, packet: MarketDataPacket) -> Result<(), Self::Error> {
+        self.runner.venue.apply_market_data_packet(&packet);
         self.order_event_cycles.extend(
             process_kuru_market_data_order_fills(self.runner, &packet)
                 .map_err(|error| CliError::Live(format!("{error:?}")))?,
@@ -1387,6 +1639,7 @@ impl ExecutionVenue for ShadowExecutionVenue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use algo_mm_venues::kuru::KuruMarket;
 
     #[test]
     fn parses_validate_only_args() {
@@ -1776,6 +2029,175 @@ mod tests {
         );
     }
 
+    #[derive(Default)]
+    struct RecordingKuruClient {
+        cancels: Vec<KuruCancelOrderRequest>,
+        events: VecDeque<KuruOrderEvent>,
+    }
+
+    impl KuruExecutionClient for RecordingKuruClient {
+        fn submit_limit(&mut self, _request: KuruLimitOrderRequest) -> Result<(), KuruClientError> {
+            Ok(())
+        }
+
+        fn submit_ioc(&mut self, _request: KuruIocOrderRequest) -> Result<(), KuruClientError> {
+            Ok(())
+        }
+
+        fn modify_order(
+            &mut self,
+            _request: KuruModifyOrderRequest,
+        ) -> Result<(), KuruClientError> {
+            Ok(())
+        }
+
+        fn cancel_order(&mut self, request: KuruCancelOrderRequest) -> Result<(), KuruClientError> {
+            self.cancels.push(request);
+            Ok(())
+        }
+
+        fn poll_events(&mut self) -> Vec<KuruOrderEvent> {
+            self.events.drain(..).collect()
+        }
+    }
+
+    #[test]
+    fn kuru_live_safety_venue_expires_cancel_missing_from_local_book() {
+        let inner = KuruExecutionVenue::new(
+            RecordingKuruClient::default(),
+            KuruMarket::new("KURU.TEST", "0xmarket"),
+        );
+        let mut venue = KuruLiveSafetyVenue::new(inner);
+
+        venue.cancel(cancel_request("client-1", "venue-1")).unwrap();
+
+        assert!(venue.inner.client().cancels.is_empty());
+        assert_eq!(
+            venue.poll(),
+            vec![OrderEvent::Expired {
+                timestamp: 10,
+                client_order_id: "client-1".into(),
+                transaction_hash: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn kuru_live_safety_venue_allows_cancel_after_submit_ack() {
+        let inner = KuruExecutionVenue::new(
+            RecordingKuruClient::default(),
+            KuruMarket::new("KURU.TEST", "0xmarket"),
+        );
+        let mut venue = KuruLiveSafetyVenue::new(inner);
+        venue
+            .inner
+            .client_mut()
+            .events
+            .push_back(KuruOrderEvent::Accepted {
+                timestamp: 9,
+                client_order_id: "client-1".into(),
+                venue_order_id: "venue-1".into(),
+                transaction_hash: Some("0xsubmit".to_owned()),
+            });
+
+        assert_eq!(
+            venue.poll(),
+            vec![OrderEvent::Accepted {
+                timestamp: 9,
+                client_order_id: "client-1".into(),
+                venue_order_id: "venue-1".into(),
+                transaction_hash: Some("0xsubmit".to_owned()),
+            }]
+        );
+        venue.cancel(cancel_request("client-1", "venue-1")).unwrap();
+
+        assert_eq!(venue.inner.client().cancels.len(), 1);
+        assert_eq!(
+            venue.inner.client().cancels[0].venue_order_id,
+            VenueOrderId::from("venue-1")
+        );
+    }
+
+    #[test]
+    fn kuru_live_safety_venue_removes_orders_from_market_data() {
+        let inner = KuruExecutionVenue::new(
+            RecordingKuruClient::default(),
+            KuruMarket::new("KURU.TEST", "0xmarket"),
+        );
+        let mut venue = KuruLiveSafetyVenue::new(inner);
+        venue
+            .inner
+            .client_mut()
+            .events
+            .push_back(KuruOrderEvent::Accepted {
+                timestamp: 9,
+                client_order_id: "client-1".into(),
+                venue_order_id: "venue-1".into(),
+                transaction_hash: None,
+            });
+        venue.poll();
+
+        venue.apply_market_data_packet(&MarketDataPacket::single(
+            algo_mm_engine::MarketDataUpdate::kuru_cancel_order(
+                "KURU.TEST",
+                algo_mm_engine::KuruCancelOrderUpdate {
+                    order_book_update: algo_mm_feed::OrderBookUpdate::new(
+                        algo_mm_feed::BookUpdate::new(11, algo_mm_core::Side::Buy, 1.0, 1.0, 0.0),
+                        "venue-1",
+                        0.0,
+                    ),
+                    order_id: 1,
+                    owner: "0xowner".to_owned(),
+                    side: algo_mm_core::Side::Buy,
+                    price_raw: 1,
+                    price: 1.0,
+                    size_raw: "0".to_owned(),
+                    size: 0.0,
+                },
+            ),
+        ));
+
+        venue.cancel(cancel_request("client-1", "venue-1")).unwrap();
+
+        assert!(venue.inner.client().cancels.is_empty());
+        assert_eq!(
+            venue.poll(),
+            vec![OrderEvent::Expired {
+                timestamp: 10,
+                client_order_id: "client-1".into(),
+                transaction_hash: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn cancel_reject_policy_escalates_only_applied_rejects() {
+        let mut policy = CancelRejectPolicy::default();
+        policy.record_cycles(&[order_event_cycle(None)]);
+        assert!(policy.take_shutdown_reason().is_none());
+
+        policy.record_cycles(&[order_event_cycle(Some(cancel_rejected("client-1")))]);
+        policy.record_cycles(&[order_event_cycle(Some(cancel_rejected("client-1")))]);
+        assert!(policy.take_shutdown_reason().is_none());
+
+        policy.record_cycles(&[order_event_cycle(Some(cancel_rejected("client-1")))]);
+        assert_eq!(
+            policy.take_shutdown_reason(),
+            Some("cancel_rejected_threshold client_order_id=client-1 rejects=3".to_owned())
+        );
+        assert!(policy.stop_reason().is_none());
+
+        policy.record_cycles(&[
+            order_event_cycle(Some(cancel_rejected("client-1"))),
+            order_event_cycle(Some(cancel_rejected("client-1"))),
+            order_event_cycle(Some(cancel_rejected("client-1"))),
+        ]);
+        assert_eq!(
+            policy.stop_reason(),
+            Some("cancel_rejected_limit client_order_id=client-1 rejects=6".to_owned())
+        );
+    }
+
     #[test]
     fn rejects_missing_mode() {
         let error = CliArgs::parse([
@@ -1830,6 +2252,42 @@ mod tests {
                 .to_string()
                 .contains("--prod-strategy-id requires an unsigned integer")
         );
+    }
+
+    fn cancel_request(
+        client_order_id: impl Into<ClientOrderId>,
+        venue_order_id: impl Into<VenueOrderId>,
+    ) -> CancelOrderRequest {
+        CancelOrderRequest {
+            timestamp: 10,
+            client_order_id: client_order_id.into(),
+            venue_order_id: Some(venue_order_id.into()),
+            actor_id: "Quoter:q".into(),
+            instrument: "KURU.TEST".into(),
+            side: algo_mm_core::Side::Buy,
+        }
+    }
+
+    fn cancel_rejected(client_order_id: impl Into<ClientOrderId>) -> OrderEvent {
+        OrderEvent::CancelRejected {
+            timestamp: 10,
+            client_order_id: client_order_id.into(),
+            reason: "execution reverted".to_owned(),
+            transaction_hash: Some("0xcancel".to_owned()),
+        }
+    }
+
+    fn order_event_cycle(applied_order_event: Option<OrderEvent>) -> StrategyEngineOrderEventCycle {
+        StrategyEngineOrderEventCycle {
+            response_order_event: applied_order_event.clone(),
+            applied_order_event,
+            metrics: None,
+            response_bbo: None,
+            order_intents: Vec::new(),
+            order_requests: Vec::new(),
+            action_records: Vec::new(),
+            fill_record: None,
+        }
     }
 
     fn runtime_config_json() -> &'static str {
