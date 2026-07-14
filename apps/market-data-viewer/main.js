@@ -25,6 +25,8 @@ const ASSET_GROUPS = [
   { key: "BTC", aliases: ["BTC"] },
   { key: "ETH", aliases: ["ETH", "WETH"] },
   { key: "MON", aliases: ["MON"] },
+  { key: "SOL", aliases: ["SOL"] },
+  { key: "HYPE", aliases: ["HYPE"] },
   { key: "GOLD", aliases: ["GOLD", "XAU", "XAUT", "XAUT0"] },
 ];
 

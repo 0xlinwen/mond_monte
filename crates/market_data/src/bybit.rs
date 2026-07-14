@@ -29,6 +29,7 @@ const BYBIT_DATA_DIR_NAME: &str = "bybit";
 const DEFAULT_SPOT_WS_URL: &str = "wss://stream.bybit.com/v5/public/spot";
 const DEFAULT_LINEAR_WS_URL: &str = "wss://stream.bybit.com/v5/public/linear";
 const DEFAULT_ORDERBOOK_DEPTH: u16 = 50;
+const MAX_SUBSCRIBE_ARGS_PER_REQUEST: usize = 10;
 
 pub async fn run_from_env() -> Result<()> {
     dotenv().ok();
@@ -128,16 +129,8 @@ impl CategoryApp {
             ));
             args.push(format!("publicTrade.{}", market.config.symbol));
         }
-        ws.send(Message::Text(
-            json!({
-                "op": "subscribe",
-                "args": args,
-            })
-            .to_string()
-            .into(),
-        ))
-        .await
-        .with_context(|| format!("failed to subscribe Bybit {}", self.category.as_str()))?;
+        self.subscribe_args(&mut ws, &args, &format!("Bybit {}", self.category.as_str()))
+            .await?;
 
         let stop_at = self.run_seconds.map(|duration| Instant::now() + duration);
         let mut heartbeat = interval(Duration::from_secs(20));
@@ -232,19 +225,31 @@ impl CategoryApp {
     where
         S: Sink<Message, Error = WsError> + Unpin,
     {
-        ws.send(Message::Text(
-            json!({
-                "op": "subscribe",
-                "args": [
-                    format!("orderbook.{}.{}", self.orderbook_depth, market.symbol),
-                    format!("publicTrade.{}", market.symbol),
-                ],
-            })
-            .to_string()
-            .into(),
-        ))
-        .await
-        .with_context(|| format!("failed to subscribe Bybit {}", market.symbol))?;
+        let args = [
+            format!("orderbook.{}.{}", self.orderbook_depth, market.symbol),
+            format!("publicTrade.{}", market.symbol),
+        ];
+        self.subscribe_args(ws, &args, &format!("Bybit {}", market.symbol))
+            .await?;
+        Ok(())
+    }
+
+    async fn subscribe_args<S>(&self, ws: &mut S, args: &[String], description: &str) -> Result<()>
+    where
+        S: Sink<Message, Error = WsError> + Unpin,
+    {
+        for chunk in subscription_arg_batches(args) {
+            ws.send(Message::Text(
+                json!({
+                    "op": "subscribe",
+                    "args": chunk,
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .with_context(|| format!("failed to subscribe {description}"))?;
+        }
         Ok(())
     }
 
@@ -1205,6 +1210,27 @@ fn normalize_symbol(value: &str) -> String {
     value.replace(['/', '-', '_'], "").to_ascii_uppercase()
 }
 
+fn subscription_arg_batches(args: &[String]) -> impl Iterator<Item = &[String]> {
+    args.chunks(MAX_SUBSCRIBE_ARGS_PER_REQUEST)
+}
+
 fn env_var_any(keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| env::var(key).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subscription_args_are_batched_at_bybit_limit() {
+        let args = (0..25)
+            .map(|index| format!("topic.{index}"))
+            .collect::<Vec<_>>();
+        let batch_lengths = subscription_arg_batches(&args)
+            .map(|batch| batch.len())
+            .collect::<Vec<_>>();
+
+        assert_eq!(batch_lengths, vec![10, 10, 5]);
+    }
 }
