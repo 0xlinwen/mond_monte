@@ -174,6 +174,17 @@ impl OrderManager {
                         requests.push(request);
                     }
                 }
+                OrderIntent::CancelOrder {
+                    actor_id,
+                    instrument,
+                    client_order_id,
+                } => {
+                    if let Some(request) =
+                        self.cancel_order(&actor_id, &instrument, &client_order_id, timestamp)?
+                    {
+                        requests.push(request);
+                    }
+                }
                 OrderIntent::CancelAllForActor {
                     actor_id,
                     instrument,
@@ -322,6 +333,26 @@ impl OrderManager {
         };
 
         self.cancel_by_id(&client_order_id, timestamp).map(Some)
+    }
+
+    fn cancel_order(
+        &mut self,
+        actor_id: &ActorId,
+        instrument: &InstrumentId,
+        client_order_id: &ClientOrderId,
+        timestamp: Timestamp,
+    ) -> Result<Option<OrderRequest>, OrderManagerError> {
+        let Some(order) = self.orders.get(client_order_id) else {
+            return Ok(None);
+        };
+        if &order.actor_id != actor_id
+            || &order.instrument != instrument
+            || !self.is_cancelable(order)
+        {
+            return Ok(None);
+        }
+
+        self.cancel_by_id(client_order_id, timestamp).map(Some)
     }
 
     fn modify_one(
@@ -546,6 +577,7 @@ fn side_label(side: Side) -> &'static str {
 
 fn resting_order_from_live_order(order: &LiveOrder) -> RestingOrder {
     RestingOrder {
+        client_order_id: order.client_order_id.clone(),
         side: order.side,
         price: order.pending_price.unwrap_or(order.price),
         quantity: order.pending_quantity.unwrap_or(order.remaining_quantity),

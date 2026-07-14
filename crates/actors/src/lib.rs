@@ -42,6 +42,7 @@ impl StrategyMode {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RestingOrder {
+    pub client_order_id: ClientOrderId,
     pub side: Side,
     pub price: f64,
     pub quantity: f64,
@@ -90,6 +91,11 @@ pub enum OrderIntent {
         actor_id: ActorId,
         instrument: InstrumentId,
         side: Side,
+    },
+    CancelOrder {
+        actor_id: ActorId,
+        instrument: InstrumentId,
+        client_order_id: ClientOrderId,
     },
     SubmitIoc {
         actor_id: ActorId,
@@ -547,12 +553,14 @@ mod tests {
         let quoter = Quoter::new(sample_actor_params("Quoter:q1"), 0.75);
         let resting = vec![
             RestingOrder {
+                client_order_id: ClientOrderId::from("resting-buy"),
                 side: Side::Buy,
                 price: 99.99,
                 quantity: 1000.0,
                 status: ActorOrderStatus::Live,
             },
             RestingOrder {
+                client_order_id: ClientOrderId::from("resting-sell"),
                 side: Side::Sell,
                 price: 100.01,
                 quantity: 1000.0,
@@ -648,6 +656,7 @@ mod tests {
     fn quoter_waits_for_pending_submit_before_repricing() {
         let quoter = sample_quoter();
         let pending_buy = RestingOrder {
+            client_order_id: ClientOrderId::from("pending-buy"),
             side: Side::Buy,
             price: 100.0,
             quantity: 1000.0,
@@ -670,6 +679,7 @@ mod tests {
     fn quoter_can_reprice_pending_submit_when_venue_can_cancel_by_client_order_id() {
         let quoter = sample_quoter();
         let pending_buy = RestingOrder {
+            client_order_id: ClientOrderId::from("pending-buy"),
             side: Side::Buy,
             price: 100.0,
             quantity: 1000.0,
@@ -908,6 +918,96 @@ mod tests {
     }
 
     #[test]
+    fn quoter_can_submit_before_canceling_old_quote() {
+        let quoter = Quoter::with_price_change_mode(
+            sample_actor_params("Quoter:q1"),
+            0.5,
+            QuoterPriceChangeMode::SubmitThenCancel,
+        );
+        let old_buy = RestingOrder {
+            client_order_id: ClientOrderId::from("old-buy"),
+            side: Side::Buy,
+            price: 100.0,
+            quantity: 1000.0,
+            status: ActorOrderStatus::Live,
+        };
+        let desired_buy = RestingOrder {
+            client_order_id: ClientOrderId::from("new-buy"),
+            side: Side::Buy,
+            price: 99.98,
+            quantity: 1000.0,
+            status: ActorOrderStatus::PendingSubmit,
+        };
+
+        assert_eq!(
+            quoter.on_signal_update(&ctx(
+                0.0,
+                StrategyMode::Normal,
+                true,
+                vec![old_buy.clone(), resting_order(Side::Sell, 100.02, 1000.0)],
+            )),
+            vec![OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+                price: 99.98,
+                quantity: 1000.0,
+                post_only: false,
+            }]
+        );
+
+        assert!(
+            quoter
+                .on_signal_update(&ctx(
+                    0.0,
+                    StrategyMode::Normal,
+                    true,
+                    vec![
+                        old_buy.clone(),
+                        desired_buy.clone(),
+                        resting_order(Side::Sell, 100.02, 1000.0),
+                    ],
+                ))
+                .is_empty()
+        );
+
+        let mut live_desired_buy = desired_buy;
+        live_desired_buy.status = ActorOrderStatus::Live;
+        let cancel_old_after_ack = quoter.on_order_event(
+            &ctx(
+                0.0,
+                StrategyMode::Normal,
+                true,
+                vec![
+                    old_buy,
+                    live_desired_buy,
+                    resting_order(Side::Sell, 100.02, 1000.0),
+                ],
+            ),
+            &ActorOrderEvent {
+                timestamp: 10,
+                client_order_id: ClientOrderId::from("new-buy"),
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                side: Side::Buy,
+                status: ActorOrderStatus::Live,
+                remaining_quantity: 1000.0,
+                filled_quantity: 0.0,
+                event: ActorOrderEventKind::Accepted,
+            },
+        );
+
+        assert_eq!(
+            cancel_old_after_ack,
+            vec![OrderIntent::CancelOrder {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU.MONUSDC"),
+                client_order_id: ClientOrderId::from("old-buy"),
+            }]
+        );
+    }
+
+    #[test]
     fn aggressor_submits_iocs_when_book_crosses_required_edge() {
         let aggressor = sample_aggressor();
         let mut context = ctx(0.0, StrategyMode::Normal, true, vec![]);
@@ -1056,6 +1156,7 @@ mod tests {
 
     fn resting_order(side: Side, price: f64, quantity: f64) -> RestingOrder {
         RestingOrder {
+            client_order_id: ClientOrderId::from(format!("resting-{side:?}-{price}")),
             side,
             price,
             quantity,

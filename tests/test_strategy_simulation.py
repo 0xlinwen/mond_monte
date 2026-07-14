@@ -939,7 +939,13 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertNotIn("output", expected_config)
         self.assertEqual(
             [case["name"] for case in expected_config["strategy_cases"]],
-            ["edge_3", "edge_3_clone", "edge_3_prop_improve_0_2", "edge_5"],
+            [
+                "edge_3",
+                "edge_3_clone",
+                "edge_3_prop_improve_0_2",
+                "edge_3_submit_then_cancel",
+                "edge_5",
+            ],
         )
         self.assertEqual(
             expected_summary["strategies"]["edge_3"],
@@ -952,6 +958,10 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertNotEqual(
             expected_summary["strategies"]["edge_3"],
             expected_summary["strategies"]["edge_3_prop_improve_0_2"],
+        )
+        self.assertNotEqual(
+            expected_summary["strategies"]["edge_3"],
+            expected_summary["strategies"]["edge_3_submit_then_cancel"],
         )
         for strategy_summary in expected_summary["strategies"].values():
             self.assert_summary_pnl_identity(strategy_summary)
@@ -966,6 +976,12 @@ class StrategySimulationTests(unittest.TestCase):
                 "KURU.MONUSDC"
             ]["num_submit_attempts"],
             121,
+        )
+        self.assertEqual(
+            expected_summary["strategies"]["edge_3_submit_then_cancel"]["instr_stats"][
+                "KURU.MONUSDC"
+            ]["num_submit_attempts"],
+            107,
         )
         self.assertEqual(
             expected_summary["strategies"]["edge_5"]["instr_stats"]["KURU.MONUSDC"][
@@ -1023,6 +1039,7 @@ class StrategySimulationTests(unittest.TestCase):
                 "edge_3",
                 "edge_3_clone",
                 "edge_3_prop_improve_0_2",
+                "edge_3_submit_then_cancel",
                 "edge_5",
             ]:
                 for filename in ["actions.csv", "responses.csv", "states.csv"]:
@@ -1041,6 +1058,10 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertNotEqual(
                 (tmp_path / "edge_3" / "actions.csv").read_text(),
                 (tmp_path / "edge_3_prop_improve_0_2" / "actions.csv").read_text(),
+            )
+            self.assertNotEqual(
+                (tmp_path / "edge_3" / "actions.csv").read_text(),
+                (tmp_path / "edge_3_submit_then_cancel" / "actions.csv").read_text(),
             )
             self.assertNotEqual(
                 (tmp_path / "edge_3" / "actions.csv").read_text(),

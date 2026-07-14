@@ -573,7 +573,9 @@ impl StrategyRuntime {
             StrategyMode::NormalPaused
             | StrategyMode::ReducePositionPaused
             | StrategyMode::Stopped => match intent {
-                OrderIntent::Cancel { .. } | OrderIntent::CancelAllForActor { .. } => Some(intent),
+                OrderIntent::Cancel { .. }
+                | OrderIntent::CancelOrder { .. }
+                | OrderIntent::CancelAllForActor { .. } => Some(intent),
                 OrderIntent::SubmitLimit { .. }
                 | OrderIntent::SubmitIoc { .. }
                 | OrderIntent::ModifyLimit { .. } => None,
@@ -600,7 +602,9 @@ impl StrategyRuntime {
                         None
                     }
                 }
-                OrderIntent::Cancel { .. } | OrderIntent::CancelAllForActor { .. } => Some(intent),
+                OrderIntent::Cancel { .. }
+                | OrderIntent::CancelOrder { .. }
+                | OrderIntent::CancelAllForActor { .. } => Some(intent),
             },
         }
     }
@@ -670,6 +674,14 @@ fn project_cancelled_sell_quantity(
         OrderIntent::Cancel {
             side: Side::Sell, ..
         } => preferred_resting_quantity(slot, Side::Sell).unwrap_or(0.0),
+        OrderIntent::CancelOrder {
+            client_order_id, ..
+        } => slot
+            .resting_orders
+            .iter()
+            .find(|order| order.client_order_id == *client_order_id && order.side == Side::Sell)
+            .map(|order| order.quantity)
+            .unwrap_or(0.0),
         OrderIntent::CancelAllForActor { .. } => slot
             .resting_orders
             .iter()
@@ -1160,11 +1172,14 @@ fn optional_quoter_price_change_mode(
     match value {
         "cancel_then_submit" => Ok(QuoterPriceChangeMode::CancelThenSubmit),
         "cancel_and_submit" => Ok(QuoterPriceChangeMode::CancelAndSubmit),
+        "submit_then_cancel" | "submit-then-cancel" => Ok(QuoterPriceChangeMode::SubmitThenCancel),
         "modify" => Ok(QuoterPriceChangeMode::Modify),
         _ => Err(StrategyBuildError::InvalidField {
             owner: owner.to_owned(),
             field: "price_change_mode",
-            message: "must be one of cancel_then_submit, cancel_and_submit, modify".to_owned(),
+            message:
+                "must be one of cancel_then_submit, cancel_and_submit, submit_then_cancel, modify"
+                    .to_owned(),
         }),
     }
 }

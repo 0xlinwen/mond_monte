@@ -13,6 +13,7 @@ pub enum QuoterPriceChangeMode {
     CancelThenSubmit,
     #[default]
     CancelAndSubmit,
+    SubmitThenCancel,
     Modify,
 }
 
@@ -163,9 +164,23 @@ impl Actor for Quoter {
 
     fn on_order_event(&self, ctx: &ActorContext, event: &ActorOrderEvent) -> Vec<OrderIntent> {
         match event.event {
+            ActorOrderEventKind::Accepted
+                if self.price_change_mode == QuoterPriceChangeMode::SubmitThenCancel =>
+            {
+                let intents = self.cancel_other_orders_after_ack(ctx, event);
+                if intents.is_empty() {
+                    self.on_signal_update(ctx)
+                } else {
+                    intents
+                }
+            }
             ActorOrderEventKind::Accepted => self.on_signal_update(ctx),
             ActorOrderEventKind::CancelAccepted
-                if self.price_change_mode == QuoterPriceChangeMode::CancelThenSubmit =>
+                if matches!(
+                    self.price_change_mode,
+                    QuoterPriceChangeMode::CancelThenSubmit
+                        | QuoterPriceChangeMode::SubmitThenCancel
+                ) =>
             {
                 self.on_signal_update(ctx)
             }
@@ -194,6 +209,20 @@ impl Quoter {
         if desired_quantity <= 0.0 {
             self.cancel_side(ctx, side, intents);
             return;
+        }
+
+        if self.price_change_mode == QuoterPriceChangeMode::SubmitThenCancel {
+            if let Some(desired_order) =
+                desired_resting_order(ctx, side, desired_price, desired_quantity)
+            {
+                if replacement_is_live(desired_order.status) {
+                    self.cancel_stale_orders(ctx, side, desired_price, desired_quantity, intents);
+                }
+                return;
+            }
+            if has_pending_submit(ctx, side) {
+                return;
+            }
         }
 
         let resting = preferred_resting_order(&ctx.resting_orders, side);
@@ -259,6 +288,9 @@ impl Quoter {
                 });
                 self.submit_limit_side(ctx, side, desired_price, desired_quantity, intents);
             }
+            QuoterPriceChangeMode::SubmitThenCancel => {
+                self.submit_limit_side(ctx, side, desired_price, desired_quantity, intents);
+            }
             QuoterPriceChangeMode::Modify => {
                 if self.post_only && post_only_price_crosses_book(ctx, side, desired_price) {
                     intents.push(OrderIntent::Cancel {
@@ -277,6 +309,47 @@ impl Quoter {
                 }
             }
         }
+    }
+
+    fn cancel_stale_orders(
+        &self,
+        ctx: &ActorContext,
+        side: Side,
+        desired_price: f64,
+        desired_quantity: f64,
+        intents: &mut Vec<OrderIntent>,
+    ) {
+        for order in ctx.resting_orders.iter().filter(|order| {
+            order.side == side
+                && !same_quote(order, desired_price, desired_quantity)
+                && cancelable_resting_status(order.status, ctx.can_cancel_pending_submit)
+        }) {
+            intents.push(OrderIntent::CancelOrder {
+                actor_id: self.params.id.clone(),
+                instrument: self.params.instrument.clone(),
+                client_order_id: order.client_order_id.clone(),
+            });
+        }
+    }
+
+    fn cancel_other_orders_after_ack(
+        &self,
+        ctx: &ActorContext,
+        event: &ActorOrderEvent,
+    ) -> Vec<OrderIntent> {
+        ctx.resting_orders
+            .iter()
+            .filter(|order| {
+                order.side == event.side
+                    && order.client_order_id != event.client_order_id
+                    && cancelable_resting_status(order.status, ctx.can_cancel_pending_submit)
+            })
+            .map(|order| OrderIntent::CancelOrder {
+                actor_id: self.params.id.clone(),
+                instrument: self.params.instrument.clone(),
+                client_order_id: order.client_order_id.clone(),
+            })
+            .collect()
     }
 
     fn submit_limit_side(
@@ -321,6 +394,50 @@ fn preferred_resting_order(resting_orders: &[RestingOrder], side: Side) -> Optio
         .iter()
         .filter(|order| order.side == side)
         .min_by_key(|order| resting_order_priority(order.status))
+}
+
+fn desired_resting_order(
+    ctx: &ActorContext,
+    side: Side,
+    desired_price: f64,
+    desired_quantity: f64,
+) -> Option<&RestingOrder> {
+    ctx.resting_orders.iter().find(|order| {
+        order.side == side
+            && same_quote(order, desired_price, desired_quantity)
+            && active_replacement_status(order.status)
+    })
+}
+
+fn same_quote(order: &RestingOrder, desired_price: f64, desired_quantity: f64) -> bool {
+    nearly_equal(order.price, desired_price) && nearly_equal(order.quantity, desired_quantity)
+}
+
+fn nearly_equal(left: f64, right: f64) -> bool {
+    (left - right).abs() <= 1e-9
+}
+
+fn has_pending_submit(ctx: &ActorContext, side: Side) -> bool {
+    ctx.resting_orders
+        .iter()
+        .any(|order| order.side == side && order.status == ActorOrderStatus::PendingSubmit)
+}
+
+fn active_replacement_status(status: ActorOrderStatus) -> bool {
+    matches!(
+        status,
+        ActorOrderStatus::PendingSubmit
+            | ActorOrderStatus::Live
+            | ActorOrderStatus::PartiallyFilled
+            | ActorOrderStatus::PendingModify
+    )
+}
+
+fn replacement_is_live(status: ActorOrderStatus) -> bool {
+    matches!(
+        status,
+        ActorOrderStatus::Live | ActorOrderStatus::PartiallyFilled
+    )
 }
 
 fn resting_order_priority(status: ActorOrderStatus) -> u8 {

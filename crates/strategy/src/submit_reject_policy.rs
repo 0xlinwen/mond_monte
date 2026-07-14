@@ -142,6 +142,7 @@ impl SubmitRejectPolicy {
             )),
             OrderIntent::ModifyLimit { .. }
             | OrderIntent::Cancel { .. }
+            | OrderIntent::CancelOrder { .. }
             | OrderIntent::CancelAllForActor { .. } => None,
         }
     }

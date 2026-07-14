@@ -1224,10 +1224,13 @@ fn validate_quoter_price_change_mode(
     };
     let path = format!("{owner}.price_change_mode");
     match value.as_str() {
-        Some("cancel_then_submit" | "cancel_and_submit" | "modify") => {}
+        Some(
+            "cancel_then_submit" | "cancel_and_submit" | "submit_then_cancel"
+            | "submit-then-cancel" | "modify",
+        ) => {}
         Some(_) => errors.push(ValidationError::new(
             path,
-            "must be one of cancel_then_submit, cancel_and_submit, modify",
+            "must be one of cancel_then_submit, cancel_and_submit, submit_then_cancel, modify",
         )),
         None => errors.push(ValidationError::new(path, "must be a string")),
     }

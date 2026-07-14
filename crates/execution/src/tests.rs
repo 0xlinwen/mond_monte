@@ -131,6 +131,7 @@ fn modify_limit_marks_pending_and_updates_on_acceptance() {
             &InstrumentId::from("KURU.MONUSDC")
         ),
         vec![RestingOrder {
+            client_order_id: client_order_id.clone(),
             side: Side::Buy,
             price: 99.25,
             quantity: 6.0,
@@ -672,6 +673,7 @@ fn resting_orders_exclude_iocs_and_completed_orders() {
             &InstrumentId::from("KURU.MONUSDC")
         ),
         vec![RestingOrder {
+            client_order_id: ClientOrderId::from("Strategy:test|Quoter:q1|buy|1"),
             side: Side::Buy,
             price: 99.5,
             quantity: 10.0,
@@ -725,6 +727,7 @@ fn terminal_gtc_orders_are_removed_from_resting_lookups() {
             &InstrumentId::from("KURU.MONUSDC")
         ),
         vec![RestingOrder {
+            client_order_id: ClientOrderId::from("Strategy:test|Quoter:q1|buy|2"),
             side: Side::Buy,
             price: 99.0,
             quantity: 4.0,

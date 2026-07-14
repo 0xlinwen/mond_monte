@@ -565,7 +565,7 @@ fn rejects_invalid_quoter_price_change_mode() {
 
     assert_validation_message_contains(
         StrategyConfig::from_json(&json),
-        "Quoter:q1.price_change_mode: must be one of cancel_then_submit, cancel_and_submit, modify",
+        "Quoter:q1.price_change_mode: must be one of cancel_then_submit, cancel_and_submit, submit_then_cancel, modify",
     );
 }
 

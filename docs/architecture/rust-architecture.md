@@ -654,11 +654,20 @@ Example intents:
 ```text
 SubmitLimit
 Cancel
+CancelOrder
 SubmitIoc
 CancelAllForActor
 ```
 
-The Strategy runtime receives intents and applies global risk gates. `StrategyEngine` forwards accepted intents to `OrderManager`, which returns venue-facing `OrderRequest`s. Rejected intents should be logged with a reason, but they should not create post-trade action records unless they reached the point where an exchange action was attempted. A price change for an existing passive order should be represented as `Cancel` followed by `SubmitLimit`, not as a separate replace action.
+The Strategy runtime receives intents and applies global risk gates.
+`StrategyEngine` forwards accepted intents to `OrderManager`, which returns
+venue-facing `OrderRequest`s. Rejected intents should be logged with a reason,
+but they should not create post-trade action records unless they reached the
+point where an exchange action was attempted. A passive-order price change can
+be represented as cancel-then-submit, cancel-and-submit, submit-then-cancel, or
+a venue modify when supported. `submit_then_cancel` submits the replacement
+first and then emits `CancelOrder` for stale same-side orders after the
+replacement is accepted.
 
 ### Quoter
 

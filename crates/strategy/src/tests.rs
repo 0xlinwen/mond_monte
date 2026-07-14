@@ -346,6 +346,7 @@ fn runtime_treats_cancel_and_replacement_sell_as_repricing_for_short_limits() {
             0.01,
         )
         .with_resting_orders(vec![RestingOrder {
+            client_order_id: ClientOrderId::from("resting-sell"),
             side: Side::Sell,
             price: 100.0,
             quantity: 100.0,
@@ -396,6 +397,7 @@ fn runtime_short_limit_for_modify_counts_only_added_sell_quantity() {
             0.01,
         )
         .with_resting_orders(vec![RestingOrder {
+            client_order_id: ClientOrderId::from("resting-sell"),
             side: Side::Sell,
             price: 100.0,
             quantity: 100.0,
@@ -655,6 +657,7 @@ fn quoter_replenishes_fully_filled_side_on_fill_wakeup() {
             0.01,
         )
         .with_resting_orders(vec![RestingOrder {
+            client_order_id: ClientOrderId::from("resting-sell"),
             side: Side::Sell,
             price: 100.02,
             quantity: 1000.0,

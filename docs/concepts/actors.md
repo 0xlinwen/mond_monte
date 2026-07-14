@@ -127,6 +127,11 @@ Parameter meanings:
 - `prop_improve` defaults to `0`. It controls how much extra edge the Strategy
   will tolerate before canceling an existing passive order to replace it with a
   tighter quote.
+- `price_change_mode` defaults to `cancel_and_submit`. It controls how a Quoter
+  sequences reprices: `cancel_then_submit` waits for the old order to cancel,
+  `cancel_and_submit` sends the cancel and replacement together,
+  `submit_then_cancel` waits for the replacement to be accepted before canceling
+  the stale order, and `modify` sends a venue modify request when supported.
 - `post_only` defaults to `False`. When set to `True`, submitted limit orders
   are marked post-only at venues that support it.
 
@@ -263,6 +268,12 @@ For example, an existing bid can be maintained if it is not too high or too low
 relative to fair value. If it is too high relative to fair value, we'll cancel
 and put a new, lower bid. If it is too low relative to fair value, we'll cancel
 and put a new, higher bid.
+
+`price_change_mode` controls the sequencing once a reprice is needed. In
+`submit_then_cancel` mode, the Quoter submits the replacement first. While that
+replacement is pending, it keeps the stale order live and does not send another
+replacement. Once the replacement is accepted, it cancels stale same-side orders
+by client order id.
 
 This logic makes orders "stickier" and reduces the amount of messaging sent by
 the Quoter.
