@@ -580,18 +580,23 @@ For an order event, the current code runs the following sequence:
 1. `StrategyEngine::on_order_event` receives a normalized `OrderEvent`.
 2. `OrderManager` applies the event idempotently to live-order state.
 3. Duplicate events return no applied event and do not mutate Strategy state.
-4. If the applied event is a fill, `StrategyState::apply_fill` updates relative position and realized quote PnL.
-5. `StrategyEngine` syncs Actor resting-order views from `OrderManager`.
-6. The applied execution event is converted into an actor-facing `ActorOrderEvent` using the post-event live order state.
-7. `StrategyRuntime` builds an `ActorContext` for the owning Actor.
-8. The owning Actor receives `on_order_event`.
-9. Any returned Actor intents are globally gated and passed to `OrderManager`.
-10. `OrderManager` returns any follow-up venue-facing `OrderRequest`s.
-11. `StrategyEngine` builds action records for any follow-up `OrderRequest`s.
-12. `StrategyEngine` builds a fill record when the applied event is a fill.
-13. `StrategyEngine` syncs Actor resting-order views from `OrderManager` again.
-14. The PnL monitor marks the Strategy using the current configured PnL valuation Signal.
-15. The order-event cycle returns the applied event, optional Strategy metrics, accepted follow-up `OrderIntent`s, venue-facing follow-up `OrderRequest`s, action records, and optional fill record.
+4. If the applied event is a submit reject, the submit-reject policy records the
+   rejected live order and may move the Strategy to `Stopped`.
+5. If the applied event is a fill, `StrategyState::apply_fill` updates relative position and realized quote PnL.
+6. `StrategyEngine` syncs Actor resting-order views from `OrderManager`.
+7. The applied execution event is converted into an actor-facing `ActorOrderEvent` using the post-event live order state.
+8. `StrategyRuntime` builds an `ActorContext` for the owning Actor.
+9. The owning Actor receives `on_order_event`.
+10. Any returned Actor intents are globally gated.
+11. The submit-reject policy filters follow-up submit intents that are still in
+    a same-intent or same-side cooldown window.
+12. Remaining Actor intents are passed to `OrderManager`.
+13. `OrderManager` returns any follow-up venue-facing `OrderRequest`s.
+14. `StrategyEngine` builds action records for any follow-up `OrderRequest`s.
+15. `StrategyEngine` builds a fill record when the applied event is a fill.
+16. `StrategyEngine` syncs Actor resting-order views from `OrderManager` again.
+17. The PnL monitor marks the Strategy using the current configured PnL valuation Signal.
+18. The order-event cycle returns the applied event, optional Strategy metrics, accepted follow-up `OrderIntent`s, venue-facing follow-up `OrderRequest`s, action records, and optional fill record.
 
 ## 7. Strategy State And Position Accounting
 

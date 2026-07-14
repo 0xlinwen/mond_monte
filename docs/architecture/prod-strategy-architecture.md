@@ -305,6 +305,13 @@ cancel rejects, the bot stops immediately instead of continuing to send more
 cancels. Stale cancel rejects that arrive after the order is already terminal
 are still logged as responses but are not counted for this escalation policy.
 
+Applied submit rejects feed the live submit-reject policy before the rejected
+order's Actor sees the order event. The default policy suppresses an immediate
+retry of the same submit intent, rate-limits repeated rejects for the same
+Actor/instrument/side, and moves the Strategy to `Stopped` after repeated
+submit rejects for the same Actor/instrument. This prevents a bad quote or
+venue-side constraint from causing a tight reject/resubmit loop.
+
 Fatal execution errors include non-nonce send failures and async execution
 health-channel failures. Nonce errors are retried in the sender thread and do
 not immediately stop the strategy.
