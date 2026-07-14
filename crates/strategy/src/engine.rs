@@ -2,7 +2,7 @@
 use crate::profile::{StrategyEngineProfile, profile_start, record_profile_counter};
 use crate::{
     Fill, MarketDataEngine, MarketDataEngineCycle, MarketDataPacket, RuntimeBuildOptions,
-    StrategyBuildError, StrategyMetrics, StrategyRuntime,
+    StrategyBuildError, StrategyMetrics, StrategyRuntime, submit_reject_policy::SubmitRejectPolicy,
 };
 use algo_mm_actors::{
     ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, OrderIntent, StrategyMode,
@@ -30,6 +30,7 @@ pub struct StrategyEngine {
     pub pnl_valuation: SignalId,
     pub pnl_valuations: BTreeMap<InstrumentId, SignalId>,
     pub(crate) resting_orders_dirty: bool,
+    pub(crate) submit_reject_policy: Option<SubmitRejectPolicy>,
     #[cfg(feature = "profiling")]
     pub(crate) profile: StrategyEngineProfile,
 }
@@ -159,6 +160,13 @@ impl StrategyEngine {
             pnl_valuation,
             pnl_valuations,
             resting_orders_dirty: true,
+            submit_reject_policy: options.submit_reject_policy.clone().map(|config| {
+                SubmitRejectPolicy::new(
+                    config,
+                    options.default_tick_size,
+                    options.tick_sizes.clone(),
+                )
+            }),
             #[cfg(feature = "profiling")]
             profile: StrategyEngineProfile::default(),
         })
@@ -471,6 +479,14 @@ impl StrategyEngine {
                 return Err(OrderManagerError::UnknownOrder(client_order_id.clone()));
             };
             let order = order.clone();
+            if let OrderEvent::Rejected { .. } = applied_order_event {
+                if let Some(policy) = &mut self.submit_reject_policy {
+                    let action = policy.record_rejected_order(&order, timestamp);
+                    if action.stop_strategy {
+                        self.strategy.state.mode = StrategyMode::Stopped;
+                    }
+                }
+            }
             if let OrderEvent::Filled {
                 side,
                 price,
@@ -888,11 +904,26 @@ impl StrategyEngine {
         order_intents: Vec<OrderIntent>,
         timestamp: Timestamp,
     ) -> Result<Vec<OrderRequest>, OrderManagerError> {
+        let order_intents = self.filter_submit_reject_policy(order_intents, timestamp);
         let order_requests = self.order_manager.apply_intents(order_intents, timestamp)?;
         if !order_requests.is_empty() {
             self.mark_resting_orders_dirty();
         }
         Ok(order_requests)
+    }
+
+    fn filter_submit_reject_policy(
+        &mut self,
+        order_intents: Vec<OrderIntent>,
+        timestamp: Timestamp,
+    ) -> Vec<OrderIntent> {
+        let Some(policy) = &mut self.submit_reject_policy else {
+            return order_intents;
+        };
+        order_intents
+            .into_iter()
+            .filter(|intent| policy.allows_intent(intent, timestamp))
+            .collect()
     }
 
     fn action_records_for_requests_from(

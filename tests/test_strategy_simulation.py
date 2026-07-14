@@ -428,7 +428,7 @@ class StrategySimulationTests(unittest.TestCase):
                     instrument: stats["num_submit_rejects"]
                     for instrument, stats in expected_result["instr_stats"].items()
                 },
-                {"KURU.MONUSDC": 16, "PERPL.MONAUSDP": 0},
+                {"KURU.MONUSDC": 8, "PERPL.MONAUSDP": 0},
             )
             self.assertEqual(
                 {
@@ -463,7 +463,7 @@ class StrategySimulationTests(unittest.TestCase):
                 },
                 {
                     "post_only_would_cross_resting_liquidity": 3,
-                    "post_only_would_cross_simulated_liquidity": 13,
+                    "post_only_would_cross_simulated_liquidity": 5,
                 },
             )
 

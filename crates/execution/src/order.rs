@@ -40,6 +40,7 @@ pub struct LiveOrder {
     pub side: Side,
     pub order_type: OrderType,
     pub time_in_force: TimeInForce,
+    pub post_only: bool,
     pub price: f64,
     pub quantity: f64,
     pub remaining_quantity: f64,

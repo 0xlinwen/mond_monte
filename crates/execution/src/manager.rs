@@ -272,6 +272,7 @@ impl OrderManager {
             side: draft.side,
             order_type: draft.order_type,
             time_in_force: draft.time_in_force,
+            post_only: draft.post_only,
             price: draft.price,
             quantity: draft.quantity,
             remaining_quantity: draft.quantity,

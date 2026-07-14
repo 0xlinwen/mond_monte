@@ -1,5 +1,6 @@
 use crate::{
     DEFAULT_PNL_VALUATION_RESUME_DELAY_SECONDS, DrawdownParams, StrategyBuildError, StrategyState,
+    SubmitRejectPolicyConfig,
 };
 use algo_mm_actors::{
     Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, OrderIntent,
@@ -147,6 +148,7 @@ pub struct RuntimeBuildOptions {
     pub tick_sizes: BTreeMap<InstrumentId, f64>,
     pub default_cancel_identifier: CancelOrderIdentifier,
     pub cancel_identifiers: BTreeMap<InstrumentId, CancelOrderIdentifier>,
+    pub submit_reject_policy: Option<SubmitRejectPolicyConfig>,
 }
 
 impl RuntimeBuildOptions {
@@ -158,6 +160,7 @@ impl RuntimeBuildOptions {
             tick_sizes: BTreeMap::new(),
             default_cancel_identifier: CancelOrderIdentifier::default(),
             cancel_identifiers: BTreeMap::new(),
+            submit_reject_policy: Some(SubmitRejectPolicyConfig::minimal_live()),
         }
     }
 
@@ -188,6 +191,11 @@ impl RuntimeBuildOptions {
     ) -> Self {
         self.cancel_identifiers
             .insert(instrument.into(), cancel_identifier);
+        self
+    }
+
+    pub fn with_submit_reject_policy(mut self, config: SubmitRejectPolicyConfig) -> Self {
+        self.submit_reject_policy = Some(config);
         self
     }
 

@@ -1663,6 +1663,139 @@ fn engine_processes_book_events_through_valuation_and_strategy() {
 }
 
 #[test]
+fn engine_submit_reject_policy_suppresses_immediate_matching_resubmit() {
+    let config = StrategyConfig::from_json(
+        r#"
+        {
+          "actors": [
+            {
+              "id": "Quoter:engine",
+              "type": "Quoter",
+              "valuation": "Midpoint:fair",
+              "instrument": "KURU.MONUSDC",
+              "quantity": 1000,
+              "max_position": 100000,
+              "baseline_edge_bps": 2,
+              "prop_skew_entry": 0.5,
+              "prop_skew_exit": 0.25,
+              "prop_maintain": 0.3
+            }
+          ],
+          "signals": [
+            {
+              "id": "Midpoint:fair",
+              "type": "Midpoint",
+              "instrument": "REF.MONUSDC"
+            }
+          ],
+          "feeds": [
+            {
+              "instrument": "KURU.MONUSDC"
+            },
+            {
+              "instrument": "REF.MONUSDC"
+            }
+          ],
+          "starting_position": 0,
+          "pnl_monitor_params": {
+            "drawdown_reduce": 500,
+            "drawdown_shutdown": 1500,
+            "pnl_valuation_resume_delay_seconds": 0
+          }
+        }
+        "#,
+    )
+    .unwrap();
+    let mut engine = StrategyEngine::from_config(
+        &config,
+        &RuntimeBuildOptions::new(0.01).with_strategy_id("Strategy:engine"),
+        &SignalRegistry::with_builtins(),
+    )
+    .unwrap();
+
+    engine
+        .on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(1, Side::Buy, 99.0, 0.0, 10_000.0),
+        )
+        .unwrap();
+    engine
+        .on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(2, Side::Sell, 101.0, 0.0, 10_000.0),
+        )
+        .unwrap();
+    engine
+        .on_book_update(
+            "KURU.MONUSDC",
+            BookUpdate::new(3, Side::Buy, 99.0, 0.0, 10_000.0),
+        )
+        .unwrap();
+    engine
+        .on_book_update(
+            "KURU.MONUSDC",
+            BookUpdate::new(4, Side::Sell, 101.0, 0.0, 10_000.0),
+        )
+        .unwrap();
+    let quote_cycle = engine
+        .on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(5, Side::Buy, 100.0, 0.0, 10_000.0),
+        )
+        .unwrap();
+    let buy_request = quote_cycle
+        .order_requests
+        .iter()
+        .find_map(|request| match request {
+            OrderRequest::Submit(request) if request.side == Side::Buy => Some(request),
+            _ => None,
+        })
+        .unwrap();
+    let buy_order_id = buy_request.client_order_id.clone();
+    let buy_price = buy_request.price;
+
+    let reject_cycle = engine
+        .on_order_event(OrderEvent::Rejected {
+            timestamp: 6,
+            client_order_id: buy_order_id,
+            reason: "transaction reverted".to_owned(),
+            transaction_hash: None,
+        })
+        .unwrap();
+    assert!(reject_cycle.order_intents.is_empty());
+    assert!(reject_cycle.order_requests.is_empty());
+
+    let same_price_cycle = engine
+        .on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(7, Side::Buy, 100.0001, 0.0, 10_000.0),
+        )
+        .unwrap();
+
+    assert!(same_price_cycle.order_intents.iter().any(|intent| matches!(
+        intent,
+        OrderIntent::SubmitLimit {
+            side: Side::Buy,
+            price,
+            ..
+        } if *price == buy_price
+    )));
+    assert!(same_price_cycle.order_requests.is_empty());
+
+    let changed_price_cycle = engine
+        .on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(8, Side::Buy, 100.10, 0.0, 10_000.0),
+        )
+        .unwrap();
+
+    assert!(changed_price_cycle.order_requests.iter().any(|request| matches!(
+        request,
+        OrderRequest::Submit(request) if request.side == Side::Buy && request.price != buy_price
+    )));
+}
+
+#[test]
 fn engine_action_records_capture_instrument_position_separately_from_strategy_position() {
     let config = StrategyConfig::from_json(
         r#"
@@ -1838,6 +1971,7 @@ fn engine_routes_end_of_packet_actor_decisions_before_impulse_reset() {
         pnl_valuation: fair_signal.clone(),
         pnl_valuations: BTreeMap::from([(InstrumentId::from("KURU.MONUSDC"), fair_signal.clone())]),
         resting_orders_dirty: true,
+        submit_reject_policy: None,
         #[cfg(feature = "profiling")]
         profile: StrategyEngineProfile::default(),
     };

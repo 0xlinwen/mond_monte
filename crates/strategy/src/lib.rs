@@ -5,6 +5,7 @@ mod profile;
 pub mod runner;
 pub mod runtime;
 pub mod state;
+mod submit_reject_policy;
 
 use algo_mm_core::{InstrumentId, SignalId};
 pub use algo_mm_engine::*;
@@ -15,6 +16,7 @@ pub use runner::*;
 pub use runtime::*;
 pub use state::*;
 use std::fmt;
+pub use submit_reject_policy::SubmitRejectPolicyConfig;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum StrategyBuildError {
