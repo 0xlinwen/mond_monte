@@ -63,6 +63,10 @@ impl SharedState {
     pub(crate) fn apply_strategy(&self, mut strategy: ViewerStrategy) {
         let event = {
             let mut state = self.inner.lock().expect("viewer state poisoned");
+            if !should_apply_strategy_status(state.strategies.get(&strategy.strategy_id), &strategy)
+            {
+                return;
+            }
             strategy.received_unix_ms = unix_time_ms();
             state
                 .strategies
@@ -88,6 +92,19 @@ impl SharedState {
             .clients
             .retain(|client| client.send(event.clone()).is_ok());
     }
+}
+
+fn should_apply_strategy_status(
+    existing: Option<&ViewerStrategy>,
+    incoming: &ViewerStrategy,
+) -> bool {
+    let Some(existing) = existing else {
+        return true;
+    };
+    if existing.session_id != incoming.session_id {
+        return true;
+    }
+    incoming.sequence >= existing.sequence
 }
 
 struct ViewerState {

@@ -1,6 +1,8 @@
 use crate::apply::apply_envelope;
 use crate::config::ViewerConfig;
+use crate::control::apply_control_response_status;
 use crate::http::cors_headers;
+use crate::state::{SharedState, ViewerStrategy};
 use algo_mm_core::InstrumentId;
 use algo_mm_engine::MarketDataEngine;
 use algo_mm_market_data::live_consume::parse_market_data_envelope;
@@ -140,4 +142,90 @@ fn cors_headers_require_an_allowed_origin() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn ignores_stale_strategy_status_for_same_session() {
+    let shared = SharedState::new(test_config());
+    shared.apply_strategy(strategy_status("session-1", 10, "Normal"));
+    shared.apply_strategy(strategy_status("session-1", 9, "Stopped"));
+
+    let snapshot = shared.snapshot();
+    assert_eq!(snapshot.strategies.len(), 1);
+    assert_eq!(snapshot.strategies[0].session_id, "session-1");
+    assert_eq!(snapshot.strategies[0].sequence, 10);
+    assert_eq!(snapshot.strategies[0].mode, "Normal");
+}
+
+#[test]
+fn accepts_lower_strategy_sequence_for_new_session() {
+    let shared = SharedState::new(test_config());
+    shared.apply_strategy(strategy_status("session-1", 10, "Normal"));
+    shared.apply_strategy(strategy_status("session-2", 1, "Stopped"));
+
+    let snapshot = shared.snapshot();
+    assert_eq!(snapshot.strategies.len(), 1);
+    assert_eq!(snapshot.strategies[0].session_id, "session-2");
+    assert_eq!(snapshot.strategies[0].sequence, 1);
+    assert_eq!(snapshot.strategies[0].mode, "Stopped");
+}
+
+#[test]
+fn applies_strategy_status_from_control_response() {
+    let shared = SharedState::new(test_config());
+    shared.apply_strategy(strategy_status("session-1", 10, "Normal"));
+    let response = serde_json::to_vec(&json!({
+        "accepted": true,
+        "message": "mode updated",
+        "status": strategy_status("session-1", 11, "Stopped"),
+    }))
+    .unwrap();
+
+    apply_control_response_status(&shared, &response);
+
+    let snapshot = shared.snapshot();
+    assert_eq!(snapshot.strategies.len(), 1);
+    assert_eq!(snapshot.strategies[0].session_id, "session-1");
+    assert_eq!(snapshot.strategies[0].sequence, 11);
+    assert_eq!(snapshot.strategies[0].mode, "Stopped");
+}
+
+fn test_config() -> ViewerConfig {
+    ViewerConfig {
+        bind_addr: "127.0.0.1:8787".to_owned(),
+        nats_addr: "127.0.0.1:4222".to_owned(),
+        nats_label: "127.0.0.1:4222".to_owned(),
+        subjects: vec!["md.*.*.*".to_owned()],
+        strategy_subjects: vec!["strategy.*.status".to_owned()],
+        book_depth: 50,
+        allowed_origins: Vec::new(),
+        show_help: false,
+    }
+}
+
+fn strategy_status(session_id: &str, sequence: u64, mode: &str) -> ViewerStrategy {
+    serde_json::from_value(json!({
+        "schema_version": 1,
+        "message_type": "strategy_status",
+        "strategy_id": "Strategy:test",
+        "prod_strategy_id": 1,
+        "session_id": session_id,
+        "status_subject": "strategy.strategy_test.status",
+        "control_subject": "strategy.strategy_test.control",
+        "timestamp_ns": 1780000000000000000_u64 + sequence,
+        "sequence": sequence,
+        "mode": mode,
+        "position": 0.0,
+        "positions": [],
+        "pnl": null,
+        "high_water_mark": 0.0,
+        "drawdown": null,
+        "drawdown_reduce": 1000.0,
+        "drawdown_shutdown": 2500.0,
+        "pnl_valuation_valid": true,
+        "fair_value": null,
+        "actors": [],
+        "active_orders": []
+    }))
+    .unwrap()
 }

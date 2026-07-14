@@ -39,7 +39,6 @@ fn run_nats_once(
     engine: &mut MarketDataEngine,
 ) -> Result<()> {
     let mut subjects = config.subjects.clone();
-    subjects.extend(config.strategy_subjects.clone());
     subjects.sort();
     subjects.dedup();
     let mut client =
@@ -68,6 +67,48 @@ fn run_nats_once(
                     message.subject
                 );
                 shared.set_connection("connected", format!("bad envelope: {error:#}"));
+            }
+        }
+    }
+}
+
+pub(crate) fn strategy_nats_worker(config: ViewerConfig, shared: SharedState) {
+    if config.strategy_subjects.is_empty() {
+        return;
+    }
+    loop {
+        match run_strategy_nats_once(&config, &shared) {
+            Ok(()) => {
+                eprintln!("market data viewer strategy status connection closed");
+            }
+            Err(error) => {
+                eprintln!("market data viewer strategy status loop failed: {error:#}");
+            }
+        }
+        thread::sleep(Duration::from_secs(2));
+    }
+}
+
+fn run_strategy_nats_once(config: &ViewerConfig, shared: &SharedState) -> Result<()> {
+    let mut subjects = config.strategy_subjects.clone();
+    subjects.sort();
+    subjects.dedup();
+    let mut client = NatsClient::connect(
+        &config.nats_addr,
+        "algo-mm-market-data-viewer-strategy",
+        &subjects,
+    )?;
+
+    loop {
+        let message = client.next_message()?;
+        match parse_strategy_status(&message.payload) {
+            Ok(Some(strategy)) => shared.apply_strategy(strategy),
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!(
+                    "failed to parse strategy status on {}: {error:#}",
+                    message.subject
+                );
             }
         }
     }

@@ -620,7 +620,13 @@ els.strategyPanel.addEventListener("input", event => {
 els.strategyPanel.addEventListener("change", event => {
   const control = event.target.closest("[data-strategy-control]");
   if (!control) return;
-  updateStrategyDraftField(control.dataset.strategyId, control.dataset.strategyControl, event.target.value);
+  const strategyId = control.dataset.strategyId;
+  const field = control.dataset.strategyControl;
+  updateStrategyDraftField(strategyId, field, event.target.value);
+  if (field === "mode") {
+    markStrategyPanelInteraction();
+    sendStrategyControl(strategyId, { command: "set_mode", mode: event.target.value });
+  }
 });
 
 els.strategyPanel.addEventListener("pointerdown", event => {
@@ -636,9 +642,7 @@ els.strategyPanel.addEventListener("click", event => {
   const strategyId = button.dataset.strategyId;
   const action = button.dataset.strategyAction;
   const draft = draftForStrategy(strategyId);
-  if (action === "set-mode") {
-    sendStrategyControl(strategyId, { command: "set_mode", mode: draft.mode });
-  } else if (action === "set-drawdown") {
+  if (action === "set-drawdown") {
     sendStrategyControl(strategyId, {
       command: "set_drawdown_params",
       drawdown_reduce: Number(draft.drawdown_reduce),
@@ -693,10 +697,18 @@ function applySnapshot(snapshot) {
     }
   }
   for (const strategy of snapshot.strategies || []) {
-    strategies.set(strategy.strategy_id, strategy);
-    syncStrategyDraft(strategy);
+    if (shouldApplyStrategyStatus(strategies.get(strategy.strategy_id), strategy)) {
+      strategies.set(strategy.strategy_id, strategy);
+      syncStrategyDraft(strategy);
+    }
   }
   render();
+}
+
+function shouldApplyStrategyStatus(existing, incoming) {
+  if (!existing) return true;
+  if (existing.session_id !== incoming.session_id) return true;
+  return Number(incoming.sequence ?? 0) >= Number(existing.sequence ?? 0);
 }
 
 function render() {
@@ -757,11 +769,10 @@ function renderStrategyCard(strategy) {
     <div class="strategy-controls">
       <div class="strategy-control">
         <label>Mode</label>
-        <select data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-control="mode">
+        <select data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-control="mode"${strategyControlBusy.has(strategy.strategy_id) ? " disabled" : ""}>
           ${["Normal", "ReducePosition", "Stopped"].map(mode => `<option value="${mode}"${draft.mode === mode ? " selected" : ""}>${mode}</option>`).join("")}
         </select>
       </div>
-      <button type="button" data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-action="set-mode"${strategyControlBusy.has(strategy.strategy_id) ? " disabled" : ""}>Apply</button>
       <div class="strategy-control">
         <label>Drawdown Reduce</label>
         <input type="number" step="any" inputmode="decimal" value="${escapeHtml(draft.drawdown_reduce)}" data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-control="drawdown_reduce">

@@ -545,6 +545,7 @@ fn drain_shadow_controls(
                 stats.record_market_cycles(std::slice::from_ref(&cycle));
                 if let Some(status) = response.status.clone() {
                     publish_status_snapshot(comms, status, &mut runtime.last_status_publish);
+                    runtime.status_dirty = false;
                 }
                 response
             }
@@ -552,6 +553,7 @@ fn drain_shadow_controls(
         };
         let _ = pending.response_tx.send(response);
         drain_shadow_venue(runtime, stats)?;
+        runtime.publish_status_if_due(comms, now_timestamp_ns());
     }
 }
 
@@ -781,6 +783,7 @@ fn drain_kuru_live_controls(
                 stats.record_market_cycles(std::slice::from_ref(&cycle));
                 if let Some(status) = response.status.clone() {
                     publish_status_snapshot(comms, status, &mut runtime.last_status_publish);
+                    runtime.status_dirty = false;
                 }
                 response
             }
@@ -788,6 +791,7 @@ fn drain_kuru_live_controls(
         };
         let _ = pending.response_tx.send(response);
         drain_kuru_live_venue(runtime, stats)?;
+        runtime.publish_status_if_due(comms, now_timestamp_ns());
     }
 }
 
@@ -1007,6 +1011,7 @@ struct KuruLiveRuntime {
     last_metrics: Option<StrategyMetrics>,
     status_sequence: u64,
     last_status_publish: Option<Instant>,
+    status_dirty: bool,
     cancel_reject_policy: CancelRejectPolicy,
 }
 
@@ -1042,6 +1047,7 @@ impl KuruLiveRuntime {
             last_metrics: None,
             status_sequence: 0,
             last_status_publish: None,
+            status_dirty: false,
             cancel_reject_policy: CancelRejectPolicy::default(),
         })
     }
@@ -1118,10 +1124,11 @@ impl KuruLiveRuntime {
             timestamp,
         );
         publish_status_snapshot(comms, snapshot, &mut self.last_status_publish);
+        self.status_dirty = false;
     }
 
     fn publish_status_if_due(&mut self, comms: &strategy_control::StrategyComms, timestamp: u64) {
-        if status_publish_due(self.last_status_publish) {
+        if self.status_dirty || status_publish_due(self.last_status_publish) {
             self.publish_status_force(comms, timestamp);
         }
     }
@@ -1162,12 +1169,18 @@ impl KuruLiveRuntime {
     }
 
     fn record_market_cycles(&mut self, cycles: &[StrategyEngineCycle]) {
+        if market_cycles_change_order_state(cycles) {
+            self.status_dirty = true;
+        }
         for cycle in cycles {
             self.last_metrics = cycle.metrics;
         }
     }
 
     fn record_order_event_cycles(&mut self, cycles: &[StrategyEngineOrderEventCycle]) {
+        if order_event_cycles_change_order_state(cycles) {
+            self.status_dirty = true;
+        }
         for cycle in cycles {
             self.last_metrics = cycle.metrics;
         }
@@ -1243,6 +1256,22 @@ fn status_publish_due(last_status_publish: Option<Instant>) -> bool {
     last_status_publish.is_none_or(|instant| instant.elapsed() >= STRATEGY_STATUS_INTERVAL)
 }
 
+fn market_cycles_change_order_state(cycles: &[StrategyEngineCycle]) -> bool {
+    cycles
+        .iter()
+        .any(|cycle| !cycle.order_requests.is_empty() || !cycle.action_records.is_empty())
+}
+
+fn order_event_cycles_change_order_state(cycles: &[StrategyEngineOrderEventCycle]) -> bool {
+    cycles.iter().any(|cycle| {
+        cycle.response_order_event.is_some()
+            || cycle.applied_order_event.is_some()
+            || cycle.fill_record.is_some()
+            || !cycle.order_requests.is_empty()
+            || !cycle.action_records.is_empty()
+    })
+}
+
 struct KuruLiveRuntimeLoopHandler<'a> {
     runner: &'a mut KuruLiveRunner,
     cycles: Vec<StrategyEngineCycle>,
@@ -1284,6 +1313,7 @@ struct ShadowRuntime {
     last_metrics: Option<StrategyMetrics>,
     status_sequence: u64,
     last_status_publish: Option<Instant>,
+    status_dirty: bool,
 }
 
 impl ShadowRuntime {
@@ -1307,6 +1337,7 @@ impl ShadowRuntime {
             last_metrics: None,
             status_sequence: 0,
             last_status_publish: None,
+            status_dirty: false,
         })
     }
 
@@ -1357,10 +1388,11 @@ impl ShadowRuntime {
             timestamp,
         );
         publish_status_snapshot(comms, snapshot, &mut self.last_status_publish);
+        self.status_dirty = false;
     }
 
     fn publish_status_if_due(&mut self, comms: &strategy_control::StrategyComms, timestamp: u64) {
-        if status_publish_due(self.last_status_publish) {
+        if self.status_dirty || status_publish_due(self.last_status_publish) {
             self.publish_status_force(comms, timestamp);
         }
     }
@@ -1401,12 +1433,18 @@ impl ShadowRuntime {
     }
 
     fn record_market_cycles(&mut self, cycles: &[StrategyEngineCycle]) {
+        if market_cycles_change_order_state(cycles) {
+            self.status_dirty = true;
+        }
         for cycle in cycles {
             self.last_metrics = cycle.metrics;
         }
     }
 
     fn record_order_event_cycles(&mut self, cycles: &[StrategyEngineOrderEventCycle]) {
+        if order_event_cycles_change_order_state(cycles) {
+            self.status_dirty = true;
+        }
         for cycle in cycles {
             self.last_metrics = cycle.metrics;
         }

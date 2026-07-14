@@ -1,5 +1,5 @@
 use crate::config::ViewerConfig;
-use crate::state::SharedState;
+use crate::state::{SharedState, ViewerStrategy};
 use algo_mm_market_data::live_consume::NatsClient;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value as JsonValue;
@@ -28,7 +28,22 @@ pub(crate) fn send_strategy_control(
         .strategy_control_subject(&strategy_id)
         .unwrap_or_else(|| default_control_subject(&strategy_id));
     let payload = serde_json::to_vec(&value)?;
-    request_control(&config.nats_addr, &control_subject, &payload)
+    let response = request_control(&config.nats_addr, &control_subject, &payload)?;
+    apply_control_response_status(shared, &response);
+    Ok(response)
+}
+
+pub(crate) fn apply_control_response_status(shared: &SharedState, response: &[u8]) {
+    let Ok(value) = serde_json::from_slice::<JsonValue>(response) else {
+        return;
+    };
+    let Some(status) = value.get("status").cloned() else {
+        return;
+    };
+    let Ok(strategy) = serde_json::from_value::<ViewerStrategy>(status) else {
+        return;
+    };
+    shared.apply_strategy(strategy);
 }
 
 fn request_control(nats_addr: &str, control_subject: &str, payload: &[u8]) -> Result<Vec<u8>> {

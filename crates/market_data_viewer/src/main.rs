@@ -9,7 +9,7 @@ mod ui;
 use anyhow::Result;
 use config::{ViewerConfig, usage};
 use http::serve_http;
-use nats::nats_worker;
+use nats::{nats_worker, strategy_nats_worker};
 use state::SharedState;
 use std::{env, thread};
 
@@ -24,6 +24,9 @@ fn main() -> Result<()> {
     let worker_state = shared.clone();
     let worker_config = config.clone();
     thread::spawn(move || nats_worker(worker_config, worker_state));
+    let strategy_worker_state = shared.clone();
+    let strategy_worker_config = config.clone();
+    thread::spawn(move || strategy_nats_worker(strategy_worker_config, strategy_worker_state));
 
     serve_http(config, shared)
 }
