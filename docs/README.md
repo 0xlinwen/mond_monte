@@ -68,6 +68,7 @@ Start with the full research workflow in
 
 - [Market Data Capture Dashboard](operations/dashboard.md)
 - [Market Stats](core-workflow/market-stats.md)
+- [Market Data Correctness](core-workflow/market-data-correctness.md)
 - [Data Backfill](operations/data-backfill.md)
 - [Deployment](operations/deployment.md)
 - [Shadow Live Strategies](operations/shadow-live.md)
