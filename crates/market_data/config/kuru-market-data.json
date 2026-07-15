@@ -11,6 +11,14 @@
     {
       "symbol": "XAUt0/USDC",
       "address": "0x851145eaefdc37956b08da829fa31722199f3f07"
+    },
+    {
+      "symbol": "cbBTC/USDC",
+      "address": "0x40c49f171202f91ff5d2fae34c22dd2bfdd22af0"
+    },
+    {
+      "symbol": "AUSD/USDC",
+      "address": "0x699abc15308156e9a3ab89ec7387e9cfe1c86a3b"
     }
   ]
 }
