@@ -12,6 +12,7 @@ pub mod clickhouse;
 pub mod coinbase;
 pub mod config_refresh;
 pub mod diagnostics;
+pub mod drake;
 pub mod evm_rpc;
 pub mod hyperliquid;
 pub mod kuru;

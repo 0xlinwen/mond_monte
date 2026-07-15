@@ -491,10 +491,18 @@ impl MarketDataEngine {
             MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::Kuru(update))) => {
                 cycles.push(self.on_order_book_update(instrument, update.order_book_update));
             }
+            MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::Drake(update))) => {
+                cycles.push(self.on_order_book_update(instrument, update.order_book_update));
+            }
             MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::BookUpdate(
                 update,
             ))) => {
                 cycles.push(self.on_order_book_update(instrument, update));
+            }
+            MarketDataUpdatePayload::Order(OrderUpdate::Change(ChangeOrderUpdate::Drake(
+                update,
+            ))) => {
+                cycles.push(self.on_order_book_update(instrument, update.order_book_update));
             }
             MarketDataUpdatePayload::Order(OrderUpdate::Change(ChangeOrderUpdate::BookUpdate(
                 update,
@@ -502,6 +510,11 @@ impl MarketDataEngine {
                 cycles.push(self.on_order_book_update(instrument, update));
             }
             MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::Kuru(
+                update,
+            ))) => {
+                cycles.push(self.on_order_book_update(instrument, update.order_book_update));
+            }
+            MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::Drake(
                 update,
             ))) => {
                 cycles.push(self.on_order_book_update(instrument, update.order_book_update));
@@ -517,6 +530,11 @@ impl MarketDataEngine {
                 self.on_trade_update_into(instrument, update.trade_update, cycles);
             }
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)) => {
+                cycles
+                    .push(self.on_order_book_update(instrument.clone(), update.order_book_update));
+                self.on_trade_update_into(instrument, update.trade_update, cycles);
+            }
+            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Drake(update)) => {
                 cycles
                     .push(self.on_order_book_update(instrument.clone(), update.order_book_update));
                 self.on_trade_update_into(instrument, update.trade_update, cycles);

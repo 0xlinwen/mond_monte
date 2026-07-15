@@ -41,6 +41,7 @@ pub enum SourceExchange {
     Lighter,
     Okx,
     Perpl,
+    Drake,
     Other(String),
 }
 
@@ -59,6 +60,7 @@ impl SourceExchange {
             Some("LIGHTER") => Self::Lighter,
             Some("OKX") => Self::Okx,
             Some("PERPL") => Self::Perpl,
+            Some("DRAKE") => Self::Drake,
             Some(other) => Self::Other(other.to_owned()),
             None => Self::Other(String::new()),
         }
@@ -98,11 +100,23 @@ pub enum PerplSourceEventType {
     MakerOrderSettlementFailed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrakeSourceEventType {
+    OrderBookSnapshot,
+    LimitOrderCreated,
+    LimitOrderModified,
+    OrderCancelled,
+    OrderRejectedAndRemoved,
+    OrderStateChanged,
+    MakerOrderMatched,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SourceEventType {
     Generic(GenericSourceEventType),
     Kuru(KuruSourceEventType),
     Perpl(PerplSourceEventType),
+    Drake(DrakeSourceEventType),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,17 +183,20 @@ pub enum OrderUpdate {
 #[derive(Clone, Debug, PartialEq)]
 pub enum AddOrderUpdate {
     Kuru(KuruAddOrderUpdate),
+    Drake(DrakeAddOrderUpdate),
     BookUpdate(OrderBookUpdate),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChangeOrderUpdate {
+    Drake(DrakeChangeOrderUpdate),
     BookUpdate(OrderBookUpdate),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CancelOrderUpdate {
     Kuru(KuruCancelOrderUpdate),
+    Drake(DrakeCancelOrderUpdate),
     BookUpdate(OrderBookUpdate),
 }
 
@@ -187,6 +204,7 @@ pub enum CancelOrderUpdate {
 pub enum TradeOrderUpdate {
     Kuru(KuruTradeOrderUpdate),
     Perpl(PerplMakerOrderFilledUpdate),
+    Drake(DrakeTradeOrderUpdate),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -260,6 +278,58 @@ pub struct PerplMakerOrderFilledUpdate {
     pub filled_lot_raw: String,
     pub filled_lot: f64,
     pub remaining_lot: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrakeAddOrderUpdate {
+    pub order_book_update: OrderBookUpdate,
+    pub order_id: u64,
+    pub portfolio: Option<String>,
+    pub side: Side,
+    pub price_raw: String,
+    pub price: f64,
+    pub size_raw: String,
+    pub size: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrakeChangeOrderUpdate {
+    pub order_book_update: OrderBookUpdate,
+    pub order_id: u64,
+    pub portfolio: Option<String>,
+    pub side: Side,
+    pub price_raw: String,
+    pub price: f64,
+    pub size_raw: String,
+    pub size: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrakeCancelOrderUpdate {
+    pub order_book_update: OrderBookUpdate,
+    pub order_id: u64,
+    pub portfolio: Option<String>,
+    pub side: Side,
+    pub price_raw: String,
+    pub price: f64,
+    pub size_raw: String,
+    pub size: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrakeTradeOrderUpdate {
+    pub order_book_update: OrderBookUpdate,
+    pub trade_update: TradeUpdate,
+    pub order_id: u64,
+    pub portfolio: Option<String>,
+    pub maker_side: Side,
+    pub taker_side: Side,
+    pub price_raw: String,
+    pub price: f64,
+    pub filled_size_raw: String,
+    pub filled_size: f64,
+    pub remaining_size_raw: Option<String>,
+    pub remaining_size: Option<f64>,
 }
 
 /// A single normalized market-data update.
@@ -340,6 +410,83 @@ impl MarketDataUpdate {
         Self::new(
             header,
             MarketDataUpdatePayload::Snapshot(SnapshotUpdate::BookSnapshot(snapshot)),
+        )
+    }
+
+    pub fn drake_order_book_snapshot(snapshot: BookSnapshot) -> Self {
+        let header = MarketUpdateHeader::new(
+            snapshot.timestamp,
+            snapshot.instrument.clone(),
+            SourceEventType::Drake(DrakeSourceEventType::OrderBookSnapshot),
+        );
+        Self::new(
+            header,
+            MarketDataUpdatePayload::Snapshot(SnapshotUpdate::BookSnapshot(snapshot)),
+        )
+    }
+
+    pub fn drake_add_order(
+        instrument: impl Into<InstrumentId>,
+        update: DrakeAddOrderUpdate,
+    ) -> Self {
+        let instrument = instrument.into();
+        let header = MarketUpdateHeader::new(
+            update.order_book_update.book_update.timestamp,
+            instrument,
+            SourceEventType::Drake(DrakeSourceEventType::LimitOrderCreated),
+        );
+        Self::new(
+            header,
+            MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::Drake(update))),
+        )
+    }
+
+    pub fn drake_change_order(
+        instrument: impl Into<InstrumentId>,
+        update: DrakeChangeOrderUpdate,
+    ) -> Self {
+        let instrument = instrument.into();
+        let header = MarketUpdateHeader::new(
+            update.order_book_update.book_update.timestamp,
+            instrument,
+            SourceEventType::Drake(DrakeSourceEventType::LimitOrderModified),
+        );
+        Self::new(
+            header,
+            MarketDataUpdatePayload::Order(OrderUpdate::Change(ChangeOrderUpdate::Drake(update))),
+        )
+    }
+
+    pub fn drake_cancel_order(
+        instrument: impl Into<InstrumentId>,
+        source_event_type: DrakeSourceEventType,
+        update: DrakeCancelOrderUpdate,
+    ) -> Self {
+        let instrument = instrument.into();
+        let header = MarketUpdateHeader::new(
+            update.order_book_update.book_update.timestamp,
+            instrument,
+            SourceEventType::Drake(source_event_type),
+        );
+        Self::new(
+            header,
+            MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::Drake(update))),
+        )
+    }
+
+    pub fn drake_maker_order_matched(
+        instrument: impl Into<InstrumentId>,
+        update: DrakeTradeOrderUpdate,
+    ) -> Self {
+        let instrument = instrument.into();
+        let header = MarketUpdateHeader::new(
+            update.order_book_update.book_update.timestamp,
+            instrument,
+            SourceEventType::Drake(DrakeSourceEventType::MakerOrderMatched),
+        );
+        Self::new(
+            header,
+            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Drake(update)),
         )
     }
 
@@ -458,13 +605,22 @@ impl MarketDataUpdate {
             MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::Kuru(update))) => {
                 Some(&update.order_book_update.book_update)
             }
+            MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::Drake(update))) => {
+                Some(&update.order_book_update.book_update)
+            }
             MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::BookUpdate(
                 update,
             ))) => Some(&update.book_update),
+            MarketDataUpdatePayload::Order(OrderUpdate::Change(ChangeOrderUpdate::Drake(
+                update,
+            ))) => Some(&update.order_book_update.book_update),
             MarketDataUpdatePayload::Order(OrderUpdate::Change(ChangeOrderUpdate::BookUpdate(
                 update,
             ))) => Some(&update.book_update),
             MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::Kuru(
+                update,
+            ))) => Some(&update.order_book_update.book_update),
+            MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::Drake(
                 update,
             ))) => Some(&update.order_book_update.book_update),
             MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::BookUpdate(
@@ -474,6 +630,9 @@ impl MarketDataUpdate {
                 Some(&update.order_book_update.book_update)
             }
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)) => {
+                Some(&update.order_book_update.book_update)
+            }
+            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Drake(update)) => {
                 Some(&update.order_book_update.book_update)
             }
             _ => None,
@@ -494,13 +653,22 @@ impl MarketDataUpdate {
             MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::Kuru(update))) => {
                 Some(&update.order_book_update)
             }
+            MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::Drake(update))) => {
+                Some(&update.order_book_update)
+            }
             MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::BookUpdate(
                 update,
             ))) => Some(update),
+            MarketDataUpdatePayload::Order(OrderUpdate::Change(ChangeOrderUpdate::Drake(
+                update,
+            ))) => Some(&update.order_book_update),
             MarketDataUpdatePayload::Order(OrderUpdate::Change(ChangeOrderUpdate::BookUpdate(
                 update,
             ))) => Some(update),
             MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::Kuru(
+                update,
+            ))) => Some(&update.order_book_update),
+            MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::Drake(
                 update,
             ))) => Some(&update.order_book_update),
             MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::BookUpdate(
@@ -510,6 +678,9 @@ impl MarketDataUpdate {
                 Some(&update.order_book_update)
             }
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)) => {
+                Some(&update.order_book_update)
+            }
+            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Drake(update)) => {
                 Some(&update.order_book_update)
             }
             _ => None,
@@ -528,6 +699,9 @@ impl MarketDataUpdate {
                 Some(&update.trade_update)
             }
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)) => {
+                Some(&update.trade_update)
+            }
+            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Drake(update)) => {
                 Some(&update.trade_update)
             }
             _ => None,

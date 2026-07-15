@@ -50,6 +50,14 @@ EXCHANGES: dict[str, ExchangeBackfillDefinition] = {
         data_subdir="perpl",
         extra_env={},
     ),
+    "drake": ExchangeBackfillDefinition(
+        exchange="drake",
+        binary="drake_backfill",
+        config_env="DRAKE_MARKET_DATA_CONFIG",
+        default_config_path="crates/market_data/config/drake-market-data.json",
+        data_subdir="drake",
+        extra_env={},
+    ),
 }
 
 

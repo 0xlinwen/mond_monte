@@ -220,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
 def _arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="market-data-fixture",
-        description="Create Kuru or Perpl fixture market-data windows with replay warmup.",
+        description="Create on-chain fixture market-data windows with replay warmup.",
     )
     subparsers = parser.add_subparsers(dest="command")
     for name in ("plan", "run"):
@@ -230,7 +230,7 @@ def _arg_parser() -> argparse.ArgumentParser:
 
 
 def _add_common_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--exchange", choices=("kuru", "perpl"), required=True)
+    parser.add_argument("--exchange", choices=("drake", "kuru", "perpl"), required=True)
     parser.add_argument("--start", required=True, help="requested fixture start, RFC3339 or ns")
     parser.add_argument("--end", required=True, help="requested fixture end, RFC3339 or ns")
     parser.add_argument("--market-data-root", required=True)

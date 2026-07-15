@@ -107,6 +107,39 @@ class MarketDataBackfillTests(unittest.TestCase):
             self.assertEqual(plan.writer_env["PERPL_MARKET_DATA_CONFIG"], "/repo/crates/market_data/config/perpl-market-data.json")
             self.assertNotIn("FOLLOW", plan.writer_env)
 
+    def test_drake_plan_uses_drake_writer_and_config_env(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            request = BackfillRequest(
+                exchange="drake",
+                write_start_ns=100,
+                write_end_ns=200,
+                market_data_root=root / "market_data",
+                staging_root=root / "staging",
+                repo_root=Path("/repo"),
+                replay_start_block=10,
+                end_block=20,
+                skip_catalog=True,
+            )
+
+            plan = build_backfill_plan(request)
+
+            self.assertEqual(
+                plan.writer_command,
+                (
+                    "cargo",
+                    "run",
+                    "-q",
+                    "-p",
+                    "algo-mm-market-data-backfill",
+                    "--bin",
+                    "drake_backfill",
+                ),
+            )
+            self.assertEqual(plan.writer_env["DRAKE_MARKET_DATA_CONFIG"], "/repo/crates/market_data/config/drake-market-data.json")
+            self.assertEqual(plan.writer_env["MARKET_DATA_CONFIG"], plan.writer_env["DRAKE_MARKET_DATA_CONFIG"])
+            self.assertNotIn("FOLLOW", plan.writer_env)
+
     def test_execute_promotes_closed_segments_from_staging(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

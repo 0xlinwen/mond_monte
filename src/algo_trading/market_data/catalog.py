@@ -80,6 +80,7 @@ class MarketConfigIndex:
         self.coinbase_by_product: dict[str, str] = {}
         self.okx_by_category_inst_id: dict[tuple[str, str], str] = {}
         self.perpl_by_id: dict[str, str] = {}
+        self.drake_by_id: dict[str, str] = {}
         self.lighter_by_category_symbol: dict[tuple[str, str], str] = {}
 
     @classmethod
@@ -104,6 +105,8 @@ class MarketConfigIndex:
             self._load_okx(data)
         elif "perpl" in name:
             self._load_perpl(data)
+        elif "drake" in name:
+            self._load_drake(data)
         elif "lighter" in name:
             self._load_lighter(data)
 
@@ -146,6 +149,13 @@ class MarketConfigIndex:
             symbol = market.get("symbol")
             if market_id is not None and isinstance(symbol, str):
                 self.perpl_by_id[str(market_id)] = normalize_symbol(symbol)
+
+    def _load_drake(self, data: JsonObject) -> None:
+        for market in _markets(data):
+            market_id = market.get("id")
+            symbol = market.get("symbol")
+            if market_id is not None and isinstance(symbol, str):
+                self.drake_by_id[str(market_id)] = normalize_symbol(symbol)
 
     def _load_lighter(self, data: JsonObject) -> None:
         for market in _markets(data):
@@ -306,6 +316,14 @@ def classify_partition(
         market_id = prefix[2]
         instrument = config_index.perpl_by_id.get(market_id, market_id)
         return _key("PERPL", instrument), prefix[1]
+
+    if exchange == "drake" and len(prefix) >= 3 and prefix[1] in {
+        "order_events",
+        "orderbook_snapshots",
+    }:
+        market_id = prefix[2]
+        instrument = config_index.drake_by_id.get(market_id, market_id)
+        return _key("DRAKE", instrument), prefix[1]
 
     if exchange == "lighter" and len(prefix) >= 4 and prefix[2] == "events":
         market_type = _lighter_market_type(prefix[1])

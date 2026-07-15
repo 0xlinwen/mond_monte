@@ -76,6 +76,17 @@ class MarketDataCatalogTests(unittest.TestCase):
                 / "500_550.avro",
                 b"lighter",
             )
+            self._write_avro(
+                market_data_root
+                / "drake"
+                / "order_events"
+                / "4"
+                / "2026"
+                / "07"
+                / "15"
+                / "600_650.avro",
+                b"drake",
+            )
 
             summary = build_catalog(
                 market_data_root=market_data_root,
@@ -84,8 +95,8 @@ class MarketDataCatalogTests(unittest.TestCase):
                 include_default_configs=False,
             )
 
-            self.assertEqual(summary.scanned_files, 5)
-            self.assertEqual(summary.cataloged_segments, 5)
+            self.assertEqual(summary.scanned_files, 6)
+            self.assertEqual(summary.cataloged_segments, 6)
             self.assertEqual(summary.skipped_files, 0)
             kuru_manifest_path = catalog_root / "KURU" / "MONUSDC" / "default" / "2026-05-26" / "manifest.json"
             self.assertTrue(kuru_manifest_path.exists())
@@ -139,6 +150,18 @@ class MarketDataCatalogTests(unittest.TestCase):
                     / "manifest.json"
                 ).exists()
             )
+            drake_manifest = json.loads(
+                (
+                    catalog_root
+                    / "DRAKE"
+                    / "MONAUSDP"
+                    / "default"
+                    / "2026-07-15"
+                    / "manifest.json"
+                ).read_text(encoding="utf-8")
+            )
+            self.assertEqual(drake_manifest["instrument_id"], "DRAKE.MONAUSDP")
+            self.assertEqual(drake_manifest["segments"][0]["source_stream"], "order_events")
 
     def test_closed_only_skips_active_files(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -268,6 +291,7 @@ class MarketDataCatalogTests(unittest.TestCase):
                     {"market_type": "perp", "symbol": "MON", "market_index": 91}
                 ]
             },
+            "drake-market-data.json": {"markets": [{"id": 4, "symbol": "MONAUSDP"}]},
         }
         paths = []
         for name, payload in configs.items():

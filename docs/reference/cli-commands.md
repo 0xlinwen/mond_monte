@@ -219,7 +219,7 @@ cargo run -q -p algo-mm-market-data --bin feed_replay -- \
 
 ## Market Data Maintenance
 
-Plan a bounded Kuru or Perpl backfill:
+Plan a bounded Kuru, Perpl, or Drake backfill:
 
 ```sh
 PYTHONPATH=src python3 scripts/market_data/backfill.py plan \
@@ -233,6 +233,13 @@ PYTHONPATH=src python3 scripts/market_data/backfill.py plan \
 
 Run the backfill by changing `plan` to `run`. Use `--skip-upload` and
 `--skip-catalog` for local-only work.
+
+Run Drake directly from the Rust writer:
+
+```sh
+DRAKE_MARKET_DATA_CONFIG=crates/market_data/config/drake-market-data.json \
+cargo run -q -p algo-mm-market-data-backfill --bin drake_backfill
+```
 
 Build local catalog manifests:
 
@@ -264,7 +271,7 @@ PYTHONPATH=src python3 scripts/market_data/sync.py fetch-partition \
   --execute
 ```
 
-Create a Kuru or Perpl fixture window with replay warmup:
+Create an on-chain fixture window with replay warmup:
 
 ```sh
 PYTHONPATH=src python3 scripts/market_data/fixture.py plan \

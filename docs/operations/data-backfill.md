@@ -47,7 +47,12 @@ By default, the fixture recipe:
 - stores from the seed snapshot minute before `start` through `end + 60s`
 - sets `SEGMENT_SECONDS=900` so generated files use 15-minute segments
 - requires `--seed-checkpoint` or `--replay-start-block`, avoiding cold books
-- supports both `--exchange kuru` and `--exchange perpl`
+- supports `--exchange kuru`, `--exchange perpl`, and `--exchange drake`
+
+For Drake, historical backfill seeds empty order books with historical
+`eth_call` at `START_BLOCK - 1` using `getTopNBuyOrders` and
+`getTopNSellOrders`. The default depth is the top 200 price levels per side;
+set `DRAKE_SNAPSHOT_DEPTH` to adjust it, or to `0` to skip the RPC seed.
 
 Example:
 
