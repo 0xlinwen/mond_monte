@@ -153,7 +153,7 @@ main {
 }
 .strategy-panel {
   display: grid;
-  gap: 10px;
+  gap: 6px;
   margin-bottom: 12px;
 }
 .strategy-card {
@@ -162,18 +162,29 @@ main {
   border-radius: 8px;
   box-shadow: 0 1px 2px var(--shadow);
   display: grid;
-  gap: 10px;
-  padding: 10px;
+  gap: 6px;
+  padding: 8px;
 }
 .strategy-header {
   align-items: center;
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
+  justify-content: space-between;
+}
+.strategy-identity {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
 }
 .strategy-title {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-weight: 750;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .mode-badge {
   background: var(--accent-soft);
@@ -211,14 +222,13 @@ main {
 }
 .strategy-metrics {
   display: grid;
-  gap: 8px;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 4px 8px;
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
 }
 .metric {
-  border-top: 1px solid var(--soft-line);
   display: grid;
   gap: 2px;
-  padding-top: 6px;
+  min-width: 0;
 }
 .metric-label {
   color: var(--muted);
@@ -226,8 +236,11 @@ main {
 }
 .metric-value {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .strategy-controls {
   align-items: end;
@@ -246,6 +259,30 @@ main {
 .strategy-control input {
   min-width: 12ch;
   width: 14ch;
+}
+.strategy-mode-control {
+  flex: 0 0 auto;
+}
+.strategy-details {
+  border-top: 1px solid var(--soft-line);
+  padding-top: 4px;
+}
+.strategy-details summary {
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 650;
+}
+.strategy-details-body {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+}
+.strategy-secondary-metrics {
+  border-top: 0;
+}
+.strategy-risk-controls {
+  align-items: end;
 }
 .actor-table {
   border-collapse: separate;
@@ -514,6 +551,7 @@ const feeds = new Map();
 const strategies = new Map();
 const strategyControlDrafts = new Map();
 const strategyControlBusy = new Set();
+const strategyDetailsOpen = new Map();
 const ladders = new Set(initialMarkets());
 const MIN_LEVELS = 1;
 const MAX_LEVELS = 200;
@@ -630,10 +668,17 @@ els.strategyPanel.addEventListener("change", event => {
 });
 
 els.strategyPanel.addEventListener("pointerdown", event => {
-  if (event.target.closest("[data-strategy-control], button[data-strategy-action]")) {
+  if (event.target.closest("[data-strategy-control], button[data-strategy-action], .strategy-details summary")) {
     markStrategyPanelInteraction();
   }
 });
+
+els.strategyPanel.addEventListener("toggle", event => {
+  const details = event.target.closest(".strategy-details");
+  if (!details) return;
+  strategyDetailsOpen.set(details.dataset.strategyId, details.open);
+  markStrategyPanelInteraction();
+}, true);
 
 els.strategyPanel.addEventListener("click", event => {
   const button = event.target.closest("button[data-strategy-action]");
@@ -743,6 +788,9 @@ function renderStrategyCard(strategy) {
   const telemetry = strategyTelemetryStatus(strategy);
   const pnlValid = strategy.pnl_valuation_valid ? "valid" : "invalid";
   const openOrders = (strategy.active_orders || []).length;
+  const submitActionsSent = strategy.submit_actions_sent ?? 0;
+  const cancelActionsSent = strategy.cancel_actions_sent ?? 0;
+  const detailsOpen = strategyDetailsOpen.get(strategy.strategy_id) ? " open" : "";
   const actors = (strategy.actors || []).map(actor => `<tr>
     <td>${escapeHtml(actor.actor_id)}</td>
     <td>${escapeHtml(actor.instrument)}</td>
@@ -751,43 +799,52 @@ function renderStrategyCard(strategy) {
   </tr>`).join("");
   return `<section class="strategy-card">
     <div class="strategy-header">
-      <span class="strategy-title">${escapeHtml(strategy.strategy_id)}</span>
-      <span class="mode-badge">${escapeHtml(strategy.mode)}</span>
-      <span class="telemetry-badge ${telemetry.className}" title="${escapeHtml(telemetry.title)}">${escapeHtml(telemetry.label)}</span>
-    </div>
-    <div class="strategy-metrics">
-      ${metric("PnL", formatMaybeNumber(strategy.pnl))}
-      ${metric("Position", formatMaybeNumber(strategy.position))}
-      ${metric("State", strategy.mode)}
-      ${metric("Seq", formatInteger(strategy.sequence))}
-      ${metric("Last Seen", telemetry.ageLabel)}
-      ${metric("High Water", formatMaybeNumber(strategy.high_water_mark))}
-      ${metric("Drawdown", formatMaybeNumber(strategy.drawdown))}
-      ${metric("Fair Value", `${pnlValid} ${formatMaybeNumber(strategy.fair_value)}`)}
-      ${metric("Open Orders", String(openOrders))}
-    </div>
-    <div class="strategy-controls">
-      <div class="strategy-control">
-        <label>Mode</label>
+      <div class="strategy-identity">
+        <span class="strategy-title">${escapeHtml(strategy.strategy_id)}</span>
+        <span class="mode-badge">${escapeHtml(strategy.mode)}</span>
+        <span class="telemetry-badge ${telemetry.className}" title="${escapeHtml(telemetry.title)}">${escapeHtml(telemetry.label)}</span>
+      </div>
+      <div class="strategy-control strategy-mode-control">
         <select data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-control="mode"${strategyControlBusy.has(strategy.strategy_id) ? " disabled" : ""}>
           ${["Normal", "ReducePosition", "Stopped"].map(mode => `<option value="${mode}"${draft.mode === mode ? " selected" : ""}>${mode}</option>`).join("")}
         </select>
       </div>
-      <div class="strategy-control">
-        <label>Drawdown Reduce</label>
-        <input type="number" step="any" inputmode="decimal" value="${escapeHtml(draft.drawdown_reduce)}" data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-control="drawdown_reduce">
-      </div>
-      <div class="strategy-control">
-        <label>Drawdown Shutdown</label>
-        <input type="number" step="any" inputmode="decimal" value="${escapeHtml(draft.drawdown_shutdown)}" data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-control="drawdown_shutdown">
-      </div>
-      <button type="button" data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-action="set-drawdown"${strategyControlBusy.has(strategy.strategy_id) ? " disabled" : ""}>Apply</button>
-      <button type="button" data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-action="reset-hwm"${strategyControlBusy.has(strategy.strategy_id) ? " disabled" : ""}>Reset HWM</button>
     </div>
-    ${actors ? `<table class="actor-table">
-      <thead><tr><th>Actor</th><th>Instrument</th><th>Valuation</th><th>Fair Value</th></tr></thead>
-      <tbody>${actors}</tbody>
-    </table>` : ""}
+    <div class="strategy-metrics">
+      ${metric("PnL", formatMaybeNumber(strategy.pnl))}
+      ${metric("Position", formatMaybeNumber(strategy.position))}
+      ${metric("Fair Value", `${pnlValid} ${formatMaybeNumber(strategy.fair_value)}`)}
+      ${metric("Open Orders", String(openOrders))}
+      ${metric("Submits", formatInteger(submitActionsSent))}
+      ${metric("Cancels", formatInteger(cancelActionsSent))}
+    </div>
+    <details class="strategy-details" data-strategy-id="${escapeHtml(strategy.strategy_id)}"${detailsOpen}>
+      <summary>Risk and details</summary>
+      <div class="strategy-details-body">
+        <div class="strategy-metrics strategy-secondary-metrics">
+          ${metric("Seq", formatInteger(strategy.sequence))}
+          ${metric("Last Seen", telemetry.ageLabel)}
+          ${metric("High Water", formatMaybeNumber(strategy.high_water_mark))}
+          ${metric("Drawdown", formatMaybeNumber(strategy.drawdown))}
+        </div>
+        <div class="strategy-controls strategy-risk-controls">
+          <div class="strategy-control">
+            <label>Drawdown Reduce</label>
+            <input type="number" step="any" inputmode="decimal" value="${escapeHtml(draft.drawdown_reduce)}" data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-control="drawdown_reduce">
+          </div>
+          <div class="strategy-control">
+            <label>Drawdown Shutdown</label>
+            <input type="number" step="any" inputmode="decimal" value="${escapeHtml(draft.drawdown_shutdown)}" data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-control="drawdown_shutdown">
+          </div>
+          <button type="button" data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-action="set-drawdown"${strategyControlBusy.has(strategy.strategy_id) ? " disabled" : ""}>Apply</button>
+          <button type="button" data-strategy-id="${escapeHtml(strategy.strategy_id)}" data-strategy-action="reset-hwm"${strategyControlBusy.has(strategy.strategy_id) ? " disabled" : ""}>Reset HWM</button>
+        </div>
+        ${actors ? `<table class="actor-table">
+          <thead><tr><th>Actor</th><th>Instrument</th><th>Valuation</th><th>Fair Value</th></tr></thead>
+          <tbody>${actors}</tbody>
+        </table>` : ""}
+      </div>
+    </details>
   </section>`;
 }
 

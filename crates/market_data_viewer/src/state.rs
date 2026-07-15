@@ -227,6 +227,10 @@ pub(crate) struct ViewerStrategy {
     pub(crate) pnl_valuation_valid: bool,
     pub(crate) fair_value: Option<f64>,
     #[serde(default)]
+    pub(crate) submit_actions_sent: u64,
+    #[serde(default)]
+    pub(crate) cancel_actions_sent: u64,
+    #[serde(default)]
     pub(crate) actors: Vec<ViewerStrategyActor>,
     #[serde(default)]
     pub(crate) active_orders: Vec<ViewerStrategyOrder>,

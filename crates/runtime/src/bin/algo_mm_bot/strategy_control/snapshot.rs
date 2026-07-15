@@ -14,6 +14,12 @@ pub(crate) struct StrategyStatusContext {
     pub(crate) control_subject: String,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct StrategyActionDiagnostics {
+    pub(crate) submit_actions_sent: u64,
+    pub(crate) cancel_actions_sent: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct StrategyStatusSnapshot {
     pub(crate) schema_version: u64,
@@ -35,6 +41,8 @@ pub(crate) struct StrategyStatusSnapshot {
     pub(crate) drawdown_shutdown: f64,
     pub(crate) pnl_valuation_valid: bool,
     pub(crate) fair_value: Option<f64>,
+    pub(crate) submit_actions_sent: u64,
+    pub(crate) cancel_actions_sent: u64,
     pub(crate) actors: Vec<StrategyActorSnapshot>,
     pub(crate) active_orders: Vec<StrategyOrderSnapshot>,
 }
@@ -82,6 +90,7 @@ pub(crate) fn build_status_snapshot(
     sequence: u64,
     timestamp_ns: Timestamp,
     last_metrics: Option<StrategyMetrics>,
+    action_diagnostics: StrategyActionDiagnostics,
 ) -> StrategyStatusSnapshot {
     let drawdown_params = engine.strategy.state.drawdown_params;
     StrategyStatusSnapshot {
@@ -104,6 +113,8 @@ pub(crate) fn build_status_snapshot(
         drawdown_shutdown: drawdown_params.drawdown_shutdown,
         pnl_valuation_valid: last_metrics.is_some(),
         fair_value: last_metrics.map(|metrics| metrics.fair_value),
+        submit_actions_sent: action_diagnostics.submit_actions_sent,
+        cancel_actions_sent: action_diagnostics.cancel_actions_sent,
         actors: actor_snapshots(engine),
         active_orders: engine
             .order_manager

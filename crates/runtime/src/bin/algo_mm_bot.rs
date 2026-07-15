@@ -12,6 +12,7 @@ use algo_mm_market_data::live_consume::{
     EnvelopeMeta, NatsClient, market_data_subject_for_instrument, parse_market_data_envelope,
 };
 use algo_mm_market_data::live_publish::nats_addr_from_url;
+use algo_mm_post_trade::{ActionRecord, ActionType};
 use algo_mm_runtime::{
     RuntimeBuildError, RuntimePostTradeSink, build_guarded_kuru_runner_with_prod_strategy_id,
     build_kuru_market, build_strategy_engine_with_prod_strategy_id, open_post_trade_sink,
@@ -1012,6 +1013,7 @@ struct KuruLiveRuntime {
     status_sequence: u64,
     last_status_publish: Option<Instant>,
     status_dirty: bool,
+    action_diagnostics: strategy_control::StrategyActionDiagnostics,
     cancel_reject_policy: CancelRejectPolicy,
 }
 
@@ -1048,6 +1050,7 @@ impl KuruLiveRuntime {
             status_sequence: 0,
             last_status_publish: None,
             status_dirty: false,
+            action_diagnostics: strategy_control::StrategyActionDiagnostics::default(),
             cancel_reject_policy: CancelRejectPolicy::default(),
         })
     }
@@ -1122,6 +1125,7 @@ impl KuruLiveRuntime {
             &mut self.status_sequence,
             comms,
             timestamp,
+            self.action_diagnostics,
         );
         publish_status_snapshot(comms, snapshot, &mut self.last_status_publish);
         self.status_dirty = false;
@@ -1161,6 +1165,7 @@ impl KuruLiveRuntime {
             &mut self.status_sequence,
             comms,
             timestamp,
+            self.action_diagnostics,
         );
         Ok((
             strategy_control::accepted_response(message, snapshot),
@@ -1173,6 +1178,7 @@ impl KuruLiveRuntime {
             self.status_dirty = true;
         }
         for cycle in cycles {
+            record_action_diagnostics(&mut self.action_diagnostics, &cycle.action_records);
             self.last_metrics = cycle.metrics;
         }
     }
@@ -1182,6 +1188,7 @@ impl KuruLiveRuntime {
             self.status_dirty = true;
         }
         for cycle in cycles {
+            record_action_diagnostics(&mut self.action_diagnostics, &cycle.action_records);
             self.last_metrics = cycle.metrics;
         }
         self.cancel_reject_policy.record_cycles(cycles);
@@ -1232,6 +1239,7 @@ fn next_status_snapshot(
     status_sequence: &mut u64,
     comms: &strategy_control::StrategyComms,
     timestamp: u64,
+    action_diagnostics: strategy_control::StrategyActionDiagnostics,
 ) -> strategy_control::StrategyStatusSnapshot {
     *status_sequence = status_sequence.saturating_add(1);
     strategy_control::build_status_snapshot(
@@ -1240,6 +1248,7 @@ fn next_status_snapshot(
         *status_sequence,
         timestamp,
         last_metrics,
+        action_diagnostics,
     )
 }
 
@@ -1270,6 +1279,23 @@ fn order_event_cycles_change_order_state(cycles: &[StrategyEngineOrderEventCycle
             || !cycle.order_requests.is_empty()
             || !cycle.action_records.is_empty()
     })
+}
+
+fn record_action_diagnostics(
+    diagnostics: &mut strategy_control::StrategyActionDiagnostics,
+    records: &[ActionRecord],
+) {
+    for record in records {
+        match record.action_type {
+            ActionType::Submit | ActionType::IocSubmit => {
+                diagnostics.submit_actions_sent = diagnostics.submit_actions_sent.saturating_add(1);
+            }
+            ActionType::Cancel => {
+                diagnostics.cancel_actions_sent = diagnostics.cancel_actions_sent.saturating_add(1);
+            }
+            ActionType::Modify => {}
+        }
+    }
 }
 
 struct KuruLiveRuntimeLoopHandler<'a> {
@@ -1314,6 +1340,7 @@ struct ShadowRuntime {
     status_sequence: u64,
     last_status_publish: Option<Instant>,
     status_dirty: bool,
+    action_diagnostics: strategy_control::StrategyActionDiagnostics,
 }
 
 impl ShadowRuntime {
@@ -1338,6 +1365,7 @@ impl ShadowRuntime {
             status_sequence: 0,
             last_status_publish: None,
             status_dirty: false,
+            action_diagnostics: strategy_control::StrategyActionDiagnostics::default(),
         })
     }
 
@@ -1386,6 +1414,7 @@ impl ShadowRuntime {
             &mut self.status_sequence,
             comms,
             timestamp,
+            self.action_diagnostics,
         );
         publish_status_snapshot(comms, snapshot, &mut self.last_status_publish);
         self.status_dirty = false;
@@ -1425,6 +1454,7 @@ impl ShadowRuntime {
             &mut self.status_sequence,
             comms,
             timestamp,
+            self.action_diagnostics,
         );
         Ok((
             strategy_control::accepted_response(message, snapshot),
@@ -1437,6 +1467,7 @@ impl ShadowRuntime {
             self.status_dirty = true;
         }
         for cycle in cycles {
+            record_action_diagnostics(&mut self.action_diagnostics, &cycle.action_records);
             self.last_metrics = cycle.metrics;
         }
     }
@@ -1446,6 +1477,7 @@ impl ShadowRuntime {
             self.status_dirty = true;
         }
         for cycle in cycles {
+            record_action_diagnostics(&mut self.action_diagnostics, &cycle.action_records);
             self.last_metrics = cycle.metrics;
         }
     }
