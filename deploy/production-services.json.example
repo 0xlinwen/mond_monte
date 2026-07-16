@@ -97,6 +97,16 @@
         "CHECKPOINT_PATH": "/data/market_data/perpl/checkpoints/perpl-live.checkpoint.json",
         "SEGMENT_SECONDS": "900"
       }
+    },
+    {
+      "name": "drake",
+      "binary": "drake_backfill",
+      "config_env": "DRAKE_MARKET_DATA_CONFIG",
+      "config_path": "/srv/algo-mm/crates/market_data/config/drake-market-data.json",
+      "extra_env": {
+        "CHECKPOINT_PATH": "/data/market_data/drake/checkpoints/drake-live.checkpoint.json",
+        "SEGMENT_SECONDS": "900"
+      }
     }
   ]
 }

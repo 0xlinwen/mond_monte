@@ -105,6 +105,7 @@ Checked-in canonical configs live under
 | Binance | `binance_market_data_writer` | `BINANCE_MARKET_DATA_CONFIG` | [config/binance-market-data.json](config/binance-market-data.json) |
 | Bybit | `bybit_market_data_writer` | `BYBIT_MARKET_DATA_CONFIG` | [config/bybit-market-data.json](config/bybit-market-data.json) |
 | Coinbase | `coinbase_market_data_writer` | `COINBASE_MARKET_DATA_CONFIG` | [config/coinbase-market-data.json](config/coinbase-market-data.json) |
+| Drake | `drake_backfill` | `DRAKE_MARKET_DATA_CONFIG` | [config/drake-market-data.json](config/drake-market-data.json) |
 | Hyperliquid | `hyperliquid_market_data_writer` | `HYPERLIQUID_MARKET_DATA_CONFIG` | [config/hyperliquid-market-data.json](config/hyperliquid-market-data.json) |
 | Lighter | `lighter_market_data_writer` | `LIGHTER_MARKET_DATA_CONFIG` | [config/lighter-market-data.json](config/lighter-market-data.json) |
 | OKX | `okx_market_data_writer` | `OKX_MARKET_DATA_CONFIG` | [config/okx-market-data.json](config/okx-market-data.json) |
@@ -411,10 +412,10 @@ For each live-only exchange:
 8. Alert on active `STARTNS.avro` files that are older than the current UTC day
    unless a writer still has them open.
 
-For Kuru and Perpl, see [SPEC.md](SPEC.md). Live capture is selected by
+For Kuru, Perpl, and Drake, see [SPEC.md](SPEC.md). Live capture is selected by
 omitting `END_BLOCK`. A bounded historical backfill sets `START_BLOCK` and
 `END_BLOCK` and exits after finalizing the requested range; `START_BLOCK`
-without `END_BLOCK` is rejected. In live mode, both writers subscribe to
+without `END_BLOCK` is rejected. In live mode, these writers subscribe to
 websocket `newHeads` as the wakeup signal, then fetch confirmed logs through
 HTTP RPC before applying updates.
 
