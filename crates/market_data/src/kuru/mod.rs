@@ -8,8 +8,8 @@ use crate::evm_rpc::{
     parse_new_head_message,
 };
 use crate::live_publish::{
-    BestEffortNatsPublisher, LiveBookLevel, LiveEnvelopeMeta, LiveMarketDataUpdate, LiveSide,
-    new_publisher_session_id,
+    BestEffortNatsPublisher, LiveBookLevel, LiveEnvelopeMeta, LiveMarketDataUpdate,
+    live_updates_from_market_data_updates, new_publisher_session_id,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Codec, Decimal, Schema, Writer, types::Value};
@@ -35,12 +35,14 @@ mod checkpoint;
 mod config;
 mod decode;
 mod market;
+pub(crate) mod normalize;
 mod rpc;
 mod types;
 mod writer;
 
 use self::{
-    app::*, avro::*, checkpoint::*, config::*, decode::*, market::*, rpc::*, types::*, writer::*,
+    app::*, avro::*, checkpoint::*, config::*, decode::*, market::*, normalize::*, rpc::*,
+    types::*, writer::*,
 };
 
 const DEFAULT_MARKET_SYMBOL: &str = "MON/USDC";

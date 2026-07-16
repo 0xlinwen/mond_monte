@@ -679,11 +679,9 @@ fn live_maker_fill_trade_uses_taker_side() {
         .unwrap();
 
     assert!(matches!(
-        &updates[1],
-        LiveMarketDataUpdate::Trade {
-            side: LiveSide::Sell,
-            ..
-        }
+        &updates[0],
+        LiveMarketDataUpdate::PerplMakerOrderFilled { update }
+            if update.taker_side == algo_mm_core::Side::Sell
     ));
 }
 

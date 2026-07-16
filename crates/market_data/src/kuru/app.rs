@@ -84,6 +84,7 @@ impl App {
                 })
                 .transpose()?
                 .unwrap_or_default();
+            let normalizer = normalizer_from_active_orders(orders.values(), &params)?;
 
             let codec = config.avro_codec.codec();
             let incremental_writer = RotatingAvroWriter::new(
@@ -114,6 +115,7 @@ impl App {
                     publisher_session_id: publisher_session_id.clone(),
                     live_sequence_number: 0,
                     orders,
+                    normalizer,
                     last_position: cp_market
                         .and_then(|market| market.last_position.clone())
                         .map(|position| position.to_position())
@@ -263,6 +265,7 @@ impl App {
             })
             .transpose()?
             .unwrap_or_default();
+        let normalizer = normalizer_from_active_orders(orders.values(), &params)?;
 
         let codec = self.config.avro_codec.codec();
         let incremental_writer = RotatingAvroWriter::new(
@@ -293,6 +296,7 @@ impl App {
                 publisher_session_id: self.publisher_session_id.clone(),
                 live_sequence_number: 0,
                 orders,
+                normalizer,
                 last_position: cp_market
                     .and_then(|market| market.last_position.clone())
                     .map(|position| position.to_position())

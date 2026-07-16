@@ -32,20 +32,6 @@ impl Side {
             Side::Sell => Value::Enum(2, "Sell".to_string()),
         }
     }
-
-    pub(super) fn live_side(self) -> LiveSide {
-        match self {
-            Side::Buy => LiveSide::Buy,
-            Side::Sell => LiveSide::Sell,
-        }
-    }
-
-    pub(super) fn opposite(self) -> Self {
-        match self {
-            Side::Buy => Side::Sell,
-            Side::Sell => Side::Buy,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

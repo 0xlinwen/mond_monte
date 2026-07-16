@@ -131,6 +131,7 @@ fn snapshot_metadata_uses_last_applied_market_position() {
         publisher_session_id: "test-session".to_string(),
         live_sequence_number: 0,
         orders: HashMap::new(),
+        normalizer: KuruBookState::default(),
         last_position: Some(PersistedPosition {
             block_number: 82779718,
             transaction_index: 2,

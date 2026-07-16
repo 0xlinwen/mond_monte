@@ -96,13 +96,6 @@ pub(super) enum KnownSide {
 }
 
 impl KnownSide {
-    pub(super) fn live_side(self) -> LiveSide {
-        match self {
-            Self::Buy => LiveSide::Buy,
-            Self::Sell => LiveSide::Sell,
-        }
-    }
-
     pub(super) fn opposite(self) -> Self {
         match self {
             Self::Buy => Self::Sell,

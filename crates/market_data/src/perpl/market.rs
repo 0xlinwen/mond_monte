@@ -1,4 +1,8 @@
 use super::*;
+use crate::live_publish::live_updates_from_market_data_updates;
+use algo_mm_core::{InstrumentId, Side as CoreSide, Timestamp};
+use algo_mm_engine::{MarketDataUpdate, PerplMakerOrderFilledUpdate, PerplSourceEventType};
+use algo_mm_feed::{BlockchainAttrs, BookUpdate, OrderBookUpdate, TradeUpdate};
 
 pub(super) fn order_change_book_attrs(
     markets: &HashMap<u64, MarketRuntime>,
@@ -79,112 +83,63 @@ impl MarketRuntime {
         payload: &NormalizedPayload,
     ) -> Result<Vec<LiveMarketDataUpdate>> {
         match payload {
-            NormalizedPayload::OrderPlaced(order) | NormalizedPayload::OrderChanged(order) => {
-                Ok(vec![self.live_order_delta(order)?])
+            NormalizedPayload::OrderPlaced(order) => {
+                self.live_order_delta(event, order, PerplSourceEventType::OrderPlaced)
+            }
+            NormalizedPayload::OrderChanged(order) => {
+                self.live_order_delta(event, order, PerplSourceEventType::OrderChanged)
             }
             NormalizedPayload::OrderCancelled {
                 account_id,
                 order_id,
                 ..
+            } => {
+                let previous_order = self.orders.get(&OrderKey::new(*account_id, *order_id));
+                let Some(previous_order) = previous_order else {
+                    return Ok(Vec::new());
+                };
+                self.live_order_removal(event, previous_order, PerplSourceEventType::OrderCancelled)
             }
-            | NormalizedPayload::AuthorityCancelled {
+            NormalizedPayload::AuthorityCancelled {
                 account_id,
                 order_id,
                 ..
             } => {
                 let previous_order = self.orders.get(&OrderKey::new(*account_id, *order_id));
-                let Some(side) = previous_order.map(|order| order.side) else {
+                let Some(previous_order) = previous_order else {
                     return Ok(Vec::new());
                 };
-                let Some(price) = previous_order
-                    .map(|order| {
-                        scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals)
-                    })
-                    .transpose()?
-                else {
-                    return Ok(Vec::new());
-                };
-                Ok(vec![LiveMarketDataUpdate::OrderBookDelta {
-                    side: side.live_side(),
-                    price,
-                    qty_before: None,
-                    qty_after: 0.0,
-                    order_id: perpl_order_id(*account_id, *order_id),
-                    order_qty_after: 0.0,
-                    previous_order_side: None,
-                    previous_order_price: None,
-                }])
+                self.live_order_removal(
+                    event,
+                    previous_order,
+                    PerplSourceEventType::OrderCancelledByAuthority,
+                )
             }
             NormalizedPayload::ClearingOrder {
                 account_id,
                 order_id,
-                price_raw,
                 ..
             } => {
                 let previous_order = self.orders.get(&OrderKey::new(*account_id, *order_id));
-                let Some(side) = previous_order.map(|order| order.side) else {
+                let Some(previous_order) = previous_order else {
                     return Ok(Vec::new());
                 };
-                let price = previous_order
-                    .map(|order| {
-                        scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals)
-                    })
-                    .transpose()?
-                    .or_else(|| {
-                        price_raw
-                            .as_ref()
-                            .map(|raw| scaled_biguint_to_f64(raw, self.config.price_decimals))
-                            .transpose()
-                            .ok()
-                            .flatten()
-                    });
-                let Some(price) = price else {
-                    return Ok(Vec::new());
-                };
-                Ok(vec![LiveMarketDataUpdate::OrderBookDelta {
-                    side: side.live_side(),
-                    price,
-                    qty_before: None,
-                    qty_after: 0.0,
-                    order_id: perpl_order_id(*account_id, *order_id),
-                    order_qty_after: 0.0,
-                    previous_order_side: None,
-                    previous_order_price: None,
-                }])
+                self.live_order_removal(event, previous_order, PerplSourceEventType::ClearingOrder)
             }
             NormalizedPayload::MakerOrderSettlementFailed {
                 account_id,
                 order_id,
-                order_type,
-                price_raw,
                 ..
             } => {
                 let previous_order = self.orders.get(&OrderKey::new(*account_id, *order_id));
-                let Some(side) = previous_order
-                    .map(|order| order.side)
-                    .or_else(|| OrderType::parse(*order_type).side())
-                else {
+                let Some(previous_order) = previous_order else {
                     return Ok(Vec::new());
                 };
-                let price = previous_order
-                    .map(|order| {
-                        scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals)
-                    })
-                    .transpose()?
-                    .unwrap_or(scaled_biguint_to_f64(
-                        price_raw,
-                        self.config.price_decimals,
-                    )?);
-                Ok(vec![LiveMarketDataUpdate::OrderBookDelta {
-                    side: side.live_side(),
-                    price,
-                    qty_before: None,
-                    qty_after: 0.0,
-                    order_id: perpl_order_id(*account_id, *order_id),
-                    order_qty_after: 0.0,
-                    previous_order_side: None,
-                    previous_order_price: None,
-                }])
+                self.live_order_removal(
+                    event,
+                    previous_order,
+                    PerplSourceEventType::MakerOrderSettlementFailed,
+                )
             }
             NormalizedPayload::MakerOrderFilled(fill) => {
                 let key = OrderKey::new(fill.account_id, fill.order_id);
@@ -201,32 +156,50 @@ impl MarketRuntime {
                 let side = order_before.side;
                 let price =
                     scaled_biguint_to_f64(&order_before.price_raw, self.config.price_decimals)?;
+                let trade_price =
+                    scaled_biguint_to_f64(&fill.price_raw, self.config.price_decimals)?;
                 let filled_lot =
                     scaled_biguint_to_f64(&fill.filled_lot_raw, self.config.size_decimals)?;
                 let remaining_lot =
                     scaled_biguint_to_f64(&remaining_lot_raw, self.config.size_decimals)?;
-                Ok(vec![
-                    LiveMarketDataUpdate::OrderBookDelta {
-                        side: side.live_side(),
-                        price,
-                        qty_before: None,
-                        qty_after: remaining_lot,
-                        order_id: perpl_order_id(fill.account_id, fill.order_id),
-                        order_qty_after: remaining_lot,
-                        previous_order_side: None,
-                        previous_order_price: None,
-                    },
-                    LiveMarketDataUpdate::Trade {
-                        side: side.taker_live_side(),
-                        price,
-                        quantity: filled_lot,
-                        trade_id: Some(format!(
-                            "{}:{}",
-                            hash_hex(&event.transaction_hash),
-                            event.log_index
-                        )),
-                    },
-                ])
+                let previous_lot =
+                    scaled_biguint_to_f64(&order_before.lot_raw, self.config.size_decimals)?;
+                let qty_before = self.quantity_at(side, price)?;
+                let qty_after = (qty_before - previous_lot + remaining_lot).max(0.0);
+                let order_book_update = order_book_update(
+                    event.timestamp_ns,
+                    side,
+                    price,
+                    qty_before,
+                    qty_after,
+                    perpl_order_id(fill.account_id, fill.order_id),
+                    remaining_lot,
+                    None,
+                    blockchain_attrs_from_event(event),
+                )?;
+                Ok(live_updates_from_market_data_updates(vec![
+                    MarketDataUpdate::perpl_maker_order_filled(
+                        self.instrument_id(),
+                        PerplMakerOrderFilledUpdate {
+                            order_book_update,
+                            trade_update: TradeUpdate::new(
+                                timestamp_from_i64(event.timestamp_ns)?,
+                                opposite_core_side(side),
+                                trade_price,
+                                filled_lot,
+                            ),
+                            order_id: fill.order_id,
+                            account_id: fill.account_id,
+                            maker_side: core_side(side),
+                            taker_side: opposite_core_side(side),
+                            price_raw: fill.price_raw.to_string(),
+                            price: trade_price,
+                            filled_lot_raw: fill.filled_lot_raw.to_string(),
+                            filled_lot,
+                            remaining_lot: Some(remaining_lot),
+                        },
+                    ),
+                ]))
             }
             NormalizedPayload::OrderRequest(_)
             | NormalizedPayload::TakerOrderFilled(_)
@@ -237,25 +210,45 @@ impl MarketRuntime {
         }
     }
 
-    pub(super) fn live_order_delta(&self, order: &NormalizedOrder) -> Result<LiveMarketDataUpdate> {
+    pub(super) fn live_order_delta(
+        &self,
+        event: &DecodedEvent,
+        order: &NormalizedOrder,
+        source_event_type: PerplSourceEventType,
+    ) -> Result<Vec<LiveMarketDataUpdate>> {
         let order_qty_after = scaled_biguint_to_f64(&order.lot_raw, self.config.size_decimals)?;
         let previous_order = self.orders.get(&order.key()).filter(|previous| {
             previous.side != order.side || previous.price_raw != order.price_raw
         });
-        let previous_order_side = previous_order.map(|order| order.side.live_side());
         let previous_order_price = previous_order
             .map(|order| scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals))
             .transpose()?;
-        Ok(LiveMarketDataUpdate::OrderBookDelta {
-            side: order.side.live_side(),
-            price: scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals)?,
-            qty_before: None,
-            qty_after: order_qty_after,
-            order_id: perpl_order_id(order.account_id, order.order_id),
+        let price = scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals)?;
+        let qty_before = self.quantity_at(order.side, price)?;
+        let previous_same_location_lot = self
+            .orders
+            .get(&order.key())
+            .filter(|previous| previous.side == order.side && previous.price_raw == order.price_raw)
+            .map(|previous| scaled_biguint_to_f64(&previous.lot_raw, self.config.size_decimals))
+            .transpose()?
+            .unwrap_or(0.0);
+        let qty_after = (qty_before - previous_same_location_lot + order_qty_after).max(0.0);
+        let previous_location = previous_order
+            .and_then(|previous| previous_order_price.map(|price| (previous.side, price)));
+        let update = order_book_update(
+            event.timestamp_ns,
+            order.side,
+            price,
+            qty_before,
+            qty_after,
+            perpl_order_id(order.account_id, order.order_id),
             order_qty_after,
-            previous_order_side,
-            previous_order_price,
-        })
+            previous_location,
+            blockchain_attrs_from_event(event),
+        )?;
+        Ok(live_updates_from_market_data_updates(vec![
+            MarketDataUpdate::perpl_order_update(self.instrument_id(), source_event_type, update),
+        ]))
     }
 
     pub(super) fn live_snapshot_update(&self) -> Result<LiveMarketDataUpdate> {
@@ -291,6 +284,22 @@ impl MarketRuntime {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(LiveMarketDataUpdate::BookSnapshot { bids, asks })
+    }
+
+    fn quantity_at(&self, side: BookSide, price: f64) -> Result<f64> {
+        self.orders
+            .values()
+            .filter(|order| order.side == side)
+            .map(|order| {
+                let order_price =
+                    scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals)?;
+                if order_price == price {
+                    scaled_biguint_to_f64(&order.lot_raw, self.config.size_decimals)
+                } else {
+                    Ok(0.0)
+                }
+            })
+            .sum()
     }
 
     pub(super) fn insert_order(&mut self, order: &NormalizedOrder, event: &DecodedEvent) {
@@ -391,19 +400,52 @@ impl MarketRuntime {
             .orders
             .values()
             .filter(|order| order.expires_before(block_number))
-            .map(|order| self.live_order_removal(order))
+            .map(|order| self.live_order_removal_delta(order))
             .collect::<Result<Vec<_>>>()?;
         self.orders
             .retain(|_, order| !order.expires_before(block_number));
         Ok(expired_updates)
     }
 
-    pub(super) fn live_order_removal(&self, order: &ActiveOrder) -> Result<LiveMarketDataUpdate> {
+    pub(super) fn live_order_removal(
+        &self,
+        event: &DecodedEvent,
+        order: &ActiveOrder,
+        source_event_type: PerplSourceEventType,
+    ) -> Result<Vec<LiveMarketDataUpdate>> {
+        let price = scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals)?;
+        let order_lot = scaled_biguint_to_f64(&order.lot_raw, self.config.size_decimals)?;
+        let qty_before = self.quantity_at(order.side, price)?;
+        let qty_after = (qty_before - order_lot).max(0.0);
+        let update = order_book_update(
+            event.timestamp_ns,
+            order.side,
+            price,
+            qty_before,
+            qty_after,
+            perpl_order_id(order.account_id, order.order_id),
+            0.0,
+            None,
+            blockchain_attrs_from_event(event),
+        )?;
+        Ok(live_updates_from_market_data_updates(vec![
+            MarketDataUpdate::perpl_order_update(self.instrument_id(), source_event_type, update),
+        ]))
+    }
+
+    pub(super) fn live_order_removal_delta(
+        &self,
+        order: &ActiveOrder,
+    ) -> Result<LiveMarketDataUpdate> {
+        let price = scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals)?;
+        let order_lot = scaled_biguint_to_f64(&order.lot_raw, self.config.size_decimals)?;
+        let qty_before = self.quantity_at(order.side, price)?;
+        let qty_after = (qty_before - order_lot).max(0.0);
         Ok(LiveMarketDataUpdate::OrderBookDelta {
             side: order.side.live_side(),
-            price: scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals)?,
-            qty_before: None,
-            qty_after: 0.0,
+            price,
+            qty_before: Some(qty_before),
+            qty_after,
             order_id: perpl_order_id(order.account_id, order.order_id),
             order_qty_after: 0.0,
             previous_order_side: None,
@@ -415,5 +457,61 @@ impl MarketRuntime {
         let sequence = self.next_queue_sequence;
         self.next_queue_sequence = self.next_queue_sequence.saturating_add(1);
         sequence
+    }
+
+    fn instrument_id(&self) -> InstrumentId {
+        InstrumentId::from(format!("PERPL.{}", self.config.symbol.to_ascii_uppercase()))
+    }
+}
+
+fn order_book_update(
+    timestamp_ns: i64,
+    side: BookSide,
+    price: f64,
+    qty_before: f64,
+    qty_after: f64,
+    order_id: String,
+    order_qty_after: f64,
+    previous_location: Option<(BookSide, f64)>,
+    attrs: BlockchainAttrs,
+) -> Result<OrderBookUpdate> {
+    let mut update = OrderBookUpdate::new(
+        BookUpdate::new(
+            timestamp_from_i64(timestamp_ns)?,
+            core_side(side),
+            price,
+            qty_before,
+            qty_after,
+        ),
+        order_id,
+        order_qty_after,
+    )
+    .with_blockchain_attrs(attrs);
+    if let Some((previous_side, previous_price)) = previous_location {
+        update = update.with_previous_order_location(core_side(previous_side), previous_price);
+    }
+    Ok(update)
+}
+
+fn timestamp_from_i64(timestamp_ns: i64) -> Result<Timestamp> {
+    Timestamp::try_from(timestamp_ns).context("market-data timestamp is negative")
+}
+
+fn blockchain_attrs_from_event(event: &DecodedEvent) -> BlockchainAttrs {
+    BlockchainAttrs::new(event.block_number, event.transaction_index, event.log_index)
+        .with_transaction_hash(hash_hex(&event.transaction_hash))
+}
+
+fn core_side(side: BookSide) -> CoreSide {
+    match side {
+        BookSide::Buy => CoreSide::Buy,
+        BookSide::Sell => CoreSide::Sell,
+    }
+}
+
+fn opposite_core_side(side: BookSide) -> CoreSide {
+    match side {
+        BookSide::Buy => CoreSide::Sell,
+        BookSide::Sell => CoreSide::Buy,
     }
 }

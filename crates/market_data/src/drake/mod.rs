@@ -9,7 +9,7 @@ use crate::evm_rpc::{
     parse_new_head_message, to_hex_quantity,
 };
 use crate::live_publish::{
-    BestEffortNatsPublisher, LiveBookLevel, LiveEnvelopeMeta, LiveMarketDataUpdate, LiveSide,
+    BestEffortNatsPublisher, LiveBookLevel, LiveEnvelopeMeta, LiveMarketDataUpdate,
     new_publisher_session_id,
 };
 use anyhow::{Context, Result, anyhow, bail};

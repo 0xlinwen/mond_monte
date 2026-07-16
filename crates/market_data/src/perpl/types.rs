@@ -62,13 +62,6 @@ impl BookSide {
             BookSide::Sell => LiveSide::Sell,
         }
     }
-
-    pub(super) fn taker_live_side(self) -> LiveSide {
-        match self {
-            BookSide::Buy => LiveSide::Sell,
-            BookSide::Sell => LiveSide::Buy,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

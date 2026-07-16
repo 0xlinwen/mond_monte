@@ -1,10 +1,15 @@
 use crate::live_publish::market_data_subject;
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_engine::{
-    BookSnapshot, ChangeOrderUpdate, GenericSourceEventType, MarketDataPacket, MarketDataUpdate,
-    MarketDataUpdatePayload, MarketUpdateHeader, OrderUpdate, SourceEventType,
+    BookSnapshot, ChangeOrderUpdate, DrakeAddOrderUpdate, DrakeCancelOrderUpdate,
+    DrakeChangeOrderUpdate, DrakeSourceEventType, DrakeTradeOrderUpdate, GenericSourceEventType,
+    KuruAddOrderUpdate, KuruCancelOrderUpdate, KuruSourceEventType, KuruTradeOrderUpdate,
+    MarketDataPacket, MarketDataUpdate, MarketDataUpdatePayload, MarketUpdateHeader, OrderUpdate,
+    PerplMakerOrderFilledUpdate, PerplSourceEventType, SourceEventType,
 };
-use algo_mm_feed::{BookUpdate, FeedBookLevel, MultiLevelBookUpdate, OrderBookUpdate, TradeUpdate};
+use algo_mm_feed::{
+    BlockchainAttrs, BookUpdate, FeedBookLevel, MultiLevelBookUpdate, OrderBookUpdate, TradeUpdate,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value as JsonValue;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -344,6 +349,183 @@ fn parse_normalized_update(
                 ))),
             )])
         }
+        "kuruaddorder" => {
+            let order_book_update = order_book_update_from_value(value, timestamp_ns)?;
+            let source_event_type = kuru_source_event_type_from_value(value)?;
+            Ok(vec![MarketDataUpdate::kuru_add_order(
+                instrument,
+                source_event_type,
+                KuruAddOrderUpdate {
+                    order_book_update,
+                    order_id: required_i64(value, &["order_id", "orderId"])?,
+                    owner: required_string(value, &["owner"])?,
+                    side: side_from_value(value, &["side"])?,
+                    price_raw: required_i64(value, &["price_raw", "priceRaw"])?,
+                    price: required_f64(value, &["price"])?,
+                    size_raw: required_string(value, &["size_raw", "sizeRaw"])?,
+                    size: required_f64(value, &["size"])?,
+                    flipped_id: optional_i64(value, &["flipped_id", "flippedId"])?.unwrap_or(0),
+                    flipped_price_raw: optional_i64(
+                        value,
+                        &["flipped_price_raw", "flippedPriceRaw"],
+                    )?
+                    .unwrap_or(0),
+                    flipped_price: optional_f64(value, &["flipped_price", "flippedPrice"])?
+                        .unwrap_or(0.0),
+                },
+            )])
+        }
+        "kurucancelorder" => {
+            let order_book_update = order_book_update_from_value(value, timestamp_ns)?;
+            Ok(vec![MarketDataUpdate::kuru_cancel_order(
+                instrument,
+                KuruCancelOrderUpdate {
+                    order_book_update,
+                    order_id: required_i64(value, &["order_id", "orderId"])?,
+                    owner: required_string(value, &["owner"])?,
+                    side: side_from_value(value, &["side"])?,
+                    price_raw: required_i64(value, &["price_raw", "priceRaw"])?,
+                    price: required_f64(value, &["price"])?,
+                    size_raw: required_string(value, &["size_raw", "sizeRaw"])?,
+                    size: required_f64(value, &["size"])?,
+                },
+            )])
+        }
+        "kurutradeorder" => {
+            let order_book_update = order_book_update_from_value(value, timestamp_ns)?;
+            let taker_side = side_from_value(value, &["taker_side", "takerSide"])?;
+            let price = required_f64(value, &["price"])?;
+            let filled_size = required_f64(value, &["filled_size", "filledSize"])?;
+            Ok(vec![MarketDataUpdate::kuru_trade_order(
+                instrument,
+                KuruTradeOrderUpdate {
+                    order_book_update,
+                    trade_update: TradeUpdate::new(timestamp_ns, taker_side, price, filled_size),
+                    order_id: required_i64(value, &["order_id", "orderId"])?,
+                    maker: required_string(value, &["maker"])?,
+                    taker: required_string(value, &["taker"])?,
+                    maker_side: side_from_value(value, &["maker_side", "makerSide"])?,
+                    taker_side,
+                    price_raw: required_string(value, &["price_raw", "priceRaw"])?,
+                    price,
+                    filled_size_raw: required_string(value, &["filled_size_raw", "filledSizeRaw"])?,
+                    filled_size,
+                    remaining_size_raw: required_string(
+                        value,
+                        &["remaining_size_raw", "remainingSizeRaw"],
+                    )?,
+                    remaining_size: required_f64(value, &["remaining_size", "remainingSize"])?,
+                    notional: required_f64(value, &["notional"])?,
+                },
+            )])
+        }
+        "perplorderupdate" => {
+            let order_book_update = order_book_update_from_value(value, timestamp_ns)?;
+            let source_event_type = perpl_source_event_type_from_value(value)?;
+            Ok(vec![MarketDataUpdate::perpl_order_update(
+                instrument,
+                source_event_type,
+                order_book_update,
+            )])
+        }
+        "perplmakerorderfilled" => {
+            let order_book_update = order_book_update_from_value(value, timestamp_ns)?;
+            let taker_side = side_from_value(value, &["taker_side", "takerSide"])?;
+            let price = required_f64(value, &["price"])?;
+            let filled_lot = required_f64(value, &["filled_lot", "filledLot"])?;
+            Ok(vec![MarketDataUpdate::perpl_maker_order_filled(
+                instrument,
+                PerplMakerOrderFilledUpdate {
+                    order_book_update,
+                    trade_update: TradeUpdate::new(timestamp_ns, taker_side, price, filled_lot),
+                    order_id: required_u64(value, &["order_id", "orderId"])?,
+                    account_id: required_u64(value, &["account_id", "accountId"])?,
+                    maker_side: side_from_value(value, &["maker_side", "makerSide"])?,
+                    taker_side,
+                    price_raw: required_string(value, &["price_raw", "priceRaw"])?,
+                    price,
+                    filled_lot_raw: required_string(value, &["filled_lot_raw", "filledLotRaw"])?,
+                    filled_lot,
+                    remaining_lot: optional_f64(value, &["remaining_lot", "remainingLot"])?,
+                },
+            )])
+        }
+        "drakeaddorder" => {
+            let order_book_update = order_book_update_from_value(value, timestamp_ns)?;
+            Ok(vec![MarketDataUpdate::drake_add_order(
+                instrument,
+                DrakeAddOrderUpdate {
+                    order_book_update,
+                    order_id: required_u64(value, &["order_id", "orderId"])?,
+                    portfolio: string_field(value, &["portfolio"]),
+                    side: side_from_value(value, &["side"])?,
+                    price_raw: required_string(value, &["price_raw", "priceRaw"])?,
+                    price: required_f64(value, &["price"])?,
+                    size_raw: required_string(value, &["size_raw", "sizeRaw"])?,
+                    size: required_f64(value, &["size"])?,
+                },
+            )])
+        }
+        "drakechangeorder" => {
+            let order_book_update = order_book_update_from_value(value, timestamp_ns)?;
+            Ok(vec![MarketDataUpdate::drake_change_order(
+                instrument,
+                DrakeChangeOrderUpdate {
+                    order_book_update,
+                    order_id: required_u64(value, &["order_id", "orderId"])?,
+                    portfolio: string_field(value, &["portfolio"]),
+                    side: side_from_value(value, &["side"])?,
+                    price_raw: required_string(value, &["price_raw", "priceRaw"])?,
+                    price: required_f64(value, &["price"])?,
+                    size_raw: required_string(value, &["size_raw", "sizeRaw"])?,
+                    size: required_f64(value, &["size"])?,
+                },
+            )])
+        }
+        "drakecancelorder" => {
+            let order_book_update = order_book_update_from_value(value, timestamp_ns)?;
+            let source_event_type = drake_source_event_type_from_value(value)?;
+            Ok(vec![MarketDataUpdate::drake_cancel_order(
+                instrument,
+                source_event_type,
+                DrakeCancelOrderUpdate {
+                    order_book_update,
+                    order_id: required_u64(value, &["order_id", "orderId"])?,
+                    portfolio: string_field(value, &["portfolio"]),
+                    side: side_from_value(value, &["side"])?,
+                    price_raw: required_string(value, &["price_raw", "priceRaw"])?,
+                    price: required_f64(value, &["price"])?,
+                    size_raw: required_string(value, &["size_raw", "sizeRaw"])?,
+                    size: required_f64(value, &["size"])?,
+                },
+            )])
+        }
+        "drakemakerordermatched" => {
+            let order_book_update = order_book_update_from_value(value, timestamp_ns)?;
+            let taker_side = side_from_value(value, &["taker_side", "takerSide"])?;
+            let price = required_f64(value, &["price"])?;
+            let filled_size = required_f64(value, &["filled_size", "filledSize"])?;
+            Ok(vec![MarketDataUpdate::drake_maker_order_matched(
+                instrument,
+                DrakeTradeOrderUpdate {
+                    order_book_update,
+                    trade_update: TradeUpdate::new(timestamp_ns, taker_side, price, filled_size),
+                    order_id: required_u64(value, &["order_id", "orderId"])?,
+                    portfolio: string_field(value, &["portfolio"]),
+                    maker_side: side_from_value(value, &["maker_side", "makerSide"])?,
+                    taker_side,
+                    price_raw: required_string(value, &["price_raw", "priceRaw"])?,
+                    price,
+                    filled_size_raw: required_string(value, &["filled_size_raw", "filledSizeRaw"])?,
+                    filled_size,
+                    remaining_size_raw: string_field(
+                        value,
+                        &["remaining_size_raw", "remainingSizeRaw"],
+                    ),
+                    remaining_size: optional_f64(value, &["remaining_size", "remainingSize"])?,
+                },
+            )])
+        }
         "trade" => {
             let update = TradeUpdate::new(
                 timestamp_ns,
@@ -421,6 +603,9 @@ fn order_book_update_from_value(
     if let (Some(side), Some(price)) = (previous_side, previous_price) {
         update = update.with_previous_order_location(side, price);
     }
+    if let Some(attrs) = blockchain_attrs_from_value(value)? {
+        update = update.with_blockchain_attrs(attrs);
+    }
     Ok(update)
 }
 
@@ -452,6 +637,30 @@ fn canonical_instrument(exchange: &str, instrument: &str) -> String {
 
 fn required_string(value: &JsonValue, keys: &[&str]) -> Result<String> {
     string_field(value, keys).ok_or_else(|| anyhow!("missing string field {}", keys.join("/")))
+}
+
+fn required_i64(value: &JsonValue, keys: &[&str]) -> Result<i64> {
+    optional_i64(value, keys)?.ok_or_else(|| anyhow!("missing integer field {}", keys.join("/")))
+}
+
+fn required_u64(value: &JsonValue, keys: &[&str]) -> Result<u64> {
+    optional_u64(value, keys)?
+        .ok_or_else(|| anyhow!("missing unsigned integer field {}", keys.join("/")))
+}
+
+fn optional_i64(value: &JsonValue, keys: &[&str]) -> Result<Option<i64>> {
+    field(value, keys)
+        .map(|item| match item {
+            JsonValue::Number(value) => value
+                .as_i64()
+                .or_else(|| value.as_u64().and_then(|value| i64::try_from(value).ok()))
+                .ok_or_else(|| anyhow!("numeric field {} is not an i64", keys.join("/"))),
+            JsonValue::String(value) => value
+                .parse::<i64>()
+                .with_context(|| format!("invalid i64 field {}={value}", keys.join("/"))),
+            _ => bail!("field {} must be an integer", keys.join("/")),
+        })
+        .transpose()
 }
 
 fn string_field(value: &JsonValue, keys: &[&str]) -> Option<String> {
@@ -492,6 +701,75 @@ fn optional_u64(value: &JsonValue, keys: &[&str]) -> Result<Option<u64>> {
             _ => bail!("field {} must be an unsigned integer", keys.join("/")),
         })
         .transpose()
+}
+
+fn blockchain_attrs_from_value(value: &JsonValue) -> Result<Option<BlockchainAttrs>> {
+    let attrs_value = field(value, &["blockchain_attrs", "blockchainAttrs"]).unwrap_or(value);
+    let Some(block_number) = optional_u64(attrs_value, &["block_number", "blockNumber"])? else {
+        return Ok(None);
+    };
+    let log_index = optional_u64(attrs_value, &["log_index", "logIndex"])?
+        .ok_or_else(|| anyhow!("blockchain attrs missing log_index/logIndex"))?;
+    let mut attrs = BlockchainAttrs::new_optional(
+        block_number,
+        optional_u64(attrs_value, &["transaction_index", "transactionIndex"])?,
+        log_index,
+    );
+    if let Some(transaction_hash) =
+        string_field(attrs_value, &["transaction_hash", "transactionHash"])
+    {
+        attrs = attrs.with_transaction_hash(transaction_hash);
+    }
+    Ok(Some(attrs))
+}
+
+fn kuru_source_event_type_from_value(value: &JsonValue) -> Result<KuruSourceEventType> {
+    let raw = string_field(value, &["source_event_type", "sourceEventType"])
+        .unwrap_or_else(|| "OrderCreated".to_owned());
+    match normalized_token(&raw).as_str() {
+        "ordercreated" => Ok(KuruSourceEventType::OrderCreated),
+        "flipordercreated" => Ok(KuruSourceEventType::FlipOrderCreated),
+        "flippedordercreated" => Ok(KuruSourceEventType::FlippedOrderCreated),
+        "ordercanceled" | "ordercancelled" => Ok(KuruSourceEventType::OrderCanceled),
+        "trade" => Ok(KuruSourceEventType::Trade),
+        "orderbooksnapshot" => Ok(KuruSourceEventType::OrderBookSnapshot),
+        other => bail!("unsupported Kuru source event type {other}"),
+    }
+}
+
+fn perpl_source_event_type_from_value(value: &JsonValue) -> Result<PerplSourceEventType> {
+    let raw = required_string(value, &["source_event_type", "sourceEventType"])?;
+    match normalized_token(&raw).as_str() {
+        "orderbooksnapshot" => Ok(PerplSourceEventType::OrderBookSnapshot),
+        "orderplaced" => Ok(PerplSourceEventType::OrderPlaced),
+        "orderchanged" => Ok(PerplSourceEventType::OrderChanged),
+        "ordercancelled" | "ordercanceled" => Ok(PerplSourceEventType::OrderCancelled),
+        "ordercancelledbyauthority" | "ordercanceledbyauthority" => {
+            Ok(PerplSourceEventType::OrderCancelledByAuthority)
+        }
+        "clearingorder" => Ok(PerplSourceEventType::ClearingOrder),
+        "makerorderfilled" => Ok(PerplSourceEventType::MakerOrderFilled),
+        "takerorderfilled" => Ok(PerplSourceEventType::TakerOrderFilled),
+        "orderrequest" => Ok(PerplSourceEventType::OrderRequest),
+        "orderpostfailed" => Ok(PerplSourceEventType::OrderPostFailed),
+        "unabletocancelorder" => Ok(PerplSourceEventType::UnableToCancelOrder),
+        "makerordersettlementfailed" => Ok(PerplSourceEventType::MakerOrderSettlementFailed),
+        other => bail!("unsupported Perpl source event type {other}"),
+    }
+}
+
+fn drake_source_event_type_from_value(value: &JsonValue) -> Result<DrakeSourceEventType> {
+    let raw = required_string(value, &["source_event_type", "sourceEventType"])?;
+    match normalized_token(&raw).as_str() {
+        "orderbooksnapshot" => Ok(DrakeSourceEventType::OrderBookSnapshot),
+        "limitordercreated" => Ok(DrakeSourceEventType::LimitOrderCreated),
+        "limitordermodified" => Ok(DrakeSourceEventType::LimitOrderModified),
+        "ordercancelled" | "ordercanceled" => Ok(DrakeSourceEventType::OrderCancelled),
+        "orderrejectedandremoved" => Ok(DrakeSourceEventType::OrderRejectedAndRemoved),
+        "orderstatechanged" => Ok(DrakeSourceEventType::OrderStateChanged),
+        "makerordermatched" => Ok(DrakeSourceEventType::MakerOrderMatched),
+        other => bail!("unsupported Drake source event type {other}"),
+    }
 }
 
 fn side_from_value(value: &JsonValue, keys: &[&str]) -> Result<Side> {

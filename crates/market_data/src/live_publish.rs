@@ -1,4 +1,12 @@
 use algo_mm_core::Side;
+use algo_mm_engine::{
+    AddOrderUpdate, CancelOrderUpdate, ChangeOrderUpdate, DrakeAddOrderUpdate,
+    DrakeCancelOrderUpdate, DrakeChangeOrderUpdate, DrakeSourceEventType, DrakeTradeOrderUpdate,
+    KuruAddOrderUpdate, KuruCancelOrderUpdate, KuruSourceEventType, KuruTradeOrderUpdate,
+    MarketDataUpdate, MarketDataUpdatePayload, OrderUpdate, PerplMakerOrderFilledUpdate,
+    PerplSourceEventType, PublicTradeUpdate, SnapshotUpdate, SourceEventType, TradeOrderUpdate,
+};
+use algo_mm_feed::{BlockchainAttrs, FeedBookLevel, OrderBookUpdate};
 use serde_json::{Value as JsonValue, json};
 use std::{
     env,
@@ -168,6 +176,36 @@ pub enum LiveMarketDataUpdate {
         previous_order_side: Option<LiveSide>,
         previous_order_price: Option<f64>,
     },
+    KuruAddOrder {
+        source_event_type: KuruSourceEventType,
+        update: KuruAddOrderUpdate,
+    },
+    KuruCancelOrder {
+        update: KuruCancelOrderUpdate,
+    },
+    KuruTradeOrder {
+        update: KuruTradeOrderUpdate,
+    },
+    PerplOrderUpdate {
+        source_event_type: PerplSourceEventType,
+        update: OrderBookUpdate,
+    },
+    PerplMakerOrderFilled {
+        update: PerplMakerOrderFilledUpdate,
+    },
+    DrakeAddOrder {
+        update: DrakeAddOrderUpdate,
+    },
+    DrakeChangeOrder {
+        update: DrakeChangeOrderUpdate,
+    },
+    DrakeCancelOrder {
+        source_event_type: DrakeSourceEventType,
+        update: DrakeCancelOrderUpdate,
+    },
+    DrakeMakerOrderMatched {
+        update: DrakeTradeOrderUpdate,
+    },
     Trade {
         side: LiveSide,
         price: f64,
@@ -191,6 +229,117 @@ impl From<Side> for LiveSide {
             Side::Buy => Self::Buy,
             Side::Sell => Self::Sell,
         }
+    }
+}
+
+pub fn live_updates_from_market_data_updates(
+    updates: Vec<MarketDataUpdate>,
+) -> Vec<LiveMarketDataUpdate> {
+    updates
+        .into_iter()
+        .filter_map(live_update_from_market_data_update)
+        .collect()
+}
+
+fn live_update_from_market_data_update(update: MarketDataUpdate) -> Option<LiveMarketDataUpdate> {
+    let source_event_type = update.header.source_event_type;
+    match update.payload {
+        MarketDataUpdatePayload::Snapshot(SnapshotUpdate::BookSnapshot(snapshot)) => {
+            Some(LiveMarketDataUpdate::BookSnapshot {
+                bids: snapshot
+                    .bids
+                    .iter()
+                    .map(live_book_level_from_feed_level)
+                    .collect(),
+                asks: snapshot
+                    .asks
+                    .iter()
+                    .map(live_book_level_from_feed_level)
+                    .collect(),
+            })
+        }
+        MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::Kuru(kuru))) => {
+            let source_event_type = match source_event_type {
+                SourceEventType::Kuru(source_event_type) => source_event_type,
+                _ => KuruSourceEventType::OrderCreated,
+            };
+            Some(LiveMarketDataUpdate::KuruAddOrder {
+                source_event_type,
+                update: kuru,
+            })
+        }
+        MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::Drake(drake))) => {
+            Some(LiveMarketDataUpdate::DrakeAddOrder { update: drake })
+        }
+        MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::Kuru(kuru))) => {
+            Some(LiveMarketDataUpdate::KuruCancelOrder { update: kuru })
+        }
+        MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::Drake(drake))) => {
+            let source_event_type = match source_event_type {
+                SourceEventType::Drake(source_event_type) => source_event_type,
+                _ => DrakeSourceEventType::OrderCancelled,
+            };
+            Some(LiveMarketDataUpdate::DrakeCancelOrder {
+                source_event_type,
+                update: drake,
+            })
+        }
+        MarketDataUpdatePayload::Order(OrderUpdate::Change(ChangeOrderUpdate::Drake(drake))) => {
+            Some(LiveMarketDataUpdate::DrakeChangeOrder { update: drake })
+        }
+        MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Kuru(kuru)) => {
+            Some(LiveMarketDataUpdate::KuruTradeOrder { update: kuru })
+        }
+        MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(perpl)) => {
+            Some(LiveMarketDataUpdate::PerplMakerOrderFilled { update: perpl })
+        }
+        MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Drake(drake)) => {
+            Some(LiveMarketDataUpdate::DrakeMakerOrderMatched { update: drake })
+        }
+        MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::BookUpdate(update)))
+        | MarketDataUpdatePayload::Order(OrderUpdate::Change(ChangeOrderUpdate::BookUpdate(
+            update,
+        )))
+        | MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::BookUpdate(
+            update,
+        ))) => Some(live_order_book_delta_from_update(source_event_type, update)),
+        MarketDataUpdatePayload::PublicTrade(PublicTradeUpdate::TradeUpdate(update)) => {
+            Some(LiveMarketDataUpdate::Trade {
+                side: update.side.into(),
+                price: update.price,
+                quantity: update.size,
+                trade_id: None,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn live_book_level_from_feed_level(level: &FeedBookLevel) -> LiveBookLevel {
+    LiveBookLevel::new(level.price, level.quantity())
+}
+
+fn live_order_book_delta_from_update(
+    source_event_type: SourceEventType,
+    update: OrderBookUpdate,
+) -> LiveMarketDataUpdate {
+    if let SourceEventType::Perpl(source_event_type) = source_event_type {
+        return LiveMarketDataUpdate::PerplOrderUpdate {
+            source_event_type,
+            update,
+        };
+    }
+    let previous_order_side = update.previous_order_side.map(Into::into);
+    let previous_order_price = update.previous_order_price;
+    LiveMarketDataUpdate::OrderBookDelta {
+        side: update.book_update.side.into(),
+        price: update.book_update.price,
+        qty_before: Some(update.book_update.qty_before),
+        qty_after: update.book_update.qty_after,
+        order_id: update.order_id.to_string(),
+        order_qty_after: update.order_qty_after,
+        previous_order_side,
+        previous_order_price,
     }
 }
 
@@ -406,6 +555,187 @@ fn update_json(update: LiveMarketDataUpdate) -> JsonValue {
             }
             JsonValue::Object(value)
         }
+        LiveMarketDataUpdate::KuruAddOrder {
+            source_event_type,
+            update,
+        } => {
+            let mut value = typed_order_update_json("KuruAddOrder", &update.order_book_update);
+            value.insert(
+                "source_event_type".to_string(),
+                json!(kuru_source_event_type_str(source_event_type)),
+            );
+            value.insert("order_id".to_string(), json!(update.order_id));
+            value.insert("owner".to_string(), json!(update.owner));
+            value.insert(
+                "side".to_string(),
+                json!(LiveSide::from(update.side).as_str()),
+            );
+            value.insert("price_raw".to_string(), json!(update.price_raw));
+            value.insert("price".to_string(), json!(update.price));
+            value.insert("size_raw".to_string(), json!(update.size_raw));
+            value.insert("size".to_string(), json!(update.size));
+            value.insert("flipped_id".to_string(), json!(update.flipped_id));
+            value.insert(
+                "flipped_price_raw".to_string(),
+                json!(update.flipped_price_raw),
+            );
+            value.insert("flipped_price".to_string(), json!(update.flipped_price));
+            JsonValue::Object(value)
+        }
+        LiveMarketDataUpdate::KuruCancelOrder { update } => {
+            let mut value = typed_order_update_json("KuruCancelOrder", &update.order_book_update);
+            value.insert("order_id".to_string(), json!(update.order_id));
+            value.insert("owner".to_string(), json!(update.owner));
+            value.insert(
+                "side".to_string(),
+                json!(LiveSide::from(update.side).as_str()),
+            );
+            value.insert("price_raw".to_string(), json!(update.price_raw));
+            value.insert("price".to_string(), json!(update.price));
+            value.insert("size_raw".to_string(), json!(update.size_raw));
+            value.insert("size".to_string(), json!(update.size));
+            JsonValue::Object(value)
+        }
+        LiveMarketDataUpdate::KuruTradeOrder { update } => {
+            let mut value = typed_order_update_json("KuruTradeOrder", &update.order_book_update);
+            value.insert("order_id".to_string(), json!(update.order_id));
+            value.insert("maker".to_string(), json!(update.maker));
+            value.insert("taker".to_string(), json!(update.taker));
+            value.insert(
+                "maker_side".to_string(),
+                json!(LiveSide::from(update.maker_side).as_str()),
+            );
+            value.insert(
+                "taker_side".to_string(),
+                json!(LiveSide::from(update.taker_side).as_str()),
+            );
+            value.insert("price_raw".to_string(), json!(update.price_raw));
+            value.insert("price".to_string(), json!(update.price));
+            value.insert("filled_size_raw".to_string(), json!(update.filled_size_raw));
+            value.insert("filled_size".to_string(), json!(update.filled_size));
+            value.insert(
+                "remaining_size_raw".to_string(),
+                json!(update.remaining_size_raw),
+            );
+            value.insert("remaining_size".to_string(), json!(update.remaining_size));
+            value.insert("notional".to_string(), json!(update.notional));
+            JsonValue::Object(value)
+        }
+        LiveMarketDataUpdate::PerplOrderUpdate {
+            source_event_type,
+            update,
+        } => {
+            let mut value = typed_order_update_json("PerplOrderUpdate", &update);
+            value.insert(
+                "source_event_type".to_string(),
+                json!(perpl_source_event_type_str(source_event_type)),
+            );
+            JsonValue::Object(value)
+        }
+        LiveMarketDataUpdate::PerplMakerOrderFilled { update } => {
+            let mut value =
+                typed_order_update_json("PerplMakerOrderFilled", &update.order_book_update);
+            value.insert("order_id".to_string(), json!(update.order_id));
+            value.insert("account_id".to_string(), json!(update.account_id));
+            value.insert(
+                "maker_side".to_string(),
+                json!(LiveSide::from(update.maker_side).as_str()),
+            );
+            value.insert(
+                "taker_side".to_string(),
+                json!(LiveSide::from(update.taker_side).as_str()),
+            );
+            value.insert("price_raw".to_string(), json!(update.price_raw));
+            value.insert("price".to_string(), json!(update.price));
+            value.insert("filled_lot_raw".to_string(), json!(update.filled_lot_raw));
+            value.insert("filled_lot".to_string(), json!(update.filled_lot));
+            if let Some(remaining_lot) = update.remaining_lot {
+                value.insert("remaining_lot".to_string(), json!(remaining_lot));
+            }
+            JsonValue::Object(value)
+        }
+        LiveMarketDataUpdate::DrakeAddOrder { update } => {
+            let mut value = typed_order_update_json("DrakeAddOrder", &update.order_book_update);
+            value.insert("order_id".to_string(), json!(update.order_id));
+            if let Some(portfolio) = update.portfolio {
+                value.insert("portfolio".to_string(), json!(portfolio));
+            }
+            value.insert(
+                "side".to_string(),
+                json!(LiveSide::from(update.side).as_str()),
+            );
+            value.insert("price_raw".to_string(), json!(update.price_raw));
+            value.insert("price".to_string(), json!(update.price));
+            value.insert("size_raw".to_string(), json!(update.size_raw));
+            value.insert("size".to_string(), json!(update.size));
+            JsonValue::Object(value)
+        }
+        LiveMarketDataUpdate::DrakeChangeOrder { update } => {
+            let mut value = typed_order_update_json("DrakeChangeOrder", &update.order_book_update);
+            value.insert("order_id".to_string(), json!(update.order_id));
+            if let Some(portfolio) = update.portfolio {
+                value.insert("portfolio".to_string(), json!(portfolio));
+            }
+            value.insert(
+                "side".to_string(),
+                json!(LiveSide::from(update.side).as_str()),
+            );
+            value.insert("price_raw".to_string(), json!(update.price_raw));
+            value.insert("price".to_string(), json!(update.price));
+            value.insert("size_raw".to_string(), json!(update.size_raw));
+            value.insert("size".to_string(), json!(update.size));
+            JsonValue::Object(value)
+        }
+        LiveMarketDataUpdate::DrakeCancelOrder {
+            source_event_type,
+            update,
+        } => {
+            let mut value = typed_order_update_json("DrakeCancelOrder", &update.order_book_update);
+            value.insert(
+                "source_event_type".to_string(),
+                json!(drake_source_event_type_str(source_event_type)),
+            );
+            value.insert("order_id".to_string(), json!(update.order_id));
+            if let Some(portfolio) = update.portfolio {
+                value.insert("portfolio".to_string(), json!(portfolio));
+            }
+            value.insert(
+                "side".to_string(),
+                json!(LiveSide::from(update.side).as_str()),
+            );
+            value.insert("price_raw".to_string(), json!(update.price_raw));
+            value.insert("price".to_string(), json!(update.price));
+            value.insert("size_raw".to_string(), json!(update.size_raw));
+            value.insert("size".to_string(), json!(update.size));
+            JsonValue::Object(value)
+        }
+        LiveMarketDataUpdate::DrakeMakerOrderMatched { update } => {
+            let mut value =
+                typed_order_update_json("DrakeMakerOrderMatched", &update.order_book_update);
+            value.insert("order_id".to_string(), json!(update.order_id));
+            if let Some(portfolio) = update.portfolio {
+                value.insert("portfolio".to_string(), json!(portfolio));
+            }
+            value.insert(
+                "maker_side".to_string(),
+                json!(LiveSide::from(update.maker_side).as_str()),
+            );
+            value.insert(
+                "taker_side".to_string(),
+                json!(LiveSide::from(update.taker_side).as_str()),
+            );
+            value.insert("price_raw".to_string(), json!(update.price_raw));
+            value.insert("price".to_string(), json!(update.price));
+            value.insert("filled_size_raw".to_string(), json!(update.filled_size_raw));
+            value.insert("filled_size".to_string(), json!(update.filled_size));
+            if let Some(remaining_size_raw) = update.remaining_size_raw {
+                value.insert("remaining_size_raw".to_string(), json!(remaining_size_raw));
+            }
+            if let Some(remaining_size) = update.remaining_size {
+                value.insert("remaining_size".to_string(), json!(remaining_size));
+            }
+            JsonValue::Object(value)
+        }
         LiveMarketDataUpdate::Trade {
             side,
             price,
@@ -426,6 +756,95 @@ fn update_json(update: LiveMarketDataUpdate) -> JsonValue {
             "type": "Status",
             "message": message,
         }),
+    }
+}
+
+fn typed_order_update_json(
+    update_type: &str,
+    update: &OrderBookUpdate,
+) -> serde_json::Map<String, JsonValue> {
+    let mut value = serde_json::Map::new();
+    value.insert("type".to_string(), json!(update_type));
+    value.insert(
+        "side".to_string(),
+        json!(LiveSide::from(update.book_update.side).as_str()),
+    );
+    value.insert("price".to_string(), json!(update.book_update.price));
+    value.insert(
+        "qty_before".to_string(),
+        json!(update.book_update.qty_before),
+    );
+    value.insert("qty_after".to_string(), json!(update.book_update.qty_after));
+    value.insert("order_id".to_string(), json!(update.order_id.to_string()));
+    value.insert("order_qty_after".to_string(), json!(update.order_qty_after));
+    if let Some(previous_order_side) = update.previous_order_side {
+        value.insert(
+            "previous_order_side".to_string(),
+            json!(LiveSide::from(previous_order_side).as_str()),
+        );
+    }
+    if let Some(previous_order_price) = update.previous_order_price {
+        value.insert(
+            "previous_order_price".to_string(),
+            json!(previous_order_price),
+        );
+    }
+    if let Some(attrs) = update.book_update.blockchain_attrs.as_ref() {
+        value.insert("blockchain_attrs".to_string(), blockchain_attrs_json(attrs));
+    }
+    value
+}
+
+fn blockchain_attrs_json(attrs: &BlockchainAttrs) -> JsonValue {
+    let mut value = serde_json::Map::new();
+    value.insert("block_number".to_string(), json!(attrs.block_number));
+    if let Some(transaction_index) = attrs.transaction_index {
+        value.insert("transaction_index".to_string(), json!(transaction_index));
+    }
+    value.insert("log_index".to_string(), json!(attrs.log_index));
+    if let Some(transaction_hash) = attrs.transaction_hash.as_ref() {
+        value.insert("transaction_hash".to_string(), json!(transaction_hash));
+    }
+    JsonValue::Object(value)
+}
+
+fn kuru_source_event_type_str(source_event_type: KuruSourceEventType) -> &'static str {
+    match source_event_type {
+        KuruSourceEventType::OrderBookSnapshot => "OrderBookSnapshot",
+        KuruSourceEventType::OrderCreated => "OrderCreated",
+        KuruSourceEventType::FlipOrderCreated => "FlipOrderCreated",
+        KuruSourceEventType::FlippedOrderCreated => "FlippedOrderCreated",
+        KuruSourceEventType::OrderCanceled => "OrderCanceled",
+        KuruSourceEventType::Trade => "Trade",
+    }
+}
+
+fn perpl_source_event_type_str(source_event_type: PerplSourceEventType) -> &'static str {
+    match source_event_type {
+        PerplSourceEventType::OrderBookSnapshot => "OrderBookSnapshot",
+        PerplSourceEventType::OrderPlaced => "OrderPlaced",
+        PerplSourceEventType::OrderChanged => "OrderChanged",
+        PerplSourceEventType::OrderCancelled => "OrderCancelled",
+        PerplSourceEventType::OrderCancelledByAuthority => "OrderCancelledByAuthority",
+        PerplSourceEventType::ClearingOrder => "ClearingOrder",
+        PerplSourceEventType::MakerOrderFilled => "MakerOrderFilled",
+        PerplSourceEventType::TakerOrderFilled => "TakerOrderFilled",
+        PerplSourceEventType::OrderRequest => "OrderRequest",
+        PerplSourceEventType::OrderPostFailed => "OrderPostFailed",
+        PerplSourceEventType::UnableToCancelOrder => "UnableToCancelOrder",
+        PerplSourceEventType::MakerOrderSettlementFailed => "MakerOrderSettlementFailed",
+    }
+}
+
+fn drake_source_event_type_str(source_event_type: DrakeSourceEventType) -> &'static str {
+    match source_event_type {
+        DrakeSourceEventType::OrderBookSnapshot => "OrderBookSnapshot",
+        DrakeSourceEventType::LimitOrderCreated => "LimitOrderCreated",
+        DrakeSourceEventType::LimitOrderModified => "LimitOrderModified",
+        DrakeSourceEventType::OrderCancelled => "OrderCancelled",
+        DrakeSourceEventType::OrderRejectedAndRemoved => "OrderRejectedAndRemoved",
+        DrakeSourceEventType::OrderStateChanged => "OrderStateChanged",
+        DrakeSourceEventType::MakerOrderMatched => "MakerOrderMatched",
     }
 }
 
@@ -487,6 +906,13 @@ fn env_var_any(names: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live_consume::parse_market_data_envelope;
+    use algo_mm_engine::{
+        CancelOrderUpdate, DrakeTradeOrderUpdate, KuruTradeOrderUpdate, MarketDataUpdate,
+        MarketDataUpdatePayload, OrderUpdate, PerplSourceEventType, SourceEventType,
+        TradeOrderUpdate,
+    };
+    use algo_mm_feed::{BlockchainAttrs, BookUpdate, OrderBookUpdate, TradeUpdate};
 
     #[test]
     fn parses_nats_addresses() {
@@ -557,5 +983,187 @@ mod tests {
         assert_eq!(envelope["updates"][0]["type"], json!("OrderBookDelta"));
         assert_eq!(envelope["updates"][0]["order_id"], json!("42"));
         assert_eq!(envelope["updates"][0]["order_qty_after"], json!(2.0));
+    }
+
+    #[test]
+    fn kuru_trade_order_round_trips_through_live_envelope_as_typed_update() {
+        let timestamp = 1_784_180_413_000_000_000_u64;
+        let timestamp_i64 = i64::try_from(timestamp).unwrap();
+        let attrs = BlockchainAttrs::new(88_069_416, 2, 48).with_transaction_hash(
+            "0xeac96a43b7465026e9f33a95fa7203d05e1fa479fd76d93ee71db721ecefaf0c",
+        );
+        let order_book_update = OrderBookUpdate::new(
+            BookUpdate::new(timestamp, Side::Buy, 4032.41, 0.002, 0.0).with_blockchain_attrs(attrs),
+            "13331658",
+            0.0,
+        );
+        let update = MarketDataUpdate::kuru_trade_order(
+            "KURU.XAUT0USDC",
+            KuruTradeOrderUpdate {
+                order_book_update,
+                trade_update: TradeUpdate::new(timestamp, Side::Sell, 4032.41, 0.002),
+                order_id: 13_331_658,
+                maker: "0x9ace90d5ac288d52e4f9583cb91dd737f9dd1264".to_owned(),
+                taker: "0x2b46c08ca648e2334a1182d31228a79e2bec1669".to_owned(),
+                maker_side: Side::Buy,
+                taker_side: Side::Sell,
+                price_raw: "4032410000000000000000".to_owned(),
+                price: 4032.41,
+                filled_size_raw: "2000".to_owned(),
+                filled_size: 0.002,
+                remaining_size_raw: "0".to_owned(),
+                remaining_size: 0.0,
+                notional: 8.06482,
+            },
+        );
+        let envelope = market_data_envelope(
+            LiveEnvelopeMeta::new(
+                "kuru",
+                "XAUT0USDC",
+                1,
+                "session-1",
+                timestamp_i64,
+                timestamp_i64,
+            ),
+            live_updates_from_market_data_updates(vec![update]),
+        );
+
+        assert_eq!(envelope["updates"][0]["type"], json!("KuruTradeOrder"));
+        let parsed = parse_market_data_envelope(envelope.to_string().as_bytes())
+            .unwrap()
+            .unwrap();
+        let packet = parsed.packet.unwrap();
+        assert_eq!(packet.len(), 1);
+        let MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Kuru(update)) =
+            &packet.updates()[0].payload
+        else {
+            panic!("expected typed Kuru trade-order update");
+        };
+        assert_eq!(update.order_id, 13_331_658);
+        assert_eq!(update.maker_side, Side::Buy);
+        assert_eq!(update.taker_side, Side::Sell);
+        assert_eq!(update.filled_size, 0.002);
+        assert_eq!(update.remaining_size, 0.0);
+        assert_eq!(
+            update
+                .order_book_update
+                .book_update
+                .blockchain_attrs
+                .as_ref()
+                .and_then(|attrs| attrs.transaction_hash.as_deref()),
+            Some("0xeac96a43b7465026e9f33a95fa7203d05e1fa479fd76d93ee71db721ecefaf0c")
+        );
+    }
+
+    #[test]
+    fn perpl_order_update_round_trips_with_source_event_type() {
+        let timestamp = 1_784_180_500_000_000_000_u64;
+        let timestamp_i64 = i64::try_from(timestamp).unwrap();
+        let order_book_update = OrderBookUpdate::new(
+            BookUpdate::new(timestamp, Side::Sell, 0.031, 10.0, 8.0),
+            "25:14",
+            0.0,
+        );
+        let update = MarketDataUpdate::perpl_order_update(
+            "PERPL.MONAUSDP",
+            PerplSourceEventType::OrderCancelledByAuthority,
+            order_book_update,
+        );
+        let envelope = market_data_envelope(
+            LiveEnvelopeMeta::new(
+                "perpl",
+                "MONAUSDP",
+                1,
+                "session-1",
+                timestamp_i64,
+                timestamp_i64,
+            ),
+            live_updates_from_market_data_updates(vec![update]),
+        );
+
+        assert_eq!(envelope["updates"][0]["type"], json!("PerplOrderUpdate"));
+        assert_eq!(
+            envelope["updates"][0]["source_event_type"],
+            json!("OrderCancelledByAuthority")
+        );
+        let parsed = parse_market_data_envelope(envelope.to_string().as_bytes())
+            .unwrap()
+            .unwrap();
+        let packet = parsed.packet.unwrap();
+        assert_eq!(packet.len(), 1);
+        assert_eq!(
+            packet.updates()[0].header.source_event_type,
+            SourceEventType::Perpl(PerplSourceEventType::OrderCancelledByAuthority)
+        );
+        let MarketDataUpdatePayload::Order(OrderUpdate::Cancel(CancelOrderUpdate::BookUpdate(
+            update,
+        ))) = &packet.updates()[0].payload
+        else {
+            panic!("expected typed Perpl cancel order update");
+        };
+        assert_eq!(update.order_id.as_str(), "25:14");
+        assert_eq!(update.book_update.qty_after, 8.0);
+    }
+
+    #[test]
+    fn drake_maker_match_round_trips_through_live_envelope_as_typed_update() {
+        let timestamp = 1_784_180_600_000_000_000_u64;
+        let timestamp_i64 = i64::try_from(timestamp).unwrap();
+        let attrs = BlockchainAttrs::new(88_069_500, 3, 51).with_transaction_hash(
+            "0xac960a43b7465026e9f33a95fa7203d05e1fa479fd76d93ee71db721ecefaf0d",
+        );
+        let order_book_update = OrderBookUpdate::new(
+            BookUpdate::new(timestamp, Side::Sell, 4033.0, 0.005, 0.003)
+                .with_blockchain_attrs(attrs),
+            "44",
+            0.003,
+        );
+        let update = MarketDataUpdate::drake_maker_order_matched(
+            "DRAKE.XAUT0USDC",
+            DrakeTradeOrderUpdate {
+                order_book_update,
+                trade_update: TradeUpdate::new(timestamp, Side::Buy, 4033.0, 0.002),
+                order_id: 44,
+                portfolio: Some("0x0756f14d38e449c86cb653afe9dd0b5a5d28b73b".to_owned()),
+                maker_side: Side::Sell,
+                taker_side: Side::Buy,
+                price_raw: "4033000000000000000000".to_owned(),
+                price: 4033.0,
+                filled_size_raw: "2000".to_owned(),
+                filled_size: 0.002,
+                remaining_size_raw: Some("3000".to_owned()),
+                remaining_size: Some(0.003),
+            },
+        );
+        let envelope = market_data_envelope(
+            LiveEnvelopeMeta::new(
+                "drake",
+                "XAUT0USDC",
+                1,
+                "session-1",
+                timestamp_i64,
+                timestamp_i64,
+            ),
+            live_updates_from_market_data_updates(vec![update]),
+        );
+
+        assert_eq!(
+            envelope["updates"][0]["type"],
+            json!("DrakeMakerOrderMatched")
+        );
+        let parsed = parse_market_data_envelope(envelope.to_string().as_bytes())
+            .unwrap()
+            .unwrap();
+        let packet = parsed.packet.unwrap();
+        assert_eq!(packet.len(), 1);
+        let MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Drake(update)) =
+            &packet.updates()[0].payload
+        else {
+            panic!("expected typed Drake trade-order update");
+        };
+        assert_eq!(update.order_id, 44);
+        assert_eq!(update.maker_side, Side::Sell);
+        assert_eq!(update.taker_side, Side::Buy);
+        assert_eq!(update.remaining_size, Some(0.003));
     }
 }

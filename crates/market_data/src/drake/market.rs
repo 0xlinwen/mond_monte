@@ -1,4 +1,11 @@
 use super::*;
+use crate::live_publish::live_updates_from_market_data_updates;
+use algo_mm_core::{InstrumentId, Side as CoreSide, Timestamp};
+use algo_mm_engine::{
+    DrakeAddOrderUpdate, DrakeCancelOrderUpdate, DrakeChangeOrderUpdate, DrakeSourceEventType,
+    DrakeTradeOrderUpdate, MarketDataUpdate,
+};
+use algo_mm_feed::{BlockchainAttrs, BookUpdate, OrderBookUpdate, TradeUpdate};
 
 pub(super) struct MarketRuntime {
     pub(super) config: MarketConfig,
@@ -69,68 +76,129 @@ impl MarketRuntime {
                 };
                 let size =
                     scaled_biguint_to_f64(&created.posted_size_raw, &self.config.size_scale)?;
-                Ok(vec![LiveMarketDataUpdate::OrderBookDelta {
-                    side: side.live_side(),
-                    price: scaled_biguint_to_f64(
-                        &created.limit_price_raw,
-                        &self.config.price_scale,
-                    )?,
-                    qty_before: None,
-                    qty_after: size,
-                    order_id: created.order_id.to_string(),
-                    order_qty_after: size,
-                    previous_order_side: None,
-                    previous_order_price: None,
-                }])
+                let price =
+                    scaled_biguint_to_f64(&created.limit_price_raw, &self.config.price_scale)?;
+                let qty_before = self.quantity_at(venue_side(side), price)?;
+                let previous_order = self.orders.get(&created.order_id).filter(|previous| {
+                    previous.side != venue_side(side)
+                        || previous.price_raw != created.limit_price_raw
+                });
+                let previous_order_price = previous_order
+                    .map(|previous| {
+                        scaled_biguint_to_f64(&previous.price_raw, &self.config.price_scale)
+                    })
+                    .transpose()?;
+                let previous_location =
+                    previous_order.and_then(|_| previous_order_price.map(|price| (side, price)));
+                let previous_same_location_size = self
+                    .orders
+                    .get(&created.order_id)
+                    .filter(|previous| {
+                        previous.side == venue_side(side)
+                            && previous.price_raw == created.limit_price_raw
+                    })
+                    .map(|previous| {
+                        scaled_biguint_to_f64(&previous.size_raw, &self.config.size_scale)
+                    })
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let qty_after = (qty_before - previous_same_location_size + size).max(0.0);
+                let order_book_update = order_book_update(
+                    event.timestamp_ns,
+                    side,
+                    price,
+                    qty_before,
+                    qty_after,
+                    created.order_id,
+                    size,
+                    previous_location,
+                    blockchain_attrs_from_event(event),
+                )?;
+                Ok(live_updates_from_market_data_updates(vec![
+                    MarketDataUpdate::drake_add_order(
+                        self.instrument_id(),
+                        DrakeAddOrderUpdate {
+                            order_book_update,
+                            order_id: created.order_id,
+                            portfolio: Some(address_hex(&created.portfolio)),
+                            side: core_side(side),
+                            price_raw: created.limit_price_raw.to_string(),
+                            price,
+                            size_raw: created.posted_size_raw.to_string(),
+                            size,
+                        },
+                    ),
+                ]))
             }
             EventPayload::LimitOrderModified(modified) => {
                 let Some(order) = self.orders.get(&modified.order_id) else {
+                    return Ok(Vec::new());
+                };
+                let Some(side) = order.side.known() else {
                     return Ok(Vec::new());
                 };
                 let size = scaled_biguint_to_f64(
                     &modified.new_remaining_size_raw,
                     &self.config.size_scale,
                 )?;
-                let previous_order_price = if order.price_raw != modified.new_limit_price_raw {
-                    Some(scaled_biguint_to_f64(
-                        &order.price_raw,
-                        &self.config.price_scale,
-                    )?)
-                } else {
-                    None
-                };
-                Ok(vec![LiveMarketDataUpdate::OrderBookDelta {
-                    side: order
-                        .side
-                        .known()
-                        .expect("active orders have known sides")
-                        .live_side(),
-                    price: scaled_biguint_to_f64(
-                        &modified.new_limit_price_raw,
-                        &self.config.price_scale,
-                    )?,
-                    qty_before: None,
-                    qty_after: size,
-                    order_id: modified.order_id.to_string(),
-                    order_qty_after: size,
-                    previous_order_side: previous_order_price.map(|_| {
-                        order
-                            .side
-                            .known()
-                            .expect("active orders have known sides")
-                            .live_side()
-                    }),
-                    previous_order_price,
-                }])
+                let price =
+                    scaled_biguint_to_f64(&modified.new_limit_price_raw, &self.config.price_scale)?;
+                let previous_order_price = (order.price_raw != modified.new_limit_price_raw)
+                    .then(|| scaled_biguint_to_f64(&order.price_raw, &self.config.price_scale))
+                    .transpose()?;
+                let qty_before = self.quantity_at(venue_side(side), price)?;
+                let previous_same_location_size = (order.price_raw == modified.new_limit_price_raw)
+                    .then(|| scaled_biguint_to_f64(&order.size_raw, &self.config.size_scale))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let qty_after = (qty_before - previous_same_location_size + size).max(0.0);
+                let previous_location =
+                    previous_order_price.map(|previous_price| (side, previous_price));
+                let order_book_update = order_book_update(
+                    event.timestamp_ns,
+                    side,
+                    price,
+                    qty_before,
+                    qty_after,
+                    modified.order_id,
+                    size,
+                    previous_location,
+                    blockchain_attrs_from_event(event),
+                )?;
+                Ok(live_updates_from_market_data_updates(vec![
+                    MarketDataUpdate::drake_change_order(
+                        self.instrument_id(),
+                        DrakeChangeOrderUpdate {
+                            order_book_update,
+                            order_id: modified.order_id,
+                            portfolio: Some(address_hex(&order.portfolio)),
+                            side: core_side(side),
+                            price_raw: modified.new_limit_price_raw.to_string(),
+                            price,
+                            size_raw: modified.new_remaining_size_raw.to_string(),
+                            size,
+                        },
+                    ),
+                ]))
             }
-            EventPayload::OrderCancelled(cancelled) => self.live_order_removal(cancelled.order_id),
-            EventPayload::OrderRejectedAndRemoved(rejected) => {
-                self.live_order_removal(rejected.order_id)
-            }
+            EventPayload::OrderCancelled(cancelled) => self.live_order_removal(
+                event,
+                cancelled.order_id,
+                DrakeSourceEventType::OrderCancelled,
+            ),
+            EventPayload::OrderRejectedAndRemoved(rejected) => self.live_order_removal(
+                event,
+                rejected.order_id,
+                DrakeSourceEventType::OrderRejectedAndRemoved,
+            ),
             EventPayload::OrderStateChanged(changed)
                 if changed.new_state == TERMINAL_ORDER_STATE =>
             {
-                self.live_order_removal(changed.order_id)
+                self.live_order_removal(
+                    event,
+                    changed.order_id,
+                    DrakeSourceEventType::OrderStateChanged,
+                )
             }
             EventPayload::MakerOrderMatched(fill) => {
                 let Some(order) = self.orders.get(&fill.order_id) else {
@@ -144,28 +212,47 @@ impl MarketRuntime {
                 let remaining_size = scaled_biguint_to_f64(&remaining, &self.config.size_scale)?;
                 let fill_size = scaled_biguint_to_f64(&fill.size_raw, &self.config.size_scale)?;
                 let maker_side = order.side.known().expect("active orders have known sides");
-                Ok(vec![
-                    LiveMarketDataUpdate::OrderBookDelta {
-                        side: maker_side.live_side(),
-                        price: scaled_biguint_to_f64(&order.price_raw, &self.config.price_scale)?,
-                        qty_before: None,
-                        qty_after: remaining_size,
-                        order_id: fill.order_id.to_string(),
-                        order_qty_after: remaining_size,
-                        previous_order_side: None,
-                        previous_order_price: None,
-                    },
-                    LiveMarketDataUpdate::Trade {
-                        side: maker_side.opposite().live_side(),
-                        price: scaled_biguint_to_f64(&fill.price_raw, &self.config.price_scale)?,
-                        quantity: fill_size,
-                        trade_id: Some(format!(
-                            "{}:{}",
-                            hash_hex(&event.transaction_hash),
-                            event.log_index
-                        )),
-                    },
-                ])
+                let book_price = scaled_biguint_to_f64(&order.price_raw, &self.config.price_scale)?;
+                let trade_price = scaled_biguint_to_f64(&fill.price_raw, &self.config.price_scale)?;
+                let previous_size =
+                    scaled_biguint_to_f64(&order.size_raw, &self.config.size_scale)?;
+                let qty_before = self.quantity_at(order.side, book_price)?;
+                let qty_after = (qty_before - previous_size + remaining_size).max(0.0);
+                let order_book_update = order_book_update(
+                    event.timestamp_ns,
+                    maker_side,
+                    book_price,
+                    qty_before,
+                    qty_after,
+                    fill.order_id,
+                    remaining_size,
+                    None,
+                    blockchain_attrs_from_event(event),
+                )?;
+                Ok(live_updates_from_market_data_updates(vec![
+                    MarketDataUpdate::drake_maker_order_matched(
+                        self.instrument_id(),
+                        DrakeTradeOrderUpdate {
+                            order_book_update,
+                            trade_update: TradeUpdate::new(
+                                timestamp_from_i64(event.timestamp_ns)?,
+                                core_side(maker_side.opposite()),
+                                trade_price,
+                                fill_size,
+                            ),
+                            order_id: fill.order_id,
+                            portfolio: Some(address_hex(&fill.portfolio)),
+                            maker_side: core_side(maker_side),
+                            taker_side: core_side(maker_side.opposite()),
+                            price_raw: fill.price_raw.to_string(),
+                            price: trade_price,
+                            filled_size_raw: fill.size_raw.to_string(),
+                            filled_size: fill_size,
+                            remaining_size_raw: Some(remaining.to_string()),
+                            remaining_size: Some(remaining_size),
+                        },
+                    ),
+                ]))
             }
             EventPayload::TriggerOrderCreated(_)
             | EventPayload::TakerOrderExecuted(_)
@@ -208,6 +295,22 @@ impl MarketRuntime {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(LiveMarketDataUpdate::BookSnapshot { bids, asks })
+    }
+
+    fn quantity_at(&self, side: Side, price: f64) -> Result<f64> {
+        self.orders
+            .values()
+            .filter(|order| order.side == side)
+            .map(|order| {
+                let order_price =
+                    scaled_biguint_to_f64(&order.price_raw, &self.config.price_scale)?;
+                if order_price == price {
+                    scaled_biguint_to_f64(&order.size_raw, &self.config.size_scale)
+                } else {
+                    Ok(0.0)
+                }
+            })
+            .sum()
     }
 
     pub(super) fn insert_order(&mut self, event: &DecodedEvent, order: &LimitOrderCreated) {
@@ -325,29 +428,110 @@ impl MarketRuntime {
         inserted
     }
 
-    fn live_order_removal(&self, order_id: u64) -> Result<Vec<LiveMarketDataUpdate>> {
+    fn live_order_removal(
+        &self,
+        event: &DecodedEvent,
+        order_id: u64,
+        source_event_type: DrakeSourceEventType,
+    ) -> Result<Vec<LiveMarketDataUpdate>> {
         let Some(order) = self.orders.get(&order_id) else {
             return Ok(Vec::new());
         };
-        Ok(vec![LiveMarketDataUpdate::OrderBookDelta {
-            side: order
-                .side
-                .known()
-                .expect("active orders have known sides")
-                .live_side(),
-            price: scaled_biguint_to_f64(&order.price_raw, &self.config.price_scale)?,
-            qty_before: None,
-            qty_after: 0.0,
-            order_id: order_id.to_string(),
-            order_qty_after: 0.0,
-            previous_order_side: None,
-            previous_order_price: None,
-        }])
+        let Some(side) = order.side.known() else {
+            return Ok(Vec::new());
+        };
+        let price = scaled_biguint_to_f64(&order.price_raw, &self.config.price_scale)?;
+        let order_size = scaled_biguint_to_f64(&order.size_raw, &self.config.size_scale)?;
+        let qty_before = self.quantity_at(order.side, price)?;
+        let qty_after = (qty_before - order_size).max(0.0);
+        let order_book_update = order_book_update(
+            event.timestamp_ns,
+            side,
+            price,
+            qty_before,
+            qty_after,
+            order_id,
+            0.0,
+            None,
+            blockchain_attrs_from_event(event),
+        )?;
+        Ok(live_updates_from_market_data_updates(vec![
+            MarketDataUpdate::drake_cancel_order(
+                self.instrument_id(),
+                source_event_type,
+                DrakeCancelOrderUpdate {
+                    order_book_update,
+                    order_id,
+                    portfolio: Some(address_hex(&order.portfolio)),
+                    side: core_side(side),
+                    price_raw: order.price_raw.to_string(),
+                    price,
+                    size_raw: order.size_raw.to_string(),
+                    size: order_size,
+                },
+            ),
+        ]))
     }
 
     pub(super) fn allocate_queue_sequence(&mut self) -> u64 {
         let sequence = self.next_queue_sequence;
         self.next_queue_sequence = self.next_queue_sequence.saturating_add(1);
         sequence
+    }
+
+    fn instrument_id(&self) -> InstrumentId {
+        InstrumentId::from(format!("DRAKE.{}", self.config.symbol.to_ascii_uppercase()))
+    }
+}
+
+fn order_book_update(
+    timestamp_ns: i64,
+    side: KnownSide,
+    price: f64,
+    qty_before: f64,
+    qty_after: f64,
+    order_id: u64,
+    order_qty_after: f64,
+    previous_location: Option<(KnownSide, f64)>,
+    attrs: BlockchainAttrs,
+) -> Result<OrderBookUpdate> {
+    let mut update = OrderBookUpdate::new(
+        BookUpdate::new(
+            timestamp_from_i64(timestamp_ns)?,
+            core_side(side),
+            price,
+            qty_before,
+            qty_after,
+        ),
+        order_id.to_string(),
+        order_qty_after,
+    )
+    .with_blockchain_attrs(attrs);
+    if let Some((previous_side, previous_price)) = previous_location {
+        update = update.with_previous_order_location(core_side(previous_side), previous_price);
+    }
+    Ok(update)
+}
+
+fn timestamp_from_i64(timestamp_ns: i64) -> Result<Timestamp> {
+    Timestamp::try_from(timestamp_ns).context("market-data timestamp is negative")
+}
+
+fn blockchain_attrs_from_event(event: &DecodedEvent) -> BlockchainAttrs {
+    BlockchainAttrs::new(event.block_number, event.transaction_index, event.log_index)
+        .with_transaction_hash(hash_hex(&event.transaction_hash))
+}
+
+fn core_side(side: KnownSide) -> CoreSide {
+    match side {
+        KnownSide::Buy => CoreSide::Buy,
+        KnownSide::Sell => CoreSide::Sell,
+    }
+}
+
+fn venue_side(side: KnownSide) -> Side {
+    match side {
+        KnownSide::Buy => Side::Buy,
+        KnownSide::Sell => Side::Sell,
     }
 }
