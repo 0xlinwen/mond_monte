@@ -7,10 +7,14 @@ on:
     types: [created, edited, deleted]
 
 permissions:
-  contents: read
+  contents: write
   issues: write
   pull-requests: read
   statuses: write
+
+concurrency:
+  group: cla-signatures-${{ github.repository }}
+  cancel-in-progress: false
 
 jobs:
   check:
@@ -22,12 +26,17 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
+            const crypto = require("crypto");
+
             const SIGNATURE_TEXT =
               "I have read and agree to the Monad Foundation Contributor License Agreement in CLA.md for my contributions to this pull request.";
             const COMMENT_MARKER = "<!-- monad-cla-check -->";
             const STATUS_CONTEXT = "license/cla";
+            const SIGNATURE_REF = "cla-signatures";
+            const SIGNATURE_PATH = ".github/cla-signatures.json";
             const EXEMPT_LOGINS = new Set([
               "dependabot[bot]",
+              "github-actions[bot]",
               "renovate[bot]",
             ]);
 
@@ -46,12 +55,161 @@ jobs:
               return response.data;
             }
 
-            const pr = await getPullRequest();
-            const pull_number = pr.number;
+            async function getBaseText(path, ref) {
+              const response = await github.rest.repos.getContent({
+                owner,
+                repo,
+                path,
+                ref,
+              });
+              if (Array.isArray(response.data) || response.data.type !== "file") {
+                throw new Error(`${path} is not a file at ${ref}`);
+              }
+              return Buffer.from(response.data.content, response.data.encoding).toString("utf8");
+            }
+
+            function emptyLedger() {
+              return {
+                version: 1,
+                repository: `${owner}/${repo}`,
+                agreement_path: "CLA.md",
+                signature_branch: SIGNATURE_REF,
+                signature_path: SIGNATURE_PATH,
+                signatures: [],
+              };
+            }
+
+            function normalizeLedger(raw) {
+              const ledger = raw && typeof raw === "object" ? raw : emptyLedger();
+              if (!Array.isArray(ledger.signatures)) {
+                ledger.signatures = [];
+              }
+              return {
+                ...emptyLedger(),
+                ...ledger,
+                signatures: ledger.signatures,
+              };
+            }
+
+            async function ensureSignatureBranch(defaultRef) {
+              try {
+                await github.rest.git.getRef({
+                  owner,
+                  repo,
+                  ref: `heads/${SIGNATURE_REF}`,
+                });
+              } catch (error) {
+                if (error.status !== 404) {
+                  throw error;
+                }
+                await github.rest.git.createRef({
+                  owner,
+                  repo,
+                  ref: `refs/heads/${SIGNATURE_REF}`,
+                  sha: defaultRef,
+                });
+              }
+            }
+
+            async function readLedger(ref) {
+              try {
+                const response = await github.rest.repos.getContent({
+                  owner,
+                  repo,
+                  path: SIGNATURE_PATH,
+                  ref,
+                });
+                if (Array.isArray(response.data) || response.data.type !== "file") {
+                  throw new Error(`${SIGNATURE_PATH} is not a file at ${ref}`);
+                }
+                const body = Buffer.from(
+                  response.data.content,
+                  response.data.encoding,
+                ).toString("utf8");
+                return {
+                  ledger: normalizeLedger(JSON.parse(body)),
+                  sha: response.data.sha,
+                };
+              } catch (error) {
+                if (error.status === 404) {
+                  return { ledger: emptyLedger(), sha: undefined };
+                }
+                throw error;
+              }
+            }
+
+            async function writeLedger(ledger, sha, message) {
+              ledger.signatures.sort((a, b) => {
+                const byLogin = a.login.localeCompare(b.login);
+                if (byLogin !== 0) {
+                  return byLogin;
+                }
+                return a.cla_sha256.localeCompare(b.cla_sha256);
+              });
+              const content = Buffer.from(
+                `${JSON.stringify(ledger, null, 2)}\n`,
+                "utf8",
+              ).toString("base64");
+              await github.rest.repos.createOrUpdateFileContents({
+                owner,
+                repo,
+                path: SIGNATURE_PATH,
+                branch: SIGNATURE_REF,
+                message,
+                content,
+                sha,
+              });
+            }
 
             function addRequired(required, login) {
               if (login && !EXEMPT_LOGINS.has(login)) {
                 required.add(login);
+              }
+            }
+
+            const pr = await getPullRequest();
+            const pull_number = pr.number;
+            const claText = await getBaseText("CLA.md", pr.base.ref);
+            const claSha256 = crypto
+              .createHash("sha256")
+              .update(claText, "utf8")
+              .digest("hex");
+
+            await ensureSignatureBranch(pr.base.sha);
+            let { ledger, sha: ledgerSha } = await readLedger(SIGNATURE_REF);
+
+            const eventComment = context.payload.comment;
+            const eventSigner =
+              context.eventName === "issue_comment" &&
+              context.payload.action !== "deleted" &&
+              eventComment?.body?.includes(SIGNATURE_TEXT) &&
+              !EXEMPT_LOGINS.has(eventComment.user?.login)
+                ? eventComment.user.login
+                : null;
+
+            if (eventSigner) {
+              const existing = ledger.signatures.find(
+                (entry) =>
+                  entry.login === eventSigner && entry.cla_sha256 === claSha256,
+              );
+              if (!existing) {
+                const signedAt =
+                  eventComment.created_at || new Date().toISOString();
+                ledger.signatures.push({
+                  login: eventSigner,
+                  cla_sha256: claSha256,
+                  agreement_path: "CLA.md",
+                  signed_at: signedAt,
+                  source_pr: pull_number,
+                  source_comment_id: eventComment.id,
+                  source_comment_url: eventComment.html_url,
+                });
+                await writeLedger(
+                  ledger,
+                  ledgerSha,
+                  `cla: record signature for ${eventSigner}`,
+                );
+                ({ ledger, sha: ledgerSha } = await readLedger(SIGNATURE_REF));
               }
             }
 
@@ -87,7 +245,11 @@ jobs:
               per_page: 100,
             });
 
-            const signed = new Set();
+            const signed = new Set(
+              ledger.signatures
+                .filter((entry) => entry.cla_sha256 === claSha256)
+                .map((entry) => entry.login),
+            );
             let botComment = null;
             for (const comment of comments) {
               if (comment.body?.includes(SIGNATURE_TEXT)) {
@@ -103,6 +265,7 @@ jobs:
 
             const missing = [...required].filter((login) => !signed.has(login)).sort();
             const claUrl = `https://github.com/${owner}/${repo}/blob/${pr.base.ref}/CLA.md`;
+            const ledgerUrl = `https://github.com/${owner}/${repo}/blob/${SIGNATURE_REF}/${SIGNATURE_PATH}`;
             const lines = [
               COMMENT_MARKER,
               "## Contributor License Agreement",
@@ -110,18 +273,25 @@ jobs:
             ];
 
             if (missing.length === 0 && unmappedAuthors.length === 0) {
-              lines.push("All required contributors have signed the CLA for this pull request.");
+              lines.push(
+                "All required contributors have signed the current CLA.",
+                "",
+                `Signature ledger: ${ledgerUrl}`,
+              );
             } else {
               lines.push(
                 "This pull request cannot be merged until every required contributor has accepted the CLA.",
                 "",
                 `CLA: ${claUrl}`,
+                `Signature ledger: ${ledgerUrl}`,
                 "",
                 "Each missing contributor should comment exactly:",
                 "",
                 "```text",
                 SIGNATURE_TEXT,
                 "```",
+                "",
+                "After a contributor signs once, the signature is recorded in the repository ledger and applies to future pull requests for the same CLA text.",
                 "",
               );
 
