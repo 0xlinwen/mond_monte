@@ -17,8 +17,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check:
-    name: check
+  cla-status:
+    name: CLA status sync
     if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
     runs-on: ubuntu-latest
     steps:
@@ -397,6 +397,7 @@ jobs:
             }
 
             const failed = missing.length > 0 || unmappedAuthors.length > 0;
+            core.info(failed ? "CLA signature required" : "CLA signed");
             await github.rest.repos.createCommitStatus({
               owner,
               repo,
@@ -406,7 +407,3 @@ jobs:
               description: failed ? "CLA signature required" : "CLA signed",
               target_url: `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`,
             });
-
-            if (failed) {
-              core.setFailed("CLA signature required");
-            }
