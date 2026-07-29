@@ -9,7 +9,7 @@ on:
 permissions:
   contents: write
   issues: write
-  pull-requests: read
+  pull-requests: write
   statuses: write
 
 concurrency:
@@ -376,20 +376,24 @@ jobs:
             }
 
             const body = lines.join("\n");
-            if (botComment) {
-              await github.rest.issues.updateComment({
-                owner,
-                repo,
-                comment_id: botComment.id,
-                body,
-              });
-            } else if (missing.length > 0 || unmappedAuthors.length > 0) {
-              await github.rest.issues.createComment({
-                owner,
-                repo,
-                issue_number: pull_number,
-                body,
-              });
+            try {
+              if (botComment) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: botComment.id,
+                  body,
+                });
+              } else if (missing.length > 0 || unmappedAuthors.length > 0) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: pull_number,
+                  body,
+                });
+              }
+            } catch (error) {
+              core.warning(`Could not create or update CLA comment: ${error.message}`);
             }
 
             const failed = missing.length > 0 || unmappedAuthors.length > 0;
