@@ -1,0 +1,163 @@
+name: CLA
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+  issue_comment:
+    types: [created, edited, deleted]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  check:
+    name: check
+    if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check CLA signatures
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const SIGNATURE_TEXT =
+              "I have read and agree to the Monad Foundation Contributor License Agreement in CLA.md for my contributions to this pull request.";
+            const COMMENT_MARKER = "<!-- monad-cla-check -->";
+            const EXEMPT_LOGINS = new Set([
+              "dependabot[bot]",
+              "renovate[bot]",
+            ]);
+
+            const { owner, repo } = context.repo;
+
+            async function getPullRequest() {
+              if (context.eventName === "pull_request_target") {
+                return context.payload.pull_request;
+              }
+              const issue = context.payload.issue;
+              const response = await github.rest.pulls.get({
+                owner,
+                repo,
+                pull_number: issue.number,
+              });
+              return response.data;
+            }
+
+            const pr = await getPullRequest();
+            const pull_number = pr.number;
+
+            function addRequired(required, login) {
+              if (login && !EXEMPT_LOGINS.has(login)) {
+                required.add(login);
+              }
+            }
+
+            const required = new Set();
+            addRequired(required, pr.user.login);
+
+            const commits = await github.paginate(github.rest.pulls.listCommits, {
+              owner,
+              repo,
+              pull_number,
+              per_page: 100,
+            });
+
+            const unmappedAuthors = [];
+            for (const commit of commits) {
+              if (commit.author?.login) {
+                addRequired(required, commit.author.login);
+              } else {
+                const author = commit.commit?.author;
+                const label = [
+                  commit.sha.slice(0, 7),
+                  author?.name || "unknown author",
+                  author?.email ? `<${author.email}>` : "",
+                ].filter(Boolean).join(" ");
+                unmappedAuthors.push(label);
+              }
+            }
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: pull_number,
+              per_page: 100,
+            });
+
+            const signed = new Set();
+            let botComment = null;
+            for (const comment of comments) {
+              if (comment.body?.includes(SIGNATURE_TEXT)) {
+                signed.add(comment.user.login);
+              }
+              if (
+                comment.body?.includes(COMMENT_MARKER) &&
+                comment.user.type === "Bot"
+              ) {
+                botComment = comment;
+              }
+            }
+
+            const missing = [...required].filter((login) => !signed.has(login)).sort();
+            const claUrl = `https://github.com/${owner}/${repo}/blob/${pr.base.ref}/CLA.md`;
+            const lines = [
+              COMMENT_MARKER,
+              "## Contributor License Agreement",
+              "",
+            ];
+
+            if (missing.length === 0 && unmappedAuthors.length === 0) {
+              lines.push("All required contributors have signed the CLA for this pull request.");
+            } else {
+              lines.push(
+                "This pull request cannot be merged until every required contributor has accepted the CLA.",
+                "",
+                `CLA: ${claUrl}`,
+                "",
+                "Each missing contributor should comment exactly:",
+                "",
+                "```text",
+                SIGNATURE_TEXT,
+                "```",
+                "",
+              );
+
+              if (missing.length > 0) {
+                lines.push(
+                  `Missing GitHub signatures: ${missing.map((login) => `@${login}`).join(", ")}`,
+                  "",
+                );
+              }
+
+              if (unmappedAuthors.length > 0) {
+                lines.push(
+                  "Some commits are not linked to a GitHub account, so their authors cannot be verified:",
+                  "",
+                  ...unmappedAuthors.map((author) => `- ${author}`),
+                  "",
+                  "Ask those authors to push commits with a GitHub-linked email, or have a verified contributor re-author the commits.",
+                );
+              }
+            }
+
+            const body = lines.join("\n");
+            if (botComment) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: botComment.id,
+                body,
+              });
+            } else if (missing.length > 0 || unmappedAuthors.length > 0) {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: pull_number,
+                body,
+              });
+            }
+
+            if (missing.length > 0 || unmappedAuthors.length > 0) {
+              core.setFailed("CLA signature required");
+            }
