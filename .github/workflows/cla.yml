@@ -28,8 +28,12 @@ jobs:
           script: |
             const crypto = require("crypto");
 
-            const SIGNATURE_TEXT =
+            const AGREEMENT_TEXT =
               "I have read and agree to the Monad Foundation Contributor License Agreement in CLA.md for my contributions to this pull request.";
+            const INDIVIDUAL_SIGNATURE_TEXT =
+              `${AGREEMENT_TEXT} I am contributing on my own behalf.`;
+            const ENTITY_SIGNATURE_TEMPLATE =
+              `${AGREEMENT_TEXT} I am contributing on behalf of ENTITY_NAME. I confirm I am authorized to bind that entity.`;
             const COMMENT_MARKER = "<!-- monad-cla-check -->";
             const STATUS_CONTEXT = "license/cla";
             const SIGNATURE_REF = "cla-signatures";
@@ -167,6 +171,50 @@ jobs:
               }
             }
 
+            function escapeRegExp(value) {
+              return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            }
+
+            function parseSignature(body) {
+              if (!body) {
+                return null;
+              }
+              const normalized = String(body).replace(/\r\n/g, "\n").trim();
+              if (normalized.includes(INDIVIDUAL_SIGNATURE_TEXT)) {
+                return {
+                  capacity: "individual",
+                  entity_name: null,
+                };
+              }
+
+              const entityRegex = new RegExp(
+                `${escapeRegExp(AGREEMENT_TEXT)}\\s+I am contributing on behalf of (.+?)\\. I confirm I am authorized to bind that entity\\.`,
+                "s",
+              );
+              const entityMatch = normalized.match(entityRegex);
+              if (!entityMatch) {
+                return null;
+              }
+              const entityName = entityMatch[1].trim();
+              if (!entityName || entityName === "ENTITY_NAME") {
+                return null;
+              }
+              return {
+                capacity: "entity",
+                entity_name: entityName,
+              };
+            }
+
+            function hasCurrentSignature(entry, claSha256) {
+              if (entry.cla_sha256 !== claSha256) {
+                return false;
+              }
+              if (entry.capacity === "individual") {
+                return true;
+              }
+              return entry.capacity === "entity" && Boolean(entry.entity_name);
+            }
+
             const pr = await getPullRequest();
             const pull_number = pr.number;
             const claText = await getBaseText("CLA.md", pr.base.ref);
@@ -179,10 +227,11 @@ jobs:
             let { ledger, sha: ledgerSha } = await readLedger(SIGNATURE_REF);
 
             const eventComment = context.payload.comment;
+            const eventSignature = parseSignature(eventComment?.body);
             const eventSigner =
               context.eventName === "issue_comment" &&
               context.payload.action !== "deleted" &&
-              eventComment?.body?.includes(SIGNATURE_TEXT) &&
+              eventSignature &&
               !EXEMPT_LOGINS.has(eventComment.user?.login)
                 ? eventComment.user.login
                 : null;
@@ -190,7 +239,10 @@ jobs:
             if (eventSigner) {
               const existing = ledger.signatures.find(
                 (entry) =>
-                  entry.login === eventSigner && entry.cla_sha256 === claSha256,
+                  entry.login === eventSigner &&
+                  entry.cla_sha256 === claSha256 &&
+                  entry.capacity === eventSignature.capacity &&
+                  (entry.entity_name || null) === eventSignature.entity_name,
               );
               if (!existing) {
                 const signedAt =
@@ -198,6 +250,8 @@ jobs:
                 ledger.signatures.push({
                   login: eventSigner,
                   cla_sha256: claSha256,
+                  capacity: eventSignature.capacity,
+                  entity_name: eventSignature.entity_name,
                   agreement_path: "CLA.md",
                   signed_at: signedAt,
                   source_pr: pull_number,
@@ -247,12 +301,12 @@ jobs:
 
             const signed = new Set(
               ledger.signatures
-                .filter((entry) => entry.cla_sha256 === claSha256)
+                .filter((entry) => hasCurrentSignature(entry, claSha256))
                 .map((entry) => entry.login),
             );
             let botComment = null;
             for (const comment of comments) {
-              if (comment.body?.includes(SIGNATURE_TEXT)) {
+              if (parseSignature(comment.body)) {
                 signed.add(comment.user.login);
               }
               if (
@@ -285,13 +339,21 @@ jobs:
                 `CLA: ${claUrl}`,
                 `Signature ledger: ${ledgerUrl}`,
                 "",
-                "Each missing contributor should comment exactly:",
+                "Are you contributing on behalf of an employer or other entity?",
+                "",
+                "If no, comment exactly:",
                 "",
                 "```text",
-                SIGNATURE_TEXT,
+                INDIVIDUAL_SIGNATURE_TEXT,
                 "```",
                 "",
-                "After a contributor signs once, the signature is recorded in the repository ledger and applies to future pull requests for the same CLA text.",
+                "If yes, replace ENTITY_NAME and comment exactly:",
+                "",
+                "```text",
+                ENTITY_SIGNATURE_TEMPLATE,
+                "```",
+                "",
+                "After a contributor signs once, the signature is recorded in the repository ledger and applies to future pull requests for the same CLA text and signing capacity.",
                 "",
               );
 
