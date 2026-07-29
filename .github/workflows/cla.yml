@@ -10,6 +10,7 @@ permissions:
   contents: read
   issues: write
   pull-requests: read
+  statuses: write
 
 jobs:
   check:
@@ -24,6 +25,7 @@ jobs:
             const SIGNATURE_TEXT =
               "I have read and agree to the Monad Foundation Contributor License Agreement in CLA.md for my contributions to this pull request.";
             const COMMENT_MARKER = "<!-- monad-cla-check -->";
+            const STATUS_CONTEXT = "license/cla";
             const EXEMPT_LOGINS = new Set([
               "dependabot[bot]",
               "renovate[bot]",
@@ -158,6 +160,17 @@ jobs:
               });
             }
 
-            if (missing.length > 0 || unmappedAuthors.length > 0) {
+            const failed = missing.length > 0 || unmappedAuthors.length > 0;
+            await github.rest.repos.createCommitStatus({
+              owner,
+              repo,
+              sha: pr.head.sha,
+              state: failed ? "failure" : "success",
+              context: STATUS_CONTEXT,
+              description: failed ? "CLA signature required" : "CLA signed",
+              target_url: `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`,
+            });
+
+            if (failed) {
               core.setFailed("CLA signature required");
             }
