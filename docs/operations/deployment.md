@@ -1,7 +1,5 @@
 # Deployment
 
-Status: describes current generated-service workflow and links to planned deployment design.
-
 ## Table of Contents
 
 - [Generate Services](#generate-services)

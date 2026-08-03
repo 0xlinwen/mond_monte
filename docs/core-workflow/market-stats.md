@@ -1,7 +1,5 @@
 # Market Stats
 
-Status: describes current market stats behavior.
-
 ## Table of Contents
 
 - [What It Measures](#what-it-measures)

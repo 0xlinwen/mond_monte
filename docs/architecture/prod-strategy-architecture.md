@@ -1,9 +1,5 @@
 # Prod Strategy Architecture
 
-Status: describes the current production strategy runner shape, including
-artifact boundaries, operator controls, live threading, on-chain order
-submission, shutdown behavior, and post-trade records.
-
 ## Table of Contents
 
 - [1. Scope](#1-scope)

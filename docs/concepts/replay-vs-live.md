@@ -1,8 +1,5 @@
 # Replay Vs Live
 
-Status: describes current replay behavior, current live runtime wiring, and the
-planned live market-data publisher shape.
-
 ## Table of Contents
 
 - [SignalDump](#signaldump)

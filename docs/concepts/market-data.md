@@ -1,7 +1,5 @@
 # Market Data
 
-Status: describes current market-data behavior plus planned architecture notes.
-
 ## Table of Contents
 
 - [Instruments](#instruments)

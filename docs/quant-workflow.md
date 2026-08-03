@@ -1,7 +1,5 @@
 # Quant Workflow
 
-Status: describes the current research workflow and links to implementation docs.
-
 ## Table of Contents
 
 - [1. Have A Signal Idea](#1-have-a-signal-idea)

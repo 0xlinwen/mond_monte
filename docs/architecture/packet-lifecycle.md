@@ -1,7 +1,5 @@
 # Packet Lifecycle
 
-Status: describes current Rust packet lifecycle behavior.
-
 ## Table of Contents
 
 - [Main Objects](#main-objects)

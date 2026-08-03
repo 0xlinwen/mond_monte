@@ -163,8 +163,7 @@ Top-level simulation fields:
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `strategy_path` | yes for single-case specs | Path to a separate Strategy JSON file. Relative paths resolve from the simulation config directory. |
-| `strategy` | discouraged | Inline Strategy object. The runner rejects configs that specify both `strategy` and `strategy_path`. |
-| `strategy_cases` | yes for batch specs | Named cases, each with `strategy_path` or `strategy`, `output`, and optional case-level `pnl_valuation`. |
+| `strategy_cases` | yes for batch specs | Named cases, each with optional `name`, `strategy_path`, and `output`. |
 | `market_data_root` | yes | Root containing normalized historical market-data files. |
 | `market_data_config` | no | Optional market-data catalog/config override. |
 | `instruments` | yes | Feed instruments to replay. |
@@ -213,10 +212,10 @@ The summary JSON printed by the runner has top-level `pnl`, `closed_usd`, and
 - `default_tick_size` must be positive and finite.
 - A simulation must specify at least one feed instrument and at least one
   simulator.
-- Inline `strategy` and `strategy_path` are mutually exclusive.
+- Inline `strategy` objects are not accepted; use `strategy_path`.
 - Single-case simulation uses top-level `strategy_path` and `output`.
 - Batch simulation uses `strategy_cases`; the runner rejects a mix of
-  top-level strategy/output and batch cases.
+  top-level `strategy_path`/`output` and batch cases.
 - Signal references must point to Signals present in the `signals` array.
 - PnL valuation Signal IDs must exist and be valid for the Strategy's
   instruments.

@@ -1,7 +1,5 @@
 # Dashboard
 
-Status: describes current dashboard overview.
-
 ## Table of Contents
 
 - [Pages](#pages)

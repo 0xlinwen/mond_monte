@@ -9,7 +9,7 @@ data arrives.
 ## Run Locally
 
 ```sh
-cargo run -p algo-mm-market-data --bin market_data_viewer -- \
+cargo run -p algo-mm-market-data-viewer --bin market_data_viewer -- \
   --nats-url nats://127.0.0.1:4222 \
   --subject 'md.*.*.*' \
   --bind 127.0.0.1:8787
@@ -90,7 +90,7 @@ On the first Hetzner deployment, run this on the same host as NATS and the feed
 publishers:
 
 ```sh
-cargo run -p algo-mm-market-data --bin market_data_viewer -- \
+cargo run -p algo-mm-market-data-viewer --bin market_data_viewer -- \
   --nats-url nats://127.0.0.1:4222 \
   --subject 'md.*.*.*' \
   --bind 0.0.0.0:8787

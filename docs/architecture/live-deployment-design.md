@@ -1,7 +1,5 @@
 # Live Deployment Design
 
-Status: describes planned production deployment design, with notes on current generated-service tooling.
-
 ## Table of Contents
 
 - [1. Services](#1-services)
@@ -231,13 +229,15 @@ enum NormalizedUpdate {
     BookSnapshot(BookSnapshotUpdate),
     BookDelta(BookDeltaUpdate),
     Trade(TradeUpdate),
-    Status(StatusUpdate),
 }
 ```
 
 `BookSnapshot` replaces the current book view for the feed. It is used for
 explicit snapshots and for sources that publish full or partial book replacement
 events. `BookDelta` is used for price-level or order-level deltas.
+Publisher-level status messages, where present in the live envelope, are
+telemetry for consumers such as the viewer. They are not engine
+`MarketDataUpdatePayload` values.
 
 ```rust
 struct BookSnapshotUpdate {

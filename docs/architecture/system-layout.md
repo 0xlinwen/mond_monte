@@ -1,7 +1,5 @@
 # Overall System Layout
 
-Status: describes current process layout plus planned production fanout.
-
 ## Table of Contents
 
 - [1. Process Layout](#1-process-layout)
@@ -223,8 +221,9 @@ The live publish transport is an implementation detail. It may be a local IPC ch
 The Market Data Backfill Writer is an offline or batch tool for backpopulating
 old market data where historical sources are available. It calls
 exchange-specific historical data sources and writes the results into files that
-the same replay layer can consume. The current backfill crate contains Kuru and
-Perpl backfill entrypoints plus market-data file finalization tooling.
+the same replay layer can consume. The current backfill crate contains Kuru,
+Perpl, and Drake backfill entrypoints plus market-data file finalization
+tooling.
 
 Responsibilities:
 

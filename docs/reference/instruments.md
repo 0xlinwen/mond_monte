@@ -1,7 +1,5 @@
 # Instruments
 
-Status: lists current supported instrument ids.
-
 ## Table of Contents
 
 - [Rules](#rules)

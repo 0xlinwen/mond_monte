@@ -1,7 +1,5 @@
 # Rust System Architecture
 
-Status: describes planned Rust architecture, with notes on current implementation.
-
 ## Table of Contents
 
 - [1. Goals](#1-goals)
@@ -69,28 +67,37 @@ The system is organized as a Rust workspace with small crates that have explicit
 ```text
 crates/
   actors/
-  bot/
-  core/
   config/
+  core/
+  engine/
   execution/
   feed/
   market_data/
-  kuru/
+  market_data_archive/
+  market_data_backfill/
+  market_data_viewer/
   post_trade/
+  runtime/
+  signal_dump/
+  simulator/
   strategy/
   valuation/
+  venues/
 
 current binaries:
-  crates/bot/src/bin/algo_mm_bot.rs
-  crates/market_data/src/bin/kuru_historical_market_data_writer.rs
-  crates/market_data/src/bin/coinbase_market_data_writer.rs
-  crates/market_data/src/bin/hyperliquid_market_data_writer.rs
-  crates/market_data/src/bin/lighter_market_data_writer.rs
-  crates/market_data/src/bin/signal_dump.rs
-  crates/market_data/src/bin/feed_replay.rs
+  crates/runtime/src/bin/algo_mm_bot.rs
+  crates/runtime/src/bin/strategy_simulation_replay/main.rs
+  crates/market_data/src/bin/feed_replay/main.rs
+  crates/market_data_archive/src/bin/*_market_data_writer.rs
+  crates/market_data_backfill/src/bin/*_backfill.rs
+  crates/signal_dump/src/main.rs
+  crates/market_data_viewer/src/main.rs
 ```
 
-Future publisher or dedicated data-capture processes may move into separate crates or binaries, but the current shipped implementation keeps normalized file writers, SignalDump, and replay inspection in `market_data`.
+The current implementation keeps shared market-data parsing and replay in
+`market_data`, live archive writers in `market_data_archive`, on-chain backfill
+writers in `market_data_backfill`, SignalDump in `signal_dump`, and live
+strategy/runtime entry points in `runtime`.
 
 ### `core`
 
@@ -246,7 +253,8 @@ Responsibilities:
 - Load an initial REST depth snapshot through any `KuruMarketDataClient` before processing incremental websocket updates.
 - Keep a local Kuru `Feed` so incremental depth updates can report `qty_before` and `qty_after`.
 - Open append-only JSONL post-trade sinks from bot config and create parent directories if needed.
-- Provide the `algo_mm_bot` CLI for config validation and dry-run assembly until live Kuru transport is implemented.
+- Provide the `algo_mm_bot` CLI for config validation, dry-run assembly, shadow
+  live, and Kuru live execution.
 - Keep process setup separate from Strategy logic and Kuru transport implementation.
 
 ### `market_data`
@@ -280,11 +288,19 @@ Responsibilities:
 
 The target system has separate live strategy, market-data publisher, historical writer, and SignalDump processes. The current workspace exposes these binaries:
 
-- `algo_mm_bot` validates bot configs, assembles the live Kuru runner in dry-run mode, and can run shadow live against feed-publisher NATS subjects with no real execution.
-- `kuru_historical_market_data_writer` backpopulates Kuru normalized files from Monad logs.
-- `coinbase_market_data_writer`, `hyperliquid_market_data_writer`, and `lighter_market_data_writer` capture live websocket market data into normalized files.
+- `algo_mm_bot` validates bot configs, assembles the live Kuru runner in dry-run
+  mode, runs shadow live against feed-publisher NATS subjects, and can run Kuru
+  live execution.
+- `kuru_historical_market_data_writer`, `perpl_backfill`, and `drake_backfill`
+  backpopulate on-chain normalized files from Monad logs and RPC state.
+- `binance_market_data_writer`, `bybit_market_data_writer`,
+  `coinbase_market_data_writer`, `hyperliquid_market_data_writer`,
+  `lighter_market_data_writer`, and `okx_market_data_writer` capture live
+  websocket market data into normalized files.
 - `signal_dump` runs DataCapture JSON over normalized files and writes CSV output.
 - `feed_replay` prints replayed feed state for inspection.
+- `market_data_viewer` serves a live order-book and strategy-status UI from
+  NATS subjects.
 
 ### `algo_mm_bot` / Future `strategy-runner`
 
@@ -319,12 +335,12 @@ Update balances, position, PnL
 Persist fill records
 ```
 
-The current CLI supports config validation, dry-run assembly, and shadow live
-mode. Shadow live consumes normalized live NATS envelopes, passes packets through
-`VenueEventLoop::process_live_packet`, and uses a local Kuru execution client
-that accepts/cancels/modifies orders without sending them to the venue.
-Continuous real live trading is the target runtime path for the assembled
-`StrategyRunner`.
+The current CLI supports config validation, dry-run assembly, shadow live, and
+Kuru live mode. Shadow live consumes normalized live NATS envelopes, passes
+packets through `VenueEventLoop::process_live_packet`, and uses a local Kuru
+execution client that accepts/cancels/modifies orders without sending them to
+the venue. Kuru live uses the same market-data path with the Kuru execution
+venue and graceful shutdown handling.
 
 ### `signal_dump`
 

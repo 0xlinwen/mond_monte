@@ -1,7 +1,5 @@
 # Data Backfill
 
-Status: describes current data-backfill workflow.
-
 ## Table of Contents
 
 - [Entry Points](#entry-points)
@@ -20,7 +18,8 @@ Useful entry points:
 - `scripts/market_data/fixture.py`
 - `scripts/market_data/sync.py`
 - `scripts/market_data/catalog.py`
-- exchange-specific Rust writer binaries under `crates/market_data/src/bin`
+- archive writer binaries under `crates/market_data_archive/src/bin`
+- on-chain backfill writer binaries under `crates/market_data_backfill/src/bin`
 
 ## Common Flow
 

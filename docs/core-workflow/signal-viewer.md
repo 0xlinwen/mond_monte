@@ -1,7 +1,5 @@
 # Signal Viewer
 
-Status: describes current signal viewer behavior.
-
 ## Table of Contents
 
 - [Quick Start](#quick-start)

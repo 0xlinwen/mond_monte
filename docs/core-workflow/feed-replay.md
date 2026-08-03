@@ -136,7 +136,7 @@ cargo run -q -p algo-mm-market-data --bin feed_replay -- \
   --start-time 01:00:00 \
   --stop-time 01:01:00 \
   --market-data-root /data/market_data \
-  --market-data-config crates/historical_data/config/kuru-market-data.json
+  --market-data-config crates/market_data/config/kuru-market-data.json
 ```
 
 If the requested window contains no updates for the instrument under the data

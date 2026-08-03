@@ -1,8 +1,5 @@
 # Post-Trade Analysis
 
-Status: describes the current action, response, and fill records written by
-strategy simulation and live runtime.
-
 Post-trade analysis should record enough action and fill context to reconstruct
 why a Strategy acted and how fills performed relative to the information
 available at the time. This data is separate from operational logs. Operational
