@@ -4,8 +4,10 @@ const crypto = require("crypto");
 
 const DEFAULT_CATALOG_PREFIX = "catalog/v1";
 const DEFAULT_REGION = "fsn1";
+const DEFAULT_SEGMENTS_TABLE = "market_data_segments";
 const HOUR_NS = 3_600_000_000_000;
 const DAY_NS = 86_400_000_000_000;
+const TABLE_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/;
 
 function coverageHandler(req, res) {
   return handleCoverageRequest(req, res).catch((error) => {
@@ -47,11 +49,45 @@ async function handleCoverageRequest(req, res) {
     throw error;
   }
 
-  const config = buildCatalogConfigFromEnv(process.env);
-  const coverage = await loadCoverageFromBucket(config, startNs, endNs, globalThis.fetch);
+  const dbConfig = buildSegmentDbConfigFromEnv(process.env);
+  const coverage = dbConfig
+    ? await loadCoverageFromDatabase({
+        query: await createNeonQuery(dbConfig.databaseUrl),
+        tableName: dbConfig.tableName,
+        sourceLabel: dbConfig.sourceLabel,
+        startNs,
+        endNs,
+      })
+    : await loadCoverageFromBucket(
+        buildCatalogConfigFromEnv(process.env),
+        startNs,
+        endNs,
+        globalThis.fetch,
+      );
   sendJson(res, 200, coverage, {
     "Cache-Control": "s-maxage=60, stale-while-revalidate=300",
   });
+}
+
+function buildSegmentDbConfigFromEnv(env) {
+  const databaseUrl = pickEnv(env, ["MARKET_DATA_SEGMENTS_DATABASE_URL"]);
+  const forcedSource = pickEnv(env, ["MARKET_DATA_COVERAGE_SOURCE"]).toLowerCase();
+  if (!databaseUrl && forcedSource !== "postgres") return null;
+  const resolvedUrl = databaseUrl || pickEnv(env, ["DATABASE_URL", "POSTGRES_URL"]);
+  if (!resolvedUrl) {
+    const error = new Error("missing Vercel environment variable: MARKET_DATA_SEGMENTS_DATABASE_URL");
+    error.statusCode = 500;
+    error.publicMessage = error.message;
+    throw error;
+  }
+  const tableName =
+    pickEnv(env, ["MARKET_DATA_SEGMENTS_TABLE", "MARKET_DATA_SEGMENTS_TABLE_NAME"]) ||
+    DEFAULT_SEGMENTS_TABLE;
+  return {
+    databaseUrl: resolvedUrl,
+    tableName: quoteTableName(tableName),
+    sourceLabel: `${tableName} metadata catalog`,
+  };
 }
 
 function buildCatalogConfigFromEnv(env) {
@@ -180,6 +216,42 @@ async function loadCoverageFromBucket(config, startNs, endNs, fetchImpl) {
   });
   coverage.warnings.push(...warnings);
   return coverage;
+}
+
+async function createNeonQuery(databaseUrl) {
+  const { neon } = await import("@neondatabase/serverless");
+  const sql = neon(databaseUrl, { fullResults: true });
+  return async (queryText, params = []) => {
+    const result = await sql.query(queryText, params);
+    return result.rows || result;
+  };
+}
+
+async function loadCoverageFromDatabase({ query, tableName, sourceLabel, startNs, endNs }) {
+  const rows = await query(
+    `SELECT
+        exchange,
+        instrument_id,
+        venue_symbol,
+        stream,
+        object_key,
+        segment_start_ns,
+        segment_end_ns,
+        byte_size
+     FROM ${tableName}
+     WHERE segment_start_ns < $1
+       AND segment_end_ns > $2
+       AND status IN ('closed_local', 'upload_pending', 'uploading', 'uploaded', 'verified')
+     ORDER BY exchange, instrument_id, stream, segment_start_ns`,
+    [String(endNs), String(startNs)],
+  );
+  return scanCatalogRows({
+    sourceLabel,
+    rows,
+    startNs,
+    endNs,
+    generatedAtNs: Date.now() * 1_000_000,
+  });
 }
 
 async function listManifestKeys(config, startNs, endNs, fetchImpl) {
@@ -380,6 +452,31 @@ function scanCatalogManifests({ sourceLabel, manifests, startNs, endNs, generate
   return finishCoverage(exchangeBuilders, sourceLabel, startNs, endNs, generatedAtNs);
 }
 
+function scanCatalogRows({ sourceLabel, rows, startNs, endNs, generatedAtNs }) {
+  const exchangeBuilders = new Map();
+  for (const row of rows || []) {
+    const exchangeName = String(row.exchange || "").toUpperCase();
+    const instrumentId = String(row.instrument_id || "");
+    const segmentStart = Number(row.segment_start_ns);
+    const segmentEnd = Number(row.segment_end_ns);
+    if (!exchangeName || !instrumentId) continue;
+    if (!Number.isFinite(segmentStart) || !Number.isFinite(segmentEnd)) continue;
+    if (segmentStart >= endNs || segmentEnd <= startNs) continue;
+    addSegment(exchangeBuilders, {
+      exchangeName,
+      instrumentId,
+      rawId: String(row.venue_symbol || instrumentId.split(".").slice(1).join(".")),
+      streamName: String(row.stream || "events"),
+      startNs: Math.max(segmentStart, startNs),
+      endNs: Math.min(segmentEnd, endNs),
+      file: String(row.object_key || ""),
+      dataSizeBytes: Number(row.byte_size || 0),
+      precise: true,
+    });
+  }
+  return finishCoverage(exchangeBuilders, sourceLabel, startNs, endNs, generatedAtNs);
+}
+
 function addSegment(exchangeBuilders, segment) {
   if (!exchangeBuilders.has(segment.exchangeName)) {
     exchangeBuilders.set(segment.exchangeName, { instruments: new Map() });
@@ -551,6 +648,16 @@ function parseIsoToNs(value) {
   return ms * 1_000_000;
 }
 
+function quoteTableName(tableName) {
+  if (!TABLE_RE.test(tableName)) {
+    throw new Error("MARKET_DATA_SEGMENTS_TABLE must be TABLE or SCHEMA.TABLE");
+  }
+  return tableName
+    .split(".")
+    .map((part) => `"${part}"`)
+    .join(".");
+}
+
 function nsToIso(ns) {
   return new Date(Math.floor(ns / 1_000_000)).toISOString().replace(".000Z", "Z");
 }
@@ -590,13 +697,16 @@ function sendJson(res, status, payload, headers = {}) {
 
 module.exports = {
   buildCatalogConfigFromEnv,
+  buildSegmentDbConfigFromEnv,
   coverageHandler,
+  loadCoverageFromDatabase,
   loadCoverageFromBucket,
   manifestKeyOverlapsRange,
   nsToIso,
   parseIsoToNs,
   parseListObjectsXml,
   s3Url,
+  scanCatalogRows,
   scanCatalogManifests,
   signS3Request,
 };

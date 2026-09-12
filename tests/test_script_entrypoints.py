@@ -67,6 +67,12 @@ class ScriptEntrypointTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Load hourly market stats CSVs", result.stdout)
 
+    def test_market_data_metadata_db_entrypoint_prefers_src_module(self) -> None:
+        result = self._run(["scripts/market_data/metadata_db.py", "--help"])
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Load market-data segment metadata", result.stdout)
+
     def test_market_data_backfill_entrypoint_prefers_src_module(self) -> None:
         result = self._run(
             [

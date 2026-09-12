@@ -9,9 +9,11 @@ Vercel app for the bucket-backed market data availability dashboard and hourly
 market stats view. The availability page is served from `/` and `/coverage`;
 the hourly stats page is served from `/stats`.
 
-The API reads `catalog/v1/.../manifest.json` from the object-store bucket.
-Bucket credentials stay in Vercel environment variables and are never sent to
-the browser.
+The availability API reads the Postgres/Neon segment metadata table when
+`MARKET_DATA_SEGMENTS_DATABASE_URL` is set. It falls back to
+`catalog/v1/.../manifest.json` in the object-store bucket. Database and bucket
+credentials stay in Vercel environment variables and are never sent to the
+browser.
 
 The hourly stats API reads aggregate rows from Postgres/Neon. The database URL
 also stays in Vercel environment variables and is never sent to the browser.
@@ -36,6 +38,8 @@ MARKET_DATA_S3_REGION=fsn1
 MARKET_DATA_S3_ACCESS_KEY_ID=...
 MARKET_DATA_S3_SECRET_ACCESS_KEY=...
 MARKET_DATA_CATALOG_PREFIX=catalog/v1
+MARKET_DATA_SEGMENTS_DATABASE_URL=postgresql://...
+MARKET_DATA_SEGMENTS_TABLE=market_data_segments
 MARKET_STATS_DATABASE_URL=postgresql://...
 MARKET_STATS_TABLE=hourly_market_stats
 ```

@@ -214,6 +214,8 @@ def build_upload_plan(
     store: ObjectStore,
     include_active: bool = False,
     upload_state: UploadState | None = None,
+    manifest_first: bool = False,
+    max_segment_uploads: int | None = None,
 ) -> UploadPlan:
     market_data_root = Path(market_data_root)
     catalog_root = Path(catalog_root)
@@ -221,11 +223,13 @@ def build_upload_plan(
     manifest_payloads: dict[str, JsonObject] = {}
     skipped_active_segments = 0
     skipped_uploaded_segments = 0
+    segment_uploads = 0
 
     for manifest_path in sorted(catalog_root.rglob("manifest.json")):
         partition = manifest_path.parent.relative_to(catalog_root).as_posix()
         manifest = _read_json(manifest_path)
         closed_segments = []
+        partition_actions: list[SyncAction] = []
         for segment in manifest.get("segments", []):
             if not isinstance(segment, dict):
                 continue
@@ -248,8 +252,11 @@ def build_upload_plan(
             )
             if upload_state is not None and upload_state.has_uploaded(action):
                 skipped_uploaded_segments += 1
+            elif max_segment_uploads is not None and segment_uploads >= max_segment_uploads:
+                pass
             else:
-                actions.append(action)
+                partition_actions.append(action)
+                segment_uploads += 1
             closed_segments.append(segment)
 
         payload = {
@@ -260,15 +267,19 @@ def build_upload_plan(
             "active_segment_count": sum(1 for segment in closed_segments if not segment.get("closed")),
         }
         manifest_payloads[partition] = payload
-        actions.append(
-            SyncAction(
-                kind="upload_manifest",
-                local_path=str(manifest_path),
-                remote_path=store.catalog_path(partition),
-                byte_size=len(_manifest_bytes(payload)),
-                partition=partition,
-            )
+        manifest_action = SyncAction(
+            kind="upload_manifest",
+            local_path=str(manifest_path),
+            remote_path=store.catalog_path(partition),
+            byte_size=len(_manifest_bytes(payload)),
+            partition=partition,
         )
+        if manifest_first:
+            actions.append(manifest_action)
+            actions.extend(partition_actions)
+        else:
+            actions.extend(partition_actions)
+            actions.append(manifest_action)
 
     return UploadPlan(
         actions=tuple(actions),
@@ -299,6 +310,9 @@ def execute_upload_plan(
                 if upload_state is not None:
                     upload_state.mark_uploaded(action)
                     state_dirty = True
+                    if upload_state_path is not None:
+                        upload_state.write(upload_state_path)
+                        state_dirty = False
             elif action.kind == "upload_manifest":
                 if action.partition is None:
                     raise ValueError("manifest action missing partition")
@@ -419,6 +433,8 @@ def main(argv: list[str] | None = None) -> int:
             store=store,
             include_active=args.include_active,
             upload_state=upload_state,
+            manifest_first=args.manifest_first,
+            max_segment_uploads=args.max_segment_uploads,
         )
         if args.execute:
             execute_upload_plan(
@@ -472,6 +488,16 @@ def _arg_parser() -> argparse.ArgumentParser:
     upload.add_argument("--market-data-root", required=True)
     upload.add_argument("--catalog-root", required=True)
     upload.add_argument("--include-active", action="store_true")
+    upload.add_argument(
+        "--manifest-first",
+        action="store_true",
+        help="upload manifest files before segment files",
+    )
+    upload.add_argument(
+        "--max-segment-uploads",
+        type=int,
+        help="limit segment uploads in this run; manifests are still uploaded",
+    )
     upload.add_argument(
         "--state-path",
         help="upload state JSON path; defaults to CATALOG_ROOT/upload-state.json",

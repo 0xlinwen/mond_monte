@@ -133,6 +133,38 @@ class MarketDataSyncTests(unittest.TestCase):
             self.assertEqual([action.kind for action in plan.actions], ["upload_manifest"])
             self.assertEqual(plan.manifest_payloads["COINBASE/MONUSD/default/2026-06-20"]["segment_count"], 1)
 
+    def test_upload_plan_can_put_manifests_first_and_limit_segments(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            first = self._write_file(
+                market_data_root / "coinbase" / "events" / "MON-USD" / "2026" / "06" / "20" / "100_200.avro",
+                b"first",
+            )
+            second = self._write_file(
+                market_data_root / "coinbase" / "events" / "MON-USD" / "2026" / "06" / "20" / "200_300.avro",
+                b"second",
+            )
+            self._write_manifest(
+                catalog_root / "COINBASE" / "MONUSD" / "default" / "2026-06-20" / "manifest.json",
+                [
+                    self._segment(market_data_root, first, 100, 200, True),
+                    self._segment(market_data_root, second, 200, 300, True),
+                ],
+            )
+
+            plan = build_upload_plan(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+                store=ObjectStore("hetzner:team-bucket"),
+                manifest_first=True,
+                max_segment_uploads=1,
+            )
+
+            self.assertEqual([action.kind for action in plan.actions], ["upload_manifest", "upload_segment"])
+            self.assertEqual(plan.actions[1].source_path, "coinbase/events/MON-USD/2026/06/20/100_200.avro")
+
     def test_upload_plan_reuploads_segment_when_state_hash_differs(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -209,6 +241,55 @@ class MarketDataSyncTests(unittest.TestCase):
             self.assertEqual([call[1] for call in calls], ["copyto", "copyto"])
             reloaded = UploadState.load(state_path)
             self.assertTrue(reloaded.has_uploaded(plan.actions[0]))
+
+    def test_execute_upload_plan_preserves_segment_state_after_later_failure(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market_data"
+            catalog_root = root / "catalog"
+            state_path = root / "upload-state.json"
+            first = self._write_file(
+                market_data_root / "coinbase" / "events" / "MON-USD" / "2026" / "06" / "20" / "100_200.avro",
+                b"first",
+            )
+            second = self._write_file(
+                market_data_root / "coinbase" / "events" / "MON-USD" / "2026" / "06" / "20" / "200_300.avro",
+                b"second",
+            )
+            self._write_manifest(
+                catalog_root / "COINBASE" / "MONUSD" / "default" / "2026-06-20" / "manifest.json",
+                [
+                    self._segment(market_data_root, first, 100, 200, True),
+                    self._segment(market_data_root, second, 200, 300, True),
+                ],
+            )
+            state = UploadState()
+            plan = build_upload_plan(
+                market_data_root=market_data_root,
+                catalog_root=catalog_root,
+                store=ObjectStore("hetzner:team-bucket"),
+                upload_state=state,
+            )
+            calls = 0
+
+            def fake_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise subprocess.CalledProcessError(1, argv)
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            with self.assertRaises(subprocess.CalledProcessError):
+                execute_upload_plan(
+                    plan,
+                    runner=fake_runner,
+                    upload_state=state,
+                    upload_state_path=state_path,
+                )
+
+            reloaded = UploadState.load(state_path)
+            self.assertTrue(reloaded.has_uploaded(plan.actions[0]))
+            self.assertFalse(reloaded.has_uploaded(plan.actions[1]))
 
     def test_fetch_partition_plan_uses_local_manifest_and_missing_segments(self) -> None:
         with TemporaryDirectory() as tmp:

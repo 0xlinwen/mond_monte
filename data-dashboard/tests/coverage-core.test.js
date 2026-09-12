@@ -5,9 +5,12 @@ const test = require("node:test");
 
 const {
   buildCatalogConfigFromEnv,
+  buildSegmentDbConfigFromEnv,
+  loadCoverageFromDatabase,
   manifestKeyOverlapsRange,
   parseListObjectsXml,
   s3Url,
+  scanCatalogRows,
   scanCatalogManifests,
 } = require("../lib/coverage-core");
 
@@ -38,6 +41,29 @@ test("keeps an endpoint that already includes the bucket host", () => {
   });
 
   assert.equal(config.endpointUrl, "https://algo-trading.fsn1.your-objectstorage.com");
+});
+
+test("builds segment metadata database config only when enabled", () => {
+  assert.equal(buildSegmentDbConfigFromEnv({}), null);
+
+  const config = buildSegmentDbConfigFromEnv({
+    MARKET_DATA_SEGMENTS_DATABASE_URL: "postgresql://example",
+    MARKET_DATA_SEGMENTS_TABLE: "analytics.market_data_segments",
+  });
+
+  assert.equal(config.databaseUrl, "postgresql://example");
+  assert.equal(config.tableName, "\"analytics\".\"market_data_segments\"");
+  assert.equal(config.sourceLabel, "analytics.market_data_segments metadata catalog");
+});
+
+test("forced postgres coverage source can use platform database URL", () => {
+  const config = buildSegmentDbConfigFromEnv({
+    MARKET_DATA_COVERAGE_SOURCE: "postgres",
+    POSTGRES_URL: "postgresql://platform",
+  });
+
+  assert.equal(config.databaseUrl, "postgresql://platform");
+  assert.equal(config.tableName, "\"market_data_segments\"");
 });
 
 test("parses S3 list object XML", () => {
@@ -115,4 +141,64 @@ test("scans closed catalog segments into coverage response", () => {
   assert.equal(coverage.covered_ns, 100);
   assert.equal(coverage.coverage_pct, 50);
   assert.equal(coverage.exchanges[0].instruments[0].streams[0].segments[0].file, "coinbase/events/MON-USD/2026/06/20/100_200.avro");
+});
+
+test("scans database rows into coverage response", () => {
+  const coverage = scanCatalogRows({
+    sourceLabel: "market_data_segments metadata catalog",
+    startNs: 50,
+    endNs: 250,
+    generatedAtNs: 300,
+    rows: [
+      {
+        exchange: "coinbase",
+        instrument_id: "COINBASE.MONUSD",
+        venue_symbol: "MON-USD",
+        stream: "events",
+        object_key: "market-data/v1/coinbase/events/MON-USD/2026/06/20/100_200.avro",
+        segment_start_ns: "100",
+        segment_end_ns: "200",
+        byte_size: "123",
+      },
+    ],
+  });
+
+  assert.equal(coverage.market_data_root, "market_data_segments metadata catalog");
+  assert.equal(coverage.file_count, 1);
+  assert.equal(coverage.data_size_bytes, 123);
+  assert.equal(coverage.coverage_pct, 50);
+  assert.equal(coverage.exchanges[0].name, "COINBASE");
+  assert.equal(coverage.exchanges[0].instruments[0].raw_id, "MON-USD");
+});
+
+test("loads coverage from database with bounded time predicate", async () => {
+  let capturedQuery = "";
+  let capturedParams = [];
+  const coverage = await loadCoverageFromDatabase({
+    tableName: "\"market_data_segments\"",
+    sourceLabel: "market_data_segments metadata catalog",
+    startNs: 50,
+    endNs: 250,
+    query: async (queryText, params) => {
+      capturedQuery = queryText;
+      capturedParams = params;
+      return [
+        {
+          exchange: "COINBASE",
+          instrument_id: "COINBASE.MONUSD",
+          venue_symbol: "MON-USD",
+          stream: "events",
+          object_key: "market-data/v1/coinbase/events/MON-USD/2026/06/20/100_200.avro",
+          segment_start_ns: "100",
+          segment_end_ns: "200",
+          byte_size: "123",
+        },
+      ];
+    },
+  });
+
+  assert.match(capturedQuery, /FROM "market_data_segments"/);
+  assert.match(capturedQuery, /segment_start_ns < \$1/);
+  assert.deepEqual(capturedParams, ["250", "50"]);
+  assert.equal(coverage.file_count, 1);
 });

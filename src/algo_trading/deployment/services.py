@@ -22,6 +22,8 @@ DEFAULT_MARKET_STATS_OUTPUT_ROOT = "/data/hourly-market-stats"
 DEFAULT_MARKET_STATS_ON_CALENDAR = "*-*-* 01:15:00 UTC"
 DEFAULT_MARKET_STATS_DATABASE_URL_ENV = "MARKET_STATS_DATABASE_URL"
 DEFAULT_MARKET_STATS_TABLE = "hourly_market_stats"
+DEFAULT_MARKET_DATA_SEGMENTS_DATABASE_URL_ENV = "MARKET_DATA_SEGMENTS_DATABASE_URL"
+DEFAULT_MARKET_DATA_SEGMENTS_TABLE = "market_data_segments"
 
 
 @dataclass(frozen=True)
@@ -282,6 +284,14 @@ def catalog_upload_script(config: DeploymentConfig) -> str:
             '  --catalog-root "$CATALOG_ROOT" \\',
             "  --closed-only",
             "",
+            f'if [ -n "${{{DEFAULT_MARKET_DATA_SEGMENTS_DATABASE_URL_ENV}:-}}" ]; then',
+            f"  {shlex.quote(config.python_bin)} scripts/market_data/metadata_db.py upsert-manifests \\",
+            '    --market-data-root "$MARKET_DATA_ROOT" \\',
+            '    --catalog-root "$CATALOG_ROOT" \\',
+            f"    --data-prefix {shlex.quote(config.data_prefix)} \\",
+            f"    --table-name {shlex.quote(DEFAULT_MARKET_DATA_SEGMENTS_TABLE)}",
+            "fi",
+            "",
             f"{shlex.quote(config.python_bin)} scripts/market_data/sync.py upload \\",
             '  --market-data-root "$MARKET_DATA_ROOT" \\',
             '  --catalog-root "$CATALOG_ROOT" \\',
@@ -289,6 +299,7 @@ def catalog_upload_script(config: DeploymentConfig) -> str:
             f"  --data-prefix {shlex.quote(config.data_prefix)} \\",
             f"  --catalog-prefix {shlex.quote(config.catalog_prefix)} \\",
             f"  --rclone-bin {shlex.quote(config.rclone_bin)} \\",
+            "  --manifest-first \\",
             "  --execute",
             "",
         ]
@@ -309,7 +320,7 @@ def catalog_upload_unit(config: DeploymentConfig) -> str:
             f"Group={config.group}",
             f"EnvironmentFile={config.env_file}",
             f"ExecStart=/opt/algo-mm/bin/algo-mm-catalog-upload.sh",
-            "TimeoutStartSec=1h",
+            "TimeoutStartSec=6h",
             "",
         ]
     )
@@ -446,6 +457,8 @@ def env_example(config: DeploymentConfig) -> str:
         "MARKET_DATA_NATS_URL=nats://127.0.0.1:4222",
         f"ALGO_MM_CATALOG_ROOT={config.catalog_root}",
         f"ALGO_MM_RCLONE_REMOTE={config.rclone_remote or 'hetzner:your-bucket-name'}",
+        "# Postgres/Neon URL used to publish market-data segment metadata.",
+        f"# {DEFAULT_MARKET_DATA_SEGMENTS_DATABASE_URL_ENV}=postgresql://user:password@host/db?sslmode=require",
         "# Postgres/Neon URL used when market_stats_job.database_upload is true.",
         f"# {DEFAULT_MARKET_STATS_DATABASE_URL_ENV}=postgresql://user:password@host/db?sslmode=require",
         "# Optional: set to YYYY-MM-DD when rerunning the daily hourly stats job.",

@@ -65,9 +65,17 @@ class DeploymentServicesTests(unittest.TestCase):
                 encoding="utf-8"
             )
             self.assertIn("scripts/market_data/catalog.py build", upload_script)
+            self.assertIn("scripts/market_data/metadata_db.py upsert-manifests", upload_script)
             self.assertIn("scripts/market_data/sync.py upload", upload_script)
             self.assertIn("REMOTE=hetzner:team-market-data", upload_script)
             self.assertIn("--closed-only", upload_script)
+            self.assertIn("--manifest-first", upload_script)
+            self.assertIn("MARKET_DATA_SEGMENTS_DATABASE_URL", upload_script)
+
+            upload_service = (
+                root / "systemd" / "algo-mm-catalog-upload.service"
+            ).read_text(encoding="utf-8")
+            self.assertIn("TimeoutStartSec=6h", upload_service)
 
             timer = (root / "systemd" / "algo-mm-catalog-upload.timer").read_text(
                 encoding="utf-8"
@@ -109,6 +117,7 @@ class DeploymentServicesTests(unittest.TestCase):
             self.assertIn("MARKET_DATA_NATS_URL=nats://127.0.0.1:4222", env)
             self.assertIn("ALGO_MM_RCLONE_REMOTE=hetzner:team-market-data", env)
             self.assertIn("RCLONE_CONFIG=/etc/algo-mm/rclone.conf", env)
+            self.assertIn("MARKET_DATA_SEGMENTS_DATABASE_URL", env)
             self.assertIn("MARKET_STATS_DATABASE_URL", env)
             self.assertIn("ALGO_MM_STATS_DATE", env)
 
