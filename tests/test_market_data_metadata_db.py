@@ -232,6 +232,7 @@ class MarketDataMetadataDbTests(unittest.TestCase):
         self.assertIn('FROM "analytics"."market_data_segments"', script)
         self.assertIn("date = '2026-06-20'", script)
         self.assertIn("status IN ('uploaded', 'verified')", script)
+        self.assertEqual(script.count("\n"), 1)
 
     def test_write_manifests_from_segments_csv_exports_uploaded_rows(self) -> None:
         with TemporaryDirectory() as tmp:

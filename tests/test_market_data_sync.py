@@ -396,6 +396,7 @@ class MarketDataSyncTests(unittest.TestCase):
         self.assertIn('FROM "analytics"."market_data_segments"', query)
         self.assertIn("status IN ('upload_pending')", query)
         self.assertIn("LIMIT 10", query)
+        self.assertEqual(query.count("\n"), 1)
         self.assertIn("uploaded_at = now()", update)
         self.assertIn("object_key = 'market-data/v1/a.avro'", update)
 

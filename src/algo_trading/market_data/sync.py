@@ -530,14 +530,14 @@ def build_upload_candidate_query_script(
 ) -> str:
     table = quote_table_name(table_name)
     status_values = ", ".join(_sql_literal(status) for status in statuses)
-    limit_clause = f"\n    LIMIT {limit}" if limit is not None else ""
-    return f"""\\copy (
-    SELECT {", ".join(SEGMENT_COLUMNS)}
-    FROM {table}
-    WHERE status IN ({status_values})
-    ORDER BY updated_at, segment_start_ns, object_key{limit_clause}
-) TO '{psql_copy_path(csv_path)}' WITH (FORMAT csv, HEADER true)
-"""
+    limit_clause = f" LIMIT {limit}" if limit is not None else ""
+    query = (
+        f"SELECT {', '.join(SEGMENT_COLUMNS)} "
+        f"FROM {table} "
+        f"WHERE status IN ({status_values}) "
+        f"ORDER BY updated_at, segment_start_ns, object_key{limit_clause}"
+    )
+    return f"\\copy ({query}) TO '{psql_copy_path(csv_path)}' WITH (FORMAT csv, HEADER true)\n"
 
 
 def read_database_segment_rows(csv_path: str | Path) -> list[DatabaseSegmentRow]:

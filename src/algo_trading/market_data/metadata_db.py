@@ -566,14 +566,14 @@ def build_manifest_export_query_script(
     table = quote_table_name(table_name)
     columns = ", ".join(SEGMENT_COLUMNS)
     status_values = ", ".join(_sql_literal(status) for status in statuses)
-    return f"""\\copy (
-    SELECT {columns}
-    FROM {table}
-    WHERE date = {_sql_literal(date)}
-      AND status IN ({status_values})
-    ORDER BY exchange, instrument_id, stream, segment_start_ns
-) TO '{psql_copy_path(csv_path)}' WITH (FORMAT csv, HEADER true)
-"""
+    query = (
+        f"SELECT {columns} "
+        f"FROM {table} "
+        f"WHERE date = {_sql_literal(date)} "
+        f"AND status IN ({status_values}) "
+        "ORDER BY exchange, instrument_id, stream, segment_start_ns"
+    )
+    return f"\\copy ({query}) TO '{psql_copy_path(csv_path)}' WITH (FORMAT csv, HEADER true)\n"
 
 
 def export_manifests_from_database(
