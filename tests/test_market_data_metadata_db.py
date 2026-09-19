@@ -33,6 +33,8 @@ class MarketDataMetadataDbTests(unittest.TestCase):
         self.assertIn("PRIMARY KEY (object_key)", script)
         self.assertIn("NULL ''", script)
         self.assertIn("ON CONFLICT (object_key) DO UPDATE SET", script)
+        self.assertIn("SELECT DISTINCT ON (object_key)", script)
+        self.assertIn("ORDER BY object_key, segment_end_ns DESC", script)
         self.assertIn('"market_data_segments".status IN', script)
         self.assertIn("uploaded_at = COALESCE(EXCLUDED.uploaded_at", script)
 

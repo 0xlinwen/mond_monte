@@ -145,8 +145,9 @@ CREATE TEMP TABLE market_data_segments_stage (
 \\copy market_data_segments_stage ({columns}) FROM '{psql_copy_path(csv_path)}' WITH (FORMAT csv, HEADER true, NULL '')
 
 INSERT INTO {table} ({columns})
-SELECT {columns}
+SELECT DISTINCT ON (object_key) {columns}
 FROM market_data_segments_stage
+ORDER BY object_key, segment_end_ns DESC, closed_at DESC NULLS LAST
 ON CONFLICT (object_key) DO UPDATE SET
         {update_assignments},
         updated_at = now();
