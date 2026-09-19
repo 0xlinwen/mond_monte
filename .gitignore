@@ -13,6 +13,7 @@ __pycache__/
 *.pyo
 .pytest_cache/
 .ruff_cache/
+.uv-cache/
 
 .ipynb_checkpoints/
 .ipython/

@@ -439,14 +439,22 @@ It is S3-compatible and matches the immutable closed-segment model well. The
 same object-storage abstraction should also work with AWS S3, Cloudflare R2,
 Backblaze B2, or self-hosted MinIO.
 
-The first catalog implementation should be manifest files in object storage.
-Each partition should have a manifest that lists completed segments, time ranges,
-counts, checksums, and writer metadata. A database catalog can be added later if
-query planning or scheduling outgrows object manifests.
+Postgres is the hot catalog for completed segment availability. Capture writers
+write a durable local segment event after a finalized Avro file is renamed to
+`STARTNS_ENDNS.avro`. The periodic upload job ingests those events into
+`market_data_segments`, uploads pending rows to object storage, and updates
+Postgres after each successful object copy. This avoids a full manifest rebuild
+on the frequent live path.
 
-The v1 local implementation is the Python `market_data_catalog` module, with a
-script entrypoint at `scripts/market_data/catalog.py`. It scans a `MARKET_DATA_ROOT`
-and writes manifests under the positional catalog hierarchy:
+Manifest files in object storage are the cold, portable catalog format. Each
+partition has a manifest that lists completed segments, time ranges, counts,
+checksums, and writer metadata. The daily export job produces these manifests
+from uploaded and verified Postgres rows.
+
+The manifest builder still exists as a repair and compatibility tool. The
+Python `market_data_catalog` module has a script entrypoint at
+`scripts/market_data/catalog.py`. It scans a `MARKET_DATA_ROOT` and writes
+manifests under the positional catalog hierarchy:
 
 ```text
 catalog/
@@ -475,12 +483,56 @@ The builder includes active `STARTNS.avro` files by default and marks them
 `closed=false`. Use `--closed-only` when generating a production catalog that
 should include only finalized `STARTNS_STOPNS.avro` files.
 
-The v1 object-storage sync implementation is the Python `market_data_sync`
-module, with a script entrypoint at `scripts/market_data/sync.py`. It uses `rclone`
-as the first provider-neutral object-storage adapter. For Hetzner, configure an
+The object-storage sync implementation is the Python `market_data_sync` module,
+with a script entrypoint at `scripts/market_data/sync.py`. It uses `rclone` as
+the first provider-neutral object-storage adapter. For Hetzner, configure an
 S3-compatible rclone remote and pass the remote bucket explicitly.
 
-Upload closed segments and filtered manifests:
+Ingest finalized segment events into Postgres:
+
+```sh
+PYTHONPATH=src python scripts/market_data/metadata_db.py ingest-spool \
+  --market-data-root /data/market_data \
+  --spool-root /data/algo-mm-segment-spool \
+  --data-prefix market-data/v1 \
+  --table-name market_data_segments
+```
+
+Upload pending Postgres rows:
+
+```sh
+PYTHONPATH=src python scripts/market_data/sync.py upload-db \
+  --remote hetzner:team-market-data \
+  --data-prefix market-data/v1 \
+  --table-name market_data_segments \
+  --execute
+```
+
+The uploader selects `closed_local`, `upload_pending`, and `uploading` rows by
+default. It marks a row `uploading` before the copy and `uploaded` after the
+copy succeeds, so progress is durable after each file.
+
+The daily manifest export is a cold path. It reads uploaded and verified rows
+from Postgres, writes local `manifest.json` files, then uploads only those
+manifests:
+
+```sh
+PYTHONPATH=src python scripts/market_data/metadata_db.py export-manifests \
+  --market-data-root /data/market_data \
+  --catalog-root /srv/algo-mm-catalog \
+  --date 2026-06-20 \
+  --data-prefix market-data/v1 \
+  --table-name market_data_segments
+
+PYTHONPATH=src python scripts/market_data/sync.py upload-manifests \
+  --catalog-root /srv/algo-mm-catalog \
+  --remote hetzner:team-market-data \
+  --catalog-prefix catalog/v1 \
+  --execute
+```
+
+The legacy manifest-driven upload remains available for deployments that do not
+set `MARKET_DATA_SEGMENTS_DATABASE_URL`:
 
 ```sh
 PYTHONPATH=src python scripts/market_data/sync.py upload \
@@ -496,13 +548,11 @@ By default, active `STARTNS.avro` segments are not uploaded and manifests are
 rewritten in-flight to include only uploaded segments. Use `--include-active`
 only for development or explicit active-file replication.
 
-Upload keeps a local segment state file at
+The legacy upload keeps a local segment state file at
 `CATALOG_ROOT/upload-state.json` by default. After a segment has been uploaded,
 later runs skip that segment before invoking `rclone` when the remote path, byte
-size, and sha256 still match. This keeps the frequent live upload timer focused
-on newly closed segments. Manifest files are still rebuilt and uploaded each run
-so the dashboard sees fresh coverage for today. Use `--state-path` to place the
-state file elsewhere, or `--no-upload-state` for a full reconciliation pass.
+size, and sha256 still match. Use `--state-path` to place the state file
+elsewhere, or `--no-upload-state` for a full reconciliation pass.
 
 Fetch a partition onto a historical server:
 

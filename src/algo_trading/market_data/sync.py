@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import argparse
+import csv
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,9 +13,21 @@ import tempfile
 import time
 from typing import Any, Callable
 
+from algo_trading.market_stats.hourly_market_stats_db import (
+    libpq_env_from_database_url,
+    psql_copy_path,
+    quote_table_name,
+)
+from algo_trading.market_data.metadata_db import (
+    DEFAULT_DATABASE_URL_ENV,
+    DEFAULT_TABLE_NAME,
+    SEGMENT_COLUMNS,
+)
+
 JsonObject = dict[str, Any]
 DEFAULT_DATA_PREFIX = "market-data/v1"
 DEFAULT_CATALOG_PREFIX = "catalog/v1"
+DEFAULT_UPLOAD_STATUSES = ("closed_local", "upload_pending", "uploading")
 
 
 @dataclass(frozen=True)
@@ -45,6 +59,7 @@ class SyncAction:
     sha256: str | None = None
     partition: str | None = None
     source_path: str | None = None
+    object_key: str | None = None
 
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
@@ -60,6 +75,8 @@ class SyncAction:
             payload["partition"] = self.partition
         if self.source_path is not None:
             payload["source_path"] = self.source_path
+        if self.object_key is not None:
+            payload["object_key"] = self.object_key
         return payload
 
 
@@ -204,7 +221,40 @@ class FetchPlan:
         }
 
 
+@dataclass(frozen=True)
+class DatabaseSegmentRow:
+    local_path: str
+    object_key: str
+    byte_size: int
+    sha256: str
+
+
+@dataclass(frozen=True)
+class DatabaseUploadPlan:
+    actions: tuple[SyncAction, ...]
+    skipped_missing_files: int = 0
+    skipped_size_mismatch: int = 0
+    skipped_hash_mismatch: int = 0
+
+    def to_dict(self) -> JsonObject:
+        return {
+            "actions": [action.to_dict() for action in self.actions],
+            "skipped_missing_files": self.skipped_missing_files,
+            "skipped_size_mismatch": self.skipped_size_mismatch,
+            "skipped_hash_mismatch": self.skipped_hash_mismatch,
+        }
+
+
+@dataclass(frozen=True)
+class ManifestUploadPlan:
+    actions: tuple[SyncAction, ...]
+
+    def to_dict(self) -> JsonObject:
+        return {"actions": [action.to_dict() for action in self.actions]}
+
+
 Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
+DbRunner = Callable[..., subprocess.CompletedProcess[str]]
 
 
 def build_upload_plan(
@@ -327,6 +377,224 @@ def execute_upload_plan(
     if state_dirty and upload_state is not None and upload_state_path is not None:
         upload_state.write(upload_state_path)
     return results
+
+
+def build_database_upload_plan(
+    *,
+    rows: list[DatabaseSegmentRow],
+    store: ObjectStore,
+    max_segment_uploads: int | None = None,
+    verify_local_sha256: bool = False,
+) -> DatabaseUploadPlan:
+    actions: list[SyncAction] = []
+    skipped_missing_files = 0
+    skipped_size_mismatch = 0
+    skipped_hash_mismatch = 0
+    for row in rows:
+        local_path = Path(row.local_path)
+        if not local_path.exists():
+            skipped_missing_files += 1
+            continue
+        actual_size = local_path.stat().st_size
+        if actual_size != row.byte_size:
+            skipped_size_mismatch += 1
+            continue
+        if verify_local_sha256 and file_sha256(local_path) != row.sha256:
+            skipped_hash_mismatch += 1
+            continue
+        if max_segment_uploads is not None and len(actions) >= max_segment_uploads:
+            break
+        actions.append(
+            SyncAction(
+                kind="upload_segment",
+                local_path=str(local_path),
+                remote_path=store.remote_path(row.object_key),
+                byte_size=row.byte_size,
+                sha256=row.sha256,
+                source_path=_object_key_source_path(row.object_key, store.data_prefix),
+                object_key=row.object_key,
+            )
+        )
+    return DatabaseUploadPlan(
+        actions=tuple(actions),
+        skipped_missing_files=skipped_missing_files,
+        skipped_size_mismatch=skipped_size_mismatch,
+        skipped_hash_mismatch=skipped_hash_mismatch,
+    )
+
+
+def execute_database_upload_plan(
+    plan: DatabaseUploadPlan,
+    *,
+    database_url: str,
+    table_name: str = DEFAULT_TABLE_NAME,
+    psql_bin: str = "psql",
+    rclone_bin: str = "rclone",
+    runner: Runner | None = None,
+    db_runner: DbRunner | None = None,
+) -> list[subprocess.CompletedProcess[str]]:
+    runner = runner or _run_checked
+    db_runner = db_runner or _run_db_checked
+    env = os.environ.copy()
+    env.update(libpq_env_from_database_url(database_url))
+    results: list[subprocess.CompletedProcess[str]] = []
+    for action in plan.actions:
+        if action.object_key is None:
+            raise ValueError("database upload action is missing object_key")
+        update_segment_status(
+            object_key=action.object_key,
+            status="uploading",
+            database_env=env,
+            table_name=table_name,
+            psql_bin=psql_bin,
+            runner=db_runner,
+        )
+        results.append(runner([rclone_bin, "copyto", action.local_path, action.remote_path]))
+        update_segment_status(
+            object_key=action.object_key,
+            status="uploaded",
+            database_env=env,
+            table_name=table_name,
+            psql_bin=psql_bin,
+            runner=db_runner,
+        )
+    return results
+
+
+def build_manifest_upload_plan(
+    *,
+    catalog_root: str | Path,
+    store: ObjectStore,
+) -> ManifestUploadPlan:
+    catalog_root = Path(catalog_root)
+    actions = [
+        SyncAction(
+            kind="upload_manifest",
+            local_path=str(path),
+            remote_path=store.catalog_path(path.parent.relative_to(catalog_root).as_posix()),
+            partition=path.parent.relative_to(catalog_root).as_posix(),
+        )
+        for path in sorted(catalog_root.rglob("manifest.json"))
+    ]
+    return ManifestUploadPlan(actions=tuple(actions))
+
+
+def execute_manifest_upload_plan(
+    plan: ManifestUploadPlan,
+    *,
+    rclone_bin: str = "rclone",
+    runner: Runner | None = None,
+) -> list[subprocess.CompletedProcess[str]]:
+    runner = runner or _run_checked
+    return [
+        runner([rclone_bin, "copyto", action.local_path, action.remote_path])
+        for action in plan.actions
+    ]
+
+
+def query_database_upload_rows(
+    *,
+    database_url: str,
+    table_name: str = DEFAULT_TABLE_NAME,
+    statuses: tuple[str, ...] = DEFAULT_UPLOAD_STATUSES,
+    limit: int | None = None,
+    psql_bin: str = "psql",
+    runner: DbRunner | None = None,
+) -> list[DatabaseSegmentRow]:
+    runner = runner or _run_db_checked
+    env = os.environ.copy()
+    env.update(libpq_env_from_database_url(database_url))
+    with tempfile.TemporaryDirectory(prefix="algo-mm-db-upload-") as tmp:
+        tmp_path = Path(tmp)
+        csv_path = tmp_path / "segments.csv"
+        script_path = tmp_path / "select-upload.sql"
+        script_path.write_text(
+            build_upload_candidate_query_script(
+                csv_path=csv_path,
+                table_name=table_name,
+                statuses=statuses,
+                limit=limit,
+            ),
+            encoding="utf-8",
+        )
+        runner([psql_bin, "-v", "ON_ERROR_STOP=1", "-f", str(script_path)], env=env)
+        return read_database_segment_rows(csv_path)
+
+
+def build_upload_candidate_query_script(
+    *,
+    csv_path: str | Path,
+    table_name: str,
+    statuses: tuple[str, ...] = DEFAULT_UPLOAD_STATUSES,
+    limit: int | None = None,
+) -> str:
+    table = quote_table_name(table_name)
+    status_values = ", ".join(_sql_literal(status) for status in statuses)
+    limit_clause = f"\n    LIMIT {limit}" if limit is not None else ""
+    return f"""\\copy (
+    SELECT {", ".join(SEGMENT_COLUMNS)}
+    FROM {table}
+    WHERE status IN ({status_values})
+    ORDER BY updated_at, segment_start_ns, object_key{limit_clause}
+) TO '{psql_copy_path(csv_path)}' WITH (FORMAT csv, HEADER true)
+"""
+
+
+def read_database_segment_rows(csv_path: str | Path) -> list[DatabaseSegmentRow]:
+    rows: list[DatabaseSegmentRow] = []
+    with Path(csv_path).open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        for row in reader:
+            rows.append(
+                DatabaseSegmentRow(
+                    local_path=row["local_path"],
+                    object_key=row["object_key"],
+                    byte_size=int(row["byte_size"]),
+                    sha256=row["sha256"],
+                )
+            )
+    return rows
+
+
+def update_segment_status(
+    *,
+    object_key: str,
+    status: str,
+    database_env: dict[str, str],
+    table_name: str,
+    psql_bin: str,
+    runner: DbRunner,
+) -> subprocess.CompletedProcess[str]:
+    with tempfile.TemporaryDirectory(prefix="algo-mm-db-status-") as tmp:
+        script_path = Path(tmp) / "update-status.sql"
+        script_path.write_text(
+            build_status_update_script(
+                object_key=object_key,
+                status=status,
+                table_name=table_name,
+            ),
+            encoding="utf-8",
+        )
+        return runner([psql_bin, "-v", "ON_ERROR_STOP=1", "-f", str(script_path)], env=database_env)
+
+
+def build_status_update_script(
+    *,
+    object_key: str,
+    status: str,
+    table_name: str,
+) -> str:
+    table = quote_table_name(table_name)
+    timestamp_update = ""
+    if status == "uploaded":
+        timestamp_update = ",\n    uploaded_at = now()"
+    elif status == "verified":
+        timestamp_update = ",\n    verified_at = now()"
+    return f"""UPDATE {table}
+SET status = {_sql_literal(status)}{timestamp_update},
+    updated_at = now()
+WHERE object_key = {_sql_literal(object_key)};
+"""
 
 
 def build_fetch_partition_plan(
@@ -457,6 +725,59 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(plan.to_dict(), indent=2))
         return 0
 
+    if args.command == "upload-db":
+        database_url = os.environ.get(args.database_url_env)
+        if not database_url:
+            parser.error(f"{args.database_url_env} is not set")
+        rows = query_database_upload_rows(
+            database_url=database_url,
+            table_name=args.table_name,
+            statuses=tuple(args.status),
+            limit=args.max_segment_uploads,
+            psql_bin=args.psql_bin,
+        )
+        plan = build_database_upload_plan(
+            rows=rows,
+            store=store,
+            max_segment_uploads=args.max_segment_uploads,
+            verify_local_sha256=args.verify_local_sha256,
+        )
+        if args.execute:
+            execute_database_upload_plan(
+                plan,
+                database_url=database_url,
+                table_name=args.table_name,
+                psql_bin=args.psql_bin,
+                rclone_bin=args.rclone_bin,
+            )
+            print(
+                json.dumps(
+                    {
+                        "completed_actions": len(plan.actions),
+                        "candidate_rows": len(rows),
+                        "skipped_missing_files": plan.skipped_missing_files,
+                        "skipped_size_mismatch": plan.skipped_size_mismatch,
+                        "skipped_hash_mismatch": plan.skipped_hash_mismatch,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(json.dumps({"candidate_rows": len(rows), **plan.to_dict()}, indent=2))
+        return 0
+
+    if args.command == "upload-manifests":
+        plan = build_manifest_upload_plan(
+            catalog_root=args.catalog_root,
+            store=store,
+        )
+        if args.execute:
+            execute_manifest_upload_plan(plan, rclone_bin=args.rclone_bin)
+            print(json.dumps({"completed_actions": len(plan.actions)}, indent=2))
+        else:
+            print(json.dumps(plan.to_dict(), indent=2))
+        return 0
+
     if args.command == "fetch-partition":
         plan = build_fetch_partition_plan(
             market_data_root=args.market_data_root,
@@ -509,6 +830,40 @@ def _arg_parser() -> argparse.ArgumentParser:
     )
     upload.add_argument("--execute", action="store_true")
 
+    upload_db = subparsers.add_parser(
+        "upload-db",
+        help="upload segment files selected from the Postgres metadata catalog",
+    )
+    _add_common_storage_args(upload_db)
+    upload_db.add_argument("--database-url-env", default=DEFAULT_DATABASE_URL_ENV)
+    upload_db.add_argument("--table-name", default=DEFAULT_TABLE_NAME)
+    upload_db.add_argument(
+        "--status",
+        action="append",
+        default=list(DEFAULT_UPLOAD_STATUSES),
+        help="candidate status to upload; may be repeated",
+    )
+    upload_db.add_argument(
+        "--max-segment-uploads",
+        type=int,
+        help="limit segment uploads in this run",
+    )
+    upload_db.add_argument(
+        "--verify-local-sha256",
+        action="store_true",
+        help="hash each local file before upload and skip mismatches",
+    )
+    upload_db.add_argument("--psql-bin", default="psql")
+    upload_db.add_argument("--execute", action="store_true")
+
+    upload_manifests = subparsers.add_parser(
+        "upload-manifests",
+        help="upload local manifest files without uploading segment files",
+    )
+    _add_common_storage_args(upload_manifests)
+    upload_manifests.add_argument("--catalog-root", required=True)
+    upload_manifests.add_argument("--execute", action="store_true")
+
     fetch = subparsers.add_parser(
         "fetch-partition",
         help="fetch a catalog partition and its segment files",
@@ -549,8 +904,28 @@ def _clean_partition(partition: str) -> str:
     return "/".join(parts)
 
 
+def _object_key_source_path(object_key: str, data_prefix: str) -> str:
+    key = object_key.strip("/")
+    prefix = data_prefix.strip("/")
+    if key.startswith(f"{prefix}/"):
+        return key[len(prefix) + 1 :]
+    return key
+
+
+def _sql_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
 def _run_checked(argv: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(argv, text=True, capture_output=True, check=True)
+
+
+def _run_db_checked(
+    argv: list[str],
+    *,
+    env: dict[str, str],
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(argv, text=True, capture_output=True, check=True, env=env)
 
 
 if __name__ == "__main__":

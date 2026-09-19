@@ -10,10 +10,16 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from algo_trading.market_data.sync import (
+    DatabaseSegmentRow,
     ObjectStore,
     UploadState,
+    build_database_upload_plan,
     build_fetch_partition_plan,
+    build_manifest_upload_plan,
+    build_status_update_script,
     build_upload_plan,
+    build_upload_candidate_query_script,
+    execute_database_upload_plan,
     execute_upload_plan,
     execute_fetch_plan,
     main,
@@ -290,6 +296,126 @@ class MarketDataSyncTests(unittest.TestCase):
             reloaded = UploadState.load(state_path)
             self.assertTrue(reloaded.has_uploaded(plan.actions[0]))
             self.assertFalse(reloaded.has_uploaded(plan.actions[1]))
+
+    def test_database_upload_plan_uses_object_keys_and_skips_bad_local_files(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            good = self._write_file(root / "100_200.avro", b"closed")
+            wrong_size = self._write_file(root / "200_300.avro", b"bad")
+
+            plan = build_database_upload_plan(
+                rows=[
+                    DatabaseSegmentRow(
+                        local_path=str(good),
+                        object_key="market-data/v1/coinbase/events/MON-USD/2026/06/20/100_200.avro",
+                        byte_size=6,
+                        sha256=hashlib.sha256(b"closed").hexdigest(),
+                    ),
+                    DatabaseSegmentRow(
+                        local_path=str(wrong_size),
+                        object_key="market-data/v1/coinbase/events/MON-USD/2026/06/20/200_300.avro",
+                        byte_size=99,
+                        sha256="unused",
+                    ),
+                    DatabaseSegmentRow(
+                        local_path=str(root / "missing.avro"),
+                        object_key="market-data/v1/coinbase/events/MON-USD/2026/06/20/300_400.avro",
+                        byte_size=1,
+                        sha256="unused",
+                    ),
+                ],
+                store=ObjectStore("hetzner:team-bucket"),
+            )
+
+            self.assertEqual(len(plan.actions), 1)
+            self.assertEqual(plan.skipped_size_mismatch, 1)
+            self.assertEqual(plan.skipped_missing_files, 1)
+            self.assertEqual(
+                plan.actions[0].remote_path,
+                "hetzner:team-bucket/market-data/v1/coinbase/events/MON-USD/2026/06/20/100_200.avro",
+            )
+            self.assertEqual(
+                plan.actions[0].source_path,
+                "coinbase/events/MON-USD/2026/06/20/100_200.avro",
+            )
+
+    def test_execute_database_upload_plan_marks_each_file_uploaded(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            local_path = self._write_file(root / "100_200.avro", b"closed")
+            plan = build_database_upload_plan(
+                rows=[
+                    DatabaseSegmentRow(
+                        local_path=str(local_path),
+                        object_key="market-data/v1/coinbase/events/MON-USD/2026/06/20/100_200.avro",
+                        byte_size=6,
+                        sha256=hashlib.sha256(b"closed").hexdigest(),
+                    )
+                ],
+                store=ObjectStore("hetzner:team-bucket"),
+            )
+            db_calls: list[list[str]] = []
+            copy_calls: list[list[str]] = []
+
+            def fake_db_runner(
+                argv: list[str],
+                *,
+                env: dict[str, str],
+            ) -> subprocess.CompletedProcess[str]:
+                db_calls.append(argv)
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            def fake_copy_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+                copy_calls.append(argv)
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            execute_database_upload_plan(
+                plan,
+                database_url="postgresql://user:pass@example.com/db",
+                runner=fake_copy_runner,
+                db_runner=fake_db_runner,
+            )
+
+            self.assertEqual(len(db_calls), 2)
+            self.assertEqual(copy_calls[0][1], "copyto")
+            self.assertEqual(copy_calls[0][3], "hetzner:team-bucket/market-data/v1/coinbase/events/MON-USD/2026/06/20/100_200.avro")
+
+    def test_database_upload_sql_helpers(self) -> None:
+        query = build_upload_candidate_query_script(
+            csv_path="/tmp/segments.csv",
+            table_name="analytics.market_data_segments",
+            statuses=("upload_pending",),
+            limit=10,
+        )
+        update = build_status_update_script(
+            object_key="market-data/v1/a.avro",
+            status="uploaded",
+            table_name="analytics.market_data_segments",
+        )
+
+        self.assertIn('FROM "analytics"."market_data_segments"', query)
+        self.assertIn("status IN ('upload_pending')", query)
+        self.assertIn("LIMIT 10", query)
+        self.assertIn("uploaded_at = now()", update)
+        self.assertIn("object_key = 'market-data/v1/a.avro'", update)
+
+    def test_manifest_upload_plan_only_uploads_manifests(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root / "catalog" / "COINBASE" / "MONUSD" / "default" / "2026-06-20" / "manifest.json"
+            self._write_manifest(manifest, [])
+
+            plan = build_manifest_upload_plan(
+                catalog_root=root / "catalog",
+                store=ObjectStore("hetzner:team-bucket"),
+            )
+
+            self.assertEqual(len(plan.actions), 1)
+            self.assertEqual(plan.actions[0].kind, "upload_manifest")
+            self.assertEqual(
+                plan.actions[0].remote_path,
+                "hetzner:team-bucket/catalog/v1/COINBASE/MONUSD/default/2026-06-20/manifest.json",
+            )
 
     def test_fetch_partition_plan_uses_local_manifest_and_missing_segments(self) -> None:
         with TemporaryDirectory() as tmp:

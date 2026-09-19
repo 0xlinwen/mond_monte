@@ -1,9 +1,14 @@
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Reader, types::Value as AvroValue};
 use chrono::Datelike;
+use serde_json::json;
 use std::{
+    env,
     fs::{self, File},
+    io::Write,
     path::{Path, PathBuf},
+    process,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub const DAY_NS: i64 = 24 * 60 * 60 * 1_000_000_000;
@@ -80,7 +85,65 @@ pub fn finalize_avro_file(
             finalized_path.display()
         )
     })?;
+    write_finalized_segment_event(&finalized_path, start_ns, stop_ns)?;
     Ok(Some(finalized_path))
+}
+
+fn write_finalized_segment_event(path: &Path, start_ns: i64, stop_ns: i64) -> Result<()> {
+    let Ok(spool_root) = env::var("MARKET_DATA_SEGMENT_SPOOL") else {
+        return Ok(());
+    };
+    if spool_root.trim().is_empty() {
+        return Ok(());
+    }
+    let spool_root = PathBuf::from(spool_root);
+    fs::create_dir_all(&spool_root)
+        .with_context(|| format!("failed to create segment spool {}", spool_root.display()))?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("system clock is before the Unix epoch")?;
+    let basename = format!(
+        "segment-{start_ns}-{stop_ns}-{}-{}.json",
+        process::id(),
+        now.as_nanos()
+    );
+    let tmp_path = spool_root.join(format!(".{basename}.tmp"));
+    let event_path = spool_root.join(basename);
+    let payload = json!({
+        "schema_version": 1,
+        "local_path": path.to_string_lossy(),
+        "segment_start_ns": start_ns,
+        "segment_end_ns": stop_ns,
+        "created_at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    });
+    {
+        let mut file = File::create(&tmp_path).with_context(|| {
+            format!(
+                "failed to create segment spool event {}",
+                tmp_path.display()
+            )
+        })?;
+        serde_json::to_writer(&mut file, &payload).with_context(|| {
+            format!("failed to write segment spool event {}", tmp_path.display())
+        })?;
+        file.write_all(b"\n").with_context(|| {
+            format!(
+                "failed to finish segment spool event {}",
+                tmp_path.display()
+            )
+        })?;
+        file.sync_all().with_context(|| {
+            format!("failed to sync segment spool event {}", tmp_path.display())
+        })?;
+    }
+    fs::rename(&tmp_path, &event_path).with_context(|| {
+        format!(
+            "failed to rename segment spool event {} -> {}",
+            tmp_path.display(),
+            event_path.display()
+        )
+    })?;
+    Ok(())
 }
 
 pub fn find_avro_file_by_start(active_path: &Path, start_ns: i64) -> Result<Option<PathBuf>> {

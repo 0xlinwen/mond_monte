@@ -250,7 +250,43 @@ PYTHONPATH=src python3 scripts/market_data/catalog.py build \
   --closed-only
 ```
 
-Upload closed segments and manifests:
+Ingest finalized segment events into Postgres:
+
+```sh
+PYTHONPATH=src python3 scripts/market_data/metadata_db.py ingest-spool \
+  --market-data-root /data/market_data \
+  --spool-root /data/algo-mm-segment-spool \
+  --data-prefix market-data/v1 \
+  --table-name market_data_segments
+```
+
+Upload pending segments from Postgres:
+
+```sh
+PYTHONPATH=src python3 scripts/market_data/sync.py upload-db \
+  --remote hetzner:team-market-data \
+  --data-prefix market-data/v1 \
+  --table-name market_data_segments \
+  --execute
+```
+
+Export yesterday's uploaded rows to object-store manifests:
+
+```sh
+PYTHONPATH=src python3 scripts/market_data/metadata_db.py export-manifests \
+  --market-data-root /data/market_data \
+  --catalog-root /data/market_data-catalog \
+  --date 2026-06-20 \
+  --data-prefix market-data/v1 \
+  --table-name market_data_segments
+
+PYTHONPATH=src python3 scripts/market_data/sync.py upload-manifests \
+  --catalog-root /data/market_data-catalog \
+  --remote hetzner:team-market-data \
+  --execute
+```
+
+Legacy manifest-driven upload:
 
 ```sh
 PYTHONPATH=src python3 scripts/market_data/sync.py upload \

@@ -14,7 +14,9 @@ DEFAULT_GROUP = "algo"
 DEFAULT_ENV_FILE = "/etc/algo-mm/algo-mm.env"
 DEFAULT_MARKET_DATA_ROOT = "/data/market_data"
 DEFAULT_CATALOG_ROOT = "/data/algo-mm-catalog"
+DEFAULT_SEGMENT_SPOOL_ROOT = "/data/algo-mm-segment-spool"
 DEFAULT_SYNC_INTERVAL = "5min"
+DEFAULT_MANIFEST_EXPORT_ON_CALENDAR = "*-*-* 00:45:00 UTC"
 DEFAULT_AVRO_CODEC = "zstandard"
 DEFAULT_DATA_PREFIX = "market-data/v1"
 DEFAULT_CATALOG_PREFIX = "catalog/v1"
@@ -64,12 +66,14 @@ class DeploymentConfig:
     env_file: str = DEFAULT_ENV_FILE
     market_data_root: str = DEFAULT_MARKET_DATA_ROOT
     catalog_root: str = DEFAULT_CATALOG_ROOT
+    segment_spool_root: str = DEFAULT_SEGMENT_SPOOL_ROOT
     avro_codec: str = DEFAULT_AVRO_CODEC
     rclone_remote: str | None = None
     rclone_config_path: str | None = None
     data_prefix: str = DEFAULT_DATA_PREFIX
     catalog_prefix: str = DEFAULT_CATALOG_PREFIX
     sync_interval: str = DEFAULT_SYNC_INTERVAL
+    manifest_export_on_calendar: str = DEFAULT_MANIFEST_EXPORT_ON_CALENDAR
     python_bin: str = "python3"
     rclone_bin: str = "rclone"
     capture_services: tuple[CaptureService, ...] = ()
@@ -94,12 +98,21 @@ class DeploymentConfig:
             env_file=str(data.get("env_file", DEFAULT_ENV_FILE)),
             market_data_root=str(data.get("market_data_root", DEFAULT_MARKET_DATA_ROOT)),
             catalog_root=str(data.get("catalog_root", DEFAULT_CATALOG_ROOT)),
+            segment_spool_root=str(
+                data.get("segment_spool_root", DEFAULT_SEGMENT_SPOOL_ROOT)
+            ),
             avro_codec=str(data.get("avro_codec", DEFAULT_AVRO_CODEC)),
             rclone_remote=_optional_str(data.get("rclone_remote")),
             rclone_config_path=_optional_str(data.get("rclone_config_path")),
             data_prefix=str(data.get("data_prefix", DEFAULT_DATA_PREFIX)),
             catalog_prefix=str(data.get("catalog_prefix", DEFAULT_CATALOG_PREFIX)),
             sync_interval=str(data.get("sync_interval", DEFAULT_SYNC_INTERVAL)),
+            manifest_export_on_calendar=str(
+                data.get(
+                    "manifest_export_on_calendar",
+                    DEFAULT_MANIFEST_EXPORT_ON_CALENDAR,
+                )
+            ),
             python_bin=str(data.get("python_bin", "python3")),
             rclone_bin=str(data.get("rclone_bin", "rclone")),
             capture_services=tuple(
@@ -137,6 +150,19 @@ def generate_deployment(config: DeploymentConfig, output_dir: str | Path) -> lis
     timer_path = systemd_dir / "algo-mm-catalog-upload.timer"
     timer_path.write_text(catalog_upload_timer(config), encoding="utf-8")
     written.append(timer_path)
+
+    manifest_script = bin_dir / "algo-mm-manifest-export.sh"
+    manifest_script.write_text(manifest_export_script(config), encoding="utf-8")
+    manifest_script.chmod(0o755)
+    written.append(manifest_script)
+
+    manifest_service = systemd_dir / "algo-mm-manifest-export.service"
+    manifest_service.write_text(manifest_export_unit(config), encoding="utf-8")
+    written.append(manifest_service)
+
+    manifest_timer = systemd_dir / "algo-mm-manifest-export.timer"
+    manifest_timer.write_text(manifest_export_timer(config), encoding="utf-8")
+    written.append(manifest_timer)
 
     if config.market_stats_job.enabled:
         stats_script = bin_dir / "algo-mm-hourly-market-stats.sh"
@@ -241,6 +267,7 @@ def capture_unit(config: DeploymentConfig, service: CaptureService) -> str:
         f"WorkingDirectory={config.repo_path}",
         f"EnvironmentFile={config.env_file}",
         f"Environment=MARKET_DATA_ROOT={config.market_data_root}",
+        f"Environment=MARKET_DATA_SEGMENT_SPOOL={config.segment_spool_root}",
         f"Environment=AVRO_CODEC={config.avro_codec}",
     ]
     if service.config_env and service.config_path:
@@ -277,30 +304,40 @@ def catalog_upload_script(config: DeploymentConfig) -> str:
             f"export PYTHONPATH={shlex.quote(config.repo_path + '/src')}",
             f"MARKET_DATA_ROOT={shlex.quote(config.market_data_root)}",
             f"CATALOG_ROOT={shlex.quote(config.catalog_root)}",
+            f"SEGMENT_SPOOL_ROOT={shlex.quote(config.segment_spool_root)}",
             remote_note,
-            "",
-            f"{shlex.quote(config.python_bin)} scripts/market_data/catalog.py build \\",
-            '  --market-data-root "$MARKET_DATA_ROOT" \\',
-            '  --catalog-root "$CATALOG_ROOT" \\',
-            "  --closed-only",
+            'mkdir -p "$SEGMENT_SPOOL_ROOT"',
             "",
             f'if [ -n "${{{DEFAULT_MARKET_DATA_SEGMENTS_DATABASE_URL_ENV}:-}}" ]; then',
-            f"  {shlex.quote(config.python_bin)} scripts/market_data/metadata_db.py upsert-manifests \\",
+            f"  {shlex.quote(config.python_bin)} scripts/market_data/metadata_db.py ingest-spool \\",
             '    --market-data-root "$MARKET_DATA_ROOT" \\',
-            '    --catalog-root "$CATALOG_ROOT" \\',
+            '    --spool-root "$SEGMENT_SPOOL_ROOT" \\',
             f"    --data-prefix {shlex.quote(config.data_prefix)} \\",
             f"    --table-name {shlex.quote(DEFAULT_MARKET_DATA_SEGMENTS_TABLE)}",
-            "fi",
             "",
-            f"{shlex.quote(config.python_bin)} scripts/market_data/sync.py upload \\",
-            '  --market-data-root "$MARKET_DATA_ROOT" \\',
-            '  --catalog-root "$CATALOG_ROOT" \\',
-            '  --remote "$REMOTE" \\',
-            f"  --data-prefix {shlex.quote(config.data_prefix)} \\",
-            f"  --catalog-prefix {shlex.quote(config.catalog_prefix)} \\",
-            f"  --rclone-bin {shlex.quote(config.rclone_bin)} \\",
-            "  --manifest-first \\",
-            "  --execute",
+            f"  {shlex.quote(config.python_bin)} scripts/market_data/sync.py upload-db \\",
+            '    --remote "$REMOTE" \\',
+            f"    --data-prefix {shlex.quote(config.data_prefix)} \\",
+            f"    --catalog-prefix {shlex.quote(config.catalog_prefix)} \\",
+            f"    --table-name {shlex.quote(DEFAULT_MARKET_DATA_SEGMENTS_TABLE)} \\",
+            f"    --rclone-bin {shlex.quote(config.rclone_bin)} \\",
+            "    --execute",
+            "else",
+            f"  {shlex.quote(config.python_bin)} scripts/market_data/catalog.py build \\",
+            '    --market-data-root "$MARKET_DATA_ROOT" \\',
+            '    --catalog-root "$CATALOG_ROOT" \\',
+            "    --closed-only",
+            "",
+            f"  {shlex.quote(config.python_bin)} scripts/market_data/sync.py upload \\",
+            '    --market-data-root "$MARKET_DATA_ROOT" \\',
+            '    --catalog-root "$CATALOG_ROOT" \\',
+            '    --remote "$REMOTE" \\',
+            f"    --data-prefix {shlex.quote(config.data_prefix)} \\",
+            f"    --catalog-prefix {shlex.quote(config.catalog_prefix)} \\",
+            f"    --rclone-bin {shlex.quote(config.rclone_bin)} \\",
+            "    --manifest-first \\",
+            "    --execute",
+            "fi",
             "",
         ]
     )
@@ -321,6 +358,84 @@ def catalog_upload_unit(config: DeploymentConfig) -> str:
             f"EnvironmentFile={config.env_file}",
             f"ExecStart=/opt/algo-mm/bin/algo-mm-catalog-upload.sh",
             "TimeoutStartSec=6h",
+            "",
+        ]
+    )
+
+
+def manifest_export_script(config: DeploymentConfig) -> str:
+    if not config.rclone_remote:
+        remote_note = "REMOTE=${ALGO_MM_RCLONE_REMOTE:?set ALGO_MM_RCLONE_REMOTE}"
+    else:
+        remote_note = f"REMOTE={shlex.quote(config.rclone_remote)}"
+    return "\n".join(
+        [
+            "#!/usr/bin/env bash",
+            "set -euo pipefail",
+            f"cd {shlex.quote(config.repo_path)}",
+            f"export PYTHONPATH={shlex.quote(config.repo_path + '/src')}",
+            f"MARKET_DATA_ROOT={shlex.quote(config.market_data_root)}",
+            f"CATALOG_ROOT={shlex.quote(config.catalog_root)}",
+            remote_note,
+            'DATE="${ALGO_MM_MANIFEST_DATE:-$(date -u -d yesterday +%F)}"',
+            "",
+            f'if [ -z "${{{DEFAULT_MARKET_DATA_SEGMENTS_DATABASE_URL_ENV}:-}}" ]; then',
+            f"  echo {shlex.quote(DEFAULT_MARKET_DATA_SEGMENTS_DATABASE_URL_ENV + ' is not set; skipping manifest export')}",
+            "  exit 0",
+            "fi",
+            "",
+            f"{shlex.quote(config.python_bin)} scripts/market_data/metadata_db.py export-manifests \\",
+            '  --market-data-root "$MARKET_DATA_ROOT" \\',
+            '  --catalog-root "$CATALOG_ROOT" \\',
+            '  --date "$DATE" \\',
+            f"  --data-prefix {shlex.quote(config.data_prefix)} \\",
+            f"  --table-name {shlex.quote(DEFAULT_MARKET_DATA_SEGMENTS_TABLE)}",
+            "",
+            f"{shlex.quote(config.python_bin)} scripts/market_data/sync.py upload-manifests \\",
+            '  --catalog-root "$CATALOG_ROOT" \\',
+            '  --remote "$REMOTE" \\',
+            f"  --data-prefix {shlex.quote(config.data_prefix)} \\",
+            f"  --catalog-prefix {shlex.quote(config.catalog_prefix)} \\",
+            f"  --rclone-bin {shlex.quote(config.rclone_bin)} \\",
+            "  --execute",
+            "",
+        ]
+    )
+
+
+def manifest_export_unit(config: DeploymentConfig) -> str:
+    return "\n".join(
+        [
+            "[Unit]",
+            "Description=algo-mm daily market data manifest export",
+            "Wants=network-online.target",
+            "After=network-online.target",
+            "",
+            "[Service]",
+            "Type=oneshot",
+            f"User={config.user}",
+            f"Group={config.group}",
+            f"EnvironmentFile={config.env_file}",
+            "ExecStart=/opt/algo-mm/bin/algo-mm-manifest-export.sh",
+            "TimeoutStartSec=6h",
+            "",
+        ]
+    )
+
+
+def manifest_export_timer(config: DeploymentConfig) -> str:
+    return "\n".join(
+        [
+            "[Unit]",
+            "Description=run algo-mm daily manifest export",
+            "",
+            "[Timer]",
+            f"OnCalendar={config.manifest_export_on_calendar}",
+            "Persistent=true",
+            "Unit=algo-mm-manifest-export.service",
+            "",
+            "[Install]",
+            "WantedBy=timers.target",
             "",
         ]
     )
@@ -457,12 +572,15 @@ def env_example(config: DeploymentConfig) -> str:
         "MARKET_DATA_NATS_URL=nats://127.0.0.1:4222",
         f"ALGO_MM_CATALOG_ROOT={config.catalog_root}",
         f"ALGO_MM_RCLONE_REMOTE={config.rclone_remote or 'hetzner:your-bucket-name'}",
+        f"MARKET_DATA_SEGMENT_SPOOL={config.segment_spool_root}",
         "# Postgres/Neon URL used to publish market-data segment metadata.",
         f"# {DEFAULT_MARKET_DATA_SEGMENTS_DATABASE_URL_ENV}=postgresql://user:password@host/db?sslmode=require",
         "# Postgres/Neon URL used when market_stats_job.database_upload is true.",
         f"# {DEFAULT_MARKET_STATS_DATABASE_URL_ENV}=postgresql://user:password@host/db?sslmode=require",
         "# Optional: set to YYYY-MM-DD when rerunning the daily hourly stats job.",
         "# ALGO_MM_STATS_DATE=2026-06-21",
+        "# Optional: set to YYYY-MM-DD when rerunning the daily manifest export job.",
+        "# ALGO_MM_MANIFEST_DATE=2026-06-21",
     ]
     if config.rclone_config_path:
         lines.append(f"RCLONE_CONFIG={config.rclone_config_path}")
@@ -490,11 +608,12 @@ Generated files for installing algo-mm capture services on a host.
 
 ```sh
 sudo mkdir -p /opt/algo-mm/bin /etc/algo-mm
-sudo cp bin/algo-mm-catalog-upload.sh /opt/algo-mm/bin/
+sudo cp bin/algo-mm-catalog-upload.sh bin/algo-mm-manifest-export.sh /opt/algo-mm/bin/
 sudo cp etc/algo-mm.env.example {config.env_file}
 sudo cp systemd/*.service systemd/*.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now algo-mm-catalog-upload.timer
+sudo systemctl enable --now algo-mm-manifest-export.timer
 ```
 
 Enable capture units after reviewing `{config.env_file}` and building release binaries in

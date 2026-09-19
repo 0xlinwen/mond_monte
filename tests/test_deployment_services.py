@@ -59,18 +59,21 @@ class DeploymentServicesTests(unittest.TestCase):
             )
             self.assertIn("ExecStart=/srv/algo-mm/target/release/coinbase_market_data_writer", unit)
             self.assertIn("Environment=COINBASE_MARKET_DATA_CONFIG=/srv/algo-mm/config/coinbase.json", unit)
+            self.assertIn("Environment=MARKET_DATA_SEGMENT_SPOOL=/data/algo-mm-segment-spool", unit)
             self.assertIn("Environment=RUN_SECONDS=60", unit)
 
             upload_script = (root / "bin" / "algo-mm-catalog-upload.sh").read_text(
                 encoding="utf-8"
             )
             self.assertIn("scripts/market_data/catalog.py build", upload_script)
-            self.assertIn("scripts/market_data/metadata_db.py upsert-manifests", upload_script)
+            self.assertIn("scripts/market_data/metadata_db.py ingest-spool", upload_script)
+            self.assertIn("scripts/market_data/sync.py upload-db", upload_script)
             self.assertIn("scripts/market_data/sync.py upload", upload_script)
             self.assertIn("REMOTE=hetzner:team-market-data", upload_script)
             self.assertIn("--closed-only", upload_script)
             self.assertIn("--manifest-first", upload_script)
             self.assertIn("MARKET_DATA_SEGMENTS_DATABASE_URL", upload_script)
+            self.assertIn("SEGMENT_SPOOL_ROOT=/data/algo-mm-segment-spool", upload_script)
 
             upload_service = (
                 root / "systemd" / "algo-mm-catalog-upload.service"
@@ -81,6 +84,18 @@ class DeploymentServicesTests(unittest.TestCase):
                 encoding="utf-8"
             )
             self.assertIn("OnUnitActiveSec=5min", timer)
+
+            manifest_script = (root / "bin" / "algo-mm-manifest-export.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("scripts/market_data/metadata_db.py export-manifests", manifest_script)
+            self.assertIn("scripts/market_data/sync.py upload-manifests", manifest_script)
+            self.assertIn("ALGO_MM_MANIFEST_DATE", manifest_script)
+            manifest_timer = (
+                root / "systemd" / "algo-mm-manifest-export.timer"
+            ).read_text(encoding="utf-8")
+            self.assertIn("OnCalendar=*-*-* 00:45:00 UTC", manifest_timer)
+            self.assertIn("Persistent=true", manifest_timer)
 
             stats_script = (root / "bin" / "algo-mm-hourly-market-stats.sh").read_text(
                 encoding="utf-8"
@@ -116,10 +131,12 @@ class DeploymentServicesTests(unittest.TestCase):
             self.assertIn("MARKET_DATA_ROOT=/data/market_data", env)
             self.assertIn("MARKET_DATA_NATS_URL=nats://127.0.0.1:4222", env)
             self.assertIn("ALGO_MM_RCLONE_REMOTE=hetzner:team-market-data", env)
+            self.assertIn("MARKET_DATA_SEGMENT_SPOOL=/data/algo-mm-segment-spool", env)
             self.assertIn("RCLONE_CONFIG=/etc/algo-mm/rclone.conf", env)
             self.assertIn("MARKET_DATA_SEGMENTS_DATABASE_URL", env)
             self.assertIn("MARKET_STATS_DATABASE_URL", env)
             self.assertIn("ALGO_MM_STATS_DATE", env)
+            self.assertIn("ALGO_MM_MANIFEST_DATE", env)
 
     def test_cli_generate_outputs_written_paths(self) -> None:
         with TemporaryDirectory() as tmp:

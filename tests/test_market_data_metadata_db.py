@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import csv
 import json
 from pathlib import Path
 import subprocess
@@ -8,10 +9,16 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from algo_trading.market_data.metadata_db import (
+    SEGMENT_COLUMNS,
+    build_manifest_export_query_script,
     build_schema_sql,
     build_upsert_script,
+    ingest_segment_spool,
     upsert_manifest_segments,
+    write_local_segments_csv,
     write_manifest_segments_csv,
+    write_manifests_from_segments_csv,
+    write_spool_segments_csv,
 )
 
 
@@ -26,6 +33,8 @@ class MarketDataMetadataDbTests(unittest.TestCase):
         self.assertIn("PRIMARY KEY (object_key)", script)
         self.assertIn("NULL ''", script)
         self.assertIn("ON CONFLICT (object_key) DO UPDATE SET", script)
+        self.assertIn('"market_data_segments".status IN', script)
+        self.assertIn("uploaded_at = COALESCE(EXCLUDED.uploaded_at", script)
 
     def test_schema_quotes_table_and_indexes(self) -> None:
         schema = build_schema_sql(table_name="analytics.market_data_segments")
@@ -75,6 +84,73 @@ class MarketDataMetadataDbTests(unittest.TestCase):
             self.assertIn("COINBASE,COINBASE.MONUSD,MONUSD,events", rows[1])
             self.assertIn("market-data/v1/coinbase/events/MON-USD/2026/06/20/100_200.avro", rows[1])
 
+    def test_write_local_segments_csv_scans_closed_files(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market-data"
+            self._write_file(
+                market_data_root / "coinbase" / "events" / "MON-USD" / "2026" / "06" / "20" / "100_200.avro",
+                b"closed",
+            )
+            self._write_file(
+                market_data_root / "coinbase" / "events" / "MON-USD" / "2026" / "06" / "21" / "300_400.avro",
+                b"other",
+            )
+            csv_path = root / "segments.csv"
+
+            count = write_local_segments_csv(
+                market_data_root=market_data_root,
+                output_path=csv_path,
+                data_prefix="market-data/v1",
+                status="upload_pending",
+                include_default_configs=False,
+                date="2026-06-20",
+            )
+
+            rows = list(csv.DictReader(csv_path.open(encoding="utf-8")))
+            self.assertEqual(count, 1)
+            self.assertEqual(rows[0]["status"], "upload_pending")
+            self.assertEqual(rows[0]["object_key"], "market-data/v1/coinbase/events/MON-USD/2026/06/20/100_200.avro")
+
+    def test_write_spool_segments_csv_reads_segment_events(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market-data"
+            spool_root = root / "spool"
+            segment = self._write_file(
+                market_data_root / "kuru" / "incremental" / "addr" / "2026" / "06" / "20" / "100_200.avro",
+                b"closed",
+            )
+            event = spool_root / "segment.json"
+            event.parent.mkdir(parents=True, exist_ok=True)
+            event.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "local_path": str(segment),
+                        "segment_start_ns": 100,
+                        "segment_end_ns": 200,
+                        "created_at": "2026-06-20T00:00:00Z",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            csv_path = root / "segments.csv"
+
+            batch = write_spool_segments_csv(
+                market_data_root=market_data_root,
+                spool_root=spool_root,
+                output_path=csv_path,
+                data_prefix="market-data/v1",
+                include_default_configs=False,
+            )
+
+            rows = list(csv.DictReader(csv_path.open(encoding="utf-8")))
+            self.assertEqual(batch.row_count, 1)
+            self.assertEqual(batch.event_paths, (event,))
+            self.assertEqual(rows[0]["instrument_id"], "KURU.addr")
+            self.assertEqual(rows[0]["closed_at"], "2026-06-20T00:00:00Z")
+
     def test_upsert_manifest_segments_uses_libpq_env(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -111,6 +187,102 @@ class MarketDataMetadataDbTests(unittest.TestCase):
             self.assertEqual(calls[0][1]["PGHOST"], "example.com")
             self.assertEqual(calls[0][1]["PGDATABASE"], "db")
             self.assertNotIn("postgresql://user:pass", " ".join(calls[0][0]))
+
+    def test_ingest_segment_spool_deletes_events_after_upsert(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            market_data_root = root / "market-data"
+            spool_root = root / "spool"
+            segment = self._write_file(
+                market_data_root / "coinbase" / "events" / "MON-USD" / "2026" / "06" / "20" / "100_200.avro",
+                b"closed",
+            )
+            event = spool_root / "segment.json"
+            event.parent.mkdir(parents=True, exist_ok=True)
+            event.write_text(json.dumps({"local_path": str(segment)}), encoding="utf-8")
+            calls: list[list[str]] = []
+
+            def fake_runner(
+                argv: list[str],
+                *,
+                env: dict[str, str],
+            ) -> subprocess.CompletedProcess[str]:
+                calls.append(argv)
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            result = ingest_segment_spool(
+                market_data_root=market_data_root,
+                spool_root=spool_root,
+                database_url="postgresql://user:pass@example.com/db",
+                include_default_configs=False,
+                runner=fake_runner,
+            )
+
+            self.assertEqual(getattr(result, "segment_rows"), 1)
+            self.assertEqual(len(calls), 1)
+            self.assertFalse(event.exists())
+
+    def test_build_manifest_export_query_script_filters_uploaded_rows(self) -> None:
+        script = build_manifest_export_query_script(
+            csv_path="/tmp/export.csv",
+            table_name="analytics.market_data_segments",
+            date="2026-06-20",
+        )
+
+        self.assertIn('FROM "analytics"."market_data_segments"', script)
+        self.assertIn("date = '2026-06-20'", script)
+        self.assertIn("status IN ('uploaded', 'verified')", script)
+
+    def test_write_manifests_from_segments_csv_exports_uploaded_rows(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            csv_path = root / "segments.csv"
+            catalog_root = root / "catalog"
+            market_data_root = root / "market-data"
+            with csv_path.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.DictWriter(handle, fieldnames=SEGMENT_COLUMNS)
+                writer.writeheader()
+                writer.writerow(
+                    {
+                        "exchange": "COINBASE",
+                        "instrument_id": "COINBASE.MONUSD",
+                        "venue_symbol": "MONUSD",
+                        "stream": "events",
+                        "local_path": str(market_data_root / "coinbase/events/MON-USD/2026/06/20/100_200.avro"),
+                        "object_key": "market-data/v1/coinbase/events/MON-USD/2026/06/20/100_200.avro",
+                        "segment_start_ns": "100",
+                        "segment_end_ns": "200",
+                        "date": "2026-06-20",
+                        "byte_size": "6",
+                        "sha256": hashlib.sha256(b"closed").hexdigest(),
+                        "codec": "zstandard",
+                        "status": "uploaded",
+                        "closed_at": "",
+                        "uploaded_at": "",
+                        "verified_at": "",
+                    }
+                )
+
+            summary = write_manifests_from_segments_csv(
+                csv_path=csv_path,
+                catalog_root=catalog_root,
+                market_data_root=market_data_root,
+                data_prefix="market-data/v1",
+            )
+
+            self.assertEqual(summary.segment_rows, 1)
+            self.assertEqual(summary.manifests_written, 1)
+            manifest = json.loads(
+                (
+                    catalog_root
+                    / "COINBASE"
+                    / "MONUSD"
+                    / "default"
+                    / "2026-06-20"
+                    / "manifest.json"
+                ).read_text(encoding="utf-8")
+            )
+            self.assertEqual(manifest["segments"][0]["path"], "coinbase/events/MON-USD/2026/06/20/100_200.avro")
 
     @staticmethod
     def _write_file(path: Path, body: bytes) -> Path:
