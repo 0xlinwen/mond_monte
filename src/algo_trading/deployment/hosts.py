@@ -390,6 +390,7 @@ def _install_services_command(
         f"PYTHONPATH=src python3 scripts/deployment/services.py generate --config {config_path} --output-dir {bundle_dir}",
         f"{become}install -d -m 0755 /opt/algo-mm/bin /etc/algo-mm /etc/systemd/system",
         f"{become}install -m 0755 {bundle_dir}/bin/algo-mm-catalog-upload.sh /opt/algo-mm/bin/algo-mm-catalog-upload.sh",
+        f"{become}install -m 0755 {bundle_dir}/bin/algo-mm-manifest-export.sh /opt/algo-mm/bin/algo-mm-manifest-export.sh",
         *(
             [
                 f"{become}install -m 0755 {bundle_dir}/bin/algo-mm-hourly-market-stats.sh /opt/algo-mm/bin/algo-mm-hourly-market-stats.sh"
@@ -406,6 +407,7 @@ def _install_services_command(
         f"{become}install -m 0644 {bundle_dir}/systemd/*.timer /etc/systemd/system/",
         f"{become}systemctl daemon-reload",
         f"{become}systemctl enable --now algo-mm-catalog-upload.timer",
+        f"{become}systemctl enable --now algo-mm-manifest-export.timer",
         *(
             [f"{become}systemctl enable --now algo-mm-hourly-market-stats.timer"]
             if services_config.market_stats_job.enabled
@@ -426,6 +428,7 @@ def _bootstrap_dirs(
         "/opt/algo-mm/bin",
         services_config.market_data_root,
         services_config.catalog_root,
+        services_config.segment_spool_root,
         repo_path,
     }
     if services_config.market_stats_job.enabled:
@@ -437,6 +440,7 @@ def _service_writable_dirs(services_config: DeploymentConfig) -> set[str]:
     dirs = {
         services_config.market_data_root,
         services_config.catalog_root,
+        services_config.segment_spool_root,
     }
     if services_config.market_stats_job.enabled:
         dirs.add(services_config.market_stats_job.output_root)

@@ -81,6 +81,7 @@ class DeploymentHostsTests(unittest.TestCase):
         self.assertIn("/data/hourly-market-stats", bootstrap)
         self.assertIn("chown -R algo:algo", bootstrap)
         self.assertIn("/data/catalog", bootstrap)
+        self.assertIn("/data/algo-mm-segment-spool", bootstrap)
         self.assertIn("$HOME/.cargo/bin/rustup toolchain install 1.95.0", bootstrap)
 
         checkout = plan.actions[1].argv[-1]
@@ -107,7 +108,12 @@ class DeploymentHostsTests(unittest.TestCase):
             "install -m 0755 /tmp/algo-mm-production-services/bin/algo-mm-hourly-market-stats.sh /opt/algo-mm/bin/algo-mm-hourly-market-stats.sh",
             install,
         )
+        self.assertIn(
+            "install -m 0755 /tmp/algo-mm-production-services/bin/algo-mm-manifest-export.sh /opt/algo-mm/bin/algo-mm-manifest-export.sh",
+            install,
+        )
         self.assertIn("systemctl enable --now algo-mm-catalog-upload.timer", install)
+        self.assertIn("systemctl enable --now algo-mm-manifest-export.timer", install)
         self.assertIn("systemctl enable --now algo-mm-hourly-market-stats.timer", install)
         self.assertIn("systemctl enable algo-mm-capture-coinbase.service", install)
         self.assertIn("systemctl restart algo-mm-capture-coinbase.service", install)
