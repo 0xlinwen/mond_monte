@@ -40,14 +40,14 @@ class HourlyMarketStatsTests(unittest.TestCase):
                         "out = pathlib.Path(spec['output_path'])",
                         "samplers = {s['type']: s['id'] for s in spec['samplers']}",
                         "capture = spec['capture_signals']",
-                        "mid, bbo, s100, s1000, s10000, s100000, packets, updates = capture[3], capture[4], capture[5], capture[6], capture[7], capture[8], capture[9], capture[10]",
-                        "header = f\"timestamp,{samplers['BookSampler']},{samplers['TradeSampler']},{samplers['ClockSampler']},trade_side,trade_quantity,trade_price,{mid},{bbo},{s100},{s1000},{s10000},{s100000},{packets},{updates}\"",
+                        "mid, bbo, s100, s1000, s10000, s25000, s50000, s100000, packets, updates = capture[3:13]",
+                        "header = f\"timestamp,{samplers['BookSampler']},{samplers['TradeSampler']},{samplers['ClockSampler']},trade_side,trade_quantity,trade_price,{mid},{bbo},{s100},{s1000},{s10000},{s25000},{s50000},{s100000},{packets},{updates}\"",
                         "out.write_text('\\n'.join([",
                         "  header,",
-                        "  '1782000001000000000,1,0,1,0,0,0,2.0,0.001,0.002,0.003,0.004,0.005,1,1',",
-                        "  '1782000061000000000,1,1,1,1,2,3,2.1,0.003,0.004,0.005,0.006,0.007,2,3',",
-                        "  '1782001800000000000,1,1,0,-1,1.5,4,,,,,,,5,8',",
-                        "  '1782003601000000000,1,0,1,0,0,0,5.0,0.020,0.030,0.040,0.050,0.060,7,10',",
+                        "  '1782000001000000000,1,0,1,0,0,0,2.0,0.001,0.002,0.003,0.004,0.0045,0.0048,0.005,1,1',",
+                        "  '1782000061000000000,1,1,1,1,2,3,2.1,0.003,0.004,0.005,0.006,0.0065,0.0068,0.007,2,3',",
+                        "  '1782001800000000000,1,1,0,-1,1.5,4,,,,,,,,,5,8',",
+                        "  '1782003601000000000,1,0,1,0,0,0,5.0,0.020,0.030,0.040,0.050,0.055,0.058,0.060,7,10',",
                         "]) + '\\n', encoding='utf-8')",
                     ]
                 ),
@@ -80,11 +80,11 @@ class HourlyMarketStatsTests(unittest.TestCase):
             ]
             self.assertEqual(
                 [signal["metric"] for signal in price_for_notional],
-                ["bid", "bid", "bid", "bid", "ask", "ask", "ask", "ask"],
+                ["bid"] * 6 + ["ask"] * 6,
             )
             self.assertEqual(
                 [signal["target_notional"] for signal in price_for_notional],
-                [100, 1000, 10000, 100000, 100, 1000, 10000, 100000],
+                [100, 1000, 10000, 25000, 50000, 100000] * 2,
             )
             self.assertTrue(
                 all(signal["invalid_if_out_of_size"] for signal in price_for_notional)
@@ -96,6 +96,8 @@ class HourlyMarketStatsTests(unittest.TestCase):
                 [signal["expression"] for signal in expressions],
                 [
                     MIDPOINT_EXPRESSION,
+                    SPREAD_EXPRESSION,
+                    SPREAD_EXPRESSION,
                     SPREAD_EXPRESSION,
                     SPREAD_EXPRESSION,
                     SPREAD_EXPRESSION,
@@ -118,6 +120,8 @@ class HourlyMarketStatsTests(unittest.TestCase):
             self.assertAlmostEqual(first.spread_bps_100 or 0.0, 30.0)
             self.assertAlmostEqual(first.spread_bps_1000 or 0.0, 40.0)
             self.assertAlmostEqual(first.spread_bps_10000 or 0.0, 50.0)
+            self.assertAlmostEqual(first.spread_bps_25000 or 0.0, 55.0)
+            self.assertAlmostEqual(first.spread_bps_50000 or 0.0, 58.0)
             self.assertAlmostEqual(first.spread_bps_100000 or 0.0, 60.0)
             self.assertEqual(first.start_price, 2.0)
             self.assertEqual(first.min_trade_price, 3.0)
@@ -152,9 +156,9 @@ class HourlyMarketStatsTests(unittest.TestCase):
 
         self.assertEqual(spec["capture_signals"][3], signals.bbo_midpoint.id)
         self.assertEqual(spec["capture_signals"][4], signals.bbo_spread.id)
-        self.assertEqual(spec["capture_signals"][5:9], [s.id for s in signals.notional_spreads])
-        self.assertEqual(spec["capture_signals"][9], signals.packet_counter.id)
-        self.assertEqual(spec["capture_signals"][10], signals.update_counter.id)
+        self.assertEqual(spec["capture_signals"][5:11], [s.id for s in signals.notional_spreads])
+        self.assertEqual(spec["capture_signals"][11], signals.packet_counter.id)
+        self.assertEqual(spec["capture_signals"][12], signals.update_counter.id)
         self.assertEqual(spec["feeds"], [{"instrument": "KURU.MONUSDC"}])
 
     def test_aggregate_capture_csv_handles_empty_hours_and_invalid_samples(self) -> None:
@@ -169,6 +173,8 @@ class HourlyMarketStatsTests(unittest.TestCase):
                     100: "Expression:s100",
                     1000: "Expression:s1000",
                     10000: "Expression:s10000",
+                    25000: "Expression:s25000",
+                    50000: "Expression:s50000",
                     100000: "Expression:s100000",
                 },
                 packet_counter="MarketDataCounter:packets",
@@ -177,9 +183,9 @@ class HourlyMarketStatsTests(unittest.TestCase):
             path.write_text(
                 "\n".join(
                     [
-                        "timestamp,TradeSampler:any,ClockSampler:any,trade_side,trade_quantity,trade_price,Expression:mid,Expression:bbo,Expression:s100,Expression:s1000,Expression:s10000,Expression:s100000,MarketDataCounter:packets,MarketDataCounter:updates",
-                        "1782000001000000000,0,1,0,0,0,0.020,,0.004,0.005,0.006,0.007,1,2",
-                        "1782003601000000000,0,1,0,0,0,0.030,0.010,,,,,3,4",
+                        "timestamp,TradeSampler:any,ClockSampler:any,trade_side,trade_quantity,trade_price,Expression:mid,Expression:bbo,Expression:s100,Expression:s1000,Expression:s10000,Expression:s25000,Expression:s50000,Expression:s100000,MarketDataCounter:packets,MarketDataCounter:updates",
+                        "1782000001000000000,0,1,0,0,0,0.020,,0.004,0.005,0.006,0.0065,0.0068,0.007,1,2",
+                        "1782003601000000000,0,1,0,0,0,0.030,0.010,,,,,,,3,4",
                     ]
                 )
                 + "\n",
@@ -207,6 +213,8 @@ class HourlyMarketStatsTests(unittest.TestCase):
             self.assertIsNone(rows[1].spread_bps_100)
             self.assertIsNone(rows[1].spread_bps_1000)
             self.assertIsNone(rows[1].spread_bps_10000)
+            self.assertIsNone(rows[1].spread_bps_25000)
+            self.assertIsNone(rows[1].spread_bps_50000)
             self.assertIsNone(rows[1].spread_bps_100000)
             self.assertEqual(rows[1].start_price, 0.03)
             self.assertEqual(rows[1].packet_count, 2)
@@ -227,10 +235,10 @@ class HourlyMarketStatsTests(unittest.TestCase):
                         "out = pathlib.Path(spec['output_path'])",
                         "samplers = {s['type']: s['id'] for s in spec['samplers']}",
                         "capture = spec['capture_signals']",
-                        "header = f\"timestamp,{samplers['BookSampler']},{samplers['TradeSampler']},{samplers['ClockSampler']},trade_side,trade_quantity,trade_price,{capture[3]},{capture[4]},{capture[5]},{capture[6]},{capture[7]},{capture[8]},{capture[9]},{capture[10]}\"",
+                        "header = f\"timestamp,{samplers['BookSampler']},{samplers['TradeSampler']},{samplers['ClockSampler']},trade_side,trade_quantity,trade_price,{capture[3]},{capture[4]},{capture[5]},{capture[6]},{capture[7]},{capture[8]},{capture[9]},{capture[10]},{capture[11]},{capture[12]}\"",
                         "out.write_text('\\n'.join([",
                         "  header,",
-                        "  '1782000001000000000,1,1,1,1,2.4,3.51,0.020,0.001234567,0.002345678,0.003456789,0.004567891,0.005678912,1,2',",
+                        "  '1782000001000000000,1,1,1,1,2.4,3.51,0.020,0.001234567,0.002345678,0.003456789,0.004567891,0.004987654,0.005432198,0.005678912,1,2',",
                         "]) + '\\n', encoding='utf-8')",
                     ]
                 ),
@@ -254,11 +262,11 @@ class HourlyMarketStatsTests(unittest.TestCase):
             )
             self.assertTrue(
                 text.startswith(
-                    "instrument,date,hour,trade_count,base_volume,notional,buy_notional,sell_notional,avg_bbo_spread_bps,spread_bps_100,spread_bps_1000,spread_bps_10000,spread_bps_100000,start_price,min_trade_price,max_trade_price,packet_count,update_count\n"
+                    "instrument,date,hour,trade_count,base_volume,notional,buy_notional,sell_notional,avg_bbo_spread_bps,spread_bps_100,spread_bps_1000,spread_bps_10000,spread_bps_25000,spread_bps_50000,spread_bps_100000,start_price,min_trade_price,max_trade_price,packet_count,update_count\n"
                 )
             )
             self.assertIn(
-                "COINBASE.MONUSD,2026-06-21,0,1,2,8,8,0,12.35,23.46,34.57,45.68,56.79,0.020,3.510,3.510,1,2",
+                "COINBASE.MONUSD,2026-06-21,0,1,2,8,8,0,12.35,23.46,34.57,45.68,49.88,54.32,56.79,0.020,3.510,3.510,1,2",
                 text,
             )
 

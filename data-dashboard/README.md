@@ -79,10 +79,10 @@ returns rows in date and hour order. The old `date` parameter still selects one
 day. If the range has no data, the API selects the latest available day at or
 before the requested end date. If there is no earlier data, it returns no rows.
 
-One chart shows hourly spreads for the $100, $1k, $10k, and $100k thresholds.
+One chart shows hourly spreads for the $100, $1k, $10k, $25k, $50k, and $100k thresholds.
 The vertical scale is 0–100 bps. Values above 100 bps are outside the chart,
 but remain in the table and tooltips. Move the pointer over the chart to see all
-four values for that hour. Keyboard users can select a chart with Tab and move
+six values for that hour. Keyboard users can select a chart with Tab and move
 between hours with the arrow keys. Missing data appears as a gap.
 
 Time ticks use 3-hour intervals for one day, 6-hour intervals for two days,

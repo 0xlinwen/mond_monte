@@ -10,6 +10,7 @@
 - [Deployment](#deployment)
 - [Dashboard](#dashboard)
 - [Troubleshooting](#troubleshooting)
+- [September 2026 Rebuild](#september-2026-rebuild)
 
 The market stats job computes one row per instrument per UTC hour from replayed
 market data. It is intended for daily operational reporting and the dashboard
@@ -37,7 +38,7 @@ emits:
 - `avg_bbo_spread_bps`: average best-bid/best-ask spread in basis points,
   sampled by `ClockSampler`.
 - `spread_bps_100`, `spread_bps_1000`, `spread_bps_10000`,
-  `spread_bps_100000`: average fixed-notional depth spread in basis points for
+  `spread_bps_25000`, `spread_bps_50000`, `spread_bps_100000`: average fixed-notional depth spread in basis points for
   those quote-notional sizes.
 - `start_price`: first sampled BBO midpoint in the hour.
 - `min_trade_price` and `max_trade_price`: trade price range in the hour.
@@ -47,7 +48,7 @@ emits:
 The output schema is:
 
 ```text
-instrument,date,hour,trade_count,base_volume,notional,buy_notional,sell_notional,avg_bbo_spread_bps,spread_bps_100,spread_bps_1000,spread_bps_10000,spread_bps_100000,start_price,min_trade_price,max_trade_price,packet_count,update_count
+instrument,date,hour,trade_count,base_volume,notional,buy_notional,sell_notional,avg_bbo_spread_bps,spread_bps_100,spread_bps_1000,spread_bps_10000,spread_bps_25000,spread_bps_50000,spread_bps_100000,start_price,min_trade_price,max_trade_price,packet_count,update_count
 ```
 
 ## How It Works
@@ -58,12 +59,16 @@ For each instrument, `hourly_market_stats.py` builds a SignalDump spec with:
 - book-field signals for best bid and best ask.
 - expression signals for BBO midpoint and spread.
 - `PriceForNotional` bid/ask pairs for target notionals `100`, `1000`,
-  `10000`, and `100000`.
+  `10000`, `25000`, `50000`, and `100000`.
 - `MarketDataCounter` signals for packet and update counts.
 - a `BookSampler`, `TradeSampler`, and `ClockSampler`.
 
 SignalDump writes a temporary capture CSV for the full day. The Python job then
 aggregates that capture into 24 hourly rows.
+
+Each depth spread requires enough displayed notional on both sides. Invalid
+samples are omitted from the average; an hour with no valid samples is NULL.
+The database loader adds the $25k and $50k columns to existing tables.
 
 The default spread sampling interval is 60 seconds. Change it with
 `--sample-interval-ms`.
@@ -203,3 +208,25 @@ and XAUt0/USDC. The Stats selector lists these four instruments even before
 stats rows exist. Other instruments appear when stored rows are available.
 Adding an instrument to the configuration does not backfill historical rows;
 run the stats command for the required UTC dates and load its output.
+
+## September 2026 Rebuild
+
+The 2026-09-20 rebuild replaced the stats table with 21,000 verified rows for
+875 instrument-days across the 14 configured instruments, through 2026-09-19.
+It includes the $25k and $50k depth spreads. The plan used available archive
+dates, including records cataloged under raw exchange IDs.
+
+PERPL.MONAUSDP on 2026-06-20 begins at 00:01 UTC. Its midnight snapshot requires
+incremental history from before the archive starts. The first minute is not
+included in that day's stats. Other partial archive days retain their available
+samples. Quiet days can have valid book samples with zero new packets or trades.
+
+The replay inputs included valid unfinished archive files and excluded an
+incomplete Coinbase Avro file. Where earlier initialization was needed, its
+packet and update counters were subtracted before hourly aggregation. Existing
+PERPL crossed-book values were not changed by this work.
+
+Run files, CSVs, logs, and partial-day details are on Hetzner under
+`/data/hourly-market-stats/depth-20260920/`. The deployed stats job uses
+`/opt/algo-mm/bin/signal_dump-market-stats`, the tested replay binary used for
+this rebuild, and the `DATABASE_URL` setting.

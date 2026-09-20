@@ -38,7 +38,7 @@ from algo_trading.signals import (
 
 JsonObject = dict[str, Any]
 DEFAULT_SAMPLE_INTERVAL_MS = 60_000
-TARGET_NOTIONALS = (100, 1_000, 10_000, 100_000)
+TARGET_NOTIONALS = (100, 1_000, 10_000, 25_000, 50_000, 100_000)
 SPREAD_EXPRESSION = "(s1-s0)/((s1+s0)/2)"
 MIDPOINT_EXPRESSION = "(s0+s1)/2"
 TRADE_SIDE_COLUMN = "trade_side"
@@ -60,6 +60,8 @@ class HourlyMarketStatsRow:
     spread_bps_100: float | None
     spread_bps_1000: float | None
     spread_bps_10000: float | None
+    spread_bps_25000: float | None
+    spread_bps_50000: float | None
     spread_bps_100000: float | None
     start_price: float | None
     min_trade_price: float | None
@@ -90,6 +92,8 @@ class HourlyMarketStatsRow:
             "spread_bps_100": rounded_optional(self.spread_bps_100, bps_decimals),
             "spread_bps_1000": rounded_optional(self.spread_bps_1000, bps_decimals),
             "spread_bps_10000": rounded_optional(self.spread_bps_10000, bps_decimals),
+            "spread_bps_25000": rounded_optional(self.spread_bps_25000, bps_decimals),
+            "spread_bps_50000": rounded_optional(self.spread_bps_50000, bps_decimals),
             "spread_bps_100000": rounded_optional(
                 self.spread_bps_100000, bps_decimals
             ),
@@ -487,6 +491,8 @@ def aggregate_capture_csv(
                 spread_bps_100=spread_bps_by_notional[100],
                 spread_bps_1000=spread_bps_by_notional[1_000],
                 spread_bps_10000=spread_bps_by_notional[10_000],
+                spread_bps_25000=spread_bps_by_notional[25_000],
+                spread_bps_50000=spread_bps_by_notional[50_000],
                 spread_bps_100000=spread_bps_by_notional[100_000],
                 start_price=optional_float(bucket["start_price"]),
                 min_trade_price=optional_float(bucket["min_trade_price"]),
@@ -581,7 +587,7 @@ def render_csv(
     price_decimals: int | None,
 ) -> str:
     lines = [
-        "instrument,date,hour,trade_count,base_volume,notional,buy_notional,sell_notional,avg_bbo_spread_bps,spread_bps_100,spread_bps_1000,spread_bps_10000,spread_bps_100000,start_price,min_trade_price,max_trade_price,packet_count,update_count"
+        "instrument,date,hour,trade_count,base_volume,notional,buy_notional,sell_notional,avg_bbo_spread_bps,spread_bps_100,spread_bps_1000,spread_bps_10000,spread_bps_25000,spread_bps_50000,spread_bps_100000,start_price,min_trade_price,max_trade_price,packet_count,update_count"
     ]
     for row in result.rows:
         lines.append(
@@ -609,6 +615,14 @@ def render_csv(
                     ),
                     optional_number_to_text(
                         row.spread_bps_10000,
+                        decimals=bps_decimals,
+                    ),
+                    optional_number_to_text(
+                        row.spread_bps_25000,
+                        decimals=bps_decimals,
+                    ),
+                    optional_number_to_text(
+                        row.spread_bps_50000,
                         decimals=bps_decimals,
                     ),
                     optional_number_to_text(

@@ -10,16 +10,16 @@ function hourlyChartDimensions(container, hours, step) {
 }
 
 /* Hourly UTC spread charts. Missing buckets remain gaps, not zeroes. */
-function renderSpreadCharts(container, rows, start, end, enabled = [true, true, true, true]) {
+function renderSpreadCharts(container, rows, start, end, enabled = [true, true, true, true, true, true]) {
   container.replaceChildren();
   if (!rows.length) return;
   const hourMs = 3600000;
   const startMs = Date.parse(`${start}T00:00:00Z`);
   const hours = Math.round((Date.parse(`${end}T00:00:00Z`) - startMs) / hourMs) + 24;
   const buckets = new Map(rows.map(row => [Math.round((Date.parse(`${row.date}T00:00:00Z`) - startMs) / hourMs) + row.hour, row]));
-  const thresholds = [100, 1000, 10000, 100000];
-  const labels = ['$100', '$1k', '$10k', '$100k'];
-  const colors = ['#2563eb', '#0d9488', '#b45309', '#9333ea'];
+  const thresholds = [100, 1000, 10000, 25000, 50000, 100000];
+  const labels = ['$100', '$1k', '$10k', '$25k', '$50k', '$100k'];
+  const colors = ['#2563eb', '#0d9488', '#b45309', '#dc2626', '#0891b2', '#9333ea'];
   const step = hours <= 24 ? 3 : hours <= 48 ? 6 : hours <= 96 ? 12 : 24;
   const { width, minWidth, left, right } = hourlyChartDimensions(container, hours, step);
   const height = 300, top = 16, bottom = 54;

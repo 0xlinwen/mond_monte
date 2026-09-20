@@ -26,6 +26,8 @@ EXPECTED_COLUMNS = [
     "spread_bps_100",
     "spread_bps_1000",
     "spread_bps_10000",
+    "spread_bps_25000",
+    "spread_bps_50000",
     "spread_bps_100000",
     "start_price",
     "min_trade_price",
@@ -129,7 +131,8 @@ def build_upsert_script(
     columns = (
         "instrument, date, hour, trade_count, base_volume, notional, "
         "buy_notional, sell_notional, avg_bbo_spread_bps, spread_bps_100, "
-        "spread_bps_1000, spread_bps_10000, spread_bps_100000, start_price, "
+        "spread_bps_1000, spread_bps_10000, spread_bps_25000, spread_bps_50000, "
+        "spread_bps_100000, start_price, "
         "min_trade_price, max_trade_price, "
         "packet_count, update_count"
     )
@@ -145,6 +148,8 @@ def build_upsert_script(
             "spread_bps_100",
             "spread_bps_1000",
             "spread_bps_10000",
+            "spread_bps_25000",
+            "spread_bps_50000",
             "spread_bps_100000",
             "start_price",
             "min_trade_price",
@@ -170,6 +175,8 @@ CREATE TABLE IF NOT EXISTS {table} (
     spread_bps_100 DOUBLE PRECISION,
     spread_bps_1000 DOUBLE PRECISION,
     spread_bps_10000 DOUBLE PRECISION,
+    spread_bps_25000 DOUBLE PRECISION,
+    spread_bps_50000 DOUBLE PRECISION,
     spread_bps_100000 DOUBLE PRECISION,
     start_price DOUBLE PRECISION,
     min_trade_price DOUBLE PRECISION,
@@ -179,6 +186,9 @@ CREATE TABLE IF NOT EXISTS {table} (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (instrument, date, hour)
 );
+
+ALTER TABLE {table} ADD COLUMN IF NOT EXISTS spread_bps_25000 DOUBLE PRECISION;
+ALTER TABLE {table} ADD COLUMN IF NOT EXISTS spread_bps_50000 DOUBLE PRECISION;
 
 CREATE TEMP TABLE hourly_market_stats_stage (
     instrument TEXT NOT NULL,
@@ -193,6 +203,8 @@ CREATE TEMP TABLE hourly_market_stats_stage (
     spread_bps_100 DOUBLE PRECISION,
     spread_bps_1000 DOUBLE PRECISION,
     spread_bps_10000 DOUBLE PRECISION,
+    spread_bps_25000 DOUBLE PRECISION,
+    spread_bps_50000 DOUBLE PRECISION,
     spread_bps_100000 DOUBLE PRECISION,
     start_price DOUBLE PRECISION,
     min_trade_price DOUBLE PRECISION,

@@ -30,6 +30,9 @@ class HourlyMarketStatsDbTests(unittest.TestCase):
         self.assertIn("ON CONFLICT (instrument, date, hour) DO UPDATE SET", sql)
         self.assertIn("updated_at = now()", sql)
         self.assertNotIn("DROP TABLE", sql)
+        for size in (25000, 50000):
+            self.assertIn(f'ALTER TABLE "analytics"."hourly_market_stats" ADD COLUMN IF NOT EXISTS spread_bps_{size} DOUBLE PRECISION', sql)
+            self.assertIn(f"spread_bps_{size} = EXCLUDED.spread_bps_{size}", sql)
 
         replace_sql = build_upsert_script(
             csv_path="/tmp/hourly-market-stats-2026-06-21.csv",
@@ -66,7 +69,7 @@ class HourlyMarketStatsDbTests(unittest.TestCase):
             path.write_text(
                 ",".join(EXPECTED_COLUMNS)
                 + "\n"
-                + "KURU.MONUSDC,2026-06-21,0,1,2,3,3,0,10,20,30,40,50,0.021,0.02,0.03,4,5\n",
+                + "KURU.MONUSDC,2026-06-21,0,1,2,3,3,0,10,20,30,40,45,48,50,0.021,0.02,0.03,4,5\n",
                 encoding="utf-8",
             )
             calls: list[tuple[list[str], dict[str, str]]] = []

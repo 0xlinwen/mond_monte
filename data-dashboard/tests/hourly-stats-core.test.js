@@ -54,6 +54,8 @@ test("loads instruments, dates, and selected hourly rows", async () => {
           spread_bps_100: "11.1",
           spread_bps_1000: "12.2",
           spread_bps_10000: "13.3",
+          spread_bps_25000: "13.3",
+          spread_bps_50000: "13.3",
           spread_bps_100000: "14.4",
           start_price: "0.021",
           min_trade_price: "0.02",
@@ -83,6 +85,8 @@ test("loads instruments, dates, and selected hourly rows", async () => {
   assert.equal(result.rows[0].spread_bps_100, 11.1);
   assert.equal(result.rows[0].spread_bps_1000, 12.2);
   assert.equal(result.rows[0].spread_bps_10000, 13.3);
+  assert.equal(result.rows[0].spread_bps_25000, 13.3);
+  assert.equal(result.rows[0].spread_bps_50000, 13.3);
   assert.equal(result.rows[0].spread_bps_100000, 14.4);
   assert.equal(calls.length, 3);
 });
@@ -144,6 +148,8 @@ test("normalizes nullable numeric fields", () => {
     spread_bps_100: "",
     spread_bps_1000: "",
     spread_bps_10000: "",
+    spread_bps_25000: "",
+    spread_bps_50000: "",
     spread_bps_100000: "",
     start_price: "",
     min_trade_price: "0.02",
@@ -158,6 +164,8 @@ test("normalizes nullable numeric fields", () => {
   assert.equal(row.spread_bps_100, null);
   assert.equal(row.spread_bps_1000, null);
   assert.equal(row.spread_bps_10000, null);
+  assert.equal(row.spread_bps_25000, null);
+  assert.equal(row.spread_bps_50000, null);
   assert.equal(row.spread_bps_100000, null);
   assert.equal(row.start_price, null);
   assert.equal(row.packet_count, 7);

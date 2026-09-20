@@ -338,6 +338,8 @@
             <th>$100 Spread bps</th>
             <th>$1k Spread bps</th>
             <th>$10k Spread bps</th>
+            <th>$25k Spread bps</th>
+            <th>$50k Spread bps</th>
             <th>$100k Spread bps</th>
             <th>Start Price</th>
             <th>Min Price</th>
@@ -383,7 +385,7 @@
     const dateToMs = value => Date.parse(`${value}T00:00:00Z`);
     const addUtcDays = (value, days) => new Date(dateToMs(value) + days * dayMs).toISOString().slice(0, 10);
     const state = readUrlSelection();
-    const enabledSpreadSizes = [true, true, true, true];
+    const enabledSpreadSizes = [true, true, true, true, true, true];
     let calendarEnd = todayDateString();
     let requestId = 0;
     let availableDates = new Set();
@@ -531,7 +533,7 @@
     function hourlyStatsCsv(rows) {
       const columns = ["instrument", "date", "hour", "trade_count", "base_volume",
         "notional", "buy_notional", "sell_notional", "avg_bbo_spread_bps",
-        "spread_bps_100", "spread_bps_1000", "spread_bps_10000", "spread_bps_100000",
+        "spread_bps_100", "spread_bps_1000", "spread_bps_10000", "spread_bps_25000", "spread_bps_50000", "spread_bps_100000",
         "start_price", "min_trade_price", "max_trade_price", "packet_count", "update_count"];
       const cell = value => {
         const text = String(value ?? "");
@@ -564,6 +566,8 @@
           <td>${nullable(row.spread_bps_100, compact)}</td>
           <td>${nullable(row.spread_bps_1000, compact)}</td>
           <td>${nullable(row.spread_bps_10000, compact)}</td>
+          <td>${nullable(row.spread_bps_25000, compact)}</td>
+          <td>${nullable(row.spread_bps_50000, compact)}</td>
           <td>${nullable(row.spread_bps_100000, compact)}</td>
           <td>${nullable(row.start_price, precise)}</td>
           <td>${nullable(row.min_trade_price, precise)}</td>
