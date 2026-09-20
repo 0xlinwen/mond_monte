@@ -31,6 +31,7 @@ use tokio::time::{Duration, Instant, interval, sleep_until};
 
 const DATABENTO_DATA_DIR_NAME: &str = "databento";
 const DEFAULT_DATASET: &str = "EQUS.MINI";
+const DEFAULT_BACKFILL_QUERY_CHUNK: Duration = Duration::from_secs(3 * 60 * 60);
 
 pub async fn run_from_env() -> Result<()> {
     dotenv().ok();
@@ -282,25 +283,23 @@ impl BackfillApp {
         chunk_start_ns: i64,
         chunk_end_ns: i64,
     ) -> Result<Vec<DatabentoEvent>> {
-        let mut events = Vec::new();
-        self.fetch_schema_events(
-            client,
-            market,
-            DbnSchema::Mbp1,
-            chunk_start_ns,
-            chunk_end_ns,
-            &mut events,
-        )
-        .await?;
-        self.fetch_schema_events(
-            client,
-            market,
-            DbnSchema::Trades,
-            chunk_start_ns,
-            chunk_end_ns,
-            &mut events,
-        )
-        .await?;
+        let (mut events, mut trade_events) = tokio::try_join!(
+            self.fetch_schema_events(
+                client,
+                market,
+                DbnSchema::Mbp1,
+                chunk_start_ns,
+                chunk_end_ns
+            ),
+            self.fetch_schema_events(
+                client,
+                market,
+                DbnSchema::Trades,
+                chunk_start_ns,
+                chunk_end_ns
+            ),
+        )?;
+        events.append(&mut trade_events);
         Ok(events)
     }
 
@@ -311,8 +310,8 @@ impl BackfillApp {
         schema: DbnSchema,
         chunk_start_ns: i64,
         chunk_end_ns: i64,
-        events: &mut Vec<DatabentoEvent>,
-    ) -> Result<()> {
+    ) -> Result<Vec<DatabentoEvent>> {
+        let mut events = Vec::new();
         let request_start_ns = chunk_start_ns
             .saturating_sub(self.config.request_pad_ns)
             .max(self.config.write_start_ns)
@@ -379,7 +378,7 @@ impl BackfillApp {
             }
             other => bail!("unsupported Databento backfill schema {other}"),
         }
-        Ok(())
+        Ok(events)
     }
 }
 
@@ -538,8 +537,7 @@ impl BackfillConfig {
         }
         let query_chunk_ns = parse_optional_duration_ns_env(
             &["DATABENTO_BACKFILL_CHUNK_SECONDS", "BACKFILL_CHUNK_SECONDS"],
-            base.segment_duration
-                .unwrap_or_else(|| Duration::from_secs(15 * 60)),
+            DEFAULT_BACKFILL_QUERY_CHUNK,
         )?;
         let request_pad_ns = parse_optional_duration_ns_env(
             &[
