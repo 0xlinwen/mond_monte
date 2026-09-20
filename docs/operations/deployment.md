@@ -59,6 +59,27 @@ The upload script no longer ingests spool entries. When upgrading, let any old
 combined job finish its ingestion phase before starting the new timer. An upload
 already in progress can continue while the new ingestion service runs.
 
+Check the independent jobs on the host:
+
+```sh
+systemctl list-timers algo-mm-spool-ingest.timer algo-mm-catalog-upload.timer
+systemctl status algo-mm-spool-ingest.service algo-mm-catalog-upload.service
+journalctl -u algo-mm-spool-ingest.service -n 50 --no-pager
+```
+
+An inactive ingestion service between timer runs is normal. Check its last result
+and the next timer run. To ingest immediately, use the installed service so its
+environment and spool lock apply:
+
+```sh
+sudo systemctl start algo-mm-spool-ingest.service
+```
+
+The upload service may remain active while this command completes. Its current
+batch does not include newly ingested rows; subsequent upload runs pick them up.
+The daily object-store manifest export remains separate and normally exports only
+yesterday. New PostgreSQL records do not immediately update those manifests.
+
 ### Missing segment files
 
 Spool ingestion moves entries whose segment file is missing into

@@ -441,15 +441,25 @@ Backblaze B2, or self-hosted MinIO.
 
 Postgres is the hot catalog for completed segment availability. Capture writers
 write a durable local segment event after a finalized Avro file is renamed to
-`STARTNS_ENDNS.avro`. The periodic upload job ingests those events into
-`market_data_segments`, uploads pending rows to object storage, and updates
-Postgres after each successful object copy. This avoids a full manifest rebuild
-on the frequent live path.
+`STARTNS_ENDNS.avro`. The independent `algo-mm-spool-ingest.service` imports
+those events into `market_data_segments`. Its timer runs one minute after each
+completed run. A spool lock prevents overlapping runs of the ingestion script.
+The separate `algo-mm-catalog-upload.service` uploads pending database rows and
+updates their status after each successful object copy. A long upload batch does
+not block new metadata from entering Postgres. A database row can therefore refer
+to a local file that is not yet uploaded; its status distinguishes these states.
+This avoids a full manifest rebuild on the frequent live path.
+
+Missing-file events remain in the spool retry queue while valid events are
+imported. Database and permission failures still fail the ingestion run. See
+[Deployment operations](../operations/deployment.md#missing-segment-files).
 
 Manifest files in object storage are the cold, portable catalog format. Each
 partition has a manifest that lists completed segments, time ranges, counts,
 checksums, and writer metadata. The daily export job produces these manifests
-from uploaded and verified Postgres rows.
+from uploaded and verified Postgres rows. By default it exports yesterday's UTC
+date. Older dates uploaded later need an explicit manifest export for those dates;
+separating ingestion from uploads does not add historical manifest catch-up.
 
 The manifest builder still exists as a repair and compatibility tool. The
 Python `market_data_catalog` module has a script entrypoint at
@@ -849,8 +859,9 @@ module, with a script entrypoint at `scripts/deployment/services.py`. It writes 
 deployment bundle containing:
 
 - systemd capture units, one per configured exchange writer.
-- a catalog-and-upload oneshot service.
-- a timer for periodic catalog/upload runs.
+- a separate spool ingestion oneshot service and one-minute timer.
+- an object-storage upload oneshot service and periodic timer.
+- a daily manifest export service and timer.
 - an optional daily hourly market-stats oneshot service and timer.
 - an example environment file.
 - a small install README.
@@ -875,7 +886,8 @@ The example config at `deploy/production-services.json.example` is intentionally
 provider-neutral except for the sample rclone remote name. On a Hetzner host,
 configure rclone with a Hetzner Object Storage S3-compatible remote, set the
 deployment bucket in the config or `/etc/algo-mm/algo-mm.env`, build release
-binaries, then enable the generated capture units and catalog-upload timer.
+binaries, then enable the generated capture units, `algo-mm-spool-ingest.timer`,
+`algo-mm-catalog-upload.timer`, and `algo-mm-manifest-export.timer`.
 When `market_stats_job.enabled` is true, also enable
 `algo-mm-hourly-market-stats.timer`. That timer runs yesterday's UTC date by
 default and writes `hourly-market-stats-YYYY-MM-DD.csv` or `.json` under the
@@ -905,7 +917,8 @@ performs the host-level steps around the service bundle:
 - upload the production services JSON and optional rclone config.
 - build the release market-data binaries.
 - generate and install systemd units.
-- enable the catalog upload timer and, optionally, capture services.
+- enable the spool ingestion, catalog upload, and manifest export timers and,
+  optionally, capture services.
 
 Example host config:
 

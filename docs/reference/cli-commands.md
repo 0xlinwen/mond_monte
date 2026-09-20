@@ -250,7 +250,19 @@ PYTHONPATH=src python3 scripts/market_data/catalog.py build \
   --closed-only
 ```
 
-Ingest finalized segment events into Postgres:
+On a deployed host, ingest finalized segment events immediately with:
+
+```sh
+sudo systemctl start algo-mm-spool-ingest.service
+```
+
+`algo-mm-spool-ingest.timer` runs this service independently of uploads, one minute
+after each completed run. The installed script supplies the environment and locks
+the spool. Use this service when the timer is enabled.
+
+For standalone use, ingest finalized segment events into Postgres with the CLI
+below. Do not run it concurrently with the ingestion service; the direct CLI does
+not acquire the service script's spool lock.
 
 ```sh
 PYTHONPATH=src python3 scripts/market_data/metadata_db.py ingest-spool \
