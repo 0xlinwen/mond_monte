@@ -456,6 +456,7 @@ impl App {
         } else {
             None
         };
+        market.remove_crossed_orders(&event)?;
         market.last_position = Some(PersistedPosition::from_event(&event));
 
         match &event.payload {

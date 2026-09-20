@@ -121,7 +121,7 @@ fn snapshot_metadata_uses_last_applied_market_position() {
         None,
         None,
     );
-    let market = MarketRuntime {
+    let mut market = MarketRuntime {
         config: market_cfg,
         params: MarketParams {
             price_precision: 100_000_000,
@@ -152,6 +152,49 @@ fn snapshot_metadata_uses_last_applied_market_position() {
 
     assert_eq!(optional_long(&fields, "lastBlockNumber"), Some(82779718));
     assert_eq!(optional_long(&fields, "lastLogIndex"), Some(2));
+
+    // A later snapshot must not restore an order removed by crossing evidence.
+    market.orders.insert(
+        1,
+        ActiveOrder {
+            order_id: 1,
+            owner: [0; 20],
+            side: Side::Buy,
+            price_raw: 101,
+            size_raw: BigUint::from(2u64),
+            last_block_number: 1,
+            last_transaction_hash: [0; 32],
+            last_log_index: 0,
+            last_timestamp_ns: 1,
+        },
+    );
+    let event = DecodedEvent {
+        market_address: [0; 20],
+        block_number: 2,
+        transaction_index: 0,
+        log_index: 0,
+        timestamp_ns: 2,
+        received_timestamp_ns: 2,
+        transaction_hash: [0; 32],
+        block_hash: None,
+        payload: EventPayload::OrderCreated {
+            source_event_type: SourceEventType::OrderCreated,
+            order_id: 2,
+            owner: [0; 20],
+            side: Side::Sell,
+            price_raw: 100,
+            size_raw: BigUint::from(2u64),
+            flipped_id: 0,
+            flipped_price_raw: 0,
+        },
+    };
+    market.remove_crossed_orders(&event).unwrap();
+    assert!(market.orders.is_empty());
+    let LiveMarketDataUpdate::BookSnapshot { bids, .. } = market.live_snapshot_update().unwrap()
+    else {
+        panic!("expected snapshot")
+    };
+    assert!(bids.is_empty());
 }
 
 #[test]

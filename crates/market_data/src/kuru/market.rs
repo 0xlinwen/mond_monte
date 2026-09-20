@@ -16,6 +16,21 @@ pub(super) struct MarketRuntime {
 }
 
 impl MarketRuntime {
+    pub(super) fn remove_crossed_orders(&mut self, event: &DecodedEvent) -> Result<()> {
+        let action = incremental_action_from_decoded_event(event, &self.params)?;
+        let mut stale_ids = Vec::new();
+        for order in self.orders.values() {
+            let price = price_raw_to_f64(order.price_raw, self.params.price_precision)?;
+            if action.invalidates(core_side(order.side), price) {
+                stale_ids.push(order.order_id);
+            }
+        }
+        for id in stale_ids {
+            self.orders.remove(&id);
+        }
+        Ok(())
+    }
+
     pub(super) fn next_snapshot_boundary(&mut self, target_minute_ns: i64) -> bool {
         let next = self
             .last_snapshot_minute_ns

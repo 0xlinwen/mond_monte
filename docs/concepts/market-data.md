@@ -6,6 +6,8 @@
 - [Packets And Updates](#packets-and-updates)
 - [Exchange Feed Semantics](#exchange-feed-semantics)
 - [Feed State](#feed-state)
+- [Adjusting Books for Trades](#adjusting-books-for-trades)
+- [Removing Stale Kuru Orders](#removing-stale-kuru-orders)
 - [Historical Files](#historical-files)
 
 Market data enters the strategy layer as normalized `MarketDataPacket` values.
@@ -106,6 +108,41 @@ The next exchange book message remains the next source-of-truth book update.
 This behavior is currently disabled for Coinbase and Hyperliquid based on the
 linked timing analysis, and for Kuru and Perpl because their normalized order
 updates already carry the book-state changes from the source events.
+
+## Removing Stale Kuru Orders
+
+A missing cancellation can leave a stale order in the Kuru book. Before applying
+an incoming trade or order creation, the parser removes resting orders that
+conflict with the event price:
+
+- A trade at price P removes all bids above P and all offers below P, regardless
+  of the trade side.
+- A new offer at P removes all bids above P.
+- A new bid at P removes all offers below P.
+
+These comparisons are strict. Orders at P remain unless the incoming event
+itself changes or removes them. The rule removes every order at each affected
+price and also applies to flip-order creation events. A cancellation does not
+trigger this rule.
+
+For example, a trade or new offer at 100 removes bids at 101 and 102, but keeps
+bids at 100 and below. A trade or new bid at 100 removes offers at 98 and 99,
+but keeps offers at 100 and above.
+
+The parser sends inferred order removals before the incoming event, so replay
+and live consumers receive the same book corrections. These removals do not
+create trades or source cancellation events. The writer also removes these
+orders from the state used for new snapshots and checkpoints, so later
+snapshots do not restore them.
+
+This rule does not recover missing events or prove that an archive is complete.
+A stale order can remain until a later trade or order creation crosses its
+price. Raw archived events and existing snapshots remain unchanged. Stored
+hourly statistics must be regenerated with the updated parser to reflect the
+corrections.
+
+See [Removal of stale Kuru orders](../architecture/market-update-types.md#removal-of-stale-kuru-orders)
+for update types and regression capture results.
 
 ## Historical Files
 

@@ -378,6 +378,49 @@ Leaves:
   - Planned behavior: one `TradeOrderUpdate` object mutates the maker/resting
     order and is also consumed directly by trade-subscribing signals.
 
+#### Removal of stale Kuru orders
+
+Before applying an incoming trade or order creation, the Kuru parser removes
+resting orders that conflict with the event price:
+
+| Incoming event | Resting orders removed |
+| --- | --- |
+| Trade at price P | All bids above P and all offers below P, regardless of trade side |
+| New offer at price P | All bids above P |
+| New bid at price P | All offers below P |
+
+The comparisons are strict. Orders at P remain unless the incoming event itself
+changes or removes them. All orders at each affected price are removed. The rule
+also applies to `FlipOrderCreated` and `FlippedOrderCreated`. A cancellation does
+not trigger this rule; a later cancellation for an already removed order has no
+further effect on the normalized book.
+
+For example, a trade or new offer at 100 removes resting bids at 101 and 102,
+but keeps bids at 100 and below. A trade or new bid at 100 removes resting offers
+at 98 and 99, but keeps offers at 100 and above.
+
+Replay and live normalization emit one generic `LevelUpdate` per inferred
+removal, using `ChangeOrderUpdate::BookUpdate` with `order_qty_after = 0` and the
+updated level quantity. These updates precede the incoming event and use its
+timestamp and available blockchain attributes. Live publication sends them as
+`OrderBookDelta` updates. They do not create synthetic trades or Kuru
+`OrderCanceled` events.
+
+The writer applies the same rule to the order state used for new snapshots and
+checkpoints, so those snapshots do not restore the removed orders. Raw archived
+events remain unchanged.
+
+This rule limits the effect of missing events, such as a lost cancellation. It
+does not recover those events or prove that an archive is complete. A stale order
+can remain until a later trade or order creation crosses its price. Existing
+archive snapshots and stored hourly statistics are not changed automatically;
+statistics must be regenerated with the updated parser.
+
+The regression capture in `tests/test_kuru_stale_orders_capture.py` covers
+KURU.MONUSDC on August 6, 2026, from 13:20 to 13:29 UTC. After this change, its
+420 rows contain no crossed books, compared with 149 crossed rows before the
+change. Timestamps and all 225 trade records are unchanged.
+
 ### Perpl
 
 Source schemas:

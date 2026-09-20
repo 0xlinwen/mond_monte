@@ -1,7 +1,8 @@
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_engine::{
-    BookSnapshot, KuruAddOrderUpdate, KuruCancelOrderUpdate, KuruSourceEventType,
-    KuruTradeOrderUpdate, MarketDataUpdate,
+    BookSnapshot, ChangeOrderUpdate, GenericSourceEventType, KuruAddOrderUpdate,
+    KuruCancelOrderUpdate, KuruSourceEventType, KuruTradeOrderUpdate, MarketDataUpdate,
+    MarketDataUpdatePayload, MarketUpdateHeader, OrderUpdate, SourceEventType,
 };
 use algo_mm_feed::{
     BlockchainAttrs, BookOrder, BookUpdate, FeedBookLevel, OrderBookUpdate, TradeUpdate,
@@ -119,6 +120,56 @@ impl KuruBookState {
     }
 
     pub(crate) fn apply_incremental_action(
+        &mut self,
+        action: KuruIncrementalAction,
+        timestamp: Timestamp,
+        blockchain_attrs: Option<BlockchainAttrs>,
+        instrument: InstrumentId,
+    ) -> Result<Vec<MarketDataUpdate>> {
+        // Crossing evidence invalidates resting orders even if their cancel was lost.
+        // Emit real book deltas so replay and live consumers remove the same orders.
+        let stale_ids: Vec<_> = self
+            .orders
+            .values()
+            .filter(|order| action.invalidates(order.side, order.price))
+            .map(|order| order.order_id)
+            .collect();
+        let mut updates = Vec::new();
+        for id in stale_ids {
+            let order = self.orders.remove(&id).expect("selected resting order");
+            let qty_after = self.quantity_at(order.side, order.price);
+            let delta = order_book_update_with_attrs(
+                timestamp,
+                order.side,
+                order.price,
+                qty_after + order.size,
+                qty_after,
+                id,
+                0.0,
+                None,
+                blockchain_attrs.clone(),
+            );
+            updates.push(MarketDataUpdate::new(
+                MarketUpdateHeader::new(
+                    timestamp,
+                    instrument.clone(),
+                    SourceEventType::Generic(GenericSourceEventType::LevelUpdate),
+                ),
+                MarketDataUpdatePayload::Order(OrderUpdate::Change(ChangeOrderUpdate::BookUpdate(
+                    delta,
+                ))),
+            ));
+        }
+        updates.extend(self.apply_observed_action(
+            action,
+            timestamp,
+            blockchain_attrs,
+            instrument,
+        )?);
+        Ok(updates)
+    }
+
+    fn apply_observed_action(
         &mut self,
         action: KuruIncrementalAction,
         timestamp: Timestamp,
@@ -343,3 +394,23 @@ fn opposite_side(side: Side) -> Side {
         Side::Sell => Side::Buy,
     }
 }
+
+impl KuruIncrementalAction {
+    pub(super) fn invalidates(&self, side: Side, price: f64) -> bool {
+        let evidence_price = match self {
+            Self::OrderCreated(action) if action.resting_order.side != side => {
+                action.resting_order.price
+            }
+            Self::Trade(action) => action.price,
+            _ => return false,
+        };
+        match side {
+            Side::Buy => price > evidence_price,
+            Side::Sell => price < evidence_price,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "normalize_tests.rs"]
+mod tests;
