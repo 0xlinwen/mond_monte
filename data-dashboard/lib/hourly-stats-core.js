@@ -1,5 +1,6 @@
 "use strict";
 
+const PROFILED_KURU_INSTRUMENTS = ["KURU.CBBTCUSDC", "KURU.MONUSDC", "KURU.WETHUSDC", "KURU.XAUT0USDC"];
 const DEFAULT_TABLE_NAME = "hourly_market_stats";
 const TABLE_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/;
 
@@ -97,13 +98,15 @@ async function loadHourlyStats({
       throw error;
     }
     return emptyHourlyStatsPayload({
-      tableName, start, end,
+      tableName, start, end, requestedInstrument,
       warning: `${tableName.replace(/"/g, "")} does not exist yet`,
     });
   }
+  const defaultInstrument = instruments[0] || "KURU.MONUSDC";
+  instruments = [...new Set([...instruments, ...PROFILED_KURU_INSTRUMENTS])].sort();
   const selectedInstrument = instruments.includes(requestedInstrument)
     ? requestedInstrument
-    : instruments[0] || "";
+    : defaultInstrument;
 
   const dates = selectedInstrument
     ? (
@@ -170,13 +173,13 @@ async function loadHourlyStats({
   };
 }
 
-function emptyHourlyStatsPayload({ tableName, start, end, warning }) {
+function emptyHourlyStatsPayload({ tableName, start, end, requestedInstrument, warning }) {
   return {
     generated_at: new Date().toISOString().replace(".000Z", "Z"),
     table: tableName.replace(/"/g, ""),
-    instruments: [],
+    instruments: [...PROFILED_KURU_INSTRUMENTS],
     dates: [],
-    selected_instrument: "",
+    selected_instrument: PROFILED_KURU_INSTRUMENTS.includes(requestedInstrument) ? requestedInstrument : "KURU.MONUSDC",
     selected_date: start,
     selected_start: start,
     selected_end: end,

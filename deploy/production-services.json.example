@@ -19,6 +19,9 @@
     "on_calendar": "*-*-* 01:15:00 UTC",
     "instruments": [
       "KURU.MONUSDC",
+      "KURU.CBBTCUSDC",
+      "KURU.WETHUSDC",
+      "KURU.XAUT0USDC",
       "PERPL.MONAUSDP",
       "COINBASE.MONUSD",
       "DATABENTO.SPY",

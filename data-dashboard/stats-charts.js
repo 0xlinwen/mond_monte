@@ -10,7 +10,7 @@ function hourlyChartDimensions(container, hours, step) {
 }
 
 /* Hourly UTC spread charts. Missing buckets remain gaps, not zeroes. */
-function renderSpreadCharts(container, rows, start, end) {
+function renderSpreadCharts(container, rows, start, end, enabled = [true, true, true, true]) {
   container.replaceChildren();
   if (!rows.length) return;
   const hourMs = 3600000;
@@ -20,7 +20,6 @@ function renderSpreadCharts(container, rows, start, end) {
   const thresholds = [100, 1000, 10000, 100000];
   const labels = ['$100', '$1k', '$10k', '$100k'];
   const colors = ['#2563eb', '#0d9488', '#b45309', '#9333ea'];
-  const enabled = thresholds.map(() => true);
   const step = hours <= 24 ? 3 : hours <= 48 ? 6 : hours <= 96 ? 12 : 24;
   const { width, minWidth, left, right } = hourlyChartDimensions(container, hours, step);
   const height = 300, top = 16, bottom = 54;
@@ -54,7 +53,7 @@ function renderSpreadCharts(container, rows, start, end) {
   card.innerHTML = `<h2>Hourly spreads <span class="source">bps · UTC</span></h2>
     <div class="spread-chart-body">
     <div class="spread-toggles" role="group" aria-label="Spread series" style="right: ${right / width * 100}%">
-      ${labels.map((label, index) => `<button type="button" aria-pressed="true" aria-label="${label} spread" style="--series-color:${colors[index]}">${label.slice(1)}</button>`).join('')}
+      ${labels.map((label, index) => `<button type="button" aria-pressed="${enabled[index]}" aria-label="${label} spread" style="--series-color:${colors[index]}">${label.slice(1)}</button>`).join('')}
     </div>
     <div class="chart-scroll"><svg style="min-width: ${minWidth}px" viewBox="0 0 ${width} ${height}" role="img" aria-label="Hourly spreads in basis points, UTC">
       <defs><clipPath id="spread-clip"><rect x="${left}" y="${top}" width="${plotWidth}" height="${plotHeight}"/></clipPath></defs>

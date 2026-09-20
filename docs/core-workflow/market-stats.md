@@ -153,7 +153,7 @@ Configure `market_stats_job` in `deploy/production-services.json`:
     "enabled": true,
     "output_root": "/data/hourly-market-stats",
     "on_calendar": "*-*-* 01:15:00 UTC",
-    "instruments": ["KURU.MONUSDC", "BINANCE.MONUSDTP"],
+    "instruments": ["KURU.MONUSDC", "KURU.CBBTCUSDC", "KURU.WETHUSDC", "KURU.XAUT0USDC", "BINANCE.MONUSDTP"],
     "sample_interval_ms": 60000,
     "output_format": "csv",
     "signal_dump_binary": "target/release/signal_dump",
@@ -197,3 +197,9 @@ MARKET_STATS_TABLE=hourly_market_stats
   CSV left in the configured `output_root`.
 - If the dashboard is empty, confirm the target table exists and contains rows
   for the requested date and instrument.
+
+The daily job configuration includes Kuru MON/USDC, cbBTC/USDC, WETH/USDC,
+and XAUt0/USDC. The Stats selector lists these four instruments even before
+stats rows exist. Other instruments appear when stored rows are available.
+Adding an instrument to the configuration does not backfill historical rows;
+run the stats command for the required UTC dates and load its output.

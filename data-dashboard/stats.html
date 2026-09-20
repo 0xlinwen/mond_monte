@@ -383,6 +383,7 @@
     const dateToMs = value => Date.parse(`${value}T00:00:00Z`);
     const addUtcDays = (value, days) => new Date(dateToMs(value) + days * dayMs).toISOString().slice(0, 10);
     const state = readUrlSelection();
+    const enabledSpreadSizes = [true, true, true, true];
     let calendarEnd = todayDateString();
     let requestId = 0;
     let availableDates = new Set();
@@ -489,7 +490,7 @@
       tableRows = rows;
       pageIndex = 0;
       renderTablePage();
-      renderSpreadCharts(els.charts, rows, state.start, state.end);
+      renderSpreadCharts(els.charts, rows, state.start, state.end, enabledSpreadSizes);
       renderNotionalPriceChart(els.charts, rows, state.start, state.end);
       els.empty.style.display = rows.length ? "none" : "block";
       els.tableWrap.style.display = rows.length ? "block" : "none";

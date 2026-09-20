@@ -73,7 +73,7 @@ test("loads instruments, dates, and selected hourly rows", async () => {
     requestedDate: "2026-06-20",
   });
 
-  assert.deepEqual(result.instruments, ["COINBASE.MONUSD", "KURU.MONUSDC"]);
+  assert.deepEqual(result.instruments, ["COINBASE.MONUSD", "KURU.CBBTCUSDC", "KURU.MONUSDC", "KURU.WETHUSDC", "KURU.XAUT0USDC"]);
   assert.deepEqual(result.dates, ["2026-06-21", "2026-06-20"]);
   assert.equal(result.selected_instrument, "KURU.MONUSDC");
   assert.equal(result.selected_date, "2026-06-20");
@@ -124,7 +124,7 @@ test("returns an empty payload when the stats table does not exist yet", async (
     tableName: '"hourly_market_stats"',
   });
 
-  assert.deepEqual(result.instruments, []);
+  assert.deepEqual(result.instruments, ["KURU.CBBTCUSDC", "KURU.MONUSDC", "KURU.WETHUSDC", "KURU.XAUT0USDC"]);
   assert.deepEqual(result.rows, []);
   assert.equal(result.row_count, 0);
   assert.deepEqual(result.warnings, ["hourly_market_stats does not exist yet"]);
@@ -220,4 +220,21 @@ test("an empty requested range falls back to the latest day at or before its end
   });
   assert.equal(result.fallback_date, "2026-06-18");
   assert.equal(result.rows.length, 1);
+});
+
+
+test("new Kuru markets remain selectable before their first stats rows", async () => {
+  for (const instrument of ["KURU.CBBTCUSDC", "KURU.WETHUSDC", "KURU.XAUT0USDC"]) {
+    const result = await loadHourlyStats({
+      requestedInstrument: instrument,
+      query: async (sql, params) => {
+        if (sql.includes("SELECT DISTINCT instrument")) return [{ instrument: "KURU.MONUSDC" }];
+        assert.equal(params[0], instrument);
+        return [];
+      },
+    });
+    assert.equal(result.selected_instrument, instrument);
+    assert.equal(result.row_count, 0);
+    assert.ok(result.instruments.includes(instrument));
+  }
 });
