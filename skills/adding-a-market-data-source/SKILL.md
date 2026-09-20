@@ -1,0 +1,92 @@
+---
+name: adding-a-market-data-source
+description: Add or upgrade a market-data source in algo-trading, including smart-contract and data-format migrations, and validate raw data, reconstructed books, signal captures, and hourly statistics.
+---
+
+# Adding or upgrading a market-data source
+
+A working decoder is only the beginning of a feed integration. Establish that captured source events reconstruct the intended market, that signals observe that market correctly, and that aggregate statistics remain plausible. Use this workflow for new venues and for changes to contracts, ABIs, endpoints, schemas, units, or event semantics.
+
+## Establish the source contract and baseline
+
+Identify the instruments, source identifiers, price and quantity units, precision, timestamp units, and ordering rules. Determine whether book messages carry absolute quantities, deltas, individual orders, or snapshots. Establish the source's trade-side convention and normalize it to aggressor side: buys consume asks, sells consume bids.
+
+For contract changes, identify the chain, addresses, ABI versions, activation block or time, and any changes to event meanings or token decimals. Define how old and new historical data will be distinguished. Preserve historical decoding unless an intentional compatibility change is part of the task. Consider block/transaction/log ordering, finality and reorg handling where relevant.
+
+Before modifying an existing parser, inspect its capture coverage. If it does not sufficiently show current behavior, add the missing capture tests and commit them before changing the parser, as required by `AGENTS.md`. Include pre-upgrade data and fixtures that exercise the changed format or transition where available.
+
+Inspect nearby implementations in `crates/market_data/src`, replay adapters in `crates/market_data/src/replay`, and the relevant configuration and archive schemas. Read [market-data correctness](../../docs/core-workflow/market-data-correctness.md) for the repository's normalization contract and [live capture setup](../../crates/market_data/LIVE_CAPTURE_SETUP.md) when wiring a collector.
+
+## Implement the complete ingestion path
+
+Implement decoding and normalization, instrument routing, archive writing/reading, and replay support as required. Preserve atomic source boundaries in `MarketDataPacket`: a transaction or message containing a trade and book mutation must retain both and their intended ordering.
+
+Handle snapshot initialization, the incremental boundary after a snapshot, reconnects, duplicate events, sequence gaps, and resynchronization explicitly. Do not silently continue from an incomplete book. Test creates, changes, cancels, partial fills, full fills, and resets that the source supports. Keep raw inputs available so normalization errors can be traced to source events.
+
+## Capture real raw data after implementation
+
+Record a representative active window from the source, including the seed snapshot and incremental history needed to replay it correctly. Preserve original messages or logs as well as replayable archives; a derived CSV alone cannot establish whether the decoder interpreted the source correctly.
+
+Record the instrument, UTC window, source configuration, contract/schema version, and sequence or block boundaries. Include trades, book changes, and meaningful state transitions. For upgrades, cover both versions and the transition when possible. Use enough data to produce at least 200 useful validation events or captured rows per instrument; a quiet window with hundreds of redundant rows is not sufficient evidence.
+
+Run the following two checks against the same recorded data. If source access or a required snapshot is unavailable, report the unverified stage rather than claiming the integration is validated.
+
+## Check 1: validate feeds and reconstructed books
+
+Replay through the normal market-data path and inspect the feed-owned book before downstream signal or strategy adjustments. Use `feed_replay` to isolate suspicious events; its filters control output, not which updates are applied. See [feed replay](../../docs/core-workflow/feed-replay.md) for commands and output semantics.
+
+Check:
+
+- Finite, correctly scaled values; positive prices and trade sizes; non-negative displayed quantities; removal of zero-size levels.
+- Correct side ordering, unique levels or order IDs, and agreement between order quantities and aggregate depth.
+- Monotonic source ordering, explicit gap recovery, no duplicated trades, and complete snapshot initialization.
+- Trade direction against the immediately preceding book. Atomic trade/book events should agree with the liquidity removed. Separate streams may differ because of latency or throttling; quantify and explain those mismatches.
+- Locked books (`best_bid == best_ask`) and crossed books (`best_bid > best_ask`) once both sides are valid. Inspect each occurrence, including intermediate updates and packet-final state. Trace failures to source messages, snapshot boundaries, side mapping, delete semantics, or update ordering. Do not hide them with clipping or dropped rows. Any legitimate source exception needs evidence and a reported rate and representative examples.
+
+When an independent snapshot service exists, compare reconstructed BBO and available depth at a matching sequence, block, or timestamp. Align units, depth limits, and whether the snapshot is before or after the boundary event. An unaligned current snapshot is not an exact historical oracle; document its limitations. Investigate mismatches rather than assuming that either source is correct.
+
+Replay the recorded window twice and compare counts and final state to verify determinism. Retain timestamps, source IDs, and reproduction commands for anomalies.
+
+## Check 2: capture standard signals and verify invariants
+
+Build a `DataCaptureSpec` and inspect the resulting rows, not just whether capture succeeds. Include at least:
+
+- `BookField` values for best bid price and quantity and best ask quantity and price, labeled `BP`, `BQ`, `AQ`, `AP`.
+- `TradeAttrImpulse` for `signed_quantity` and `price`; add `quantity` and `side` to check normalization independently.
+- Midpoint and spread expressions.
+- Bid/ask `PriceForNotional` signals at several depths, with explicit insufficient-depth behavior.
+- `MarketDataCounter` for packets and updates.
+
+Choose sampling to expose the source's behavior: `BookSampler` for book changes, `TradeSampler` for trades, and `ClockSampler` for quiet or stale periods. `EOPSignalSampler` can focus on changes in suspicious conditions. Book and trade samplers default to packet-end sampling; use `intra_packet=True` when individual updates or trades must be examined. Preserve both useful routine context and failure examples.
+
+Define invariants for every captured signal using its actual semantics, validity, and sampling phase. Examples include:
+
+- For a valid, uncrossed two-sided book, `BP < AP`, midpoint equals `(BP + AP) / 2`, and spread equals `AP - BP`. Check basis-point spread against its stated denominator.
+- Top quantities match the reconstructed book. Signals become invalid when required book state is unavailable rather than silently retaining a plausible-looking value.
+- Trade signed quantity has the aggressor sign and the expected magnitude for that impulse's semantics. Check packet accumulation and reset behavior so stale or repeated impulses cannot double-count trades.
+- With adequate depth and the same pricing metric, bid execution prices do not improve as requested size increases, and ask execution prices do not improve as size increases. Insufficient-depth values follow the configured invalid/clamping policy; do not treat invalid values as zero spreads.
+- Counters advance according to their documented packet/update semantics, without unexpected resets or synthetic-event inflation.
+
+Use numeric tolerances appropriate to tick/lot precision. Compare suspicious rows back to feed replay at the same observation phase. A correct raw book with incorrect captured values points toward callback timing, validity propagation, sampling, or signal behavior. Keep a reproducible capture fixture with at least 200 meaningful rows and review every changed row, column, timestamp, and value when regenerating expectations. Unexplained fixture churn blocks acceptance.
+
+## Final validation: run an hourly-stats-style capture
+
+Run the actual hourly stats job on the recorded data when practical, or a capture with the same signals, samplers, and aggregation rules. Reuse `market_stats_signals` and `market_stats_signal_dump_spec` in `src/algo_trading/market_stats/hourly_market_stats.py`. The CLI is `scripts/market_data/hourly_market_stats.py`; [market stats](../../docs/core-workflow/market-stats.md) documents its options.
+
+Cover multiple hour boundaries when available, including active and quiet periods. The standard capture combines book, trade, and clock sampling, trade side/quantity/price, midpoint and BBO spread, packet/update counters, and depth spreads at quote notionals of 100, 1,000, 10,000, 25,000, 50,000, and 100,000. Default spread sampling is every 60 seconds.
+
+Inspect the resulting hourly rows and reconcile them with the underlying capture:
+
+- Trade counts, base volume, and notional have plausible magnitudes and reconcile under the sampling semantics. Check multi-trade packets for dropped or double-counted prints.
+- Buy and sell notional sum to total notional within numeric tolerance; quantities, price scales, and trade-price ranges agree with source data.
+- BBO and depth spreads are plausible, with no unexplained locked/crossed values. Compare depth relationships on jointly valid individual samples; hourly averages over different valid subsets need not preserve their ordering.
+- Missing depth produces missing statistics when no valid samples exist, rather than zero. Report coverage and initialization gaps so missing data is distinguishable from a quiet market.
+- Packet/update counts and hour boundaries make sense, including warmup exclusion and counter baselines. Compare source-reported volume or an independent market summary where definitions and windows can be aligned.
+
+Generating CSVs does not establish correctness: explain unexpected distributions and discrepancies. This validation stage requires no database upload or production rollout.
+
+## Verification and handoff
+
+Run the relevant Rust parser/replay tests and capture fixtures. Run `PYTHONPATH=src python3 -m unittest tests.test_data_capture` for capture regression coverage, and the hourly-stats tests when its integration or aggregation changes. If actor or strategy logic changes, also follow the repository's simulation-test requirements.
+
+Report source/version support, raw-data and fixture locations, reproduction commands, snapshot comparisons, book and signal invariant results, hourly-stat findings, and any remaining limitations. Accept the integration only when failures are resolved or explicitly explained by supported source semantics.
