@@ -39,7 +39,7 @@ test("loads instruments, dates, and selected hourly rows", async () => {
       return [{ date: "2026-06-21" }, { date: "2026-06-20" }];
     }
     if (sql.includes("SELECT") && sql.includes("trade_count")) {
-      assert.deepEqual(params, ["KURU.MONUSDC", "2026-06-20"]);
+      assert.deepEqual(params, ["KURU.MONUSDC", "2026-06-20", "2026-06-20"]);
       return [
         {
           instrument: "KURU.MONUSDC",
@@ -87,7 +87,7 @@ test("loads instruments, dates, and selected hourly rows", async () => {
   assert.equal(calls.length, 3);
 });
 
-test("defaults to first instrument and latest date", async () => {
+test("falls back from yesterday to the latest earlier day with data", async () => {
   async function query(sql) {
     if (sql.includes("SELECT DISTINCT instrument")) {
       return [{ instrument: "COINBASE.MONUSD" }];
@@ -102,11 +102,13 @@ test("defaults to first instrument and latest date", async () => {
     query,
     tableName: '"hourly_market_stats"',
     requestedInstrument: "MISSING",
-    requestedDate: "2026-01-01",
+    now: new Date("2026-06-24T00:30:00Z"),
   });
 
   assert.equal(result.selected_instrument, "COINBASE.MONUSD");
-  assert.equal(result.selected_date, "2026-06-22");
+  assert.equal(result.selected_start, "2026-06-22");
+  assert.equal(result.selected_end, "2026-06-22");
+  assert.equal(result.fallback_date, "2026-06-22");
   assert.equal(result.row_count, 0);
 });
 
@@ -159,4 +161,63 @@ test("normalizes nullable numeric fields", () => {
   assert.equal(row.spread_bps_100000, null);
   assert.equal(row.start_price, null);
   assert.equal(row.packet_count, 7);
+});
+
+
+test("loads an inclusive range in date and hour order without falling back to available dates", async () => {
+  const result = await loadHourlyStats({
+    requestedStart: "2026-06-19", requestedEnd: "2026-06-21",
+    query: async (sql, params) => {
+      if (sql.includes("SELECT DISTINCT instrument")) return [{ instrument: "KURU.MONUSDC" }];
+      if (sql.includes("SELECT DISTINCT to_char")) return [{ date: "2026-06-20" }];
+      assert.match(sql, /date >= \$2::date AND date <= \$3::date/);
+      assert.match(sql, /ORDER BY date, hour/);
+      assert.deepEqual(params, ["KURU.MONUSDC", "2026-06-19", "2026-06-21"]);
+      return [{ instrument: "KURU.MONUSDC", date: "2026-06-20", hour: 23 }];
+    },
+  });
+  assert.equal(result.selected_start, "2026-06-19");
+  assert.equal(result.selected_end, "2026-06-21");
+  assert.equal(result.rows[0].hour, 23);
+});
+
+test("rejects invalid, reversed and future date ranges before querying", async () => {
+  for (const [start, end] of [["2026-02-30", "2026-03-01"], ["bad", "2026-03-01"], ["2026-06-21", "2026-06-20"], ["2026-06-21", "2026-06-25"]]) {
+    await assert.rejects(loadHourlyStats({
+      requestedStart: start, requestedEnd: end, now: new Date("2026-06-24T12:00:00Z"),
+      query: async () => { assert.fail("must not query invalid range"); },
+    }), { statusCode: 400 });
+  }
+});
+
+
+test("uses yesterday when populated and never falls forward into later data", async () => {
+  for (const dates of [["2026-06-24", "2026-06-23", "2026-06-21"], ["2026-06-24"]]) {
+    const result = await loadHourlyStats({
+      now: new Date("2026-06-24T00:30:00Z"),
+      query: async (sql, params) => {
+        if (sql.includes("SELECT DISTINCT instrument")) return [{ instrument: "KURU.MONUSDC" }];
+        if (sql.includes("SELECT DISTINCT to_char")) return dates.map(date => ({ date }));
+        assert.deepEqual(params, ["KURU.MONUSDC", "2026-06-23", "2026-06-23"]);
+        return [];
+      },
+    });
+    assert.equal(result.selected_start, "2026-06-23");
+    assert.equal(result.selected_end, "2026-06-23");
+    assert.equal(result.fallback_date, "");
+  }
+});
+
+test("an empty requested range falls back to the latest day at or before its end", async () => {
+  const result = await loadHourlyStats({
+    requestedStart: "2026-06-19", requestedEnd: "2026-06-21",
+    query: async (sql, params) => {
+      if (sql.includes("SELECT DISTINCT instrument")) return [{ instrument: "KURU.MONUSDC" }];
+      if (sql.includes("SELECT DISTINCT to_char")) return [{ date: "2026-06-25" }, { date: "2026-06-18" }];
+      assert.deepEqual(params, ["KURU.MONUSDC", "2026-06-18", "2026-06-18"]);
+      return [{ instrument: "KURU.MONUSDC", date: "2026-06-18", hour: 12 }];
+    },
+  });
+  assert.equal(result.fallback_date, "2026-06-18");
+  assert.equal(result.rows.length, 1);
 });

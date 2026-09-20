@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Hourly Market Stats</title>
+  <title>Stats</title>
   <style>
 
 
@@ -99,7 +99,7 @@
 
     .toolbar {
       display: grid;
-      grid-template-columns: minmax(240px, 1fr) minmax(180px, 240px) auto;
+      grid-template-columns: minmax(200px, 1fr) repeat(2, minmax(220px, 250px)) auto auto;
       gap: 10px;
       align-items: end;
       margin-bottom: 16px;
@@ -118,6 +118,7 @@
       text-transform: uppercase;
     }
 
+    input,
     select,
     button {
       width: 100%;
@@ -146,6 +147,23 @@
       cursor: progress;
       opacity: 0.68;
     }
+
+    .date-field, .range-field { display: grid; gap: 5px; }
+    .field-label { color: var(--muted); font-size: 12px; text-transform: uppercase; }
+    .date-stepper { display: grid; grid-template-columns: 36px minmax(0, 1fr) 36px; gap: 5px; }
+    .date-stepper button, .range-stepper button { padding: 0; width: 36px; }
+    .range-stepper { display: flex; gap: 6px; }
+    input { min-width: 0; }
+    .spread-charts { width: 70%; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-bottom: 16px; }
+    .spread-chart { position: relative; min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+    .spread-chart h2 { font-size: 14px; margin: 0 0 8px; }
+    .chart-legend { display: flex; flex-wrap: wrap; gap: 20px; margin-bottom: 10px; font-size: 12px; }
+    .chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .chart-legend i { display: inline-block; width: 20px; height: 3px; }
+    .chart-scroll { overflow-x: auto; }
+    .spread-chart svg { width: 100%; display: block; overflow: hidden; }
+    .chart-tooltip { position: absolute; z-index: 2; pointer-events: none; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 6px; padding: 10px; box-shadow: 0 3px 12px #0002; white-space: pre; font-variant-numeric: tabular-nums; }
+    @media (max-width: 700px) { .spread-charts { width: 100%; grid-template-columns: 1fr; } }
 
     .summary {
       display: grid;
@@ -274,8 +292,7 @@
   <main>
     <header>
       <div>
-        <h1>Hourly Market Stats</h1>
-        <div class="source" id="source">database pending</div>
+        <div class="source" id="source" hidden></div>
       </div>
       <div class="header-actions">
         <div id="status">idle</div>
@@ -287,20 +304,38 @@
         Instrument
         <select id="instrumentSelect"></select>
       </label>
-      <label>
-        Date
-        <select id="dateSelect"></select>
-      </label>
+      <div class="date-field">
+        <label for="startInput">Start date</label>
+        <div class="date-stepper">
+          <button type="button" data-shift-field="start" data-days="-1" aria-label="Move start date back one day">&larr;</button>
+          <input id="startInput" type="date" required>
+          <button type="button" data-shift-field="start" data-days="1" aria-label="Move start date forward one day">&rarr;</button>
+        </div>
+      </div>
+      <div class="date-field">
+        <label for="endInput">End date</label>
+        <div class="date-stepper">
+          <button type="button" data-shift-field="end" data-days="-1" aria-label="Move end date back one day">&larr;</button>
+          <input id="endInput" type="date" required>
+          <button type="button" data-shift-field="end" data-days="1" aria-label="Move end date forward one day">&rarr;</button>
+        </div>
+      </div>
+      <div class="range-field"><span class="field-label">Shift range</span><div class="range-stepper">
+        <button type="button" data-shift-range="-1" aria-label="Move date range back one day">&larr;</button>
+        <button type="button" data-shift-range="1" aria-label="Move date range forward one day">&rarr;</button>
+      </div></div>
       <button id="refreshButton" type="submit">Refresh</button>
     </form>
 
     <section class="summary" id="summary"></section>
     <section class="error" id="error"></section>
     <section class="empty" id="empty">No hourly rows are available.</section>
+    <section class="spread-charts" id="spreadCharts" aria-label="Hourly spread chart"></section>
     <section class="table-wrap" id="tableWrap">
       <table>
         <thead>
           <tr>
+            <th>Date (UTC)</th>
             <th>Hour</th>
             <th>Trades</th>
             <th>Base</th>
@@ -324,11 +359,14 @@
     </section>
   </main>
 
+  <script src="/stats-charts.js"></script>
   <script>
     const els = {
       form: document.getElementById("statsForm"),
       instrument: document.getElementById("instrumentSelect"),
-      date: document.getElementById("dateSelect"),
+      start: document.getElementById("startInput"),
+      end: document.getElementById("endInput"),
+      charts: document.getElementById("spreadCharts"),
       refresh: document.getElementById("refreshButton"),
       status: document.getElementById("status"),
       source: document.getElementById("source"),
@@ -339,7 +377,12 @@
       rows: document.getElementById("rows"),
     };
 
+    const dayMs = 86400000;
+    const todayDateString = () => new Date().toISOString().slice(0, 10);
+    const dateToMs = value => Date.parse(`${value}T00:00:00Z`);
+    const addUtcDays = (value, days) => new Date(dateToMs(value) + days * dayMs).toISOString().slice(0, 10);
     const state = readUrlSelection();
+    let requestId = 0;
     const whole = new Intl.NumberFormat();
     const compact = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
     const precise = new Intl.NumberFormat(undefined, { maximumFractionDigits: 8 });
@@ -350,6 +393,7 @@
     }
 
     async function loadStats(next = {}, options = {}) {
+      const id = ++requestId;
       setLoading(true);
       try {
         const selection = requestedSelection(next);
@@ -357,11 +401,13 @@
         const suffix = query ? `?${query}` : "";
         const response = await fetch(`/api/hourly-stats${suffix}`);
         const payload = await response.json();
+        if (id !== requestId) return;
         if (!response.ok) {
           throw new Error(payload.error || `HTTP ${response.status}`);
         }
         render(payload, { urlMode: options.urlMode || "replace" });
       } catch (error) {
+        if (id !== requestId) return;
         els.status.textContent = "error";
         els.source.textContent = "database error";
         els.error.textContent = error.message;
@@ -369,8 +415,9 @@
         els.empty.style.display = "none";
         els.tableWrap.style.display = "none";
         els.summary.innerHTML = "";
+        els.charts.replaceChildren();
       } finally {
-        setLoading(false);
+        if (id === requestId) setLoading(false);
       }
     }
 
@@ -378,21 +425,24 @@
       const params = new URLSearchParams(window.location.search);
       return {
         instrument: params.get("instrument") || "",
-        date: params.get("date") || "",
+        start: params.get("start") || params.get("date") || addUtcDays(todayDateString(), -1),
+        end: params.get("end") || params.get("date") || params.get("start") || addUtcDays(todayDateString(), -1),
       };
     }
 
     function requestedSelection(next = {}) {
       return {
         instrument: next.instrument ?? state.instrument,
-        date: next.date ?? state.date,
+        start: next.start ?? state.start,
+        end: next.end ?? state.end,
       };
     }
 
     function statsQueryString(selection) {
       const params = new URLSearchParams();
       if (selection.instrument) params.set("instrument", selection.instrument);
-      if (selection.date) params.set("date", selection.date);
+      params.set("start", selection.start);
+      params.set("end", selection.end);
       return params.toString();
     }
 
@@ -403,31 +453,35 @@
       } else {
         params.delete("instrument");
       }
-      if (state.date) {
-        params.set("date", state.date);
-      } else {
-        params.delete("date");
-      }
+      params.delete("date");
+      params.set("start", state.start);
+      params.set("end", state.end);
       const query = params.toString();
       const nextUrl = `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`;
       const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
       if (nextUrl === currentUrl) return;
       const method = mode === "push" ? "pushState" : "replaceState";
-      window.history[method]({ instrument: state.instrument, date: state.date }, "", nextUrl);
+      window.history[method]({ ...state }, "", nextUrl);
     }
 
     function render(data, options = {}) {
       state.instrument = data.selected_instrument || "";
-      state.date = data.selected_date || "";
+      state.start = data.selected_start;
+      state.end = data.selected_end;
       syncUrlSelection(options.urlMode || "replace");
-      els.source.textContent = data.table ? `table ${data.table}` : "hourly_market_stats";
+      els.source.textContent = data.fallback_date
+        ? `No data in requested range; showing ${data.fallback_date} UTC` : "";
+      els.source.hidden = !data.fallback_date;
       els.error.style.display = "none";
       setOptions(els.instrument, data.instruments || [], state.instrument);
-      setOptions(els.date, data.dates || [], state.date);
+      els.start.value = state.start;
+      els.end.value = state.end;
+      updateDateControls();
 
       const rows = data.rows || [];
       els.summary.innerHTML = summary(rows, data);
       els.rows.innerHTML = rows.map(renderRow).join("");
+      renderSpreadCharts(els.charts, rows, state.start, state.end);
       els.empty.style.display = rows.length ? "none" : "block";
       els.tableWrap.style.display = rows.length ? "block" : "none";
     }
@@ -452,7 +506,7 @@
       return [
         metric("Trades", whole.format(tradeCount), `${rows.length} hourly rows`),
         metric("Base", fmt(baseVolume), data.selected_instrument || ""),
-        metric("Notional", fmt(notional), data.selected_date || ""),
+        metric("Notional", fmt(notional), `${state.start} – ${state.end} UTC`),
         metric("BBO Spread", nullable(avgBboSpread, compact), "bps average"),
         metric("$100 / $100k", `${nullable(avg100Spread, compact)} / ${nullable(avg100kSpread, compact)}`, "bps average"),
         metric("Packets", whole.format(packetCount), `${whole.format(updateCount)} updates`),
@@ -462,6 +516,7 @@
     function renderRow(row) {
       return `
         <tr>
+          <td>${esc(row.date)}</td>
           <td>${String(row.hour).padStart(2, "0")}:00</td>
           <td>${whole.format(row.trade_count)}</td>
           <td>${fmt(row.base_volume)}</td>
@@ -513,26 +568,48 @@
         .replace(/'/g, "&#39;");
     }
 
-    els.form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      loadStats({}, { urlMode: "replace" });
-    });
-    els.instrument.addEventListener("change", () => {
-      state.instrument = els.instrument.value;
-      loadStats({ instrument: state.instrument, date: state.date }, { urlMode: "push" });
-    });
-    els.date.addEventListener("change", () => {
-      state.date = els.date.value;
-      loadStats({ instrument: state.instrument, date: state.date }, { urlMode: "push" });
+    function updateDateControls() {
+      const today = todayDateString();
+      els.end.setCustomValidity("");
+      for (const input of [els.start, els.end]) {
+        if (input.max !== today) input.max = today;
+      }
+      const start = els.start.value, end = els.end.value;
+      const valid = Boolean(start && end);
+      document.querySelectorAll("[data-shift-field], [data-shift-range]").forEach(button => {
+        const field = button.dataset.shiftField;
+        const days = Number(button.dataset.days || button.dataset.shiftRange);
+        button.disabled = !valid || (days > 0 && (field === "start" ? start >= end : end >= today)) || (field === "end" && days < 0 && end <= start);
+      });
+    }
+
+    function submitRange() {
+      updateDateControls();
+      if (els.start.value > els.end.value) els.end.setCustomValidity("Start date must be on or before end date.");
+      if (!els.form.reportValidity()) return;
+      loadStats({ instrument: els.instrument.value, start: els.start.value, end: els.end.value }, { urlMode: "push" });
+    }
+    els.form.addEventListener("submit", event => { event.preventDefault(); submitRange(); });
+    els.instrument.addEventListener("change", submitRange);
+    els.start.addEventListener("input", updateDateControls);
+    els.end.addEventListener("input", updateDateControls);
+    document.querySelectorAll("[data-shift-field], [data-shift-range]").forEach(button => {
+      button.addEventListener("click", () => {
+        const field = button.dataset.shiftField;
+        const days = Number(button.dataset.days || button.dataset.shiftRange);
+        if (!field || field === "start") els.start.value = addUtcDays(els.start.value, days);
+        if (!field || field === "end") els.end.value = addUtcDays(els.end.value, days);
+        submitRange();
+      });
     });
     window.addEventListener("popstate", () => {
-      const selection = readUrlSelection();
-      state.instrument = selection.instrument;
-      state.date = selection.date;
-      loadStats({}, { urlMode: "replace" });
+      Object.assign(state, readUrlSelection());
+      loadStats();
     });
-
-    loadStats({}, { urlMode: "replace" });
+    els.start.value = state.start;
+    els.end.value = state.end;
+    updateDateControls();
+    loadStats();
   </script>
 </body>
 </html>

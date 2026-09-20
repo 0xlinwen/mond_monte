@@ -1,0 +1,46 @@
+"use strict";
+
+const http = require("node:http");
+const fs = require("node:fs");
+const path = require("node:path");
+const handlers = {
+  "/api/coverage": require("./api/coverage"),
+  "/api/hourly-stats": require("./api/hourly-stats"),
+};
+const pages = {
+  "/": "index.html",
+  "/coverage": "index.html",
+  "/index.html": "index.html",
+  "/coverage.html": "coverage.html",
+  "/stats": "stats.html",
+  "/stats.html": "stats.html",
+  "/stats-charts.js": "stats-charts.js",
+  "/theme.css": "theme.css",
+};
+for (const file of fs.readdirSync(path.join(__dirname, "fonts"))) {
+  if (/\.(woff2|ttf)$/.test(file)) pages[`/fonts/${file}`] = `fonts/${file}`;
+}
+const types = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+};
+const port = Number(process.env.PORT || 8789);
+http.createServer((req, res) => {
+  const pathname = new URL(req.url, "http://localhost").pathname;
+  if (Object.hasOwn(handlers, pathname)) return handlers[pathname](req, res);
+  if (!Object.hasOwn(pages, pathname)) {
+    res.writeHead(404);
+    return res.end("Not found");
+  }
+  const file = pages[pathname];
+  res.setHeader("Content-Type", types[path.extname(file)]);
+  res.setHeader("Cache-Control", "no-store");
+  const stream = fs.createReadStream(path.join(__dirname, file));
+  stream.on("error", () => { res.statusCode = 500; res.end("Cannot read page"); });
+  stream.pipe(res);
+}).listen(port, "127.0.0.1", () => {
+  console.log(`Dashboard: http://127.0.0.1:${port}`);
+});

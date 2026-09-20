@@ -4,6 +4,7 @@
 
 - [Vercel](#vercel)
 - [Local Test](#local-test)
+- [Hourly stats date ranges](#hourly-stats-date-ranges)
 
 Vercel app for the bucket-backed market data availability dashboard and hourly
 market stats view. The availability page is served from `/` and `/coverage`;
@@ -54,7 +55,11 @@ If `MARKET_DATA_S3_ENDPOINT` already includes the bucket hostname, for example
 cd data-dashboard
 npm install
 npm test
+npm run dev
 ```
+
+The local server reads the repository `.env` file and listens on
+`http://127.0.0.1:8789`. Restart it after changes to API code.
 
 ## Availability request cache
 
@@ -70,3 +75,24 @@ Object-store listings are cached for one minute and daily manifests for five
 minutes in each server process. The cache is limited to 1,024 entries and 32 MiB
 of serialized values. Extending a date range reuses cached daily manifests.
 Refresh sends `refresh=1` to discard that store's cache and reload current data.
+
+## Hourly stats date ranges
+
+The Stats page defaults to yesterday in UTC. Start and end dates are inclusive.
+Use the date arrows to move one date, or the range arrows to move both dates.
+After typing dates, select Refresh to load the range.
+
+`/api/hourly-stats?instrument=KURU.MONUSDC&start=2026-06-19&end=2026-06-21`
+returns rows in date and hour order. The old `date` parameter still selects one
+day. If the range has no data, the API selects the latest available day at or
+before the requested end date. If there is no earlier data, it returns no rows.
+
+One chart shows hourly spreads for the $100, $1k, $10k, and $100k thresholds.
+The vertical scale is 0–100 bps. Values above 100 bps are outside the chart,
+but remain in the table and tooltips. Move the pointer over the chart to see all
+four values for that hour. Keyboard users can select a chart with Tab and move
+between hours with the arrow keys. Missing data appears as a gap.
+
+Time ticks use 3-hour intervals for one day, 6-hour intervals for two days,
+12-hour intervals for three or four days, and 24-hour intervals for longer
+ranges. Long charts scroll horizontally to keep the tick labels readable.

@@ -581,7 +581,12 @@
     }
 
     function filterOptions(key) {
-      const counts = new Map();
+      // Keep supported venues selectable even when the date range has no data.
+      const supportedExchanges = [
+        "BINANCE", "BYBIT", "COINBASE", "CRYSTAL", "DATABENTO", "DRAKE",
+        "HYPERLIQUID", "KURU", "LIGHTER", "OKX", "PERPL",
+      ];
+      const counts = new Map(key === "exchange" ? supportedExchanges.map(name => [name, 0]) : []);
       const optionExchanges = new Map();
       for (const option of coverageData?.available_instruments || []) {
         if (!optionExchanges.has(option.exchange)) optionExchanges.set(option.exchange, { name: option.exchange, instruments: [] });
@@ -598,7 +603,7 @@
         }
       }
       for (const value of filterState[key] || []) if (!counts.has(value)) counts.set(value, 0);
-      return [...counts].sort((a, b) => (counts.size < 20 ? b[1] - a[1] : 0) || a[0].localeCompare(b[0], undefined, { numeric: true }));
+      return [...counts].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
     }
 
     function writeFilters() {

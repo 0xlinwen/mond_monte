@@ -36,6 +36,8 @@ async function handleHourlyStatsRequest(req, res) {
     tableName: config.tableName,
     requestedInstrument: requestUrl.searchParams.get("instrument") || "",
     requestedDate: requestUrl.searchParams.get("date") || "",
+    requestedStart: requestUrl.searchParams.get("start") || "",
+    requestedEnd: requestUrl.searchParams.get("end") || "",
   });
   sendJson(res, 200, payload, {
     "Cache-Control": "s-maxage=60, stale-while-revalidate=300",
@@ -72,7 +74,19 @@ async function loadHourlyStats({
   tableName = quoteTableName(DEFAULT_TABLE_NAME),
   requestedInstrument = "",
   requestedDate = "",
+  requestedStart = "",
+  requestedEnd = "",
+  now = new Date(),
 }) {
+  const yesterday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 1)).toISOString().slice(0, 10);
+  let start = requestedStart || requestedDate || yesterday;
+  let end = requestedEnd || requestedDate || start;
+  const validDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+  if (!validDate(start) || !validDate(end) || start > end || end > now.toISOString().slice(0, 10)) {
+    const error = new Error("Enter a valid UTC date range ending on or before today.");
+    error.statusCode = 400;
+    throw error;
+  }
   let instruments;
   try {
     instruments = (
@@ -83,7 +97,7 @@ async function loadHourlyStats({
       throw error;
     }
     return emptyHourlyStatsPayload({
-      tableName,
+      tableName, start, end,
       warning: `${tableName.replace(/"/g, "")} does not exist yet`,
     });
   }
@@ -102,7 +116,13 @@ async function loadHourlyStats({
         )
       ).map((row) => String(row.date))
     : [];
-  const selectedDate = dates.includes(requestedDate) ? requestedDate : dates[0] || "";
+  // Keep a populated range. For an empty range, use the latest earlier day.
+  let fallbackDate = "";
+  if (!dates.some(date => date >= start && date <= end)) {
+    fallbackDate = dates.find(date => date <= end) || "";
+    if (fallbackDate) start = end = fallbackDate;
+  }
+  const selectedDate = start;
 
   const rows =
     selectedInstrument && selectedDate
@@ -128,9 +148,9 @@ async function loadHourlyStats({
                 packet_count,
                 update_count
              FROM ${tableName}
-             WHERE instrument = $1 AND date = $2::date
-             ORDER BY hour`,
-            [selectedInstrument, selectedDate],
+             WHERE instrument = $1 AND date >= $2::date AND date <= $3::date
+             ORDER BY date, hour`,
+            [selectedInstrument, start, end],
           )
         ).map(normalizeStatsRow)
       : [];
@@ -142,19 +162,24 @@ async function loadHourlyStats({
     dates,
     selected_instrument: selectedInstrument,
     selected_date: selectedDate,
+    fallback_date: fallbackDate,
+    selected_start: start,
+    selected_end: end,
     row_count: rows.length,
     rows,
   };
 }
 
-function emptyHourlyStatsPayload({ tableName, warning }) {
+function emptyHourlyStatsPayload({ tableName, start, end, warning }) {
   return {
     generated_at: new Date().toISOString().replace(".000Z", "Z"),
     table: tableName.replace(/"/g, ""),
     instruments: [],
     dates: [],
     selected_instrument: "",
-    selected_date: "",
+    selected_date: start,
+    selected_start: start,
+    selected_end: end,
     row_count: 0,
     rows: [],
     warnings: warning ? [warning] : [],
