@@ -114,7 +114,7 @@
       border-radius: 8px;
     }
 
-    .toolbar > label { flex: 0 1 240px; width: 100%; max-width: 240px; min-width: 0; }
+    .toolbar > .date-field { flex: 0 1 220px; width: 100%; max-width: 220px; min-width: 0; }
     .toolbar-spacer { flex: 1 1 0; }
 
     label {
@@ -151,12 +151,6 @@
       white-space: nowrap;
     }
 
-    .quick button[aria-pressed="true"] {
-      background: #dbeafe;
-      border-color: #2563eb;
-      color: #1e40af;
-    }
-
     button.primary {
       border-color: var(--accent);
       background: var(--accent);
@@ -164,13 +158,65 @@
     }
 
     button:disabled {
+      cursor: not-allowed;
+      opacity: 0.54;
+    }
+
+    button.primary:disabled {
       cursor: progress;
       opacity: 0.68;
     }
 
-    .quick {
+    .date-field,
+    .range-field {
+      display: grid;
+      gap: 5px;
+    }
+
+    .field-label {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 650;
+      text-transform: uppercase;
+    }
+
+    .date-stepper {
+      display: grid;
+      grid-template-columns: 36px minmax(0, 1fr) 36px;
+      gap: 5px;
+    }
+
+    .date-stepper button,
+    .range-stepper button {
+      padding: 0;
+      font-size: 16px;
+      letter-spacing: 0;
+      line-height: 1;
+      text-transform: none;
+    }
+
+    .range-field {
+      flex: 0 0 auto;
+    }
+
+    .range-stepper {
       display: flex;
       gap: 6px;
+    }
+
+    .range-stepper button {
+      width: 36px;
+      min-width: 36px;
+      height: 36px;
+      color: var(--accent-text);
+      background: var(--accent-weak);
+      border-color: var(--accent);
+    }
+
+    .range-stepper button:hover:not(:disabled) {
+      color: var(--white);
+      background: var(--accent);
+      border-color: var(--accent);
     }
 
     .summary {
@@ -358,6 +404,7 @@
 
     @media (max-width: 960px) {
       .toolbar-spacer { display: none; }
+      .toolbar > .date-field { max-width: none; }
       header,
       .toolbar {
         display: grid;
@@ -408,27 +455,36 @@
     </header>
 
     <form class="toolbar" id="rangeForm">
-      <label>
-        Start UTC
-        <input id="startInput" type="datetime-local" step="900" required>
-      </label>
-      <label>
-        End UTC
-        <input id="endInput" type="datetime-local" step="900" required>
-      </label>
-      <div class="quick" aria-label="quick ranges">
-        <button type="button" data-minutes="60">1h</button>
-        <button type="button" data-minutes="360">6h</button>
-        <button type="button" data-minutes="1440">24h</button>
-        <button type="button" data-minutes="10080">7d</button>
-        <button type="button" id="nowButton">Now</button>
-      </div>
-      <div class="toolbar-spacer" aria-hidden="true"></div>
       <div class="filters" aria-label="Availability filters">
         <div class="filter" data-filter="exchange"></div>
         <div class="filter" data-filter="family"></div>
         <button type="button" id="resetFilters">Reset filters</button>
       </div>
+      <div class="toolbar-spacer" aria-hidden="true"></div>
+      <div class="date-field">
+        <label for="startInput">Start date</label>
+        <div class="date-stepper">
+          <button type="button" data-shift-field="start" data-days="-1" aria-label="Move start date back one day">&larr;</button>
+          <input id="startInput" type="date" required>
+          <button type="button" data-shift-field="start" data-days="1" aria-label="Move start date forward one day">&rarr;</button>
+        </div>
+      </div>
+      <div class="date-field">
+        <label for="endInput">End date</label>
+        <div class="date-stepper">
+          <button type="button" data-shift-field="end" data-days="-1" aria-label="Move end date back one day">&larr;</button>
+          <input id="endInput" type="date" required>
+          <button type="button" data-shift-field="end" data-days="1" aria-label="Move end date forward one day">&rarr;</button>
+        </div>
+      </div>
+      <div class="range-field">
+        <div class="field-label">Shift range</div>
+        <div class="range-stepper">
+          <button type="button" data-shift-range="-1" aria-label="Move date range back one day">&larr;</button>
+          <button type="button" data-shift-range="1" aria-label="Move date range forward one day">&rarr;</button>
+        </div>
+      </div>
+      <div class="toolbar-spacer" aria-hidden="true"></div>
       <button class="primary" id="refreshButton" type="submit">Refresh</button>
     </form>
     <section class="summary" id="summary"></section>
@@ -452,8 +508,7 @@
 
     const nf = new Intl.NumberFormat();
     const pct = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    const quarterHourMs = 15 * 60 * 1000;
-    const catalogFreshnessLagMs = 2 * 60 * 1000;
+    const dayMs = 24 * 60 * 60 * 1000;
     let coverageData = null;
     const filterState = { exchange: null, family: null };
     const filterNames = { exchange: "exchanges", family: "families" };
@@ -480,7 +535,12 @@
 
     function filterOptions(key) {
       const counts = new Map();
-      for (const exchange of coverageData?.exchanges || []) {
+      const optionExchanges = new Map();
+      for (const option of coverageData?.available_instruments || []) {
+        if (!optionExchanges.has(option.exchange)) optionExchanges.set(option.exchange, { name: option.exchange, instruments: [] });
+        optionExchanges.get(option.exchange).instruments.push({ raw_id: option.raw_id });
+      }
+      for (const exchange of optionExchanges.size ? optionExchanges.values() : coverageData?.exchanges || []) {
         for (const instrument of exchange.instruments || []) {
           const family = instrumentFamily(instrument.raw_id);
           const value = key === "exchange" ? exchange.name : family;
@@ -556,65 +616,123 @@
     function applyFilters() {
       writeFilters();
       renderFilters();
-      if (coverageData) render(coverageData);
+      if (loadedFilterKey !== coverageFilterKey()) loadCoverage();
     }
 
-    function summarizeInstruments(instruments, data) {
-      const periods = instruments.flatMap((i) => i.periods || []).sort((a, b) => a.start_ns - b.start_ns);
-      let covered = 0, end = -Infinity;
-      for (const period of periods) {
-        covered += Math.max(0, period.end_ns - Math.max(end, period.start_ns));
-        end = Math.max(end, period.end_ns);
-      }
-      return {
-        instrument_count: instruments.length,
-        file_count: instruments.reduce((sum, i) => sum + i.file_count, 0),
-        data_size_bytes: instruments.reduce((sum, i) => sum + i.data_size_bytes, 0),
-        covered_ns: covered,
-        coverage_pct: data.end_ns > data.start_ns ? covered / (data.end_ns - data.start_ns) * 100 : 0,
-      };
+    function setDefaultDateRange() {
+      const yesterday = addUtcDays(todayDateString(), -1);
+      commitDateRange(yesterday, yesterday, "range");
     }
 
-    function filteredCoverage(data) {
-      const exchanges = (data.exchanges || []).filter((e) => matchesFilter('exchange', e.name)).map((exchange) => {
-        const instruments = exchange.instruments.filter((i) => matchesFilter('family', instrumentFamily(i.raw_id)));
-        return { ...exchange, ...summarizeInstruments(instruments, data), instruments };
-      }).filter((e) => e.instruments.length);
-      return { ...data, ...summarizeInstruments(exchanges.flatMap((e) => e.instruments), data), exchanges, exchange_count: exchanges.length };
+    function todayDateString() {
+      return new Date().toISOString().slice(0, 10);
     }
 
-    function setRange(minutes) {
-      const end = mostRecentQuarterHourMark();
-      const start = new Date(end.getTime() - minutes * 60 * 1000);
-      els.start.value = toUtcInput(start);
-      els.end.value = toUtcInput(end);
+    function dateToMs(value) {
+      const date = String(value || "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return NaN;
+      return Date.parse(`${date}T00:00:00Z`);
     }
 
-    function mostRecentQuarterHourMark() {
-      return new Date(Math.floor((Date.now() - catalogFreshnessLagMs) / quarterHourMs) * quarterHourMs);
+    function dateFromMs(ms) {
+      return new Date(ms).toISOString().slice(0, 10);
     }
 
-    function toUtcInput(date) {
-      // datetime-local displays these UTC clock fields without a timezone conversion.
-      return new Date(Math.floor(date.getTime() / quarterHourMs) * quarterHourMs).toISOString().slice(0, 16);
+    function addUtcDays(value, days) {
+      const ms = dateToMs(value);
+      return Number.isFinite(ms) ? dateFromMs(ms + days * dayMs) : "";
     }
 
     function inputToIso(value) {
-      const trimmed = value.trim();
+      const trimmed = String(value || "").trim();
       if (!trimmed || /(?:Z|[+-]\d{2}:\d{2})$/i.test(trimmed)) return trimmed;
       return `${trimmed.length === 16 ? `${trimmed}:00` : trimmed}Z`;
     }
 
-    function restoreUtcInput(value) {
-      const date = new Date(inputToIso(value));
-      return Number.isFinite(date.getTime()) ? toUtcInput(date) : "";
+    function restoreDateInput(value) {
+      const trimmed = String(value || "").trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+      const date = new Date(inputToIso(trimmed));
+      return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : "";
     }
 
-    function updateRangeButtons() {
-      const duration = Date.parse(inputToIso(els.end.value)) - Date.parse(inputToIso(els.start.value));
-      document.querySelectorAll("[data-minutes]").forEach((button) => {
-        button.setAttribute("aria-pressed", String(duration === Number(button.dataset.minutes) * 60 * 1000));
+    function commitDateRange(startDate, endDate, changedField) {
+      const today = todayDateString();
+      const todayMs = dateToMs(today);
+      let start = restoreDateInput(startDate);
+      let end = restoreDateInput(endDate);
+      if (!start || !end) return false;
+
+      if (dateToMs(start) > todayMs) start = today;
+      if (dateToMs(end) > todayMs) end = today;
+      if (dateToMs(start) > dateToMs(end)) {
+        if (changedField === "start") {
+          end = start;
+        } else {
+          start = end;
+        }
+      }
+
+      els.start.value = start;
+      els.end.value = end;
+      updateDateControls();
+      return true;
+    }
+
+    function shiftDate(field, days) {
+      const start = field === "start" ? addUtcDays(els.start.value, days) : els.start.value;
+      const end = field === "end" ? addUtcDays(els.end.value, days) : els.end.value;
+      return commitDateRange(start, end, field);
+    }
+
+    function shiftRange(days) {
+      if (days > 0 && dateToMs(els.end.value) >= dateToMs(todayDateString())) return false;
+      return commitDateRange(addUtcDays(els.start.value, days), addUtcDays(els.end.value, days), "range");
+    }
+
+    function updateDateControls() {
+      const today = todayDateString();
+      els.end.setCustomValidity("");
+      els.start.max = today;
+      els.end.max = today;
+      const startMs = dateToMs(els.start.value);
+      const endMs = dateToMs(els.end.value);
+      const todayMs = dateToMs(today);
+      document.querySelectorAll("[data-shift-field='start'][data-days='1']").forEach((button) => {
+        button.disabled = !Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs >= endMs;
       });
+      document.querySelectorAll("[data-shift-field='end'][data-days='-1']").forEach((button) => {
+        button.disabled = !Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs;
+      });
+      document.querySelectorAll("[data-shift-field='end'][data-days='1'], [data-shift-range='1']").forEach((button) => {
+        button.disabled = !Number.isFinite(endMs) || endMs >= todayMs;
+      });
+    }
+
+    function validateDateRange() {
+      updateDateControls();
+      const startMs = dateToMs(els.start.value);
+      const endMs = dateToMs(els.end.value);
+      const todayMs = dateToMs(todayDateString());
+      let message = "";
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+        message = "Enter valid UTC dates.";
+      } else if (endMs > todayMs) {
+        message = "End date cannot be after today.";
+      } else if (startMs > endMs) {
+        message = "Start date must be on or before end date.";
+      }
+      els.end.setCustomValidity(message);
+      return message === "";
+    }
+
+    function selectedRequestWindow() {
+      if (!validateDateRange()) return null;
+      const start = `${els.start.value}T00:00:00Z`;
+      const end = els.end.value === todayDateString()
+        ? new Date().toISOString()
+        : `${addUtcDays(els.end.value, 1)}T00:00:00Z`;
+      return { start, end };
     }
 
     function setLoading(loading) {
@@ -622,25 +740,50 @@
       els.status.textContent = loading ? "loading" : `updated ${new Date().toISOString().slice(11, 19)}Z`;
     }
 
-    async function loadCoverage() {
-      updateRangeButtons();
+    let coverageRequest = 0;
+    let coverageAbort;
+    let loadedFilterKey;
+    function coverageFilterKey() {
+      return JSON.stringify(Object.values(filterState).map(values => values === null ? null : [...values].sort()));
+    }
+    async function loadCoverage({ refresh = false } = {}) {
+      const windowRange = selectedRequestWindow();
+      if (!windowRange) {
+        els.end.reportValidity();
+        return;
+      }
+      const request = ++coverageRequest;
+      coverageAbort?.abort();
+      coverageAbort = new AbortController();
+      const filterKey = coverageFilterKey();
       setLoading(true);
       try {
-        const start = inputToIso(els.start.value);
-        const end = inputToIso(els.end.value);
         const url = new URL(window.location.href);
-        url.searchParams.set("start", start);
-        url.searchParams.set("end", end);
+        url.searchParams.set("start", els.start.value);
+        url.searchParams.set("end", els.end.value);
         window.history.replaceState(window.history.state, "", url);
-        const response = await fetch(`/api/coverage?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`);
+        const params = new URLSearchParams({ start: windowRange.start, end: windowRange.end, summary: "1" });
+        if (refresh) params.set("refresh", "1");
+        if (filterState.exchange !== null) {
+          if (!filterState.exchange.size) params.append("exchange", "");
+          for (const exchange of filterState.exchange) params.append("exchange", exchange);
+        }
+        if (filterState.family !== null) {
+          if (!filterState.family.size) params.append("family", "");
+          for (const family of filterState.family) params.append("family", family);
+        }
+        const response = await fetch(`/api/coverage?${params}`, { signal: coverageAbort.signal });
         const payload = await response.json();
         if (!response.ok) {
           throw new Error(payload.error || `HTTP ${response.status}`);
         }
+        if (request !== coverageRequest) return;
+        loadedFilterKey = filterKey;
         coverageData = payload;
         renderFilters();
         render(payload);
       } catch (error) {
+        if (request !== coverageRequest || error.name === "AbortError") return;
         els.status.textContent = "error";
         els.warnings.textContent = error.message;
         els.warnings.style.display = "block";
@@ -648,12 +791,11 @@
         els.exchanges.innerHTML = "";
         els.empty.style.display = "block";
       } finally {
-        setLoading(false);
+        if (request === coverageRequest) setLoading(false);
       }
     }
 
     function render(data) {
-      data = filteredCoverage(data);
       els.summary.innerHTML = [
         metric("Exchanges", data.exchange_count, `${data.instrument_count} instruments`),
         metric("Segments", nf.format(data.file_count), "closed catalog windows"),
@@ -730,15 +872,15 @@
           <td>${nf.format(instrument.file_count)}</td>
           <td>${humanBytes(instrument.data_size_bytes)}</td>
           <td>${humanDuration(instrument.covered_ns)}</td>
-          <td class="periods">${periodText(instrument.periods || [])}</td>
+          <td class="periods">${periodText(instrument.period_summary)}</td>
         </tr>
       `;
     }
 
-    function periodText(periods) {
-      if (!periods.length) return "";
-      if (periods.length === 1) return `${fmtIso(periods[0].start)} - ${fmtIso(periods[0].end)}`;
-      return `${periods.length} windows, ${fmtIso(periods[0].start)} - ${fmtIso(periods[periods.length - 1].end)}`;
+    function periodText(period) {
+      if (!period?.count) return "";
+      const range = `${fmtIso(period.start)} - ${fmtIso(period.end)}`;
+      return period.count === 1 ? range : `${period.count} windows, ${range}`;
     }
 
     function coverageClass(value) {
@@ -790,29 +932,20 @@
         .replace(/'/g, "&#39;");
     }
 
-    els.start.addEventListener("input", updateRangeButtons);
-    els.end.addEventListener("input", updateRangeButtons);
+    els.start.addEventListener("input", updateDateControls);
+    els.end.addEventListener("input", updateDateControls);
     els.form.addEventListener("submit", (event) => {
       event.preventDefault();
-      loadCoverage();
+      loadCoverage({ refresh: true });
     });
-    document.getElementById("nowButton").addEventListener("click", () => {
-      const lookback = Date.parse(inputToIso(els.end.value)) - Date.parse(inputToIso(els.start.value));
-      if (!Number.isFinite(lookback) || lookback <= 0) {
-        els.end.setCustomValidity("Enter valid UTC times with End after Start.");
-        els.end.reportValidity();
-        els.end.setCustomValidity("");
-        return;
-      }
-      const now = Date.now();
-      els.start.value = toUtcInput(new Date(now - lookback));
-      els.end.value = toUtcInput(new Date(now));
-      loadCoverage();
-    });
-    document.querySelectorAll("[data-minutes]").forEach((button) => {
+    document.querySelectorAll("[data-shift-field]").forEach((button) => {
       button.addEventListener("click", () => {
-        setRange(Number(button.dataset.minutes));
-        loadCoverage();
+        if (shiftDate(button.dataset.shiftField, Number(button.dataset.days))) loadCoverage();
+      });
+    });
+    document.querySelectorAll("[data-shift-range]").forEach((button) => {
+      button.addEventListener("click", () => {
+        if (shiftRange(Number(button.dataset.shiftRange))) loadCoverage();
       });
     });
 
@@ -872,17 +1005,19 @@
       readFilters();
       closeFilters();
       renderFilters();
-      setRange(60);
+      setDefaultDateRange();
       const params = new URLSearchParams(window.location.search);
-      if (params.has('start')) els.start.value = restoreUtcInput(params.get('start'));
-      if (params.has('end')) els.end.value = restoreUtcInput(params.get('end'));
+      if (params.has('start') || params.has('end')) {
+        commitDateRange(params.get('start') || els.start.value, params.get('end') || els.end.value, "range");
+      }
       loadCoverage();
     });
 
-    setRange(60);
+    setDefaultDateRange();
     const initialParams = new URLSearchParams(window.location.search);
-    if (initialParams.has("start")) els.start.value = restoreUtcInput(initialParams.get("start"));
-    if (initialParams.has("end")) els.end.value = restoreUtcInput(initialParams.get("end"));
+    if (initialParams.has("start") || initialParams.has("end")) {
+      commitDateRange(initialParams.get("start") || els.start.value, initialParams.get("end") || els.end.value, "range");
+    }
     loadCoverage();
   </script>
 </body>

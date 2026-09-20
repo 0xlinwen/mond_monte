@@ -55,3 +55,18 @@ cd data-dashboard
 npm install
 npm test
 ```
+
+## Availability request cache
+
+The availability page sends repeated `exchange` parameters and `summary=1` to
+`/api/coverage`. Exchange filters apply before manifest downloads or database
+segment queries. Filter options remain available for the full date range.
+Summary responses contain market totals and compact period counts and bounds,
+without file lists, stream details, or interval arrays. Repeated `family`
+parameters filter summary markets on the server and recompute coverage from the
+union of their intervals. Requests without `summary=1` retain full details.
+
+Object-store listings are cached for one minute and daily manifests for five
+minutes in each server process. The cache is limited to 1,024 entries and 32 MiB
+of serialized values. Extending a date range reuses cached daily manifests.
+Refresh sends `refresh=1` to discard that store's cache and reload current data.

@@ -1,0 +1,70 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { cachedCatalogValue } = require('../lib/coverage-cache');
+const { loadCoverageFromBucket, loadCoverageFromDatabase, buildCatalogConfigFromEnv } = require('../lib/coverage-core');
+
+test('cache shares concurrent loads, expires, and retries errors', async () => {
+  const fetch = () => {};
+  let calls = 0;
+  const load = async () => ++calls;
+  assert.deepEqual(await Promise.all([cachedCatalogValue(fetch, 'x', 1000, load), cachedCatalogValue(fetch, 'x', 1000, load)]), [1, 1]);
+  await cachedCatalogValue(fetch, 'expired', -1, load);
+  assert.equal(await cachedCatalogValue(fetch, 'expired', 1000, load), 3);
+  await assert.rejects(cachedCatalogValue(fetch, 'fail', 1000, async () => { throw Error('offline'); }));
+  assert.equal(await cachedCatalogValue(fetch, 'fail', 1000, load), 4);
+});
+
+test('extending a filtered range fetches only the added day and preserves other exchange options', async () => {
+  const config = buildCatalogConfigFromEnv({MARKET_DATA_S3_ENDPOINT:'https://example.com',MARKET_DATA_S3_BUCKET:'test',MARKET_DATA_S3_ACCESS_KEY_ID:'key',MARKET_DATA_S3_SECRET_ACCESS_KEY:'secret'});
+  const keys = ['KURU/MONUSDC/default/2026-06-22/manifest.json','KURU/MONUSDC/default/2026-06-23/manifest.json','BINANCE/BTCUSDT/default/2026-06-22/manifest.json'];
+  const calls = [];
+  const fetch = async url => {
+    calls.push(url.pathname + url.search);
+    if (url.search) return {ok:true,text:async()=>`<ListBucketResult>${keys.map(key=>`<Contents><Key>catalog/v1/${key}</Key></Contents>`).join('')}</ListBucketResult>`};
+    const parts=url.pathname.split('/'); const day=parts.at(-2);
+    return {ok:true,text:async()=>JSON.stringify({exchange:parts[3],instrument:parts[4],segments:[{closed:true,start_ns:Date.parse(day)*1e6,end_ns:Date.parse(day)*1e6+1e9,path:'a',byte_size:10}]})};
+  };
+  const ns=day=>Date.parse(day)*1e6;
+  const first=await loadCoverageFromBucket(config,ns('2026-06-22'),ns('2026-06-23'),fetch,{exchanges:['KURU']});
+  assert.equal(calls.length,2);
+  assert.equal(first.exchanges[0].name,'KURU');
+  assert.equal(first.available_instruments.length,2);
+  const second=await loadCoverageFromBucket(config,ns('2026-06-22'),ns('2026-06-24'),fetch,{exchanges:['KURU']});
+  assert.equal(calls.length,3);
+  assert.equal(second.file_count,2);
+  await loadCoverageFromBucket(config,ns('2026-06-22'),ns('2026-06-24'),fetch,{exchanges:[]});
+  assert.equal(calls.length,3);
+  await loadCoverageFromBucket(config,ns('2026-06-22'),ns('2026-06-24'),fetch);
+  assert.equal(calls.length,4);
+  await loadCoverageFromBucket(config,ns('2026-06-22'),ns('2026-06-24'),fetch,{exchanges:['KURU'],refresh:true});
+  assert.equal(calls.length,7);
+});
+
+test('database exchange filter is parameterized and options cover all exchanges', async () => {
+  const calls=[];
+  const result=await loadCoverageFromDatabase({query:async(sql,params)=>{calls.push({sql,params});return calls.length===1?[]:[{exchange:'BINANCE',venue_symbol:'BTCUSDT'}];},tableName:'"segments"',sourceLabel:'test',startNs:1,endNs:2,exchanges:['KURU']});
+  assert.match(calls[0].sql,/ANY\(\$3::text\[\]\)/);
+  assert.deepEqual(calls[0].params,['2','1',['KURU']]);
+  assert.equal(result.available_instruments[0].exchange,'BINANCE');
+});
+
+test('compact summaries preserve overlapping coverage and filter families without file or interval arrays', () => {
+  const {scanCatalogRows, summarizeCoverage} = require('../lib/coverage-core');
+  const rows=[['KURU','KURU.MONUSDC','MONUSDC',0,6],['KURU','KURU.WETHUSDC','WETHUSDC',4,10],['BINANCE','BINANCE.ETHUSDT','ETHUSDT',2,8]].map(([exchange,instrument_id,venue_symbol,segment_start_ns,segment_end_ns])=>({exchange,instrument_id,venue_symbol,segment_start_ns,segment_end_ns,stream:'events',object_key:instrument_id,byte_size:100}));
+  const original=scanCatalogRows({rows,sourceLabel:'test',startNs:0,endNs:10,generatedAtNs:0});
+  const compact=summarizeCoverage(original);
+  assert.equal(compact.covered_ns,10);
+  assert.equal(compact.file_count,3);
+  assert.equal(compact.data_size_bytes,300);
+  for(const exchange of compact.exchanges) for(const instrument of exchange.instruments) {
+    assert.equal(instrument.streams,undefined);
+    assert.equal(instrument.periods,undefined);
+    assert.equal(instrument.period_summary.count,1);
+  }
+  const eth=summarizeCoverage(original,['ETH']);
+  assert.equal(eth.file_count,2);
+  assert.equal(eth.covered_ns,8);
+  assert.equal(eth.data_size_bytes,200);
+  assert.equal(summarizeCoverage(original,[]).exchange_count,0);
+  assert.ok(original.exchanges[0].instruments[0].streams);
+});

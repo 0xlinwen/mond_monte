@@ -62,8 +62,6 @@ button { border-radius: 4px; background: var(--panel); color: var(--ink); font: 
 button:hover { background: var(--hover); border-color: var(--grey-700); }
 button.primary, #refreshButton { background: var(--accent); border-color: var(--accent); color: var(--white); }
 button.primary:hover, #refreshButton:hover { background: var(--purple-600); border-color: var(--purple-600); }
-.quick button { font: 500 13px var(--font-ui); text-transform: none; letter-spacing: 0; }
-.quick button[aria-pressed="true"] { background: var(--accent-weak); border-color: var(--accent); color: var(--accent-text); }
 :is(button, input, select, summary, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .filter-trigger { border-radius: 4px; background: var(--panel); }
 .filter-trigger button { font: 500 13px var(--font-ui); letter-spacing: 0; text-transform: none; }

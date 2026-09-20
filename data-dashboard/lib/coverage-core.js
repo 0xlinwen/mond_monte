@@ -1,11 +1,11 @@
 "use strict";
 
 const crypto = require("crypto");
+const { cachedCatalogValue, invalidateCatalogCache } = require("./coverage-cache");
 
 const DEFAULT_CATALOG_PREFIX = "catalog/v1";
 const DEFAULT_REGION = "fsn1";
 const DEFAULT_SEGMENTS_TABLE = "market_data_segments";
-const HOUR_NS = 3_600_000_000_000;
 const DAY_NS = 86_400_000_000_000;
 const TABLE_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/;
 
@@ -35,13 +35,16 @@ async function handleCoverageRequest(req, res) {
   }
 
   const requestUrl = new URL(req.url || "/", `https://${req.headers.host || "localhost"}`);
-  const now = Date.now() * 1_000_000;
-  const endNs = requestUrl.searchParams.has("end")
+  const hasStart = requestUrl.searchParams.has("start");
+  const hasEnd = requestUrl.searchParams.has("end");
+  const todayStartNs = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`) * 1_000_000;
+  const defaultEndNs = hasStart ? Date.now() * 1_000_000 : todayStartNs;
+  const endNs = hasEnd
     ? parseIsoToNs(requestUrl.searchParams.get("end"))
-    : now;
-  const startNs = requestUrl.searchParams.has("start")
+    : defaultEndNs;
+  const startNs = hasStart
     ? parseIsoToNs(requestUrl.searchParams.get("start"))
-    : endNs - HOUR_NS;
+    : endNs - DAY_NS;
   if (!(Number.isFinite(startNs) && Number.isFinite(endNs)) || startNs >= endNs) {
     const error = new Error("start must be before end");
     error.statusCode = 400;
@@ -49,12 +52,16 @@ async function handleCoverageRequest(req, res) {
     throw error;
   }
 
+  const exchanges = requestUrl.searchParams.has("exchange")
+    ? requestUrl.searchParams.getAll("exchange").filter(Boolean).map(value => value.toUpperCase())
+    : null;
   const dbConfig = buildSegmentDbConfigFromEnv(process.env);
   const coverage = dbConfig
     ? await loadCoverageFromDatabase({
         query: await createNeonQuery(dbConfig.databaseUrl),
         tableName: dbConfig.tableName,
         sourceLabel: dbConfig.sourceLabel,
+        exchanges,
         startNs,
         endNs,
       })
@@ -63,10 +70,48 @@ async function handleCoverageRequest(req, res) {
         startNs,
         endNs,
         globalThis.fetch,
+        { exchanges, refresh: requestUrl.searchParams.get("refresh") === "1" },
       );
-  sendJson(res, 200, coverage, {
-    "Cache-Control": "s-maxage=60, stale-while-revalidate=300",
+  const families = requestUrl.searchParams.has("family")
+    ? requestUrl.searchParams.getAll("family").filter(Boolean).map(value => value.toUpperCase()) : null;
+  const response = requestUrl.searchParams.get("summary") === "1"
+    ? summarizeCoverage(coverage, families) : coverage;
+  sendJson(res, 200, response, {
+    "Cache-Control": requestUrl.searchParams.get("refresh") === "1"
+      ? "no-store" : "s-maxage=60, stale-while-revalidate=300",
   });
+}
+
+function instrumentFamily(rawId) {
+  const base = String(rawId).toUpperCase().replace(/(?:AUSD|USDT|USDC|USD)P?$/, "").replace(/[-/]$/, "");
+  return ({ WETH: "ETH", CBBTC: "BTC", WBTC: "BTC", XAUT0: "XAUT" })[base] || base;
+}
+
+function summarizeCoverage(coverage, families = null) {
+  const aggregate = instruments => {
+    const periods = mergePeriods(instruments.flatMap(instrument =>
+      instrument.periods.map(period => [period.start_ns, period.end_ns])));
+    const covered = coveredNs(periods);
+    return {
+      instrument_count: instruments.length,
+      file_count: instruments.reduce((sum, instrument) => sum + instrument.file_count, 0),
+      data_size_bytes: instruments.reduce((sum, instrument) => sum + instrument.data_size_bytes, 0),
+      covered_ns: covered,
+      coverage_pct: coveragePct(covered, coverage.start_ns, coverage.end_ns),
+    };
+  };
+  const selected = coverage.exchanges.map(exchange => ({ ...exchange,
+    instruments: exchange.instruments.filter(instrument =>
+      families === null || families.includes(instrumentFamily(instrument.raw_id))),
+  })).filter(exchange => exchange.instruments.length);
+  const totals = aggregate(selected.flatMap(exchange => exchange.instruments));
+  const exchanges = selected.map(exchange => ({ ...exchange, ...aggregate(exchange.instruments),
+    instruments: exchange.instruments.map(({ periods, streams, ...instrument }) => ({
+      ...instrument,
+      period_summary: { count: periods.length, start: periods[0]?.start ?? null, end: periods.at(-1)?.end ?? null },
+    })),
+  }));
+  return { ...coverage, ...totals, exchange_count: exchanges.length, exchanges };
 }
 
 function buildSegmentDbConfigFromEnv(env) {
@@ -189,17 +234,26 @@ function sourceLabel(endpointUrl, bucket, catalogPrefix) {
   return `${url.hostname}/${catalogPrefix}`;
 }
 
-async function loadCoverageFromBucket(config, startNs, endNs, fetchImpl) {
+async function loadCoverageFromBucket(config, startNs, endNs, fetchImpl, { exchanges = null, refresh = false } = {}) {
   if (typeof fetchImpl !== "function") {
     throw new Error("global fetch is unavailable in this runtime");
   }
 
+  if (refresh) invalidateCatalogCache(fetchImpl, catalogCacheKey(config, ""));
   const keys = await listManifestKeys(config, startNs, endNs, fetchImpl);
+  const instruments = new Map();
+  for (const key of keys) {
+    const [exchange, raw_id] = key.slice(config.catalogPrefix.length + 1).split("/");
+    instruments.set(`${exchange}.${raw_id}`, { exchange, raw_id });
+  }
+  const selectedKeys = exchanges === null ? keys : keys.filter(key =>
+    exchanges.includes(key.slice(config.catalogPrefix.length + 1).split("/")[0].toUpperCase()));
   const warnings = [];
   const manifests = (
-    await mapLimit(keys, 8, async (key) => {
+    await mapLimit(selectedKeys, 8, async (key) => {
       try {
-        return JSON.parse(await getObjectText(config, key, fetchImpl));
+        return await cachedCatalogValue(fetchImpl, catalogCacheKey(config, key), 300_000,
+          async () => JSON.parse(await getObjectText(config, key, fetchImpl)));
       } catch (error) {
         warnings.push(`failed to read ${key}: ${error.message}`);
         return null;
@@ -214,6 +268,7 @@ async function loadCoverageFromBucket(config, startNs, endNs, fetchImpl) {
     endNs,
     generatedAtNs: Date.now() * 1_000_000,
   });
+  coverage.available_instruments = [...instruments.values()];
   coverage.warnings.push(...warnings);
   return coverage;
 }
@@ -227,7 +282,7 @@ async function createNeonQuery(databaseUrl) {
   };
 }
 
-async function loadCoverageFromDatabase({ query, tableName, sourceLabel, startNs, endNs }) {
+async function loadCoverageFromDatabase({ query, tableName, sourceLabel, startNs, endNs, exchanges = null }) {
   const rows = await query(
     `SELECT
         exchange,
@@ -242,19 +297,43 @@ async function loadCoverageFromDatabase({ query, tableName, sourceLabel, startNs
      WHERE segment_start_ns < $1
        AND segment_end_ns > $2
        AND status IN ('closed_local', 'upload_pending', 'uploading', 'uploaded', 'verified')
+       ${exchanges === null ? '' : 'AND upper(exchange) = ANY($3::text[])'}
      ORDER BY exchange, instrument_id, stream, segment_start_ns`,
-    [String(endNs), String(startNs)],
+    [String(endNs), String(startNs), ...(exchanges === null ? [] : [exchanges])],
   );
-  return scanCatalogRows({
+  const coverage = scanCatalogRows({
     sourceLabel,
     rows,
     startNs,
     endNs,
     generatedAtNs: Date.now() * 1_000_000,
   });
+  const options = exchanges === null ? rows : await query(
+    `SELECT DISTINCT exchange, venue_symbol FROM ${tableName}
+     WHERE segment_start_ns < $1 AND segment_end_ns > $2
+       AND status IN ('closed_local', 'upload_pending', 'uploading', 'uploaded', 'verified')`,
+    [String(endNs), String(startNs)],
+  );
+  coverage.available_instruments = [...new Map(options.map(row => [
+    `${row.exchange}.${row.venue_symbol}`,
+    { exchange: String(row.exchange).toUpperCase(), raw_id: row.venue_symbol },
+  ])).values()];
+  return coverage;
+}
+
+function catalogCacheKey(config, suffix) {
+  // A changed credential must not reuse a previous credential's cached response.
+  const scope = crypto.createHash("sha256").update(JSON.stringify(config)).digest("hex");
+  return `${scope}:${suffix}`;
 }
 
 async function listManifestKeys(config, startNs, endNs, fetchImpl) {
+  const keys = await cachedCatalogValue(fetchImpl, catalogCacheKey(config, "listing"), 60_000,
+    () => listAllManifestKeys(config, fetchImpl));
+  return keys.filter(key => manifestKeyOverlapsRange(key, startNs, endNs));
+}
+
+async function listAllManifestKeys(config, fetchImpl) {
   const keys = [];
   let continuationToken = "";
   do {
@@ -266,7 +345,7 @@ async function listManifestKeys(config, startNs, endNs, fetchImpl) {
     const response = await signedFetch(config, url, fetchImpl);
     const parsed = parseListObjectsXml(await response.text());
     for (const key of parsed.keys) {
-      if (key.endsWith("/manifest.json") && manifestKeyOverlapsRange(key, startNs, endNs)) {
+      if (key.endsWith("/manifest.json")) {
         keys.push(key);
       }
     }
@@ -696,6 +775,7 @@ function sendJson(res, status, payload, headers = {}) {
 }
 
 module.exports = {
+  summarizeCoverage,
   buildCatalogConfigFromEnv,
   buildSegmentDbConfigFromEnv,
   coverageHandler,
