@@ -577,6 +577,8 @@ def env_example(config: DeploymentConfig) -> str:
         "# ALGO_MM_STATS_DATE=2026-06-21",
         "# Optional: set to YYYY-MM-DD when rerunning the daily manifest export job.",
         "# ALGO_MM_MANIFEST_DATE=2026-06-21",
+        "# Databento live client key. Required only for Databento capture services.",
+        "# DATABENTO_API_KEY=replace-me",
     ]
     if config.rclone_config_path:
         lines.append(f"RCLONE_CONFIG={config.rclone_config_path}")

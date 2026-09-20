@@ -17,6 +17,7 @@ algo-mm-valuation.workspace = true
 anyhow.workspace = true
 apache-avro.workspace = true
 chrono.workspace = true
+databento.workspace = true
 dotenvy.workspace = true
 futures-util.workspace = true
 hex.workspace = true

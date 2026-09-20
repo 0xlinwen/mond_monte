@@ -1519,6 +1519,90 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 (self.FIXTURES / f"{fixture_stem}.csv").read_text(),
             )
 
+    def test_databento_spy_bbo_and_trades_csv_signal_dump_uses_rust_engine(
+        self,
+    ) -> None:
+        instrument = "DATABENTO.SPY"
+        fields = [
+            BookField(instrument, "bid", "price", 0),
+            BookField(instrument, "bid", "quantity", 0),
+            BookField(instrument, "ask", "price", 0),
+            BookField(instrument, "ask", "quantity", 0),
+            Midpoint(instrument),
+            TradeAttrImpulse(instrument, "side"),
+            TradeAttrImpulse(instrument, "price"),
+            TradeAttrImpulse(instrument, "signed_quantity"),
+        ]
+        book_price_sampler = BookSampler(
+            instrument=instrument,
+            bbo_price_only=True,
+            intra_packet=True,
+        )
+        book_quantity_sampler = BookSampler(
+            instrument=instrument,
+            bbo_quantity_only=True,
+            intra_packet=True,
+        )
+        trade_sampler = TradeSampler(instrument=instrument, intra_packet=True)
+
+        with TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "capture.csv"
+            spec = DataCaptureSpec(
+                signals=fields,
+                capture_signals=fields,
+                samplers=[
+                    book_price_sampler,
+                    book_quantity_sampler,
+                    trade_sampler,
+                ],
+                start_ts="2026-09-18T14:30:00 GMT",
+                end_ts="2026-09-18T14:31:00 GMT",
+                output_path=str(output_path),
+                output_format="csv",
+            )
+
+            Capturer.capture_data(
+                spec,
+                env={
+                    "MARKET_DATA_ROOT": self.FIXTURES / "market_data",
+                    "MARKET_DATA_CONFIG": (
+                        "crates/market_data/config/databento-market-data.json"
+                    ),
+                },
+            )
+
+            with output_path.open(encoding="utf-8") as output_file:
+                rows = list(csv.DictReader(output_file))
+
+        self.assertGreaterEqual(len(rows), 3000)
+        self.assertGreaterEqual(
+            sum(
+                1
+                for row in rows
+                if row[book_price_sampler.id] == "1"
+                or row[book_quantity_sampler.id] == "1"
+            ),
+            3000,
+        )
+        trade_rows = [row for row in rows if row[trade_sampler.id] == "1"]
+        self.assertEqual(len(trade_rows), 46)
+        self.assertTrue(
+            any(float(row["best_bid_price_0"]) > 0 for row in rows),
+        )
+        self.assertTrue(
+            any(float(row["best_ask_price_0"]) > 0 for row in rows),
+        )
+        self.assertTrue(any(float(row["trade_price"]) > 0 for row in trade_rows))
+        self.assertTrue(
+            any(abs(float(row["trade_side"])) > 0 for row in trade_rows),
+        )
+        self.assertTrue(
+            any(abs(float(row["trade_signed_quantity"])) > 0 for row in trade_rows),
+        )
+        self.assertTrue(
+            any(float(row["trade_signed_quantity"]) < 0 for row in trade_rows),
+        )
+
     def test_bybit_mon_bbo_csv_signal_dump_uses_rust_engine(self) -> None:
         cases = [
             ("BYBIT.MONUSDT", "bybit_spot_monusdt_bbo_2026-06-04_145100_145102"),

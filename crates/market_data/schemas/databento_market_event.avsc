@@ -1,0 +1,94 @@
+{
+  "type": "record",
+  "name": "MarketEvent",
+  "namespace": "io.databento.marketdata.v1",
+  "doc": "Databento live market data event row stored in an Avro Object Container File.",
+  "fields": [
+    {
+      "name": "eventType",
+      "type": {
+        "type": "enum",
+        "name": "EventType",
+        "symbols": ["Reserved0", "Bbo", "Trade"]
+      },
+      "doc": "Valid binary enum codes are Bbo=1 and Trade=2. Reserved0 is invalid."
+    },
+    {
+      "name": "sequenceNumber",
+      "type": "long",
+      "doc": "Writer-local monotonic sequence number used to preserve receive order."
+    },
+    {
+      "name": "sourceSequence",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "Databento source sequence when present in the DBN record."
+    },
+    {
+      "name": "tsEventNs",
+      "type": "long",
+      "doc": "Databento event timestamp as Unix epoch nanoseconds."
+    },
+    {
+      "name": "tsRecvNs",
+      "type": "long",
+      "doc": "Databento capture-server receive timestamp as Unix epoch nanoseconds."
+    },
+    {
+      "name": "publisherId",
+      "type": "int",
+      "doc": "Databento publisher id from the DBN record header."
+    },
+    {
+      "name": "instrumentId",
+      "type": "long",
+      "doc": "Databento numeric instrument id from the DBN record header."
+    },
+    {
+      "name": "rawSymbol",
+      "type": "string",
+      "doc": "Databento raw symbol, for example SPY."
+    },
+    {
+      "name": "payload",
+      "type": [
+        {
+          "type": "record",
+          "name": "BboPayload",
+          "fields": [
+            { "name": "action", "type": "string" },
+            {
+              "name": "side",
+              "type": {
+                "type": "enum",
+                "name": "DbnSide",
+                "symbols": ["Reserved0", "Buy", "Sell", "Unknown"]
+              }
+            },
+            { "name": "eventPrice", "type": "double" },
+            { "name": "eventSize", "type": "double" },
+            { "name": "bidPrice", "type": "double" },
+            { "name": "bidSize", "type": "double" },
+            { "name": "bidCount", "type": "int" },
+            { "name": "askPrice", "type": "double" },
+            { "name": "askSize", "type": "double" },
+            { "name": "askCount", "type": "int" }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "TradePayload",
+          "fields": [
+            {
+              "name": "side",
+              "type": "DbnSide"
+            },
+            { "name": "price", "type": "double" },
+            { "name": "size", "type": "double" }
+          ]
+        }
+      ],
+      "doc": "Event-specific payload. The branch must agree with eventType."
+    }
+  ]
+}

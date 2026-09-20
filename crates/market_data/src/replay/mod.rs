@@ -7,6 +7,7 @@
 mod binance;
 mod bybit;
 mod coinbase;
+mod databento;
 mod drake;
 mod hyperliquid;
 mod kuru;
@@ -24,6 +25,7 @@ use apache_avro::types::Value as AvroValue;
 use binance::BinanceHistoricalSource;
 use bybit::BybitHistoricalSource;
 use coinbase::CoinbaseHistoricalSource;
+use databento::DatabentoHistoricalSource;
 use drake::DrakeHistoricalSource;
 use hyperliquid::HyperliquidHistoricalSource;
 use kuru::KuruHistoricalSource;
@@ -521,6 +523,16 @@ impl HistoricalMarketDataReader {
                     profile.as_deref_mut(),
                 ),
             "COINBASE" => CoinbaseHistoricalSource::new(self.market_data_config.clone())?
+                .load_packets(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    require_end_coverage,
+                    #[cfg(feature = "profiling")]
+                    profile.as_deref_mut(),
+                ),
+            "DATABENTO" => DatabentoHistoricalSource::new(self.market_data_config.clone())?
                 .load_packets(
                     &self.market_data_root,
                     instrument,

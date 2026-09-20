@@ -108,10 +108,41 @@ Checked-in canonical configs live under
 | Binance | `binance_market_data_writer` | `BINANCE_MARKET_DATA_CONFIG` | [config/binance-market-data.json](config/binance-market-data.json) |
 | Bybit | `bybit_market_data_writer` | `BYBIT_MARKET_DATA_CONFIG` | [config/bybit-market-data.json](config/bybit-market-data.json) |
 | Coinbase | `coinbase_market_data_writer` | `COINBASE_MARKET_DATA_CONFIG` | [config/coinbase-market-data.json](config/coinbase-market-data.json) |
+| Databento | `databento_market_data_writer` | `DATABENTO_MARKET_DATA_CONFIG` | [config/databento-market-data.json](config/databento-market-data.json) |
 | Drake | `drake_backfill` | `DRAKE_MARKET_DATA_CONFIG` | [config/drake-market-data.json](config/drake-market-data.json) |
 | Hyperliquid | `hyperliquid_market_data_writer` | `HYPERLIQUID_MARKET_DATA_CONFIG` | [config/hyperliquid-market-data.json](config/hyperliquid-market-data.json) |
 | Lighter | `lighter_market_data_writer` | `LIGHTER_MARKET_DATA_CONFIG` | [config/lighter-market-data.json](config/lighter-market-data.json) |
 | OKX | `okx_market_data_writer` | `OKX_MARKET_DATA_CONFIG` | [config/okx-market-data.json](config/okx-market-data.json) |
+
+### Databento
+
+Databento support captures US equity data from `EQUS.MINI`. Set
+`DATABENTO_API_KEY` in the writer environment, and use
+`DATABENTO_MARKET_DATA_CONFIG` to point at the checked-in SPY config. The writer
+subscribes to Databento `MBP-1` for top-of-book updates and `Trades` for public
+trade prints.
+
+Some Databento equity trade rows can report side `N`. The writer stores that raw
+unknown side in Avro. Live publish and historical replay infer a buy or sell side
+from the current BBO, and then from the tick rule, so the shared trade signal
+model can still emit signed trade signals.
+
+The on-disk event stream is written as Avro OCF files under:
+
+```text
+data/
+  databento/
+    events/
+      <raw_symbol>/
+        YYYY/
+          MM/
+            DD/
+              <segment_start_ns>.avro
+              <segment_start_ns>_<last_timestamp_ns>.avro
+```
+
+The live bus source is `DATABENTO`, and the default instrument is
+`DATABENTO.SPY`.
 
 ### Binance
 
