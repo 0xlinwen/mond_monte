@@ -51,6 +51,40 @@ By default, the fixture recipe:
 - requires `--seed-checkpoint` or `--replay-start-block`, avoiding cold books
 - supports `--exchange kuru`, `--exchange perpl`, and `--exchange drake`
 
+## Perpl closing-order repair
+
+Perpl capture must request both `PositionClosed` and `OrderBatchCompleted` logs.
+For a closing maker order, a `PositionClosed` log one or two log positions before
+`MakerOrderFilled` means that the full order is removed. The gap allows a fee
+recycle log. Keep the actual trade quantity; set the remaining order quantity to
+zero. This matches the [Perpl SDK](https://github.com/PerplFoundation/dex-sdk/blob/5b5be46a3349d719fbb59a08cf3955194bc8dfd8/crates/sdk/src/state/exchange.rs#L2167).
+
+Older capture filters omitted these context logs. Their event files, snapshots,
+and checkpoints can retain stale closing orders and produce negative spreads.
+A writer update prevents new instances but does not repair stored state.
+
+To repair that history:
+
+1. Run the corrected writer in a separate root with a separate checkpoint.
+   Replay from the first contract logs, or from a verified clean checkpoint.
+   Use `WRITE_START_NS` to omit output before the required date, while keeping
+   the earlier events for book initialization.
+2. Unset `MARKET_DATA_SEGMENT_SPOOL`, `MARKET_DATA_NATS_URL`, `NATS_URL`, and
+   `NATS_ADDR` for the repair. Do not publish the test run as live data.
+3. Compare the closing fills, trade quantities, snapshots, and replay output.
+   Use `tests.test_perpl_position_closed_capture` for the known regression cases.
+4. Back up the old files. Replace affected event and snapshot segments together.
+   Remove superseded segment references and update object storage and Postgres
+   metadata to match the replacement files.
+5. Bring the repaired checkpoint up to the live capture boundary, then switch
+   the writer to that state. Do not restart from the old, contaminated state.
+6. Recompute hourly statistics from the repaired files. Check spread values and
+   trade totals before treating the dashboard data as repaired.
+
+Keep both stdout and stderr in the repair log. A failed run must retain its
+checkpoint and the full error text so that it can resume from the last completed
+block range.
+
 ## Databento
 
 Databento backfill is timestamp-based. It does not use block, RPC, or checkpoint

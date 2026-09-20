@@ -725,3 +725,9 @@ fn scaled_decimal_uses_market_decimals() {
     assert_eq!(price.to_str_radix(10), "62800000");
     assert_eq!(size.to_str_radix(10), "21711000");
 }
+
+#[test]
+fn order_event_filter_keeps_closing_order_context() {
+    assert!(ORDER_EVENT_TOPIC0S.contains(&POSITION_CLOSED_TOPIC0));
+    assert!(ORDER_EVENT_TOPIC0S.contains(&ORDER_BATCH_COMPLETED_TOPIC0));
+}
