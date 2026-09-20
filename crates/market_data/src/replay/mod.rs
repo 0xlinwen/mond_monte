@@ -25,6 +25,7 @@ use apache_avro::types::Value as AvroValue;
 use binance::BinanceHistoricalSource;
 use bybit::BybitHistoricalSource;
 use coinbase::CoinbaseHistoricalSource;
+use crate::crystal::replay::CrystalHistoricalSource;
 use databento::DatabentoHistoricalSource;
 use drake::DrakeHistoricalSource;
 use hyperliquid::HyperliquidHistoricalSource;
@@ -580,6 +581,15 @@ impl HistoricalMarketDataReader {
                 profile.as_deref_mut(),
             ),
             "DRAKE" => DrakeHistoricalSource::new(self.market_data_config.clone())?.load_packets(
+                &self.market_data_root,
+                instrument,
+                start_ns,
+                end_ns,
+                require_end_coverage,
+                #[cfg(feature = "profiling")]
+                profile.as_deref_mut(),
+            ),
+            "CRYSTAL" => CrystalHistoricalSource::new(self.market_data_config.clone())?.load_packets(
                 &self.market_data_root,
                 instrument,
                 start_ns,

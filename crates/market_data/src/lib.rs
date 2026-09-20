@@ -12,6 +12,7 @@ pub mod bybit;
 pub mod clickhouse;
 pub mod coinbase;
 pub mod config_refresh;
+pub mod crystal;
 pub mod databento;
 pub mod diagnostics;
 pub mod drake;

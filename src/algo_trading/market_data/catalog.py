@@ -275,6 +275,9 @@ def classify_partition(
     if not prefix:
         return None
     exchange = prefix[0].lower()
+    if exchange == "crystal" and len(prefix) == 2:
+        return _key("CRYSTAL", normalize_symbol(prefix[1])), "events"
+
     if exchange == "coinbase" and len(prefix) >= 3 and prefix[1] == "events":
         product_id = _normalize_product_id(prefix[2])
         instrument = config_index.coinbase_by_product.get(product_id, normalize_symbol(product_id))

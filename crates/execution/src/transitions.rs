@@ -153,7 +153,13 @@ pub(crate) fn apply_fill(
 ) -> Result<bool, OrderManagerError> {
     validate_positive_finite("price", price)?;
     validate_positive_finite("quantity", quantity)?;
-    validate_nonnegative_finite("fee_quote", fee_quote)?;
+    // A negative fee is a maker rebate (for example on Crystal).
+    if !fee_quote.is_finite() {
+        return Err(OrderManagerError::InvalidOrder {
+            field: "fee_quote",
+            message: "must be finite".to_owned(),
+        });
+    }
 
     if order.fill_ids.contains(fill_id) {
         return Ok(false);
@@ -244,17 +250,6 @@ pub(crate) fn validate_positive_finite(
         Err(OrderManagerError::InvalidOrder {
             field,
             message: "must be positive and finite".to_owned(),
-        })
-    }
-}
-
-fn validate_nonnegative_finite(field: &'static str, value: f64) -> Result<(), OrderManagerError> {
-    if value.is_finite() && value >= 0.0 {
-        Ok(())
-    } else {
-        Err(OrderManagerError::InvalidOrder {
-            field,
-            message: "must be nonnegative and finite".to_owned(),
         })
     }
 }

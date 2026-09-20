@@ -1,0 +1,1 @@
+{"type":"record","name":"CrystalBlock","namespace":"algo_mm.crystal","fields":[{"name":"timestamp_ns","type":"long"},{"name":"payload","type":"string"}]}

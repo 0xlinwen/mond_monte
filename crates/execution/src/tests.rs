@@ -5,6 +5,43 @@ use algo_mm_core::{
 };
 
 #[test]
+fn maker_rebate_is_a_negative_fee_but_nonfinite_fees_are_rejected() {
+    let client_order_id = ClientOrderId::from("Strategy:test|Quoter:q1|buy|1");
+    let mut manager = manager_with_live_bid();
+    let fill = OrderEvent::Filled {
+        timestamp: 200,
+        client_order_id: client_order_id.clone(),
+        fill_id: "crystal-rebate".into(),
+        liquidity: FillLiquidity::Passive,
+        side: Side::Buy,
+        price: 99.5,
+        quantity: 1.0,
+        fee_quote: -0.01,
+    };
+    manager.apply_order_event(fill).unwrap();
+    assert_eq!(
+        manager.live_order(&client_order_id).unwrap().fee_quote,
+        -0.01
+    );
+    for fee_quote in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(
+            manager
+                .apply_order_event(OrderEvent::Filled {
+                    timestamp: 201,
+                    client_order_id: client_order_id.clone(),
+                    fill_id: "invalid".into(),
+                    liquidity: FillLiquidity::Passive,
+                    side: Side::Buy,
+                    price: 99.5,
+                    quantity: 1.0,
+                    fee_quote,
+                })
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn submit_limit_creates_pending_order_and_venue_request() {
     let mut manager = OrderManager::new("Strategy:test");
 

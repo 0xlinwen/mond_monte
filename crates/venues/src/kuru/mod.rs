@@ -2265,13 +2265,13 @@ struct KuruRpcLog {
 }
 
 #[derive(Clone)]
-struct EvmLocalSigner {
+pub(crate) struct EvmLocalSigner {
     signing_key: SigningKey,
     address: [u8; 20],
 }
 
 impl EvmLocalSigner {
-    fn from_private_key_hex(private_key_hex: &str) -> Result<Self, KuruClientError> {
+    pub(crate) fn from_private_key_hex(private_key_hex: &str) -> Result<Self, KuruClientError> {
         let private_key = decode_hex_data(private_key_hex)?;
         let signing_key = SigningKey::from_slice(&private_key)
             .map_err(|error| KuruClientError::new(format!("invalid Kuru private key: {error}")))?;
@@ -2290,11 +2290,14 @@ impl EvmLocalSigner {
         })
     }
 
-    fn address_hex(&self) -> String {
+    pub(crate) fn address_hex(&self) -> String {
         format!("0x{}", hex::encode(self.address))
     }
 
-    fn sign_eip1559(&self, transaction: &Eip1559Transaction) -> Result<Vec<u8>, KuruClientError> {
+    pub(crate) fn sign_eip1559(
+        &self,
+        transaction: &Eip1559Transaction,
+    ) -> Result<Vec<u8>, KuruClientError> {
         let unsigned_payload = transaction.rlp_unsigned();
         let mut signing_payload = Vec::with_capacity(1 + unsigned_payload.len());
         signing_payload.push(0x02);
@@ -2318,15 +2321,15 @@ impl EvmLocalSigner {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Eip1559Transaction {
-    chain_id: u64,
-    nonce: u64,
-    max_priority_fee_per_gas: u128,
-    max_fee_per_gas: u128,
-    gas_limit: u64,
-    to: [u8; 20],
-    value: u128,
-    data: Vec<u8>,
+pub(crate) struct Eip1559Transaction {
+    pub(crate) chain_id: u64,
+    pub(crate) nonce: u64,
+    pub(crate) max_priority_fee_per_gas: u128,
+    pub(crate) max_fee_per_gas: u128,
+    pub(crate) gas_limit: u64,
+    pub(crate) to: [u8; 20],
+    pub(crate) value: u128,
+    pub(crate) data: Vec<u8>,
 }
 
 impl Eip1559Transaction {

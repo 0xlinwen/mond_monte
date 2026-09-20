@@ -5,6 +5,7 @@
 - [Entry Points](#entry-points)
 - [Common Flow](#common-flow)
 - [Fixture Data](#fixture-data)
+- [Crystal](#crystal)
 - [References](#references)
 
 Backfill writes normalized historical market data so replay, SignalDump, and
@@ -74,6 +75,102 @@ snapshot is written. Fixture generation writes from `seed_snapshot_ns` minus
 the incremental tail needed to position the snapshot in the event stream. The
 command reports the requested start/end separately from the persisted
 `seed_snapshot_ns`, `WRITE_START_NS`, and `WRITE_END_NS` passed to the writer.
+
+## Crystal
+
+Crystal support is experimental. It provides read-only RPC capture and historical
+replay for `CRYSTAL.<symbol>`. The separate
+[order-entry adapter](shadow-live.md#crystal-order-entry) supports post-only orders, IOC,
+cancellation, and replacement through the execution interface.
+
+The implementation uses the singleton router ABI in
+[Crystal-Contracts at 0c0ecd7](https://github.com/CrystalExch/Crystal-Contracts/tree/0c0ecd74f87e479a6b9087e5a434aa59092c38b4) and the
+[methods reference](https://docs.crystal.exchange/developer-resources/smart-contract-methods/crystal).
+The configured Monad mainnet router is
+`0x508254c838B2e936B0631440c5C6E3AB3a4a98BD`, supplied by the user.
+Its `getMarketByTokens` lookup returns MON/USDC market
+`0x39fAE95717cfD4bdA22317F1c124660A166b6BEc`. Read-only RPC checks confirmed
+chain ID 143, deployed router code, the market scale factor, and token decimals.
+At block 106363482, the block-hash snapshot call and log query succeeded. The
+snapshot had no resting orders, and that block had no MON/USDC trade events.
+This confirms the empty-book call format; populated books and live trade decoding
+still need validation. The raw response is in
+`tests/fixtures/crystal_monusdc_live_block.json`.
+
+### Configuration
+
+Copy `crates/market_data/config/crystal-market-data.json.example` to a local JSON
+file. The example contains the verified MON/USDC addresses, 18 base decimals,
+6 quote decimals, and scale factor `1000000000000000000000`. For other markets,
+confirm addresses, token decimals, and scale factor from the deployed contracts.
+
+`distance` limits the number of ticks searched on each side. `max_levels` limits
+book depth. Buckets use `interval=1` to preserve individual prices. The current
+contract subtracts distance from the bid tick without an overflow check. Keep
+distance below the current bid tick index. The decoder rejects a nonzero best
+bid with no bid levels.
+
+### Capture
+
+Use an RPC service with historical `eth_call`, `eth_getLogs` by block hash, and
+EIP-1898 block-hash call support. The router receives all calls and log filters.
+
+```sh
+CRYSTAL_MARKET_DATA_CONFIG=/absolute/path/crystal.json \
+CRYSTAL_RPC_HTTP_URL=https://your-monad-rpc \
+MARKET_DATA_ROOT=/absolute/path/market_data \
+START_BLOCK=100000 END_BLOCK=100999 \
+cargo run -p algo-mm-market-data-archive --bin crystal_market_data_writer
+```
+
+Replace the sample block numbers. `END_BLOCK` is inclusive. To continue with new
+blocks, set `FOLLOW=true` and omit `END_BLOCK`. Optional settings:
+
+- `CONFIRMATIONS`: default 10; blocks must be this far behind the RPC head.
+- `BATCH_BLOCKS`: default 100, maximum 10000.
+
+Each block contains the raw ABI book snapshot and aggregate `Trade` logs.
+Snapshots and logs use the same block hash. The writer checks canonical block
+hashes again before it publishes each batch. It stops on an RPC error or a chain
+change. It does not repair an earlier archive after a later reorganization.
+
+Files are stored under `crystal/SYMBOL/YYYY/MM/DD/start_ns_stop_ns.avro`. They
+include the market configuration and router address used for capture. Publication
+does not overwrite existing files. A failed write can leave a hidden `.partial`
+file. Inspect that file before removing it and retrying the batch.
+
+There is no automatic checkpoint. Resume from the block after the last complete
+archived batch. With multiple markets, check each market before restart;
+publication is per market. Block timestamps have the RPC header's precision.
+Very small batches can have the same timestamp range and filename. The writer
+fails on a collision. Use larger batches for capture.
+
+### Replay and limits
+
+Use `CRYSTAL.MONUSDC` (or another configured symbol) with the existing historical
+reader, signal dump, or simulator. Pass the config through `market_data_config`
+or `CRYSTAL_MARKET_DATA_CONFIG`. The Python market-data catalog recognizes these
+files as the `events` channel.
+
+Replay checks the archived router, market, decimals, scale, and depth settings
+against the supplied config. It rejects block gaps, overlapping records, time
+regressions, duplicate trades, and mismatched log identities. It groups equal
+timestamps into one packet. It emits a block's trades before its closing book
+snapshot, so the closing snapshot is not exposed before those trades.
+
+Book snapshots contain resting CLOB liquidity only, bounded by distance and
+depth. Bid quantities are converted from quote units to base units. Synthetic
+AMM levels, order IDs, queue positions, and intrablock book changes are absent.
+
+Trade events contain aggregate taker transfers. Replay price is quote transfer
+divided by base transfer, after token scaling. This includes fees and can include
+AMM execution. It is not an individual fill price. `Fill` events are not also
+emitted as trades, to prevent duplicate volume. Do not use this feed for research
+that requires individual execution prices or exact intrablock book state.
+
+Tests use synthetic ABI data, including a 210-block archive/replay round trip,
+plus the recorded mainnet empty-book response. The Rust tests remain unverified
+in this workspace because filesystem permissions block Cargo build cleanup.
 
 ## References
 
