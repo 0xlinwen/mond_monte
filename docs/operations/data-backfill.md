@@ -20,6 +20,8 @@ Useful entry points:
 - `scripts/market_data/sync.py`
 - `scripts/market_data/catalog.py`
 - archive writer binaries under `crates/market_data_archive/src/bin`
+- Databento timestamp-range backfill under
+  `crates/market_data_backfill/src/bin/databento_backfill.rs`
 - on-chain backfill writer binaries under `crates/market_data_backfill/src/bin`
 
 ## Common Flow
@@ -48,6 +50,32 @@ By default, the fixture recipe:
 - sets `SEGMENT_SECONDS=900` so generated files use 15-minute segments
 - requires `--seed-checkpoint` or `--replay-start-block`, avoiding cold books
 - supports `--exchange kuru`, `--exchange perpl`, and `--exchange drake`
+
+## Databento
+
+Databento backfill is timestamp-based. It does not use block, RPC, or checkpoint
+options. The writer pulls historical `MBP-1` and `Trades` for the configured
+symbols, writes the same Avro event schema as live capture, and then uses the
+shared finalize, promote, catalog, and upload flow.
+
+Example:
+
+```bash
+PYTHONPATH=src python3 scripts/market_data/backfill.py run \
+  --exchange databento \
+  --start 2026-09-18T14:30:00Z \
+  --end 2026-09-18T14:31:00Z \
+  --market-data-root /data/market_data \
+  --config crates/market_data/config/databento-market-data.json \
+  --segment-seconds 900
+```
+
+The Databento writer requires `DATABENTO_API_KEY`. It also accepts
+`DATABENTO_BACKFILL_CHUNK_SECONDS` to bound one API request window and
+`DATABENTO_BACKFILL_REQUEST_PAD_SECONDS` to pad API requests before filtering
+events back to the exact requested event-time window.
+
+## Drake
 
 For Drake, historical backfill seeds empty order books with historical
 `eth_call` at `START_BLOCK - 1` using `getTopNBuyOrders` and

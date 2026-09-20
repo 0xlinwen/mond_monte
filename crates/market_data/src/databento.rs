@@ -13,6 +13,7 @@ use databento::{
     dbn::{
         Action as DbnAction, Mbp1Msg, PitSymbolMap, SType, Schema as DbnSchema, Side as DbnSide,
         TradeMsg,
+        decode::{DbnDecoder, DecodeRecord},
     },
     live::Subscription,
 };
@@ -23,6 +24,7 @@ use std::{
     env,
     fs::{self, File, OpenOptions},
     io::BufWriter,
+    io::Cursor,
     path::{Path, PathBuf},
 };
 use tokio::time::{Duration, Instant, interval, sleep_until};
@@ -39,6 +41,17 @@ pub async fn run_from_env() -> Result<()> {
             .context("failed to parse Databento Avro schema")?,
     ));
     App::new(config, schema)?.run().await
+}
+
+pub async fn run_backfill_from_env() -> Result<()> {
+    dotenv().ok();
+
+    let config = BackfillConfig::from_env()?;
+    let schema = Box::leak(Box::new(
+        AvroSchema::parse_str(include_str!("../schemas/databento_market_event.avsc"))
+            .context("failed to parse Databento Avro schema")?,
+    ));
+    BackfillApp::new(config, schema)?.run().await
 }
 
 struct App {
@@ -208,6 +221,165 @@ impl App {
     }
 }
 
+struct BackfillApp {
+    config: BackfillConfig,
+    schema: &'static AvroSchema,
+}
+
+impl BackfillApp {
+    fn new(config: BackfillConfig, schema: &'static AvroSchema) -> Result<Self> {
+        Ok(Self { config, schema })
+    }
+
+    async fn run(&self) -> Result<()> {
+        let client = reqwest::Client::new();
+
+        for market in &self.config.markets {
+            self.backfill_market(&client, market).await?;
+        }
+        Ok(())
+    }
+
+    async fn backfill_market(&self, client: &reqwest::Client, market: &MarketConfig) -> Result<()> {
+        let mut writer = RotatingAvroWriter::new(
+            self.schema,
+            self.config.avro_codec.codec(),
+            self.config.data_dir.clone(),
+            market,
+            self.config.write_start_ns,
+            self.config.segment_duration,
+        );
+        let mut sequence_number = 0;
+        let mut chunk_start_ns = self.config.write_start_ns;
+        while chunk_start_ns < self.config.write_end_ns {
+            let chunk_end_ns = chunk_start_ns
+                .saturating_add(self.config.query_chunk_ns)
+                .min(self.config.write_end_ns);
+            let mut events = self
+                .fetch_chunk_events(client, market, chunk_start_ns, chunk_end_ns)
+                .await?;
+            events.sort_by_key(|event| {
+                (
+                    event.ts_event_ns,
+                    event.sort_rank(),
+                    event.source_sequence.unwrap_or_default(),
+                )
+            });
+            for event in events {
+                let timestamp_ns = event.ts_event_ns;
+                writer.append(timestamp_ns, event.to_avro(sequence_number))?;
+                sequence_number += 1;
+            }
+            chunk_start_ns = chunk_end_ns;
+        }
+        writer.close()
+    }
+
+    async fn fetch_chunk_events(
+        &self,
+        client: &reqwest::Client,
+        market: &MarketConfig,
+        chunk_start_ns: i64,
+        chunk_end_ns: i64,
+    ) -> Result<Vec<DatabentoEvent>> {
+        let mut events = Vec::new();
+        self.fetch_schema_events(
+            client,
+            market,
+            DbnSchema::Mbp1,
+            chunk_start_ns,
+            chunk_end_ns,
+            &mut events,
+        )
+        .await?;
+        self.fetch_schema_events(
+            client,
+            market,
+            DbnSchema::Trades,
+            chunk_start_ns,
+            chunk_end_ns,
+            &mut events,
+        )
+        .await?;
+        Ok(events)
+    }
+
+    async fn fetch_schema_events(
+        &self,
+        client: &reqwest::Client,
+        market: &MarketConfig,
+        schema: DbnSchema,
+        chunk_start_ns: i64,
+        chunk_end_ns: i64,
+        events: &mut Vec<DatabentoEvent>,
+    ) -> Result<()> {
+        let request_start_ns = chunk_start_ns
+            .saturating_sub(self.config.request_pad_ns)
+            .max(0);
+        let request_end_ns = chunk_end_ns.saturating_add(self.config.request_pad_ns);
+        let form = vec![
+            ("dataset", self.config.dataset.clone()),
+            ("symbols", market.raw_symbol.clone()),
+            ("schema", schema.to_string()),
+            ("stype_in", SType::RawSymbol.to_string()),
+            ("stype_out", "instrument_id".to_string()),
+            ("encoding", "dbn".to_string()),
+            ("compression", "none".to_string()),
+            ("start", request_start_ns.to_string()),
+            ("end", request_end_ns.to_string()),
+        ];
+        let response = client
+            .post("https://hist.databento.com/v0/timeseries.get_range")
+            .basic_auth(&self.config.api_key, Some(""))
+            .form(&form)
+            .send()
+            .await
+            .with_context(|| {
+                format!(
+                    "failed to fetch Databento {} {} {}..{}",
+                    schema, market.raw_symbol, chunk_start_ns, chunk_end_ns
+                )
+            })?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            bail!("Databento historical request failed with HTTP {status}: {body}");
+        }
+        let body = response
+            .bytes()
+            .await
+            .context("failed to read Databento DBN body")?;
+        let mut decoder = DbnDecoder::new(Cursor::new(body.as_ref()))
+            .context("failed to decode Databento DBN metadata")?;
+        match schema {
+            DbnSchema::Mbp1 => {
+                while let Some(msg) = decoder
+                    .decode_record::<Mbp1Msg>()
+                    .context("failed to decode Databento MBP-1 record")?
+                {
+                    let event = DatabentoEvent::from_mbp1(&market.raw_symbol, msg)?;
+                    if event.ts_event_ns >= chunk_start_ns && event.ts_event_ns < chunk_end_ns {
+                        events.push(event);
+                    }
+                }
+            }
+            DbnSchema::Trades => {
+                while let Some(msg) = decoder
+                    .decode_record::<TradeMsg>()
+                    .context("failed to decode Databento trade record")?
+                {
+                    let event = DatabentoEvent::from_trade(&market.raw_symbol, msg)?;
+                    if event.ts_event_ns >= chunk_start_ns && event.ts_event_ns < chunk_end_ns {
+                        events.push(event);
+                    }
+                }
+            }
+            other => bail!("unsupported Databento backfill schema {other}"),
+        }
+        Ok(())
+    }
+}
+
 struct MarketRuntime {
     config: MarketConfig,
     publisher: BestEffortNatsPublisher,
@@ -331,6 +503,59 @@ impl Config {
             segment_duration,
             avro_codec,
             markets,
+        })
+    }
+}
+
+#[derive(Clone)]
+struct BackfillConfig {
+    dataset: String,
+    data_dir: PathBuf,
+    api_key: String,
+    write_start_ns: i64,
+    write_end_ns: i64,
+    query_chunk_ns: i64,
+    request_pad_ns: i64,
+    segment_duration: Option<Duration>,
+    avro_codec: AvroCodecChoice,
+    markets: Vec<MarketConfig>,
+}
+
+impl BackfillConfig {
+    fn from_env() -> Result<Self> {
+        let base = Config::from_env()?;
+        let api_key = env::var("DATABENTO_API_KEY").context("DATABENTO_API_KEY is required")?;
+        let write_start_ns = parse_i64_env("WRITE_START_NS")?;
+        let write_end_ns = parse_i64_env("WRITE_END_NS")?;
+        if write_start_ns < 0 {
+            bail!("WRITE_START_NS must be non-negative");
+        }
+        if write_start_ns >= write_end_ns {
+            bail!("WRITE_START_NS must be less than WRITE_END_NS");
+        }
+        let query_chunk_ns = parse_optional_duration_ns_env(
+            &["DATABENTO_BACKFILL_CHUNK_SECONDS", "BACKFILL_CHUNK_SECONDS"],
+            base.segment_duration
+                .unwrap_or_else(|| Duration::from_secs(15 * 60)),
+        )?;
+        let request_pad_ns = parse_optional_duration_ns_env(
+            &[
+                "DATABENTO_BACKFILL_REQUEST_PAD_SECONDS",
+                "BACKFILL_REQUEST_PAD_SECONDS",
+            ],
+            Duration::from_secs(1),
+        )?;
+        Ok(Self {
+            dataset: base.dataset,
+            data_dir: base.data_dir,
+            api_key,
+            write_start_ns,
+            write_end_ns,
+            query_chunk_ns,
+            request_pad_ns,
+            segment_duration: base.segment_duration,
+            avro_codec: base.avro_codec,
+            markets: base.markets,
         })
     }
 }
@@ -498,6 +723,13 @@ impl DatabentoEvent {
             ("rawSymbol".to_string(), Value::String(self.raw_symbol)),
             ("payload".to_string(), payload),
         ])
+    }
+
+    fn sort_rank(&self) -> i32 {
+        match &self.payload {
+            DatabentoPayload::Bbo { .. } => 0,
+            DatabentoPayload::Trade { .. } => 1,
+        }
     }
 }
 
@@ -770,6 +1002,29 @@ fn parse_segment_duration_env() -> Result<Option<Duration>> {
             Ok::<Duration, anyhow::Error>(Duration::from_secs(secs))
         })
         .transpose()
+}
+
+fn parse_i64_env(name: &str) -> Result<i64> {
+    env::var(name)
+        .with_context(|| format!("{name} is required"))?
+        .parse()
+        .with_context(|| format!("invalid {name}"))
+}
+
+fn parse_optional_duration_ns_env(names: &[&str], default: Duration) -> Result<i64> {
+    let duration = env_var_any(names)
+        .map(|value| {
+            let secs: u64 = value
+                .parse()
+                .with_context(|| format!("invalid {}", names[0]))?;
+            if secs == 0 {
+                bail!("{} must be greater than zero", names[0]);
+            }
+            Ok::<Duration, anyhow::Error>(Duration::from_secs(secs))
+        })
+        .transpose()?
+        .unwrap_or(default);
+    Ok(duration.as_nanos().min(i64::MAX as u128) as i64)
 }
 
 fn ns_u64_to_i64(value: u64, field: &str) -> Result<i64> {

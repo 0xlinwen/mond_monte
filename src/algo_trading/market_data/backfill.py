@@ -31,9 +31,19 @@ class ExchangeBackfillDefinition:
     default_config_path: str
     data_subdir: str
     extra_env: dict[str, str]
+    block_based: bool = True
 
 
 EXCHANGES: dict[str, ExchangeBackfillDefinition] = {
+    "databento": ExchangeBackfillDefinition(
+        exchange="databento",
+        binary="databento_backfill",
+        config_env="DATABENTO_MARKET_DATA_CONFIG",
+        default_config_path="crates/market_data/config/databento-market-data.json",
+        data_subdir="databento",
+        extra_env={},
+        block_based=False,
+    ),
     "kuru": ExchangeBackfillDefinition(
         exchange="kuru",
         binary="kuru_historical_market_data_writer",
@@ -92,7 +102,8 @@ class BackfillRequest:
     skip_upload: bool = False
 
     def validate(self) -> None:
-        if self.exchange.lower() not in EXCHANGES:
+        definition = EXCHANGES.get(self.exchange.lower())
+        if definition is None:
             raise ValueError(f"unsupported exchange: {self.exchange}")
         if self.write_start_ns >= self.write_end_ns:
             raise ValueError("start must be before end")
@@ -102,11 +113,29 @@ class BackfillRequest:
             raise ValueError("rpc_timeout_secs must be positive")
         if self.segment_seconds is not None and self.segment_seconds <= 0:
             raise ValueError("segment_seconds must be positive")
-        if self.seed_checkpoint_path is None and self.replay_start_block is None and not self.no_warmup:
+        if (
+            definition.block_based
+            and self.seed_checkpoint_path is None
+            and self.replay_start_block is None
+            and not self.no_warmup
+        ):
             raise ValueError(
                 "backfill needs --seed-checkpoint or --replay-start-block; "
                 "use --no-warmup only when an incomplete starting book is acceptable"
             )
+        if not definition.block_based:
+            block_options = {
+                "seed_checkpoint": self.seed_checkpoint_path,
+                "replay_start_block": self.replay_start_block,
+                "end_block": self.end_block,
+                "rpc_url": self.rpc_url,
+            }
+            used = [name for name, value in block_options.items() if value is not None]
+            if used:
+                raise ValueError(
+                    f"{definition.exchange} backfill is timestamp-based; "
+                    f"block/RPC options are not supported: {', '.join(used)}"
+                )
         if self.remote is not None and self.catalog_root is None:
             raise ValueError("catalog_root is required when remote upload is configured")
 
@@ -120,7 +149,7 @@ class BackfillPlan:
     checkpoint_path: Path
     config_path: Path
     replay_start_block: int | None
-    end_block: int
+    end_block: int | None
     writer_command: tuple[str, ...]
     finalize_command: tuple[str, ...]
     writer_env: dict[str, str]
@@ -270,20 +299,21 @@ def build_backfill_plan(
     replay_start_block = request.replay_start_block
     end_block = request.end_block
     warmup_warning = None
-    if replay_start_block is None and request.seed_checkpoint_path is None:
-        if not request.no_warmup:
-            raise ValueError("unreachable missing warmup validation")
-        rpc = rpc or _default_rpc_client(request)
-        confirmed_head = _confirmed_head(rpc, request.confirmations)
-        replay_start_block = rpc.first_block_at_or_after(request.write_start_ns, confirmed_head)
-        warmup_warning = (
-            "this plan starts replay at the write start; resting orders created "
-            "before that point will be absent"
-        )
-    if end_block is None:
-        rpc = rpc or _default_rpc_client(request)
-        confirmed_head = _confirmed_head(rpc, request.confirmations)
-        end_block = rpc.first_block_at_or_after(request.write_end_ns, confirmed_head)
+    if definition.block_based:
+        if replay_start_block is None and request.seed_checkpoint_path is None:
+            if not request.no_warmup:
+                raise ValueError("unreachable missing warmup validation")
+            rpc = rpc or _default_rpc_client(request)
+            confirmed_head = _confirmed_head(rpc, request.confirmations)
+            replay_start_block = rpc.first_block_at_or_after(request.write_start_ns, confirmed_head)
+            warmup_warning = (
+                "this plan starts replay at the write start; resting orders created "
+                "before that point will be absent"
+            )
+        if end_block is None:
+            rpc = rpc or _default_rpc_client(request)
+            confirmed_head = _confirmed_head(rpc, request.confirmations)
+            end_block = rpc.first_block_at_or_after(request.write_end_ns, confirmed_head)
 
     writer_env = _writer_env(
         request=request,
@@ -513,20 +543,23 @@ def _writer_env(
     checkpoint_path: Path,
     staging_market_data_root: Path,
     replay_start_block: int | None,
-    end_block: int,
+    end_block: int | None,
 ) -> dict[str, str]:
     env = {
         "MARKET_DATA_ROOT": str(staging_market_data_root),
         "MARKET_DATA_CONFIG": str(config_path),
         definition.config_env: str(config_path),
-        "CHECKPOINT_PATH": str(checkpoint_path),
-        "END_BLOCK": str(end_block),
         "WRITE_START_NS": str(request.write_start_ns),
         "WRITE_END_NS": str(request.write_end_ns),
-        "CONFIRMATIONS": str(request.confirmations),
     }
-    if replay_start_block is not None:
-        env["START_BLOCK"] = str(replay_start_block)
+    if definition.block_based:
+        if end_block is None:
+            raise ValueError("block-based backfill requires end_block")
+        env["CHECKPOINT_PATH"] = str(checkpoint_path)
+        env["END_BLOCK"] = str(end_block)
+        env["CONFIRMATIONS"] = str(request.confirmations)
+        if replay_start_block is not None:
+            env["START_BLOCK"] = str(replay_start_block)
     if request.avro_codec is not None:
         env["AVRO_CODEC"] = request.avro_codec
     if request.segment_seconds is not None:
@@ -598,7 +631,7 @@ def _run_checked(argv: list[str]) -> subprocess.CompletedProcess[str]:
 def _arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="market-data-backfill",
-        description="Run bounded Kuru or Perpl historical market-data backfills.",
+        description="Run bounded historical market-data backfills.",
     )
     subparsers = parser.add_subparsers(dest="command")
     for name in ("plan", "run"):

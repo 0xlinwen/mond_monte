@@ -219,7 +219,7 @@ cargo run -q -p algo-mm-market-data --bin feed_replay -- \
 
 ## Market Data Maintenance
 
-Plan a bounded Kuru, Perpl, or Drake backfill:
+Plan a bounded Databento, Kuru, Perpl, or Drake backfill:
 
 ```sh
 PYTHONPATH=src python3 scripts/market_data/backfill.py plan \
@@ -233,6 +233,19 @@ PYTHONPATH=src python3 scripts/market_data/backfill.py plan \
 
 Run the backfill by changing `plan` to `run`. Use `--skip-upload` and
 `--skip-catalog` for local-only work.
+
+Databento backfills use timestamps only and do not accept block, checkpoint, or
+RPC options:
+
+```sh
+PYTHONPATH=src python3 scripts/market_data/backfill.py run \
+  --exchange databento \
+  --start 2026-09-18T14:30:00Z \
+  --end 2026-09-18T14:31:00Z \
+  --market-data-root /data/market_data \
+  --config crates/market_data/config/databento-market-data.json \
+  --segment-seconds 900
+```
 
 Run Drake directly from the Rust writer:
 

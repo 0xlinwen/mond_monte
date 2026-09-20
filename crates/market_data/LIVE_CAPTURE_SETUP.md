@@ -122,6 +122,11 @@ Databento support captures US equity data from `EQUS.MINI`. Set
 subscribes to Databento `MBP-1` for top-of-book updates and `Trades` for public
 trade prints.
 
+Databento also supports timestamp-range historical backfill through the
+`databento_backfill` binary in `algo-mm-market-data-backfill`. The backfill
+writer uses `WRITE_START_NS` and `WRITE_END_NS`, writes the same Avro event files
+as live capture, and does not use block, RPC, or checkpoint settings.
+
 Some Databento equity trade rows can report side `N`. The writer stores that raw
 unknown side in Avro. Live publish and historical replay infer a buy or sell side
 from the current BBO, and then from the tick rule, so the shared trade signal
