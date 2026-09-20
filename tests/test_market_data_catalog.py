@@ -194,7 +194,7 @@ class MarketDataCatalogTests(unittest.TestCase):
             summary = build_catalog(
                 market_data_root=market_data_root,
                 catalog_root=catalog_root,
-                include_default_configs=False,
+                include_default_configs=True,
                 closed_only=True,
             )
 

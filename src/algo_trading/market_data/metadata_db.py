@@ -5,6 +5,7 @@ import csv
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -21,9 +22,11 @@ from algo_trading.market_stats.hourly_market_stats_db import (
 from algo_trading.market_data.catalog import (
     DEFAULT_CHANNEL,
     MarketConfigIndex,
+    UnresolvedMarketError,
     PartitionKey,
     Segment,
     _catalog_config_paths,
+    classify_partition,
     segment_from_path,
     write_manifest,
 )
@@ -321,7 +324,7 @@ def write_spool_segments_csv(
                     closed_only=True,
                 )
                 if segment is None:
-                    raise ValueError(f"segment spool event {event_path} did not map to a closed segment")
+                    raise UnresolvedMarketError(f"segment spool event {event_path} did not map to a closed segment")
                 row = segment_row(
                     market_data_root=market_data_root,
                     segment=segment,
@@ -330,6 +333,11 @@ def write_spool_segments_csv(
                     codec=codec,
                     closed_at=str(payload.get("created_at") or _file_mtime_iso(path)),
                 )
+            except UnresolvedMarketError as error:
+                logging.getLogger(__name__).error(
+                    "Leaving spool event %s pending for %s: %s", event_path, path, error
+                )
+                continue
             except FileNotFoundError as error:
                 # Only a missing segment is recoverable, not a missing config or queue file.
                 if error.filename is None or Path(error.filename).absolute() != path.absolute():
@@ -382,6 +390,9 @@ def iter_manifest_segment_rows(
     status: str,
     codec: str | None,
 ) -> Iterable[dict[str, object]]:
+    config_index = MarketConfigIndex.from_paths(
+        _catalog_config_paths([], include_default_configs=True)
+    )
     for manifest_path in sorted(catalog_root.rglob("manifest.json")):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         exchange = str(manifest.get("exchange") or "").upper()
@@ -398,6 +409,12 @@ def iter_manifest_segment_rows(
             relative_path = str(segment.get("path") or "")
             if not relative_path:
                 continue
+            if exchange in {"KURU", "PERPL", "DRAKE", "HYPERLIQUID", "COINBASE", "OKX", "LIGHTER", "DATABENTO"}:
+                partition = classify_partition(tuple(Path(relative_path).parts[:-4]), config_index)
+                if partition is None or partition[0].exchange != exchange:
+                    raise ValueError(f"invalid {exchange} segment path in {manifest_path}: {relative_path}")
+                instrument_id = partition[0].instrument_id
+                venue_symbol = partition[0].instrument
             local_path = market_data_root / relative_path
             yield {
                 "exchange": exchange,

@@ -105,7 +105,7 @@ class MarketDataMetadataDbTests(unittest.TestCase):
                 output_path=csv_path,
                 data_prefix="market-data/v1",
                 status="upload_pending",
-                include_default_configs=False,
+                include_default_configs=True,
                 date="2026-06-20",
             )
 
@@ -120,7 +120,7 @@ class MarketDataMetadataDbTests(unittest.TestCase):
             market_data_root = root / "market-data"
             spool_root = root / "spool"
             segment = self._write_file(
-                market_data_root / "kuru" / "incremental" / "addr" / "2026" / "06" / "20" / "100_200.avro",
+                market_data_root / "kuru" / "incremental" / "0x065c9d28e428a0db40191a54d33d5b7c71a9c394" / "2026" / "06" / "20" / "100_200.avro",
                 b"closed",
             )
             event = spool_root / "segment.json"
@@ -144,13 +144,13 @@ class MarketDataMetadataDbTests(unittest.TestCase):
                 spool_root=spool_root,
                 output_path=csv_path,
                 data_prefix="market-data/v1",
-                include_default_configs=False,
+                include_default_configs=True,
             )
 
             rows = list(csv.DictReader(csv_path.open(encoding="utf-8")))
             self.assertEqual(batch.row_count, 1)
             self.assertEqual(batch.event_paths, (event,))
-            self.assertEqual(rows[0]["instrument_id"], "KURU.addr")
+            self.assertEqual(rows[0]["instrument_id"], "KURU.MONUSDC")
             self.assertEqual(rows[0]["closed_at"], "2026-06-20T00:00:00Z")
 
     def test_upsert_manifest_segments_uses_libpq_env(self) -> None:
@@ -159,7 +159,7 @@ class MarketDataMetadataDbTests(unittest.TestCase):
             market_data_root = root / "market-data"
             catalog_root = root / "catalog"
             segment = self._write_file(
-                market_data_root / "kuru" / "incremental" / "addr" / "2026" / "06" / "20" / "100_200.avro",
+                market_data_root / "kuru" / "incremental" / "0x065c9d28e428a0db40191a54d33d5b7c71a9c394" / "2026" / "06" / "20" / "100_200.avro",
                 b"closed",
             )
             self._write_manifest(
@@ -216,7 +216,7 @@ class MarketDataMetadataDbTests(unittest.TestCase):
                 market_data_root=market_data_root,
                 spool_root=spool_root,
                 database_url="postgresql://user:pass@example.com/db",
-                include_default_configs=False,
+                include_default_configs=True,
                 runner=fake_runner,
             )
 

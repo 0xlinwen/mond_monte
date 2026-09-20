@@ -73,8 +73,13 @@ class CatalogBuildSummary:
         }
 
 
+class UnresolvedMarketError(ValueError):
+    """A market identifier has no configured symbol."""
+
+
 class MarketConfigIndex:
     def __init__(self) -> None:
+        self.config_paths: list[Path] = []
         self.kuru_by_address: dict[str, str] = {}
         self.hyperliquid_by_coin: dict[str, str] = {}
         self.coinbase_by_product: dict[str, str] = {}
@@ -84,9 +89,20 @@ class MarketConfigIndex:
         self.lighter_by_category_symbol: dict[tuple[str, str], str] = {}
         self.databento_by_raw_symbol: dict[str, str] = {}
 
+    def resolve(self, exchange: str, identifier: object, symbol: str | None) -> str:
+        if symbol:
+            return symbol
+        expected = _repo_root() / "crates" / "market_data" / "config" / f"{exchange}-market-data.json"
+        paths = ", ".join(str(path) for path in self.config_paths) or "none"
+        raise UnresolvedMarketError(
+            f"unresolved {exchange.upper()} market {identifier}; config paths: {paths}; "
+            f"default config: {expected}"
+        )
+
     @classmethod
     def from_paths(cls, paths: list[Path]) -> "MarketConfigIndex":
         index = cls()
+        index.config_paths = list(paths)
         for path in paths:
             if path.exists():
                 index.load(path)
@@ -290,17 +306,17 @@ def classify_partition(
 
     if exchange == "coinbase" and len(prefix) >= 3 and prefix[1] == "events":
         product_id = _normalize_product_id(prefix[2])
-        instrument = config_index.coinbase_by_product.get(product_id, normalize_symbol(product_id))
+        instrument = config_index.resolve("coinbase", product_id, config_index.coinbase_by_product.get(product_id))
         return _key("COINBASE", instrument), "events"
 
     if exchange == "databento" and len(prefix) >= 3 and prefix[1] == "events":
         raw_symbol = prefix[2].strip().upper()
-        instrument = config_index.databento_by_raw_symbol.get(raw_symbol, normalize_symbol(raw_symbol))
+        instrument = config_index.resolve("databento", raw_symbol, config_index.databento_by_raw_symbol.get(raw_symbol))
         return _key("DATABENTO", instrument), "events"
 
     if exchange == "hyperliquid" and len(prefix) >= 3 and prefix[1] == "events":
         coin = prefix[2].strip().upper()
-        instrument = config_index.hyperliquid_by_coin.get(coin, normalize_symbol(coin))
+        instrument = config_index.resolve("hyperliquid", coin, config_index.hyperliquid_by_coin.get(coin))
         return _key("HYPERLIQUID", instrument), "events"
 
     if exchange == "binance" and len(prefix) >= 4 and prefix[2] == "events":
@@ -316,15 +332,14 @@ def classify_partition(
     if exchange == "okx" and len(prefix) >= 4 and prefix[2] == "events":
         category = _okx_category(prefix[1])
         inst_id = _normalize_inst_id(prefix[3])
-        instrument = config_index.okx_by_category_inst_id.get(
-            (category, inst_id),
-            _okx_instrument_symbol(category, normalize_okx_symbol(inst_id)),
+        instrument = config_index.resolve(
+            "okx", (category, inst_id), config_index.okx_by_category_inst_id.get((category, inst_id))
         )
         return _key("OKX", instrument), "events"
 
     if exchange == "kuru" and len(prefix) >= 3 and prefix[1] in {"incremental", "snapshot"}:
         address = _normalize_address(prefix[2])
-        instrument = config_index.kuru_by_address.get(address, address)
+        instrument = config_index.resolve("kuru", address, config_index.kuru_by_address.get(address))
         return _key("KURU", instrument), prefix[1]
 
     if exchange == "perpl" and len(prefix) >= 3 and prefix[1] in {
@@ -332,7 +347,7 @@ def classify_partition(
         "orderbook_snapshots",
     }:
         market_id = prefix[2]
-        instrument = config_index.perpl_by_id.get(market_id, market_id)
+        instrument = config_index.resolve("perpl", market_id, config_index.perpl_by_id.get(market_id))
         return _key("PERPL", instrument), prefix[1]
 
     if exchange == "drake" and len(prefix) >= 3 and prefix[1] in {
@@ -340,15 +355,15 @@ def classify_partition(
         "orderbook_snapshots",
     }:
         market_id = prefix[2]
-        instrument = config_index.drake_by_id.get(market_id, market_id)
+        instrument = config_index.resolve("drake", market_id, config_index.drake_by_id.get(market_id))
         return _key("DRAKE", instrument), prefix[1]
 
     if exchange == "lighter" and len(prefix) >= 4 and prefix[2] == "events":
         market_type = _lighter_market_type(prefix[1])
         symbol = normalize_symbol(prefix[3])
-        instrument = config_index.lighter_by_category_symbol.get(
-            (market_type, symbol),
-            _lighter_instrument_symbol(market_type, symbol),
+        instrument = config_index.resolve(
+            "lighter", (market_type, symbol),
+            config_index.lighter_by_category_symbol.get((market_type, symbol)),
         )
         return _key("LIGHTER", instrument), "events"
 
