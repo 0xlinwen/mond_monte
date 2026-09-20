@@ -112,3 +112,8 @@ sized to the longest available instrument name with extra space.
 Use the download icon beside the pagination controls to export all hourly rows
 in the selected range as CSV, including the instrument and unformatted numeric
 values. The export includes all pages.
+
+Availability uses the same 60-day date grid and 15-day navigation as Stats.
+Select two dates to set an inclusive range, or use the start/end minus and plus
+buttons. Dates without data remain selectable and are not greyed out. Future
+dates remain disabled.

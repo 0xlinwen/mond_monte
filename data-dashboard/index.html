@@ -102,6 +102,8 @@
       gap: 12px;
     }
 
+    .page-status { margin-top: 20px; padding: 10px 0; text-align: right; }
+
     .toolbar {
       display: flex;
       flex-wrap: wrap;
@@ -114,6 +116,30 @@
       border-radius: 8px;
     }
 
+    /* 30 squares, 29 gaps, grid padding, and both navigation buttons with gaps. */
+    .date-picker { flex: 1 1 1138px; min-width: 0; max-width: calc(30 * 32px + 29 * 4px + 6px + 2 * 20px + 2 * 8px); }
+    .date-picker-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin-bottom: 8px; color: var(--muted); font-size: 11px; }
+    .range-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 16px; margin-left: auto; }
+    .range-date-control { display: inline-flex; align-items: center; gap: 5px; }
+    .range-date-control button { width: 22px; height: 22px; padding: 0; font-size: 15px; }
+    .calendar-navigation { display: flex; align-items: center; gap: 8px; }
+    .calendar-navigation > button { flex: 0 0 20px; width: 20px; height: 68px; padding: 5px 4px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--panel); color: #000; }
+    .calendar-navigation > button::before { content: ""; display: block; width: 100%; height: 100%; background: currentColor; clip-path: polygon(100% 0, 0 50%, 100% 100%); }
+    .calendar-navigation > #calendarLater::before { clip-path: polygon(0 0, 100% 50%, 0 100%); }
+    .calendar-navigation > button:hover { background: var(--hover); border-color: #000; }
+    .calendar-navigation > button:focus-visible { outline: 2px solid #000; outline-offset: 3px; }
+    .date-squares { display: grid; flex: 1; min-width: 0; grid-template-columns: repeat(auto-fit, 32px); justify-content: center; gap: 4px; padding: 3px; }
+    .date-squares .date-square {
+      flex: 0 0 32px; width: 32px; height: 32px; padding: 2px 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      border: 1px solid var(--line-strong); border-radius: 3px;
+      background: var(--white); color: var(--ink); font: 11px var(--font-data); letter-spacing: 0;
+    }
+    .square-month { font-size: 8px; line-height: 10px; text-transform: uppercase; }
+    .date-squares .date-square.selected { background: #2563eb; border-color: #2563eb; color: white; }
+    .date-squares .date-square.preview { background: #dbeafe; border-color: #60a5fa; color: #1e40af; }
+    .date-squares .date-square.endpoint { box-shadow: inset 0 0 0 1px #1d4ed8; }
+    .date-squares .date-square:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
     .toolbar > .date-field { flex: 0 1 220px; width: 100%; max-width: 220px; min-width: 0; }
     .toolbar-spacer { flex: 1 1 0; }
 
@@ -234,6 +260,7 @@
       color: var(--ink);
       font: 10px var(--font-data);
     }
+    .coverage-day > span { display: flex; flex-direction: column; align-items: center; line-height: 12px; }
     .coverage-day::before {
       content: "";
       position: absolute;
@@ -251,7 +278,8 @@
       margin-bottom: 16px;
     }
 
-    .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    #expandExchanges { align-self: center; }
+    .filters { align-self: center; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .filter { position: relative; }
     .filter-trigger { display: flex; align-items: center; border: 1px solid var(--line-strong); border-radius: 6px; background: white; }
     .filter-trigger button { border: 0; background: transparent; }
@@ -466,12 +494,6 @@
     </div>
   </nav>
   <main>
-    <header style="justify-content: flex-end">
-      <div class="header-actions">
-        <div class="status" id="status">idle</div>
-      </div>
-    </header>
-
     <form class="toolbar" id="rangeForm">
       <div class="filters" aria-label="Availability filters">
         <div class="filter" data-filter="exchange"></div>
@@ -479,38 +501,26 @@
         <button type="button" id="resetFilters">Reset filters</button>
       </div>
       <div class="toolbar-spacer" aria-hidden="true"></div>
-      <div class="date-field">
-        <label for="startInput">Start date</label>
-        <div class="date-stepper">
-          <button type="button" data-shift-field="start" data-days="-1" aria-label="Move start date back one day">&larr;</button>
-          <input id="startInput" type="date" required>
-          <button type="button" data-shift-field="start" data-days="1" aria-label="Move start date forward one day">&rarr;</button>
+      <input id="startInput" type="hidden"><input id="endInput" type="hidden">
+      <div class="date-picker">
+        <div class="date-picker-heading"><span id="calendarLabel" aria-live="polite">Past 60 days · UTC</span><div class="range-controls" id="rangeControls">
+          <span class="range-date-control"><span>Start date: <span id="startDateLabel" aria-live="polite"></span></span><button type="button" data-bound="start" data-step="-1" aria-label="Start date minus one day">−</button><button type="button" data-bound="start" data-step="1" aria-label="Start date plus one day">+</button></span>
+          <span class="range-date-control"><span>End date: <span id="endDateLabel" aria-live="polite"></span></span><button type="button" data-bound="end" data-step="-1" aria-label="End date minus one day">−</button><button type="button" data-bound="end" data-step="1" aria-label="End date plus one day">+</button></span>
+        </div></div>
+        <div class="calendar-navigation">
+          <button type="button" id="calendarEarlier" aria-label="Show 15 days earlier" title="Show 15 days earlier"></button>
+          <div id="dateSquares" class="date-squares" role="group" aria-label="Select a UTC date range"></div>
+          <button type="button" id="calendarLater" aria-label="Show 15 days later" title="Show 15 days later"></button>
         </div>
       </div>
-      <div class="date-field">
-        <label for="endInput">End date</label>
-        <div class="date-stepper">
-          <button type="button" data-shift-field="end" data-days="-1" aria-label="Move end date back one day">&larr;</button>
-          <input id="endInput" type="date" required>
-          <button type="button" data-shift-field="end" data-days="1" aria-label="Move end date forward one day">&rarr;</button>
-        </div>
-      </div>
-      <div class="range-field">
-        <div class="field-label">Shift range</div>
-        <div class="range-stepper">
-          <button type="button" data-shift-range="-1" aria-label="Move date range back one day">&larr;</button>
-          <button type="button" data-shift-range="1" aria-label="Move date range forward one day">&rarr;</button>
-        </div>
-      </div>
-      <div class="toolbar-spacer" aria-hidden="true"></div>
       <button type="button" id="expandExchanges" disabled>Expand</button>
       <div class="toolbar-spacer" aria-hidden="true"></div>
-      <button class="primary" id="refreshButton" type="submit">Refresh</button>
     </form>
     <section class="summary" id="summary"></section>
     <section class="warnings" id="warnings"></section>
     <section id="exchanges"></section>
     <section class="empty" id="empty">No closed catalog segments overlap this time range.</section>
+    <div class="status page-status" id="status" role="status">idle</div>
   </main>
 
   <script>
@@ -518,7 +528,6 @@
       form: document.getElementById("rangeForm"),
       start: document.getElementById("startInput"),
       end: document.getElementById("endInput"),
-      refresh: document.getElementById("refreshButton"),
       expand: document.getElementById("expandExchanges"),
       status: document.getElementById("status"),
       summary: document.getElementById("summary"),
@@ -531,6 +540,8 @@
     const pct = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const dayMs = 24 * 60 * 60 * 1000;
     let coverageData = null;
+    let calendarEnd = todayDateString(), pendingStart = null, hoverDate = null;
+    const dates = document.getElementById("dateSquares");
     const exchangeOpenState = new Map();
     const filterState = { exchange: null, family: null };
     const filterNames = { exchange: "exchanges", family: "families" };
@@ -718,6 +729,7 @@
     }
 
     function updateDateControls() {
+      paintDateSquares();
       const today = todayDateString();
       els.end.setCustomValidity("");
       // Reassigning max can clear the native date editor's incomplete segments.
@@ -764,7 +776,6 @@
     }
 
     function setLoading(loading) {
-      els.refresh.disabled = loading;
       els.status.textContent = loading ? "loading" : `updated ${new Date().toISOString().slice(11, 19)}Z`;
     }
 
@@ -910,7 +921,9 @@
             ${(coverageData.daily_dates || []).map((date, index) => {
               const value = Math.max(0, Math.min(100, instrument.daily_coverage?.[index] || 0));
               const label = `${date} UTC: ${pct.format(value)}% covered within the selected range`;
-              return `<div class="coverage-day" tabindex="0" role="img" aria-label="${esc(label)}" title="${esc(label)}" style="--fill:${value}%"><span aria-hidden="true">${date.slice(-2)}</span></div>`;
+              const month = new Date(`${date}T00:00:00Z`).toLocaleDateString("en", { month: "short", timeZone: "UTC" });
+              const dayLabel = `<span>${month}</span><span>${date.slice(-2)}</span>`;
+              return `<div class="coverage-day" tabindex="0" role="img" aria-label="${esc(label)}" title="${esc(label)}" style="--fill:${value}%"><span aria-hidden="true">${dayLabel}</span></div>`;
             }).join("")}
           </div></td>
         </tr>
@@ -985,21 +998,76 @@
       updateExpandButton();
     }, true);
 
-    els.start.addEventListener("input", updateDateControls);
-    els.end.addEventListener("input", updateDateControls);
-    els.form.addEventListener("submit", (event) => {
+    function renderDateSquares() {
+      document.getElementById("calendarLabel").textContent = `${addUtcDays(calendarEnd, -59)} – ${calendarEnd} · UTC`;
+      dates.innerHTML = Array.from({ length: 60 }, (_, index) => {
+        const date = addUtcDays(calendarEnd, index - 59);
+        const month = new Date(`${date}T00:00:00Z`).toLocaleDateString("en", { month: "short", timeZone: "UTC" });
+        return `<button type="button" class="date-square" data-date="${date}" aria-label="${date} UTC" title="${date} UTC" aria-pressed="false"><span class="square-month">${month}</span><span>${date.slice(-2)}</span></button>`;
+      }).join("");
+      paintDateSquares();
+    }
+    function paintDateSquares() {
+      const from = pendingStart || els.start.value;
+      const to = pendingStart ? (hoverDate || pendingStart) : els.end.value;
+      const [left, right] = [from, to].sort();
+      for (const button of dates.querySelectorAll("[data-date]")) {
+        const date = button.dataset.date;
+        const selected = date >= left && date <= right;
+        button.disabled = date > todayDateString();
+        button.classList.toggle("selected", selected);
+        button.classList.toggle("preview", selected && pendingStart !== null);
+        button.classList.toggle("endpoint", selected && (date === left || date === right));
+        button.setAttribute("aria-pressed", String(selected));
+      }
+      document.getElementById("startDateLabel").textContent = pendingStart ? left : els.start.value;
+      document.getElementById("endDateLabel").textContent = pendingStart ? right : els.end.value;
+      for (const button of document.querySelectorAll("[data-bound]")) {
+        const bound = button.dataset.bound;
+        const date = addUtcDays(els[bound].value, Number(button.dataset.step));
+        button.disabled = !date || date > todayDateString() || (bound === "start" ? date > els.end.value : date < els.start.value);
+      }
+    }
+    for (const [id, days] of [["calendarEarlier", -15], ["calendarLater", 15]]) {
+      document.getElementById(id).addEventListener("click", () => {
+        calendarEnd = addUtcDays(calendarEnd, days);
+        renderDateSquares();
+      });
+    }
+    document.getElementById("rangeControls").addEventListener("click", event => {
+      const button = event.target.closest("[data-bound]");
+      if (!button || button.disabled) return;
+      pendingStart = hoverDate = null;
+      if (shiftDate(button.dataset.bound, Number(button.dataset.step))) loadCoverage();
+    });
+    dates.addEventListener("click", event => {
+      const button = event.target.closest("[data-date]");
+      if (!button || button.disabled) return;
+      const date = button.dataset.date;
+      if (pendingStart === null) {
+        pendingStart = date; hoverDate = null; paintDateSquares();
+      } else {
+        const [start, end] = [pendingStart, date].sort();
+        pendingStart = hoverDate = null;
+        if (commitDateRange(start, end, "range")) loadCoverage();
+      }
+    });
+    function previewDate(event) {
+      const button = event.target.closest("[data-date]");
+      if (pendingStart === null || !button || button.disabled) return;
+      hoverDate = button.dataset.date;
+      paintDateSquares();
+    }
+    dates.addEventListener("pointerover", previewDate);
+    dates.addEventListener("focusin", previewDate);
+    dates.addEventListener("pointerleave", () => { hoverDate = null; paintDateSquares(); });
+    dates.addEventListener("keydown", event => {
+      if (event.key === "Escape") { pendingStart = hoverDate = null; paintDateSquares(); }
+    });
+    els.form.addEventListener("submit", event => {
       event.preventDefault();
+      pendingStart = hoverDate = null;
       loadCoverage({ refresh: true });
-    });
-    document.querySelectorAll("[data-shift-field]").forEach((button) => {
-      button.addEventListener("click", () => {
-        if (shiftDate(button.dataset.shiftField, Number(button.dataset.days))) loadCoverage();
-      });
-    });
-    document.querySelectorAll("[data-shift-range]").forEach((button) => {
-      button.addEventListener("click", () => {
-        if (shiftRange(Number(button.dataset.shiftRange))) loadCoverage();
-      });
     });
 
     readFilters();
@@ -1055,6 +1123,7 @@
       root?.querySelector('[data-action="toggle"]').focus();
     });
     window.addEventListener('popstate', () => {
+      pendingStart = hoverDate = null;
       readFilters();
       closeFilters();
       renderFilters();
@@ -1066,6 +1135,7 @@
       loadCoverage();
     });
 
+    renderDateSquares();
     setDefaultDateRange();
     const initialParams = new URLSearchParams(window.location.search);
     if (initialParams.has("start") || initialParams.has("end")) {
