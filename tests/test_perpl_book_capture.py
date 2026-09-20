@@ -1,0 +1,73 @@
+"""Capture before/after the ABI upgrade, with expiry, renewal and queue changes."""
+import csv
+import json
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+
+from algo_trading.capture import Capturer, ClockSampler, DataCaptureSpec, TradeSampler
+from algo_trading.signals import BookField, TradeAttrImpulse
+from tests.perpl_rpc_fixture import FIRST_BLOCK, LAST_OFFSET, START, rpc_server
+
+REPO = Path(__file__).resolve().parents[1]
+FIXTURE = REPO / 'tests/fixtures/perpl_book'
+
+
+def build_binaries():
+    subprocess.run(['cargo', 'build', '-q', '-p', 'algo-mm-market-data-backfill',
+                    '--bin', 'perpl_backfill', '-p', 'algo-mm-signal-dump', '--bin', 'signal_dump'],
+                   cwd=REPO, check=True)
+
+
+def write_fixture(root, span=241):
+    with rpc_server() as url:
+        # Do not inherit deployment credentials, publishers, or .env settings.
+        env = {k: os.environ[k] for k in ('PATH', 'HOME') if k in os.environ}
+        env.update(RPC_URL=url, RPC_WEBSOCKET_URL='ws://127.0.0.1:1',
+                   PERPL_MARKET_DATA_CONFIG=str(REPO/'crates/market_data/config/perpl-market-data.json'),
+                   MARKET_DATA_ROOT=str(root/'market_data'), START_BLOCK=str(FIRST_BLOCK),
+                   END_BLOCK=str(FIRST_BLOCK+LAST_OFFSET), CONFIRMATIONS='0',
+                   RPC_LOG_BLOCK_SPAN=str(span), AVRO_CODEC='null')
+        subprocess.run([str(REPO/'target/debug/perpl_backfill')], cwd=root, env=env,
+                       check=True, capture_output=True, text=True)
+
+
+def capture_fixture(root):
+    instrument = 'PERPL.MONAUSDP'
+    signals = [BookField(instrument, side, field, 0)
+               for side, field in [('bid','price'), ('bid','quantity'),
+                                   ('ask','quantity'), ('ask','price')]]
+    signals += [TradeAttrImpulse(instrument,'signed_quantity'), TradeAttrImpulse(instrument,'price')]
+    out = root/'capture.csv'
+    spec = DataCaptureSpec(signals=signals, capture_signals=signals,
+                           samplers=[ClockSampler(500), TradeSampler(instrument, intra_packet=True)],
+                           start_ts=(START+1)*10**9, end_ts=(START+240)*10**9,
+                           output_path=str(out), output_format='csv')
+    Capturer.capture_data(spec, binary_path=REPO/'target/debug/signal_dump',
+                          env={'MARKET_DATA_ROOT':str(root/'market_data')})
+    return out.read_text()
+
+
+class PerplBookCaptureTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        build_binaries()
+
+    def test_upgrade_and_expiry_capture(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_fixture(root)
+            capture = capture_fixture(root)
+            self.assertGreaterEqual(len(list(csv.DictReader(capture.splitlines()))),200)
+            expected = FIXTURE/'book.csv'
+            # Explicit regeneration only; normal runs never rewrite baselines.
+            if os.environ.get('REGENERATE_PERPL_CAPTURE') == '1':
+                expected.parent.mkdir(parents=True, exist_ok=True)
+                expected.write_text(capture)
+            self.assertEqual(capture, expected.read_text())
+
+
+if __name__ == '__main__':
+    unittest.main()
