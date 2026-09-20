@@ -1,3 +1,43 @@
+// Group UTC hours from the selected range. Missing values remain gaps.
+function hourlyChartBuckets(rows, start, end) {
+  const hourMs = 3600000, startMs = Date.parse(`${start}T00:00:00Z`);
+  const hours = Math.round((Date.parse(`${end}T00:00:00Z`) - startMs) / hourMs) + 24;
+  // Preserve hourly detail through 200 points, then use the smallest allowed period.
+  // Ranges of 200+ days use the largest allowed period even if the bar limit is exceeded.
+  const periods = [1, 2, 3, 4, 6, 8, 12, 24];
+  const bucketHours = hours <= 200 ? 1 : periods.find(size => Math.ceil(hours / size) < 200) ?? 24;
+  const buckets = Array.from({ length: Math.ceil(hours / bucketHours) }, () => ({}));
+  const sumFields = ['notional', 'base_volume', 'buy_notional', 'sell_notional'];
+  const meanFields = ['start_price', 'min_trade_price', 'max_trade_price', 'avg_bbo_spread_bps',
+    ...[100, 1000, 10000, 25000, 50000, 100000].map(n => `spread_bps_${n}`)];
+  const fields = [...sumFields, ...meanFields];
+  const counts = buckets.map(() => ({}));
+  for (const row of rows) {
+    const hour = Math.round((Date.parse(`${row.date}T00:00:00Z`) - startMs) / hourMs) + row.hour;
+    if (!Number.isInteger(hour) || hour < 0 || hour >= hours) continue;
+    const index = Math.floor(hour / bucketHours);
+    for (const field of fields) {
+      if (!Number.isFinite(row[field])) continue;
+      buckets[index][field] = (buckets[index][field] ?? 0) + row[field];
+      counts[index][field] = (counts[index][field] ?? 0) + 1;
+    }
+  }
+  buckets.forEach((bucket, index) => {
+    for (const field of fields) {
+      if (!counts[index][field]) bucket[field] = null;
+      else if (meanFields.includes(field)) bucket[field] /= counts[index][field];
+    }
+  });
+  const stamp = hour => new Date(startMs + hour * hourMs).toISOString().slice(0, 16).replace('T', ' ');
+  const label = index => {
+    const from = stamp(index * bucketHours);
+    if (bucketHours === 1) return from;
+    const to = stamp(Math.min(hours, (index + 1) * bucketHours));
+    return `${from} - ${from.slice(0, 10) === to.slice(0, 10) ? to.slice(11) : to}`;
+  };
+  return { hours, bucketHours, buckets, startMs, label };
+}
+
 // Widen the SVG coordinate space, preserving the previous chart height.
 function hourlyChartDimensions(container, hours, step) {
   const originalWidth = Math.max(1000, Math.ceil(hours / step) * 60 + 66);
@@ -13,10 +53,8 @@ function hourlyChartDimensions(container, hours, step) {
 function renderSpreadCharts(container, rows, start, end, enabled = [true, true, true, true, true, true]) {
   container.replaceChildren();
   if (!rows.length) return;
-  const hourMs = 3600000;
-  const startMs = Date.parse(`${start}T00:00:00Z`);
-  const hours = Math.round((Date.parse(`${end}T00:00:00Z`) - startMs) / hourMs) + 24;
-  const buckets = new Map(rows.map(row => [Math.round((Date.parse(`${row.date}T00:00:00Z`) - startMs) / hourMs) + row.hour, row]));
+  const { hours, bucketHours, buckets, startMs, label } = hourlyChartBuckets(rows, start, end);
+  const hourMs = 3600000, count = buckets.length;
   const thresholds = [100, 1000, 10000, 25000, 50000, 100000];
   const labels = ['$100', '$1k', '$10k', '$25k', '$50k', '$100k'];
   const colors = ['#2563eb', '#0d9488', '#b45309', '#dc2626', '#0891b2', '#9333ea'];
@@ -24,8 +62,8 @@ function renderSpreadCharts(container, rows, start, end, enabled = [true, true, 
   const { width, minWidth, left, right } = hourlyChartDimensions(container, hours, step);
   const height = 300, top = 16, bottom = 54;
   const plotWidth = width - left - right, plotHeight = height - top - bottom;
-  const x = hour => left + (hour + 0.5) / hours * plotWidth;
-  let axis = spreadChartAxis(rows, thresholds, enabled);
+  const x = index => left + (index + 0.5) / count * plotWidth;
+  let axis = spreadChartAxis(buckets, thresholds, enabled);
   const y = value => top + (axis.max - value) / axis.max * plotHeight;
   const stamp = hour => new Date(startMs + hour * hourMs).toISOString();
   const fmt = value => value == null ? 'No data' : `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value)} bps`;
@@ -35,14 +73,15 @@ function renderSpreadCharts(container, rows, start, end, enabled = [true, true, 
   let ticks = '';
   for (let hour = 0; hour < hours; hour += step) {
     const date = stamp(hour);
-    ticks += `<text x="${x(hour)}" y="${height - 30}" text-anchor="middle">${date.slice(11, 13)}:00</text>`;
-    if (hour % 24 === 0) ticks += `<text x="${x(hour)}" y="${height - 12}" text-anchor="middle">${date.slice(5, 10)}</text>`;
+    ticks += `<line x1="${x(hour / bucketHours)}" x2="${x(hour / bucketHours)}" y1="${top}" y2="${height - bottom}" stroke="var(--line)"/>`;
+    ticks += `<text x="${x(hour / bucketHours)}" y="${height - 30}" text-anchor="middle">${date.slice(11, 13)}:00</text>`;
+    if (hour % 24 === 0) ticks += `<text x="${x(hour / bucketHours)}" y="${height - 12}" text-anchor="middle">${date.slice(5, 10)}</text>`;
   }
   const renderSeries = () => thresholds.map((threshold, index) => {
     if (!enabled[index]) return '';
     let path = '', connected = false, dots = '';
-    for (let hour = 0; hour < hours; hour++) {
-      const value = buckets.get(hour)?.[`spread_bps_${threshold}`];
+    for (let hour = 0; hour < count; hour++) {
+      const value = buckets[hour]?.[`spread_bps_${threshold}`];
       if (value == null || !Number.isFinite(value)) { connected = false; continue; }
       path += `${connected ? 'L' : 'M'}${x(hour)},${y(value)} `;
       dots += `<circle cx="${x(hour)}" cy="${y(value)}" r="2"/>`;
@@ -50,33 +89,33 @@ function renderSpreadCharts(container, rows, start, end, enabled = [true, true, 
     }
     return `<g class="spread-series"><path d="${path}" fill="none" stroke="${colors[index]}" stroke-width="2"/><g fill="${colors[index]}">${dots}</g></g>`;
   }).join('');
-  card.innerHTML = `<h2>Hourly spreads <span class="source">bps · UTC</span></h2>
+  card.innerHTML = `<h2>Spreads <span class="source">bps · UTC · ${bucketHours}h periods</span></h2>
     <div class="spread-chart-body">
     <div class="spread-toggles" role="group" aria-label="Spread series" style="right: ${right / width * 100}%">
       ${labels.map((label, index) => `<button type="button" aria-pressed="${enabled[index]}" aria-label="${label} spread" style="--series-color:${colors[index]}">${label.slice(1)}</button>`).join('')}
     </div>
-    <div class="chart-scroll"><svg style="min-width: ${minWidth}px" viewBox="0 0 ${width} ${height}" role="img" aria-label="Hourly spreads in basis points, UTC">
+    <div class="chart-scroll"><svg style="min-width: ${minWidth}px" viewBox="0 0 ${width} ${height}" role="img" aria-label="Spreads in basis points, ${bucketHours}-hour periods, UTC">
       <defs><clipPath id="spread-clip"><rect x="${left}" y="${top}" width="${plotWidth}" height="${plotHeight}"/></clipPath></defs>
       <g fill="var(--muted)" font-size="11"><g class="spread-grid">${renderGrid()}</g>${ticks}</g>
       <g class="spread-series-container" clip-path="url(#spread-clip)">${renderSeries()}</g>
       <line class="cursor" y1="${top}" y2="${height - bottom}" stroke="var(--muted)" stroke-dasharray="3 3" visibility="hidden"/>
-      <rect class="hover-area" x="${left}" y="${top}" width="${plotWidth}" height="${plotHeight}" fill="transparent" tabindex="0" role="slider" aria-label="Hourly bucket; use arrow keys" aria-valuemin="0" aria-valuemax="${hours - 1}" aria-valuenow="0"/>
+      <rect class="hover-area" x="${left}" y="${top}" width="${plotWidth}" height="${plotHeight}" fill="transparent" tabindex="0" role="slider" aria-label="${bucketHours}-hour period; use arrow keys" aria-valuemin="0" aria-valuemax="${count - 1}" aria-valuenow="0"/>
     </svg></div></div><div class="chart-tooltip" role="tooltip" hidden></div>`;
   container.append(card);
   card.querySelectorAll('.spread-toggles button').forEach((button, index) => {
     button.addEventListener('click', () => {
       enabled[index] = !enabled[index];
       button.setAttribute('aria-pressed', String(enabled[index]));
-      axis = spreadChartAxis(rows, thresholds, enabled);
+      axis = spreadChartAxis(buckets, thresholds, enabled);
       card.querySelector('.spread-grid').innerHTML = renderGrid();
       card.querySelector('.spread-series-container').innerHTML = renderSeries();
       card.querySelector('.chart-tooltip').hidden = true;
       card.querySelector('.cursor').setAttribute('visibility', 'hidden');
     });
   });
-  attachHourlyChartTooltip(card, hours, x, left, plotWidth, hour => {
-    const row = buckets.get(hour), date = stamp(hour);
-    return `${date.slice(0, 10)} ${date.slice(11, 13)}:00 UTC\n` + thresholds.flatMap((n, i) => enabled[i] ? [`${labels[i]}: ${fmt(row?.[`spread_bps_${n}`])}`] : []).join('\n');
+  attachHourlyChartTooltip(card, count, x, left, plotWidth, hour => {
+    const row = buckets[hour];
+    return `${label(hour)}\n` + thresholds.flatMap((n, i) => enabled[i] ? [`${labels[i]}: ${fmt(row?.[`spread_bps_${n}`])}`] : []).join('\n');
   }, true);
 }
 
@@ -155,30 +194,31 @@ function roundChartAxis(values, zeroBased = false) {
 
 function renderNotionalPriceChart(container, rows, start, end) {
   if (!rows.length) return;
-  const hourMs = 3600000, startMs = Date.parse(`${start}T00:00:00Z`);
-  const hours = Math.round((Date.parse(`${end}T00:00:00Z`) - startMs) / hourMs) + 24;
-  const buckets = new Map(rows.map(row => [Math.round((Date.parse(`${row.date}T00:00:00Z`) - startMs) / hourMs) + row.hour, row]));
+  const { hours, bucketHours, buckets, startMs, label } = hourlyChartBuckets(rows, start, end);
+  const hourMs = 3600000, count = buckets.length;
+  const priceLabel = bucketHours === 1 ? 'Start price' : 'Average start price';
   const step = hours <= 24 ? 3 : hours <= 48 ? 6 : hours <= 96 ? 12 : 24;
   const { width, minWidth, left, right } = hourlyChartDimensions(container, hours, step);
   const height = 300;
   const top = 30, bottom = 54;
   const plotWidth = width - left - right, plotHeight = height - top - bottom;
-  const x = hour => left + (hour + 0.5) / hours * plotWidth;
-  const notionalAxis = roundChartAxis(rows.map(row => row.notional), true);
-  const priceAxis = roundChartAxis(rows.map(row => row.start_price));
+  const x = index => left + (index + 0.5) / count * plotWidth;
+  const notionalAxis = roundChartAxis(buckets.map(row => row.notional), true);
+  const priceAxis = roundChartAxis(buckets.map(row => row.start_price));
   const y = (axis, value) => top + (axis.max - value) / (axis.max - axis.min) * plotHeight;
   const stamp = hour => new Date(startMs + hour * hourMs).toISOString();
   const grid = notionalAxis.ticks.map(value => `<line x1="${left}" x2="${width - right}" y1="${y(notionalAxis, value)}" y2="${y(notionalAxis, value)}" stroke="var(--line)"/><text x="${left - 8}" y="${y(notionalAxis, value) + 4}" text-anchor="end">${notionalAxis.format(value)}</text>`).join('');
   const priceTicks = priceAxis.ticks.map(value => `<text x="${width - right + 8}" y="${y(priceAxis, value) + 4}">${priceAxis.format(value)}</text>`).join('');
   let ticks = '', bars = '', path = '', dots = '', connected = false;
-  const barWidth = plotWidth / hours * 0.7;
-  for (let hour = 0; hour < hours; hour++) {
-    if (hour % step === 0) {
-      const date = stamp(hour);
-      ticks += `<text x="${x(hour)}" y="${height - 30}" text-anchor="middle">${date.slice(11, 13)}:00</text>`;
-      if (hour % 24 === 0) ticks += `<text x="${x(hour)}" y="${height - 12}" text-anchor="middle">${date.slice(5, 10)}</text>`;
-    }
-    const row = buckets.get(hour);
+  const barWidth = plotWidth / count * 0.7;
+  for (let hour = 0; hour < hours; hour += step) {
+    const date = stamp(hour);
+    ticks += `<line x1="${x(hour / bucketHours)}" x2="${x(hour / bucketHours)}" y1="${top}" y2="${height - bottom}" stroke="var(--line)"/>`;
+    ticks += `<text x="${x(hour / bucketHours)}" y="${height - 30}" text-anchor="middle">${date.slice(11, 13)}:00</text>`;
+    if (hour % 24 === 0) ticks += `<text x="${x(hour / bucketHours)}" y="${height - 12}" text-anchor="middle">${date.slice(5, 10)}</text>`;
+  }
+  for (let hour = 0; hour < count; hour++) {
+    const row = buckets[hour];
     if (row?.notional != null && Number.isFinite(row.notional)) {
       const barY = y(notionalAxis, row.notional);
       bars += `<rect x="${x(hour) - barWidth / 2}" y="${barY}" width="${barWidth}" height="${Math.max(0, y(notionalAxis, 0) - barY)}"/>`;
@@ -190,19 +230,19 @@ function renderNotionalPriceChart(container, rows, start, end) {
   }
   const card = document.createElement('div');
   card.className = 'spread-chart';
-  card.innerHTML = `<h2>Notional traded and start price <span class="source">UTC</span></h2>
-    <div class="chart-legend"><span><i style="background:#2563eb;height:10px"></i>Notional traded · left axis</span><span><i style="background:#b45309"></i>Start price · right axis</span></div>
-    <div class="chart-scroll"><svg style="min-width: ${minWidth}px" viewBox="0 0 ${width} ${height}" role="img" aria-label="Hourly notional traded as bars with start price as a line, UTC">
+  card.innerHTML = `<h2>Notional traded and ${priceLabel.toLowerCase()} <span class="source">UTC · ${bucketHours}h periods</span></h2>
+    <div class="chart-legend"><span><i style="background:#2563eb;height:10px"></i>Notional traded · left axis</span><span><i style="background:#b45309"></i>${priceLabel} · right axis</span></div>
+    <div class="chart-scroll"><svg style="min-width: ${minWidth}px" viewBox="0 0 ${width} ${height}" role="img" aria-label="Notional traded as bars with ${priceLabel.toLowerCase()} as a line, ${bucketHours}-hour periods, UTC">
       <g fill="var(--muted)" font-size="11"><text x="${left}" y="14">Notional</text><text x="${width - right}" y="14" text-anchor="end">Price</text>${grid}${priceTicks}${ticks}</g>
       <g class="notional-bars" fill="#2563eb" fill-opacity="0.55">${bars}</g>
       <g class="start-price-series"><path d="${path}" fill="none" stroke="#b45309" stroke-width="2"/><g fill="#b45309">${dots}</g></g>
       <line class="cursor" y1="${top}" y2="${height - bottom}" stroke="var(--muted)" stroke-dasharray="3 3" visibility="hidden"/>
-      <rect class="hover-area" x="${left}" y="${top}" width="${plotWidth}" height="${plotHeight}" fill="transparent" tabindex="0" role="slider" aria-label="Notional and price hourly bucket; use arrow keys" aria-valuemin="0" aria-valuemax="${hours - 1}" aria-valuenow="0"/>
+      <rect class="hover-area" x="${left}" y="${top}" width="${plotWidth}" height="${plotHeight}" fill="transparent" tabindex="0" role="slider" aria-label="Notional and price ${bucketHours}-hour period; use arrow keys" aria-valuemin="0" aria-valuemax="${count - 1}" aria-valuenow="0"/>
     </svg></div><div class="chart-tooltip" role="tooltip" hidden></div>`;
   container.append(card);
   const fmt = (value, decimals) => value == null ? 'No data' : new Intl.NumberFormat(undefined, { maximumFractionDigits: decimals }).format(value);
-  attachHourlyChartTooltip(card, hours, x, left, plotWidth, hour => {
-    const row = buckets.get(hour), date = stamp(hour);
-    return `${date.slice(0, 10)} ${date.slice(11, 13)}:00 UTC\nNotional traded: ${fmt(row?.notional, 2)}\nStart price: ${fmt(row?.start_price, 8)}`;
+  attachHourlyChartTooltip(card, count, x, left, plotWidth, hour => {
+    const row = buckets[hour];
+    return `${label(hour)}\nNotional traded: ${fmt(row?.notional, 2)}\n${priceLabel}: ${fmt(row?.start_price, 8)}`;
   }, true);
 }
