@@ -45,6 +45,19 @@ The generated bundle can include:
 - environment-file template.
 - install instructions.
 
+### Missing segment files
+
+Spool ingestion moves entries whose segment file is missing into
+`<segment_spool_root>/retry/`. The original event is preserved. A JSON report
+under `retry/errors/` records the missing path, error, and last check time.
+The job reports `missing_event_count` and `missing_events`, then continues with
+valid entries. Database, permission, and other storage errors still fail the job.
+
+Every ingest run retries both the main queue and the retry queue. Restore the
+segment at its recorded path to retry it automatically. Only events successfully
+imported into PostgreSQL are removed; their retry reports are removed as well.
+Do not delete a retry event until its missing data has been investigated.
+
 ## Host Deployment
 
 For host bootstrapping and installation, see the deployment host helpers in

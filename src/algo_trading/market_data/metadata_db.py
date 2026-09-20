@@ -27,6 +27,11 @@ from algo_trading.market_data.catalog import (
     segment_from_path,
     write_manifest,
 )
+from algo_trading.market_data.spool_retry import (
+    acknowledge_event,
+    preserve_missing_event,
+    spool_event_paths,
+)
 
 DEFAULT_DATABASE_URL_ENV = "MARKET_DATA_SEGMENTS_DATABASE_URL"
 DEFAULT_TABLE_NAME = "market_data_segments"
@@ -58,6 +63,7 @@ LOCAL_UPDATE_STATUSES = ("closed_local", "upload_pending")
 class SpoolIngestBatch:
     row_count: int
     event_paths: tuple[Path, ...]
+    missing_events: tuple[dict[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -292,7 +298,9 @@ def write_spool_segments_csv(
     config_index = MarketConfigIndex.from_paths(
         _catalog_config_paths(config_paths or [], include_default_configs=include_default_configs)
     )
-    event_paths = tuple(sorted(spool_root.glob("*.json"))) if spool_root.exists() else ()
+    event_paths = spool_event_paths(spool_root)
+    imported_paths = []
+    missing_events = []
     count = 0
     with output_path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=SEGMENT_COLUMNS)
@@ -305,16 +313,16 @@ def write_spool_segments_csv(
             path = Path(raw_path)
             if not path.is_absolute():
                 path = market_data_root / path
-            segment = segment_from_path(
-                market_data_root,
-                path,
-                config_index,
-                closed_only=True,
-            )
-            if segment is None:
-                raise ValueError(f"segment spool event {event_path} did not map to a closed segment")
-            writer.writerow(
-                segment_row(
+            try:
+                segment = segment_from_path(
+                    market_data_root,
+                    path,
+                    config_index,
+                    closed_only=True,
+                )
+                if segment is None:
+                    raise ValueError(f"segment spool event {event_path} did not map to a closed segment")
+                row = segment_row(
                     market_data_root=market_data_root,
                     segment=segment,
                     data_prefix=data_prefix,
@@ -322,9 +330,18 @@ def write_spool_segments_csv(
                     codec=codec,
                     closed_at=str(payload.get("created_at") or _file_mtime_iso(path)),
                 )
-            )
+            except FileNotFoundError as error:
+                # Only a missing segment is recoverable, not a missing config or queue file.
+                if error.filename is None or Path(error.filename).absolute() != path.absolute():
+                    raise
+                missing_events.append(preserve_missing_event(spool_root, event_path, path, error))
+                continue
+            writer.writerow(row)
+            imported_paths.append(event_path)
             count += 1
-    return SpoolIngestBatch(row_count=count, event_paths=event_paths)
+    return SpoolIngestBatch(
+        row_count=count, event_paths=tuple(imported_paths), missing_events=tuple(missing_events)
+    )
 
 
 def segment_row(
@@ -520,6 +537,7 @@ def ingest_segment_spool(
             result = subprocess.CompletedProcess([psql_bin], 0, "", "")
             result.segment_rows = 0  # type: ignore[attr-defined]
             result.event_rows = 0  # type: ignore[attr-defined]
+            result.missing_events = batch.missing_events  # type: ignore[attr-defined]
             return result
         result = _run_upsert_csv(
             csv_path=csv_path,
@@ -530,9 +548,10 @@ def ingest_segment_spool(
             runner=runner,
         )
         for event_path in batch.event_paths:
-            event_path.unlink()
+            acknowledge_event(Path(spool_root), event_path)
         result.segment_rows = batch.row_count  # type: ignore[attr-defined]
         result.event_rows = len(batch.event_paths)  # type: ignore[attr-defined]
+        result.missing_events = batch.missing_events  # type: ignore[attr-defined]
         return result
 
 
@@ -804,6 +823,8 @@ def main(argv: list[str] | None = None) -> int:
                     "table": args.table_name,
                     "segment_rows": getattr(result, "segment_rows", None),
                     "event_rows": getattr(result, "event_rows", None),
+                    "missing_event_count": len(getattr(result, "missing_events", ())),
+                    "missing_events": getattr(result, "missing_events", ()),
                     "database_url_env": args.database_url_env,
                 },
                 indent=2,
