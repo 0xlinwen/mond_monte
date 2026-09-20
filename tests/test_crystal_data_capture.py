@@ -1,4 +1,4 @@
-"""Real MON/USDC capture from the five minutes ending 2026-09-20 05:44:28 UTC."""
+"""Real MON/USDC capture from the ten minutes ending 2026-09-20 06:22:50 UTC."""
 
 import csv
 import json
@@ -14,7 +14,7 @@ from algo_trading.signals import BookField, TradeAttrImpulse
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
-STEM = "crystal_monusdc_2026-09-20_053928_054428"
+STEM = "crystal_monusdc_2026-09-20_061250_062250"
 INSTRUMENT = "CRYSTAL.MONUSDC"  # WMON/USDC uses the configured canonical symbol.
 
 
@@ -36,8 +36,8 @@ def capture_spec(output_path):
             BookSampler(instrument=INSTRUMENT, bbo_quantity_only=True),
             TradeSampler(instrument=INSTRUMENT),
         ],
-        start_ts="2026-09-20T05:39:28 GMT",
-        end_ts="2026-09-20T05:44:28 GMT",
+        start_ts="2026-09-20T06:12:50 GMT",
+        end_ts="2026-09-20T06:22:50 GMT",
         output_path=str(output_path),
         output_format="csv",
     )
@@ -63,7 +63,7 @@ class CrystalDataCaptureTests(unittest.TestCase):
     def test_expected_book_changes(self):
         with (FIXTURES / f"{STEM}.csv").open() as handle:
             rows = list(csv.DictReader(handle))
-        self.assertEqual(len(rows), 302)
+        self.assertEqual(len(rows), 601)
         states = []
         for row in rows:
             state = tuple(row[name] for name in (
@@ -72,36 +72,57 @@ class CrystalDataCaptureTests(unittest.TestCase):
             ))
             if not states or state != states[-1][1]:
                 states.append((row["timestamp"], state))
-            self.assertEqual(row["trade_signed_quantity"], "0.000000")
-            self.assertEqual(row["trade_price"], "0.000000")
         self.assertEqual(states, [
-            ("1789882769000000000", ("", "", "", "")),
-            ("1789882831000000000", ("0.020000", "250.000000", "", "")),
-            ("1789882984000000000", ("0.020000", "250.000000", "166.666667", "0.030000")),
-            ("1789883028000000000", ("0.020000", "500.000000", "166.666667", "0.030000")),
+            ("1789884771000000000", ("0.024000", "208.333333", "", "")),
+            ("1789884908000000000", ("0.024000", "208.333333", "250.000000", "0.030000")),
+            ("1789885224000000000", ("0.020000", "250.000000", "250.000000", "0.030000")),
         ])
+        trades = [row for row in rows if float(row["trade_signed_quantity"]) != 0]
+        # The maker Fill event must not duplicate the aggregate taker Trade.
+        self.assertEqual(len(trades), 1)
+        self.assertEqual(trades[0]["timestamp"], "1789885224000000000")
+        self.assertEqual(trades[0]["trade_signed_quantity"], "-208.343751")
+        # Replay reports net quote proceeds / base input, including fees.
+        self.assertEqual(trades[0]["trade_price"], "0.023992")
+        for row in rows:
+            if row not in trades:
+                self.assertEqual(row["trade_price"], "0.000000")
 
-    def test_capture_window_and_order_evidence(self):
+
+    def test_capture_window_and_trade_evidence(self):
         manifest = json.loads((FIXTURES / f"{STEM}.json").read_text())
-        self.assertEqual(manifest["start_utc"], "2026-09-20T05:39:28Z")
-        self.assertEqual(manifest["end_utc"], "2026-09-20T05:44:28Z")
+        self.assertEqual(manifest["start_utc"], "2026-09-20T06:12:50Z")
+        self.assertEqual(manifest["end_utc"], "2026-09-20T06:22:50Z")
         self.assertEqual(manifest["blocks"], manifest["end_block"] - manifest["start_block"] + 1)
         self.assertTrue((Path(__file__).parents[1] / manifest["archive"]).is_file())
-        orders = []
-        for log in manifest["logs"]:
-            self.assertEqual(log["topics"][0],
-                "0x7ebb55d14fb18179d0ee498ab0f21c070fad7368e44487d51cdac53d6f74812c")
-            self.assertFalse(log["removed"])
-            data = bytes.fromhex(log["data"][2:])
-            self.assertEqual(int.from_bytes(data[:32], "big"), 32)
-            self.assertEqual(int.from_bytes(data[32:64], "big"), 32)
-            packed = int.from_bytes(data[64:], "big")
-            orders.append((packed >> 252, (packed >> 168) & ((1 << 80) - 1), packed & ((1 << 112) - 1)))
-        self.assertEqual(orders, [
-            (2, 20_000_000, 5_000_000),
-            (3, 30_000_000, 166_666_666_666_666_666_667),
-            (2, 20_000_000, 5_000_000),
-        ])
+        target = "0x4a3730361919fca98013c353e274dac3e21490543b3d860a518ebbfc89ba4b79"
+        self.assertEqual(manifest["target_transaction"], target)
+        receipt = manifest["target_receipt"]
+        self.assertEqual(receipt["transactionHash"], target)
+        self.assertEqual(int(receipt["status"], 16), 1)
+        self.assertLessEqual(manifest["start_block"], int(receipt["blockNumber"], 16))
+        self.assertGreaterEqual(manifest["end_block"], int(receipt["blockNumber"], 16))
+        trade_topic = "0x9adcf0ad0cda63c4d50f26a48925cf6405df27d422a39c456b5f03f661c82982"
+        trades = [log for log in manifest["logs"] if log["topics"][0] == trade_topic]
+        self.assertEqual(len(trades), 1)
+        trade = trades[0]
+        self.assertEqual(trade["transactionHash"], target)
+        self.assertEqual(trade["blockHash"], receipt["blockHash"])
+        self.assertFalse(trade["removed"])
+        identity = ("address", "topics", "data", "blockHash", "blockNumber", "transactionHash", "logIndex")
+        self.assertIn(
+            tuple(trade[key] for key in identity),
+            [tuple(log[key] for key in identity) for log in receipt["logs"]],
+        )
+        data = bytes.fromhex(trade["data"][2:])
+        self.assertEqual(len(data), 160)
+        words = [int.from_bytes(data[i:i + 32], "big") for i in range(0, 160, 32)]
+        # Sell input, net quote proceeds, and the matching price before fees.
+        self.assertEqual(words, [0, 208_343_750_520_859_376_301, 4_998_500, 24_000_000, 24_000_000])
+        fills = [log for log in manifest["logs"] if log["topics"][0] ==
+                 "0xa195980963150be5fcca4acd6a80bf5a9de7f9c862258501b7c705e7d2c2d2f4"]
+        self.assertEqual(len(fills), 1)
+        self.assertEqual(fills[0]["transactionHash"], target)
 
 
 if __name__ == "__main__":
