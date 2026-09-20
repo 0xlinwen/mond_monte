@@ -4,6 +4,10 @@
     {
       "raw_symbol": "SPY",
       "symbol": "SPY"
+    },
+    {
+      "raw_symbol": "QQQ",
+      "symbol": "QQQ"
     }
   ]
 }

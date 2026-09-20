@@ -118,7 +118,7 @@ Checked-in canonical configs live under
 
 Databento support captures US equity data from `EQUS.MINI`. Set
 `DATABENTO_API_KEY` in the writer environment, and use
-`DATABENTO_MARKET_DATA_CONFIG` to point at the checked-in SPY config. The writer
+`DATABENTO_MARKET_DATA_CONFIG` to point at the checked-in equities config. The writer
 subscribes to Databento `MBP-1` for top-of-book updates and `Trades` for public
 trade prints.
 
@@ -146,8 +146,8 @@ data/
               <segment_start_ns>_<last_timestamp_ns>.avro
 ```
 
-The live bus source is `DATABENTO`, and the default instrument is
-`DATABENTO.SPY`.
+The live bus source is `DATABENTO`, and configured instruments include
+`DATABENTO.SPY` and `DATABENTO.QQQ`.
 
 ### Binance
 
