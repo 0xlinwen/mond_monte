@@ -219,24 +219,6 @@
       border-color: var(--accent);
     }
 
-    .instrument-toggle {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      height: auto;
-      padding: 4px 0;
-      border: 0;
-      background: transparent;
-      color: var(--accent-text);
-      font: inherit;
-      letter-spacing: 0;
-      text-transform: none;
-    }
-    .instrument-toggle:hover { background: transparent; }
-    .instrument-toggle .chevron { display: inline-block; transition: transform 120ms; }
-    .instrument-toggle[aria-expanded="true"] .chevron { transform: rotate(90deg); }
-    .daily-detail[hidden] { display: none; }
-    .daily-detail > td { padding: 12px 16px 16px; background: var(--grey-50); }
     .daily-grid { display: flex; flex-wrap: wrap; gap: 5px; }
     .coverage-day {
       position: relative;
@@ -428,13 +410,6 @@
       border-bottom: 0;
     }
 
-    .periods {
-      color: var(--muted);
-      font-size: 12px;
-      max-width: 360px;
-      text-align: left;
-    }
-
     .empty {
       display: none;
       padding: 28px;
@@ -528,7 +503,7 @@
         </div>
       </div>
       <div class="toolbar-spacer" aria-hidden="true"></div>
-      <button type="button" id="expandInstruments" disabled>Expand</button>
+      <button type="button" id="expandExchanges" disabled>Expand</button>
       <div class="toolbar-spacer" aria-hidden="true"></div>
       <button class="primary" id="refreshButton" type="submit">Refresh</button>
     </form>
@@ -544,7 +519,7 @@
       start: document.getElementById("startInput"),
       end: document.getElementById("endInput"),
       refresh: document.getElementById("refreshButton"),
-      expand: document.getElementById("expandInstruments"),
+      expand: document.getElementById("expandExchanges"),
       status: document.getElementById("status"),
       summary: document.getElementById("summary"),
       warnings: document.getElementById("warnings"),
@@ -556,7 +531,7 @@
     const pct = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const dayMs = 24 * 60 * 60 * 1000;
     let coverageData = null;
-    const expandedInstruments = new Set();
+    const exchangeOpenState = new Map();
     const filterState = { exchange: null, family: null };
     const filterNames = { exchange: "exchanges", family: "families" };
 
@@ -850,6 +825,9 @@
     }
 
     function render(data) {
+      for (const exchange of els.exchanges.querySelectorAll("details.exchange")) {
+        exchangeOpenState.set(exchange.dataset.exchange, exchange.open);
+      }
       els.summary.innerHTML = [
         metric("Exchanges", data.exchange_count, `${data.instrument_count} instruments`),
         metric("Segments", nf.format(data.file_count), "closed catalog windows"),
@@ -879,8 +857,9 @@
 
     function renderExchange(exchange) {
       const rows = (exchange.instruments || []).map(renderInstrument).join("");
+      const open = exchangeOpenState.get(exchange.name) ?? (filterState.exchange !== null || filterState.family !== null);
       return `
-        <details class="exchange" ${filterState.exchange !== null || filterState.family !== null ? "open" : ""}>
+        <details class="exchange" data-exchange="${esc(exchange.name)}" ${open ? "open" : ""}>
           <summary>
             <div class="exchange-name"><span class="caret"></span>${esc(exchange.name)}</div>
             <span class="pill ${coverageClass(exchange.coverage_pct)}">${pct.format(exchange.coverage_pct)}%</span>
@@ -908,7 +887,7 @@
                 <th>Segments</th>
                 <th>Data</th>
                 <th>Covered</th>
-                <th>Periods</th>
+                <th style="text-align: left">Daily coverage · UTC</th>
               </tr>
             </thead>
             <tbody>${rows}</tbody>
@@ -919,20 +898,15 @@
     }
 
     function renderInstrument(instrument) {
-      const expanded = expandedInstruments.has(instrument.id);
-      const detailId = `daily-${encodeURIComponent(instrument.id)}`;
       return `
         <tr>
-          <td><button type="button" class="instrument-toggle" data-instrument="${esc(instrument.id)}" aria-expanded="${expanded}" aria-controls="${esc(detailId)}"><span class="chevron" aria-hidden="true">▸</span>${esc(instrument.id)}</button></td>
+          <td>${esc(instrument.id)}</td>
           <td>${esc(instrument.raw_id)}</td>
           <td class="${coverageClass(instrument.coverage_pct)}">${pct.format(instrument.coverage_pct)}%</td>
           <td>${nf.format(instrument.file_count)}</td>
           <td>${humanBytes(instrument.data_size_bytes)}</td>
           <td>${humanDuration(instrument.covered_ns)}</td>
-          <td class="periods">${periodText(instrument.period_summary)}</td>
-        </tr>
-        <tr class="daily-detail" id="${esc(detailId)}" ${expanded ? "" : "hidden"}>
-          <td colspan="7"><div class="daily-grid" aria-label="${esc(instrument.id)} daily UTC coverage">
+          <td><div class="daily-grid" aria-label="${esc(instrument.id)} daily UTC coverage">
             ${(coverageData.daily_dates || []).map((date, index) => {
               const value = Math.max(0, Math.min(100, instrument.daily_coverage?.[index] || 0));
               const label = `${date} UTC: ${pct.format(value)}% covered within the selected range`;
@@ -941,12 +915,6 @@
           </div></td>
         </tr>
       `;
-    }
-
-    function periodText(period) {
-      if (!period?.count) return "";
-      const range = `${fmtIso(period.start)} - ${fmtIso(period.end)}`;
-      return period.count === 1 ? range : `${period.count} windows, ${range}`;
     }
 
     function coverageClass(value) {
@@ -999,33 +967,23 @@
     }
 
     function updateExpandButton() {
-      const buttons = [...els.exchanges.querySelectorAll(".instrument-toggle")];
-      const allExpanded = buttons.length > 0 && buttons.every(button => button.getAttribute("aria-expanded") === "true");
-      els.expand.textContent = allExpanded ? "Collapse" : "Expand";
-      els.expand.disabled = buttons.length === 0;
-    }
-
-    function setInstrumentExpanded(button, expanded) {
-      const id = button.dataset.instrument;
-      if (expanded) expandedInstruments.add(id); else expandedInstruments.delete(id);
-      button.setAttribute("aria-expanded", String(expanded));
-      document.getElementById(button.getAttribute("aria-controls")).hidden = !expanded;
-      if (expanded) button.closest("details")?.setAttribute("open", "");
+      const exchanges = [...els.exchanges.querySelectorAll("details.exchange")];
+      els.expand.textContent = exchanges.length && exchanges.every(exchange => exchange.open) ? "Collapse" : "Expand";
+      els.expand.disabled = exchanges.length === 0;
     }
 
     els.expand.addEventListener("click", () => {
-      const buttons = [...els.exchanges.querySelectorAll(".instrument-toggle")];
-      const expand = !buttons.every(button => button.getAttribute("aria-expanded") === "true");
-      for (const button of buttons) setInstrumentExpanded(button, expand);
+      const exchanges = [...els.exchanges.querySelectorAll("details.exchange")];
+      const open = !exchanges.every(exchange => exchange.open);
+      for (const exchange of exchanges) exchange.open = open;
       updateExpandButton();
     });
-
-    els.exchanges.addEventListener("click", event => {
-      const button = event.target.closest(".instrument-toggle");
-      if (!button) return;
-      setInstrumentExpanded(button, button.getAttribute("aria-expanded") !== "true");
+    els.exchanges.addEventListener("toggle", event => {
+      const exchange = event.target;
+      if (!exchange.matches("details.exchange")) return;
+      exchangeOpenState.set(exchange.dataset.exchange, exchange.open);
       updateExpandButton();
-    });
+    }, true);
 
     els.start.addEventListener("input", updateDateControls);
     els.end.addEventListener("input", updateDateControls);
