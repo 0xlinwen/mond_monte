@@ -8,6 +8,8 @@ from pathlib import PurePosixPath
 import shlex
 from typing import Any
 
+from .spool_ingest import generate_spool_ingest
+
 JsonObject = dict[str, Any]
 DEFAULT_USER = "algo"
 DEFAULT_GROUP = "algo"
@@ -137,6 +139,8 @@ def generate_deployment(config: DeploymentConfig, output_dir: str | Path) -> lis
         path = systemd_dir / service.unit_name
         path.write_text(capture_unit(config, service), encoding="utf-8")
         written.append(path)
+
+    written.extend(generate_spool_ingest(config, output_dir))
 
     upload_script = bin_dir / "algo-mm-catalog-upload.sh"
     upload_script.write_text(catalog_upload_script(config), encoding="utf-8")
@@ -304,17 +308,9 @@ def catalog_upload_script(config: DeploymentConfig) -> str:
             f"export PYTHONPATH={shlex.quote(config.repo_path + '/src')}",
             f"MARKET_DATA_ROOT={shlex.quote(config.market_data_root)}",
             f"CATALOG_ROOT={shlex.quote(config.catalog_root)}",
-            f"SEGMENT_SPOOL_ROOT={shlex.quote(config.segment_spool_root)}",
             remote_note,
-            'mkdir -p "$SEGMENT_SPOOL_ROOT"',
             "",
             f'if [ -n "${{{DEFAULT_MARKET_DATA_SEGMENTS_DATABASE_URL_ENV}:-}}" ]; then',
-            f"  {shlex.quote(config.python_bin)} scripts/market_data/metadata_db.py ingest-spool \\",
-            '    --market-data-root "$MARKET_DATA_ROOT" \\',
-            '    --spool-root "$SEGMENT_SPOOL_ROOT" \\',
-            f"    --data-prefix {shlex.quote(config.data_prefix)} \\",
-            f"    --table-name {shlex.quote(DEFAULT_MARKET_DATA_SEGMENTS_TABLE)}",
-            "",
             f"  {shlex.quote(config.python_bin)} scripts/market_data/sync.py upload-db \\",
             '    --remote "$REMOTE" \\',
             f"    --data-prefix {shlex.quote(config.data_prefix)} \\",
@@ -608,10 +604,11 @@ Generated files for installing algo-mm capture services on a host.
 
 ```sh
 sudo mkdir -p /opt/algo-mm/bin /etc/algo-mm
-sudo cp bin/algo-mm-catalog-upload.sh bin/algo-mm-manifest-export.sh /opt/algo-mm/bin/
+sudo cp bin/algo-mm-spool-ingest.sh bin/algo-mm-catalog-upload.sh bin/algo-mm-manifest-export.sh /opt/algo-mm/bin/
 sudo cp etc/algo-mm.env.example {config.env_file}
 sudo cp systemd/*.service systemd/*.timer /etc/systemd/system/
 sudo systemctl daemon-reload
+sudo systemctl enable --now algo-mm-spool-ingest.timer
 sudo systemctl enable --now algo-mm-catalog-upload.timer
 sudo systemctl enable --now algo-mm-manifest-export.timer
 ```

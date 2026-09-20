@@ -112,6 +112,8 @@ class DeploymentHostsTests(unittest.TestCase):
             "install -m 0755 /tmp/algo-mm-production-services/bin/algo-mm-manifest-export.sh /opt/algo-mm/bin/algo-mm-manifest-export.sh",
             install,
         )
+        self.assertIn("systemctl enable --now algo-mm-spool-ingest.timer", install)
+        self.assertIn("install -m 0755 /tmp/algo-mm-production-services/bin/algo-mm-spool-ingest.sh /opt/algo-mm/bin/algo-mm-spool-ingest.sh", install)
         self.assertIn("systemctl enable --now algo-mm-catalog-upload.timer", install)
         self.assertIn("systemctl enable --now algo-mm-manifest-export.timer", install)
         self.assertIn("systemctl enable --now algo-mm-hourly-market-stats.timer", install)

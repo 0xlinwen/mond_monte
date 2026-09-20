@@ -66,14 +66,24 @@ class DeploymentServicesTests(unittest.TestCase):
                 encoding="utf-8"
             )
             self.assertIn("scripts/market_data/catalog.py build", upload_script)
-            self.assertIn("scripts/market_data/metadata_db.py ingest-spool", upload_script)
+            self.assertNotIn("ingest-spool", upload_script)
             self.assertIn("scripts/market_data/sync.py upload-db", upload_script)
             self.assertIn("scripts/market_data/sync.py upload", upload_script)
             self.assertIn("REMOTE=hetzner:team-market-data", upload_script)
             self.assertIn("--closed-only", upload_script)
             self.assertIn("--manifest-first", upload_script)
             self.assertIn("MARKET_DATA_SEGMENTS_DATABASE_URL", upload_script)
-            self.assertIn("SEGMENT_SPOOL_ROOT=/data/algo-mm-segment-spool", upload_script)
+            ingest_script = (root / "bin" / "algo-mm-spool-ingest.sh").read_text()
+            self.assertIn("SEGMENT_SPOOL_ROOT=/data/algo-mm-segment-spool", ingest_script)
+            self.assertIn("scripts/market_data/metadata_db.py ingest-spool", ingest_script)
+            self.assertIn("flock -n 9", ingest_script)
+            self.assertNotIn("sync.py", ingest_script)
+            ingest_service = (root / "systemd" / "algo-mm-spool-ingest.service").read_text()
+            self.assertIn("Type=oneshot", ingest_service)
+            self.assertNotIn("catalog-upload", ingest_service)
+            ingest_timer = (root / "systemd" / "algo-mm-spool-ingest.timer").read_text()
+            self.assertIn("OnUnitInactiveSec=1min", ingest_timer)
+            self.assertIn("AccuracySec=5s", ingest_timer)
 
             upload_service = (
                 root / "systemd" / "algo-mm-catalog-upload.service"

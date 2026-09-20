@@ -40,10 +40,24 @@ host as NATS and the feed publishers. See
 The generated bundle can include:
 
 - capture services.
+- independent spool ingestion timer (one minute after each completed run).
 - catalog/upload timer.
 - hourly market stats timer.
 - environment-file template.
 - install instructions.
+
+### Segment ingestion and uploads
+
+`algo-mm-spool-ingest.timer` registers finalized files in PostgreSQL independently
+of `algo-mm-catalog-upload.timer`. Upload backlogs therefore do not delay new
+metadata. The ingestion script locks the spool to prevent overlapping ingestion
+runs. Without a segment database URL, ingestion skips its run and the upload job
+keeps the existing filesystem catalog workflow.
+
+Install and enable the ingestion timer when updating an existing deployment.
+The upload script no longer ingests spool entries. When upgrading, let any old
+combined job finish its ingestion phase before starting the new timer. An upload
+already in progress can continue while the new ingestion service runs.
 
 ### Missing segment files
 
