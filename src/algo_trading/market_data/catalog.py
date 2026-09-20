@@ -82,6 +82,7 @@ class MarketConfigIndex:
         self.perpl_by_id: dict[str, str] = {}
         self.drake_by_id: dict[str, str] = {}
         self.lighter_by_category_symbol: dict[tuple[str, str], str] = {}
+        self.databento_by_raw_symbol: dict[str, str] = {}
 
     @classmethod
     def from_paths(cls, paths: list[Path]) -> "MarketConfigIndex":
@@ -109,6 +110,8 @@ class MarketConfigIndex:
             self._load_drake(data)
         elif "lighter" in name:
             self._load_lighter(data)
+        elif "databento" in name:
+            self._load_databento(data)
 
     def _load_kuru(self, data: JsonObject) -> None:
         for market in _markets(data):
@@ -171,6 +174,13 @@ class MarketConfigIndex:
                 self.lighter_by_category_symbol[(market_type, normalized)] = (
                     _lighter_instrument_symbol(market_type, normalized)
                 )
+
+    def _load_databento(self, data: JsonObject) -> None:
+        for market in _markets(data):
+            raw_symbol = market.get("raw_symbol") or market.get("rawSymbol") or market.get("symbol")
+            symbol = market.get("symbol") or raw_symbol
+            if isinstance(raw_symbol, str) and isinstance(symbol, str):
+                self.databento_by_raw_symbol[raw_symbol.strip().upper()] = normalize_symbol(symbol)
 
 
 def build_catalog(
@@ -282,6 +292,11 @@ def classify_partition(
         product_id = _normalize_product_id(prefix[2])
         instrument = config_index.coinbase_by_product.get(product_id, normalize_symbol(product_id))
         return _key("COINBASE", instrument), "events"
+
+    if exchange == "databento" and len(prefix) >= 3 and prefix[1] == "events":
+        raw_symbol = prefix[2].strip().upper()
+        instrument = config_index.databento_by_raw_symbol.get(raw_symbol, normalize_symbol(raw_symbol))
+        return _key("DATABENTO", instrument), "events"
 
     if exchange == "hyperliquid" and len(prefix) >= 3 and prefix[1] == "events":
         coin = prefix[2].strip().upper()

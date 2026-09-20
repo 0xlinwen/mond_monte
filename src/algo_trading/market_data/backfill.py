@@ -32,6 +32,7 @@ class ExchangeBackfillDefinition:
     data_subdir: str
     extra_env: dict[str, str]
     block_based: bool = True
+    writer_finalizes_segments: bool = False
 
 
 EXCHANGES: dict[str, ExchangeBackfillDefinition] = {
@@ -43,6 +44,7 @@ EXCHANGES: dict[str, ExchangeBackfillDefinition] = {
         data_subdir="databento",
         extra_env={},
         block_based=False,
+        writer_finalizes_segments=True,
     ),
     "kuru": ExchangeBackfillDefinition(
         exchange="kuru",
@@ -169,6 +171,7 @@ class BackfillPlan:
             "writer_command": list(self.writer_command),
             "finalize_command": list(self.finalize_command),
             "writer_env": self.writer_env,
+            "writer_finalizes_segments": self.definition.writer_finalizes_segments,
             "warmup_warning": self.warmup_warning,
         }
 
@@ -370,7 +373,7 @@ def execute_backfill_plan(
     )
 
     finalizer = None
-    if not plan.request.skip_finalize:
+    if not plan.request.skip_finalize and not plan.definition.writer_finalizes_segments:
         finalizer = runner_with_env(
             runner,
             plan.finalize_command,

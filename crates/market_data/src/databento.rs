@@ -315,8 +315,11 @@ impl BackfillApp {
     ) -> Result<()> {
         let request_start_ns = chunk_start_ns
             .saturating_sub(self.config.request_pad_ns)
+            .max(self.config.write_start_ns)
             .max(0);
-        let request_end_ns = chunk_end_ns.saturating_add(self.config.request_pad_ns);
+        let request_end_ns = chunk_end_ns
+            .saturating_add(self.config.request_pad_ns)
+            .min(self.config.write_end_ns);
         let form = vec![
             ("dataset", self.config.dataset.clone()),
             ("symbols", market.raw_symbol.clone()),

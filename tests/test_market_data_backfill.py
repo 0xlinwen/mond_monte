@@ -173,6 +173,57 @@ class MarketDataBackfillTests(unittest.TestCase):
             self.assertNotIn("CHECKPOINT_PATH", plan.writer_env)
             self.assertNotIn("START_BLOCK", plan.writer_env)
             self.assertNotIn("END_BLOCK", plan.writer_env)
+            self.assertTrue(plan.definition.writer_finalizes_segments)
+
+    def test_databento_execute_skips_generic_finalizer(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            request = BackfillRequest(
+                exchange="databento",
+                write_start_ns=100,
+                write_end_ns=200,
+                market_data_root=root / "market_data",
+                staging_root=root / "staging",
+                repo_root=Path("/repo"),
+                binary_dir=Path("/repo/target/release"),
+                skip_catalog=True,
+            )
+            plan = build_backfill_plan(request)
+            calls: list[tuple[str, ...]] = []
+
+            def fake_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+                calls.append(tuple(argv))
+                if any(Path(arg).name == "databento_backfill" for arg in argv):
+                    path = (
+                        plan.staging_market_data_root
+                        / "databento"
+                        / "events"
+                        / "SPY"
+                        / "2026"
+                        / "09"
+                        / "18"
+                        / "100_150.avro"
+                    )
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"closed")
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            result = execute_backfill_plan(plan, runner=fake_runner)
+
+            target = (
+                root
+                / "market_data"
+                / "databento"
+                / "events"
+                / "SPY"
+                / "2026"
+                / "09"
+                / "18"
+                / "100_150.avro"
+            )
+            self.assertEqual(target.read_bytes(), b"closed")
+            self.assertIsNone(result.finalizer)
+            self.assertNotIn(plan.finalize_command, calls)
 
     def test_databento_rejects_block_options(self) -> None:
         with TemporaryDirectory() as tmp:

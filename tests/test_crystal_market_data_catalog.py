@@ -16,3 +16,13 @@ class CrystalMarketDataCatalogTests(unittest.TestCase):
         for prefix in (("crystal",), ("crystal", "MONUSDC", "unexpected")):
             with self.subTest(prefix=prefix):
                 self.assertIsNone(classify_partition(prefix, MarketConfigIndex()))
+
+
+class DatabentoMarketDataCatalogTests(unittest.TestCase):
+    def test_databento_events_partition(self) -> None:
+        result = classify_partition(("databento", "events", "SPY"), MarketConfigIndex())
+        self.assertIsNotNone(result)
+        key, stream = result
+        self.assertEqual(key.instrument_id, "DATABENTO.SPY")
+        self.assertEqual(key.channel, "default")
+        self.assertEqual(stream, "events")
