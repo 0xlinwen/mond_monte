@@ -68,3 +68,15 @@ test('compact summaries preserve overlapping coverage and filter families withou
   assert.equal(summarizeCoverage(original,[]).exchange_count,0);
   assert.ok(original.exchanges[0].instruments[0].streams);
 });
+
+test('daily squares include empty dates and union overlapping streams with clipped boundary days', () => {
+  const {scanCatalogRows, summarizeCoverage} = require('../lib/coverage-core');
+  const ns=date=>Date.parse(date)*1e6;
+  const rows=[['2026-06-22T12:00Z','2026-06-23T06:00Z'],['2026-06-22T18:00Z','2026-06-23T12:00Z'],['2026-06-25T00:00Z','2026-06-25T03:00Z']].map(([a,b],i)=>({exchange:'KURU',instrument_id:'KURU.MONUSDC',venue_symbol:'MONUSDC',segment_start_ns:ns(a),segment_end_ns:ns(b),stream:String(i),object_key:String(i),byte_size:10}));
+  const result=summarizeCoverage(scanCatalogRows({rows,sourceLabel:'test',startNs:ns('2026-06-22T12:00Z'),endNs:ns('2026-06-25T06:00Z'),generatedAtNs:0}));
+  assert.deepEqual(result.daily_dates,['2026-06-22','2026-06-23','2026-06-24','2026-06-25']);
+  assert.deepEqual(result.exchanges[0].instruments[0].daily_coverage,[100,50,0,50]);
+  const midnight=summarizeCoverage(scanCatalogRows({rows,sourceLabel:'test',startNs:ns('2026-06-22T00:00Z'),endNs:ns('2026-06-23T00:00Z'),generatedAtNs:0}));
+  assert.deepEqual(midnight.daily_dates,['2026-06-22']);
+  assert.deepEqual(midnight.exchanges[0].instruments[0].daily_coverage,[50]);
+});

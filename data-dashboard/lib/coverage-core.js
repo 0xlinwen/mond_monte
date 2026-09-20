@@ -87,6 +87,21 @@ function instrumentFamily(rawId) {
   return ({ WETH: "ETH", CBBTC: "BTC", WBTC: "BTC", XAUT0: "XAUT" })[base] || base;
 }
 
+function dailyCoverage(periods, startNs, endNs) {
+  const values = [];
+  let index = 0;
+  for (let day = Math.floor(startNs / DAY_NS) * DAY_NS; day < endNs; day += DAY_NS) {
+    const start = Math.max(day, startNs), end = Math.min(day + DAY_NS, endNs);
+    while (index < periods.length && periods[index].end_ns <= start) index++;
+    let covered = 0;
+    for (let i = index; i < periods.length && periods[i].start_ns < end; i++) {
+      covered += Math.max(0, Math.min(end, periods[i].end_ns) - Math.max(start, periods[i].start_ns));
+    }
+    values.push(Math.round(coveragePct(covered, start, end) * 100) / 100);
+  }
+  return values;
+}
+
 function summarizeCoverage(coverage, families = null) {
   const aggregate = instruments => {
     const periods = mergePeriods(instruments.flatMap(instrument =>
@@ -108,10 +123,15 @@ function summarizeCoverage(coverage, families = null) {
   const exchanges = selected.map(exchange => ({ ...exchange, ...aggregate(exchange.instruments),
     instruments: exchange.instruments.map(({ periods, streams, ...instrument }) => ({
       ...instrument,
+      daily_coverage: dailyCoverage(periods, coverage.start_ns, coverage.end_ns),
       period_summary: { count: periods.length, start: periods[0]?.start ?? null, end: periods.at(-1)?.end ?? null },
     })),
   }));
-  return { ...coverage, ...totals, exchange_count: exchanges.length, exchanges };
+  const daily_dates = [];
+  for (let day = Math.floor(coverage.start_ns / DAY_NS) * DAY_NS; day < coverage.end_ns; day += DAY_NS) {
+    daily_dates.push(nsToIso(day).slice(0, 10));
+  }
+  return { ...coverage, ...totals, daily_dates, exchange_count: exchanges.length, exchanges };
 }
 
 function buildSegmentDbConfigFromEnv(env) {
