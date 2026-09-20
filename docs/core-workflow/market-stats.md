@@ -87,8 +87,11 @@ PYTHONPATH=src python3 scripts/market_data/hourly_market_stats.py \
   --output /tmp/hourly-market-stats-2026-06-22.csv
 ```
 
-If no `--instrument` is provided, the job discovers instruments from catalog
-manifests under `--catalog-root`.
+If no `--instrument` is provided, the job discovers all instruments with catalog
+manifests for the requested UTC date under `--catalog-root`. This is the default
+for the production service template, so newly captured instruments are included
+once their daily manifests are available. Instruments without a manifest for
+that date are not selected.
 
 To prefetch required files from object storage before computing stats:
 
@@ -158,7 +161,6 @@ Configure `market_stats_job` in `deploy/production-services.json`:
     "enabled": true,
     "output_root": "/data/hourly-market-stats",
     "on_calendar": "*-*-* 01:15:00 UTC",
-    "instruments": ["KURU.MONUSDC", "KURU.CBBTCUSDC", "KURU.WETHUSDC", "KURU.XAUT0USDC", "BINANCE.MONUSDTP"],
     "sample_interval_ms": 60000,
     "output_format": "csv",
     "signal_dump_binary": "target/release/signal_dump",
@@ -177,6 +179,13 @@ PYTHONPATH=src python3 scripts/deployment/services.py generate \
   --config deploy/production-services.json \
   --output-dir /tmp/algo-mm-production-services
 ```
+
+Omit `market_stats_job.instruments` (or set it to `[]`) to compute stats for
+every instrument cataloged for the requested date. Set an explicit list only
+when intentionally restricting the job. Ensure daily manifest export completes
+before stats run. For an existing deployment, remove any instrument allowlist
+from its service configuration, regenerate the bundle, and install the updated
+stats script. Updating the template alone does not change an installed job.
 
 When enabled, the generated `algo-mm-hourly-market-stats.timer` runs yesterday's
 UTC date by default. Set `ALGO_MM_STATS_DATE=YYYY-MM-DD` in the service
@@ -203,11 +212,10 @@ MARKET_STATS_TABLE=hourly_market_stats
 - If the dashboard is empty, confirm the target table exists and contains rows
   for the requested date and instrument.
 
-The daily job configuration includes Kuru MON/USDC, cbBTC/USDC, WETH/USDC,
-and XAUt0/USDC. The Stats selector lists these four instruments even before
-stats rows exist. Other instruments appear when stored rows are available.
-Adding an instrument to the configuration does not backfill historical rows;
-run the stats command for the required UTC dates and load its output.
+The daily job discovers instruments from the catalog rather than maintaining a
+separate instrument allowlist. Dashboard instruments appear when stored rows
+are available. Enabling discovery does not backfill historical rows; run the
+stats command for the required UTC dates and load its output.
 
 ## September 2026 Rebuild
 
