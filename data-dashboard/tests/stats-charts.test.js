@@ -6,6 +6,17 @@ const context = vm.createContext({ Intl });
 vm.runInContext(fs.readFileSync(require.resolve('../stats-charts.js'), 'utf8'), context);
 const axis = context.roundChartAxis;
 
+test('spread axis fits visible series and handles empty and zero selections', () => {
+  const rows = [{ spread_bps_100: 3.2, spread_bps_1000: 72, spread_bps_10000: 150 }];
+  const thresholds = [100, 1000, 10000];
+  const scale = enabled => context.spreadChartAxis(rows, thresholds, enabled);
+  assert.equal(scale([true, true, true]).max, 100);
+  assert.equal(scale([true, false, false]).max, 4);
+  assert.equal(scale([false, false, false]).max, 100);
+  assert.equal(context.spreadChartAxis([{ spread_bps_100: 0 }], [100], [true]).max, 1);
+  assert.equal(context.spreadChartAxis([{ spread_bps_100: null }], [100], [true]).max, 100);
+});
+
 test('notional axis starts at zero and contains every bar', () => {
   const result = axis([285279, 1100000, 0], true);
   assert.equal(result.min, 0);

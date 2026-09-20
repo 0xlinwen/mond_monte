@@ -148,9 +148,34 @@
       opacity: 0.68;
     }
 
-    .toolbar > .date-field { width: 250px; }
+    .toolbar > label { flex: 0 0 auto; align-self: flex-start; }
+    /* 30 squares, 29 gaps, grid padding, and both navigation buttons with gaps. */
+    .date-picker { flex: 1 1 550px; min-width: 0; max-width: calc(30 * 32px + 29 * 4px + 6px + 2 * 20px + 2 * 8px); }
+    .date-picker-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin-bottom: 8px; color: var(--muted); font-size: 11px; }
+    .range-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 16px; margin-left: auto; }
+    .range-date-control { display: inline-flex; align-items: center; gap: 5px; }
+    .range-date-control button { width: 22px; height: 22px; padding: 0; font-size: 15px; }
+    .calendar-navigation { display: flex; align-items: center; gap: 8px; }
+    .calendar-navigation > button { flex: 0 0 20px; width: 20px; height: 68px; padding: 5px 4px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--panel); color: #000; }
+    .calendar-navigation > button::before { content: ""; display: block; width: 100%; height: 100%; background: currentColor; clip-path: polygon(100% 0, 0 50%, 100% 100%); }
+    .calendar-navigation > #calendarLater::before { clip-path: polygon(0 0, 100% 50%, 0 100%); }
+    .calendar-navigation > button:hover { background: var(--hover); border-color: #000; }
+    .calendar-navigation > button:focus-visible { outline: 2px solid #000; outline-offset: 3px; }
+    .date-squares { display: grid; min-width: 0; grid-template-columns: repeat(30, 32px); gap: 4px; overflow-x: auto; padding: 3px; }
+    .date-squares .date-square {
+      flex: 0 0 32px; width: 32px; height: 32px; padding: 2px 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      border: 1px solid var(--line-strong); border-radius: 3px;
+      background: var(--white); color: var(--ink); font: 11px var(--font-data); letter-spacing: 0;
+    }
+    .square-month { font-size: 8px; line-height: 10px; text-transform: uppercase; }
+    .date-squares .date-square.selected { background: #2563eb; border-color: #2563eb; color: white; }
+    .date-squares .date-square.preview { background: #dbeafe; border-color: #60a5fa; color: #1e40af; }
+    .date-squares .date-square.endpoint { box-shadow: inset 0 0 0 1px #1d4ed8; }
+    .date-squares .date-square.no-data { background: var(--grey-200); border-color: var(--grey-200); color: var(--grey-600); box-shadow: none; opacity: 1; cursor: not-allowed; }
+    .date-squares .date-square:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
     .toolbar > button { width: auto; }
-    .toolbar-status { margin-left: auto; align-self: flex-end; padding: 10px 0; color: var(--muted); font-size: 13px; white-space: nowrap; }
+    .page-status { margin-top: 20px; text-align: right; padding: 10px 0; color: var(--muted); font-size: 13px; white-space: nowrap; }
     #instrumentSelect { max-width: 100%; }
     #source:not([hidden]) { margin-bottom: 14px; }
     .pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 16px 0 10px; font-size: 13px; }
@@ -172,46 +197,15 @@
     .chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
     .chart-legend i { display: inline-block; width: 20px; height: 3px; }
     .chart-scroll { overflow-x: auto; }
+    .spread-chart-body { position: relative; }
+    .spread-toggles { position: absolute; top: -24px; z-index: 1; display: flex; gap: 6px; }
+    .spread-toggles button { height: 28px; padding: 3px 10px; border: 1px solid var(--series-color); border-radius: 999px; background: var(--series-color); color: white; font-size: 12px; font-weight: 600; text-transform: none; cursor: pointer; }
+    .spread-toggles button[aria-pressed="true"]:hover { background: var(--series-color); border-color: var(--series-color); filter: brightness(1.1); }
+    .spread-toggles button[aria-pressed="false"] { background: var(--panel); color: var(--series-color); opacity: 0.65; }
+    .spread-toggles button:focus-visible { outline: 2px solid var(--series-color); outline-offset: 2px; }
     .spread-chart svg { width: 100%; display: block; overflow: hidden; }
     .chart-tooltip { position: absolute; z-index: 2; pointer-events: none; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 6px; padding: 10px; box-shadow: 0 3px 12px #0002; white-space: pre; font-variant-numeric: tabular-nums; }
     @media (max-width: 700px) { .spread-charts { width: 100%; grid-template-columns: 1fr; } }
-
-    .summary {
-      display: grid;
-      grid-template-columns: repeat(6, minmax(0, 1fr));
-      gap: 10px;
-      margin-bottom: 16px;
-    }
-
-    .metric {
-      min-height: 82px;
-      padding: 13px 14px;
-      background: var(--panel);
-      border: 1px solid var(--line);
-      border-radius: 8px;
-    }
-
-    .metric .label {
-      color: var(--muted);
-      font-size: 12px;
-      font-weight: 650;
-      text-transform: uppercase;
-    }
-
-    .metric .value {
-      margin-top: 7px;
-      font-size: 23px;
-      font-weight: 760;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .metric .sub {
-      margin-top: 3px;
-      color: var(--muted);
-      font-size: 12px;
-      font-variant-numeric: tabular-nums;
-      overflow-wrap: anywhere;
-    }
 
     .table-wrap {
       background: var(--panel);
@@ -282,10 +276,6 @@
         justify-content: space-between;
       }
 
-      .summary {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-
       .table-wrap {
         overflow-x: auto;
       }
@@ -308,31 +298,19 @@
         Instrument
         <select id="instrumentSelect"></select>
       </label>
-      <div class="date-field">
-        <label for="startInput">Start date</label>
-        <div class="date-stepper">
-          <button type="button" data-shift-field="start" data-days="-1" aria-label="Move start date back one day">&larr;</button>
-          <input id="startInput" type="date" required>
-          <button type="button" data-shift-field="start" data-days="1" aria-label="Move start date forward one day">&rarr;</button>
+      <div class="date-picker">
+        <div class="date-picker-heading"><span id="calendarLabel" aria-live="polite">Past 60 days · UTC</span><div class="range-controls" id="rangeControls">
+          <span class="range-date-control"><span>Start date: <span id="startDateLabel" aria-live="polite"></span></span><button type="button" data-bound="start" data-step="-1" aria-label="Start date minus one day">−</button><button type="button" data-bound="start" data-step="1" aria-label="Start date plus one day">+</button></span>
+          <span class="range-date-control"><span>End date: <span id="endDateLabel" aria-live="polite"></span></span><button type="button" data-bound="end" data-step="-1" aria-label="End date minus one day">−</button><button type="button" data-bound="end" data-step="1" aria-label="End date plus one day">+</button></span>
+        </div></div>
+        <div class="calendar-navigation">
+          <button type="button" id="calendarEarlier" aria-label="Show 15 days earlier" title="Show 15 days earlier"></button>
+          <div id="dateSquares" class="date-squares" role="group" aria-label="Select a UTC date range"></div>
+          <button type="button" id="calendarLater" aria-label="Show 15 days later" title="Show 15 days later"></button>
         </div>
       </div>
-      <div class="date-field">
-        <label for="endInput">End date</label>
-        <div class="date-stepper">
-          <button type="button" data-shift-field="end" data-days="-1" aria-label="Move end date back one day">&larr;</button>
-          <input id="endInput" type="date" required>
-          <button type="button" data-shift-field="end" data-days="1" aria-label="Move end date forward one day">&rarr;</button>
-        </div>
-      </div>
-      <div class="range-field"><span class="field-label">Shift range</span><div class="range-stepper">
-        <button type="button" data-shift-range="-1" aria-label="Move date range back one day">&larr;</button>
-        <button type="button" data-shift-range="1" aria-label="Move date range forward one day">&rarr;</button>
-      </div></div>
-      <button id="refreshButton" type="submit">Refresh</button>
-      <div id="status" class="toolbar-status" role="status">idle</div>
     </form>
 
-    <section class="summary" id="summary"></section>
     <section class="error" id="error"></section>
     <section class="empty" id="empty">No hourly rows are available.</section>
     <section class="spread-charts" id="spreadCharts" aria-label="Hourly market charts"></section>
@@ -371,6 +349,7 @@
         <tbody id="rows"></tbody>
       </table>
     </section>
+    <div id="status" class="page-status" role="status">idle</div>
   </main>
 
   <script src="/stats-charts.js"></script>
@@ -378,13 +357,16 @@
     const els = {
       form: document.getElementById("statsForm"),
       instrument: document.getElementById("instrumentSelect"),
-      start: document.getElementById("startInput"),
-      end: document.getElementById("endInput"),
+      dates: document.getElementById("dateSquares"),
+      calendarLabel: document.getElementById("calendarLabel"),
+      calendarEarlier: document.getElementById("calendarEarlier"),
+      calendarLater: document.getElementById("calendarLater"),
+      rangeControls: document.getElementById("rangeControls"),
+      startDateLabel: document.getElementById("startDateLabel"),
+      endDateLabel: document.getElementById("endDateLabel"),
       charts: document.getElementById("spreadCharts"),
-      refresh: document.getElementById("refreshButton"),
       status: document.getElementById("status"),
       source: document.getElementById("source"),
-      summary: document.getElementById("summary"),
       error: document.getElementById("error"),
       empty: document.getElementById("empty"),
       tableWrap: document.getElementById("tableWrap"),
@@ -401,14 +383,18 @@
     const dateToMs = value => Date.parse(`${value}T00:00:00Z`);
     const addUtcDays = (value, days) => new Date(dateToMs(value) + days * dayMs).toISOString().slice(0, 10);
     const state = readUrlSelection();
+    let calendarEnd = todayDateString();
     let requestId = 0;
+    let availableDates = new Set();
+    let pendingStart = null, hoverDate = null, datesLoading = true;
     let tableRows = [], pageIndex = 0;
     const whole = new Intl.NumberFormat();
     const compact = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
     const precise = new Intl.NumberFormat(undefined, { maximumFractionDigits: 8 });
 
     function setLoading(loading) {
-      els.refresh.disabled = loading;
+      datesLoading = loading;
+      paintDateSquares();
       els.status.textContent = loading ? "loading" : `updated ${new Date().toISOString().slice(11, 19)}Z`;
     }
 
@@ -434,7 +420,6 @@
         els.error.style.display = "block";
         els.empty.style.display = "none";
         els.tableWrap.style.display = "none";
-        els.summary.innerHTML = "";
         els.charts.replaceChildren();
         tableRows = [];
         renderTablePage();
@@ -446,7 +431,7 @@
     function readUrlSelection() {
       const params = new URLSearchParams(window.location.search);
       return {
-        instrument: params.get("instrument") || "",
+        instrument: params.get("instrument") || "KURU.MONUSDC",
         start: params.get("start") || params.get("date") || addUtcDays(todayDateString(), -1),
         end: params.get("end") || params.get("date") || params.get("start") || addUtcDays(todayDateString(), -1),
       };
@@ -496,12 +481,11 @@
       els.source.hidden = !data.fallback_date;
       els.error.style.display = "none";
       setOptions(els.instrument, data.instruments || [], state.instrument);
-      els.start.value = state.start;
-      els.end.value = state.end;
-      updateDateControls();
+      availableDates = new Set(data.dates || []);
+      pendingStart = hoverDate = null;
+      renderDateSquares();
 
       const rows = data.rows || [];
-      els.summary.innerHTML = summary(rows, data);
       tableRows = rows;
       pageIndex = 0;
       renderTablePage();
@@ -520,11 +504,11 @@
       const context = document.createElement("canvas").getContext("2d");
       context.font = getComputedStyle(select).font;
       const longest = Math.max(80, ...values.map(value => context.measureText(value).width));
-      select.style.width = `${2 * Math.ceil(longest * 1.25 + 32)}px`;
+      select.style.width = `${Math.ceil((longest * 1.25 + 32) * 1.5)}px`;
       document.fonts.ready.then(() => {
         context.font = getComputedStyle(select).font;
         const width = Math.max(80, ...Array.from(select.options, option => context.measureText(option.text).width));
-        select.style.width = `${2 * Math.ceil(width * 1.25 + 32)}px`;
+        select.style.width = `${Math.ceil((width * 1.25 + 32) * 1.5)}px`;
       });
     }
 
@@ -565,25 +549,6 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
 
-    function summary(rows, data) {
-      const tradeCount = sum(rows, "trade_count");
-      const baseVolume = sum(rows, "base_volume");
-      const notional = sum(rows, "notional");
-      const packetCount = sum(rows, "packet_count");
-      const updateCount = sum(rows, "update_count");
-      const avgBboSpread = average(rows, "avg_bbo_spread_bps");
-      const avg100Spread = average(rows, "spread_bps_100");
-      const avg100kSpread = average(rows, "spread_bps_100000");
-      return [
-        metric("Trades", whole.format(tradeCount), `${rows.length} hourly rows`),
-        metric("Base", fmt(baseVolume), data.selected_instrument || ""),
-        metric("Notional", fmt(notional), `${state.start} – ${state.end} UTC`),
-        metric("BBO Spread", nullable(avgBboSpread, compact), "bps average"),
-        metric("$100 / $100k", `${nullable(avg100Spread, compact)} / ${nullable(avg100kSpread, compact)}`, "bps average"),
-        metric("Packets", whole.format(packetCount), `${whole.format(updateCount)} updates`),
-      ].join("");
-    }
-
     function renderRow(row) {
       return `
         <tr>
@@ -608,20 +573,6 @@
       `;
     }
 
-    function metric(label, value, sub) {
-      return `<div class="metric"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div><div class="sub">${esc(sub)}</div></div>`;
-    }
-
-    function sum(rows, key) {
-      return rows.reduce((total, row) => total + Number(row[key] || 0), 0);
-    }
-
-    function average(rows, key) {
-      const values = rows.map((row) => row[key]).filter((value) => value !== null && value !== undefined);
-      if (!values.length) return null;
-      return values.reduce((total, value) => total + Number(value), 0) / values.length;
-    }
-
     function fmt(value) {
       return compact.format(Number(value || 0));
     }
@@ -639,47 +590,99 @@
         .replace(/'/g, "&#39;");
     }
 
-    function updateDateControls() {
-      const today = todayDateString();
-      els.end.setCustomValidity("");
-      for (const input of [els.start, els.end]) {
-        if (input.max !== today) input.max = today;
-      }
-      const start = els.start.value, end = els.end.value;
-      const valid = Boolean(start && end);
-      document.querySelectorAll("[data-shift-field], [data-shift-range]").forEach(button => {
-        const field = button.dataset.shiftField;
-        const days = Number(button.dataset.days || button.dataset.shiftRange);
-        button.disabled = !valid || (days > 0 && (field === "start" ? start >= end : end >= today)) || (field === "end" && days < 0 && end <= start);
-      });
+    function renderDateSquares() {
+      els.calendarLabel.textContent = `${addUtcDays(calendarEnd, -59)} – ${calendarEnd} · UTC`;
+      els.dates.innerHTML = Array.from({ length: 60 }, (_, index) => {
+        const date = addUtcDays(calendarEnd, index - 59);
+        const hasData = availableDates.has(date);
+        const label = `${date} UTC${hasData ? "" : ": no data"}`;
+        return `<button type="button" class="date-square${hasData ? "" : " no-data"}" data-date="${date}" aria-label="${label}" title="${label}" aria-pressed="false"><span class="square-month">${new Date(`${date}T00:00:00Z`).toLocaleDateString("en", { month: "short", timeZone: "UTC" })}</span><span>${date.slice(-2)}</span></button>`;
+      }).join("");
+      paintDateSquares();
     }
 
-    function submitRange() {
-      updateDateControls();
-      if (els.start.value > els.end.value) els.end.setCustomValidity("Start date must be on or before end date.");
-      if (!els.form.reportValidity()) return;
-      loadStats({ instrument: els.instrument.value, start: els.start.value, end: els.end.value }, { urlMode: "push" });
+    function paintDateSquares() {
+      const from = pendingStart || state.start;
+      const to = pendingStart ? (hoverDate || pendingStart) : state.end;
+      const left = from < to ? from : to, right = from < to ? to : from;
+      for (const button of els.dates.querySelectorAll("[data-date]")) {
+        const date = button.dataset.date;
+        const hasData = availableDates.has(date);
+        const selected = hasData && date >= left && date <= right;
+        button.disabled = datesLoading || !hasData;
+        button.classList.toggle("selected", selected);
+        button.classList.toggle("preview", selected && pendingStart !== null);
+        button.classList.toggle("endpoint", selected && (date === left || date === right));
+        button.setAttribute("aria-pressed", String(selected));
+      }
+      els.startDateLabel.textContent = pendingStart ? left : state.start;
+      els.endDateLabel.textContent = pendingStart ? right : state.end;
+      for (const button of els.rangeControls.querySelectorAll("[data-bound]")) {
+        const bound = button.dataset.bound;
+        const date = addUtcDays(state[bound], Number(button.dataset.step));
+        button.disabled = datesLoading || (bound === "start" ? date > state.end : date < state.start || date > todayDateString());
+      }
     }
-    els.form.addEventListener("submit", event => { event.preventDefault(); submitRange(); });
-    els.instrument.addEventListener("change", submitRange);
-    els.start.addEventListener("input", updateDateControls);
-    els.end.addEventListener("input", updateDateControls);
-    document.querySelectorAll("[data-shift-field], [data-shift-range]").forEach(button => {
-      button.addEventListener("click", () => {
-        const field = button.dataset.shiftField;
-        const days = Number(button.dataset.days || button.dataset.shiftRange);
-        if (!field || field === "start") els.start.value = addUtcDays(els.start.value, days);
-        if (!field || field === "end") els.end.value = addUtcDays(els.end.value, days);
-        submitRange();
-      });
+
+    els.rangeControls.addEventListener("click", event => {
+      const button = event.target.closest("[data-bound]");
+      if (!button || button.disabled) return;
+      const bound = button.dataset.bound;
+      state[bound] = addUtcDays(state[bound], Number(button.dataset.step));
+      pendingStart = hoverDate = null;
+      paintDateSquares();
+      loadStats({ start: state.start, end: state.end }, { urlMode: "push" });
+    });
+
+    function shiftCalendar(days) {
+      calendarEnd = addUtcDays(calendarEnd, days);
+      hoverDate = null;
+      renderDateSquares();
+    }
+    els.calendarEarlier.addEventListener("click", () => shiftCalendar(-15));
+    els.calendarLater.addEventListener("click", () => shiftCalendar(15));
+
+    els.dates.addEventListener("click", event => {
+      const button = event.target.closest("[data-date]");
+      if (!button || datesLoading || !availableDates.has(button.dataset.date)) return;
+      const date = button.dataset.date;
+      if (pendingStart === null) {
+        pendingStart = date;
+        hoverDate = null;
+        paintDateSquares();
+      } else {
+        const [start, end] = [pendingStart, date].sort();
+        pendingStart = hoverDate = null;
+        state.start = start;
+        state.end = end;
+        paintDateSquares();
+        loadStats({ instrument: els.instrument.value, start, end }, { urlMode: "push" });
+      }
+    });
+    function previewDate(event) {
+      const button = event.target.closest("[data-date]");
+      if (pendingStart === null || !button || datesLoading) return;
+      hoverDate = button.dataset.date;
+      paintDateSquares();
+    }
+    els.dates.addEventListener("pointerover", previewDate);
+    els.dates.addEventListener("focusin", previewDate);
+    els.dates.addEventListener("pointerleave", () => { hoverDate = null; paintDateSquares(); });
+    els.dates.addEventListener("keydown", event => {
+      if (event.key === "Escape") { pendingStart = hoverDate = null; paintDateSquares(); }
+    });
+    els.form.addEventListener("submit", event => { event.preventDefault(); loadStats(); });
+    els.instrument.addEventListener("change", () => {
+      pendingStart = hoverDate = null;
+      availableDates = new Set();
+      renderDateSquares();
+      loadStats({ instrument: els.instrument.value }, { urlMode: "push" });
     });
     window.addEventListener("popstate", () => {
       Object.assign(state, readUrlSelection());
       loadStats();
     });
-    els.start.value = state.start;
-    els.end.value = state.end;
-    updateDateControls();
+    renderDateSquares();
     loadStats();
   </script>
 </body>
