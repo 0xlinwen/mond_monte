@@ -147,7 +147,8 @@ data/
 ```
 
 The live bus source is `DATABENTO`, and configured instruments include
-`DATABENTO.SPY` and `DATABENTO.QQQ`.
+`DATABENTO.SPY`, `DATABENTO.QQQ`, `DATABENTO.EWY`, `DATABENTO.SMH`,
+`DATABENTO.SGOV`, `DATABENTO.NVDA`, and `DATABENTO.TSLA`.
 
 ### Binance
 
