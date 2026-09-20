@@ -46,9 +46,9 @@ async function handleHourlyStatsRequest(req, res) {
 }
 
 function buildHourlyStatsConfigFromEnv(env) {
-  const databaseUrl = pickEnv(env, ["MARKET_STATS_DATABASE_URL", "DATABASE_URL", "POSTGRES_URL"]);
+  const databaseUrl = pickEnv(env, ["DATABASE_URL"]);
   if (!databaseUrl) {
-    const error = new Error("missing Vercel environment variable: MARKET_STATS_DATABASE_URL");
+    const error = new Error("missing Vercel environment variable: DATABASE_URL");
     error.statusCode = 500;
     error.publicMessage = error.message;
     throw error;

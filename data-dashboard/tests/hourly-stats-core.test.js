@@ -12,7 +12,7 @@ const {
 
 test("builds hourly stats config from environment", () => {
   const config = buildHourlyStatsConfigFromEnv({
-    MARKET_STATS_DATABASE_URL: "postgresql://user:secret@example/db",
+    DATABASE_URL: "postgresql://user:secret@example/db",
     MARKET_STATS_TABLE: "analytics.hourly_market_stats",
   });
 
@@ -237,4 +237,12 @@ test("new Kuru markets remain selectable before their first stats rows", async (
     assert.equal(result.row_count, 0);
     assert.ok(result.instruments.includes(instrument));
   }
+});
+
+
+test("requires the shared dashboard URL without platform fallbacks", () => {
+  assert.throws(() => buildHourlyStatsConfigFromEnv({
+    MARKET_STATS_DATABASE_URL: "postgresql://platform",
+    POSTGRES_URL: "postgresql://platform",
+  }), /DATABASE_URL/);
 });

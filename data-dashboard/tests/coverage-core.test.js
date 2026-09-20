@@ -43,11 +43,10 @@ test("keeps an endpoint that already includes the bucket host", () => {
   assert.equal(config.endpointUrl, "https://algo-trading.fsn1.your-objectstorage.com");
 });
 
-test("builds segment metadata database config only when enabled", () => {
-  assert.equal(buildSegmentDbConfigFromEnv({}), null);
+test("builds segment metadata config from the shared dashboard database URL", () => {
 
   const config = buildSegmentDbConfigFromEnv({
-    MARKET_DATA_SEGMENTS_DATABASE_URL: "postgresql://example",
+    DATABASE_URL: "postgresql://example",
     MARKET_DATA_SEGMENTS_TABLE: "analytics.market_data_segments",
   });
 
@@ -56,14 +55,15 @@ test("builds segment metadata database config only when enabled", () => {
   assert.equal(config.sourceLabel, "analytics.market_data_segments metadata catalog");
 });
 
-test("forced postgres coverage source can use platform database URL", () => {
-  const config = buildSegmentDbConfigFromEnv({
+test("requires the shared URL even when legacy sources are configured", () => {
+  for (const env of [{}, {
     MARKET_DATA_COVERAGE_SOURCE: "postgres",
+    MARKET_DATA_SEGMENTS_DATABASE_URL: "postgresql://segments",
+    MARKET_STATS_DATABASE_URL: "postgresql://platform",
     POSTGRES_URL: "postgresql://platform",
-  });
-
-  assert.equal(config.databaseUrl, "postgresql://platform");
-  assert.equal(config.tableName, "\"market_data_segments\"");
+  }]) {
+    assert.throws(() => buildSegmentDbConfigFromEnv(env), /DATABASE_URL/);
+  }
 });
 
 test("parses S3 list object XML", () => {

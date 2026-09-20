@@ -56,22 +56,14 @@ async function handleCoverageRequest(req, res) {
     ? requestUrl.searchParams.getAll("exchange").filter(Boolean).map(value => value.toUpperCase())
     : null;
   const dbConfig = buildSegmentDbConfigFromEnv(process.env);
-  const coverage = dbConfig
-    ? await loadCoverageFromDatabase({
-        query: await createNeonQuery(dbConfig.databaseUrl),
-        tableName: dbConfig.tableName,
-        sourceLabel: dbConfig.sourceLabel,
-        exchanges,
-        startNs,
-        endNs,
-      })
-    : await loadCoverageFromBucket(
-        buildCatalogConfigFromEnv(process.env),
-        startNs,
-        endNs,
-        globalThis.fetch,
-        { exchanges, refresh: requestUrl.searchParams.get("refresh") === "1" },
-      );
+  const coverage = await loadCoverageFromDatabase({
+    query: await createNeonQuery(dbConfig.databaseUrl),
+    tableName: dbConfig.tableName,
+    sourceLabel: dbConfig.sourceLabel,
+    exchanges,
+    startNs,
+    endNs,
+  });
   const families = requestUrl.searchParams.has("family")
     ? requestUrl.searchParams.getAll("family").filter(Boolean).map(value => value.toUpperCase()) : null;
   const response = requestUrl.searchParams.get("summary") === "1"
@@ -135,12 +127,9 @@ function summarizeCoverage(coverage, families = null) {
 }
 
 function buildSegmentDbConfigFromEnv(env) {
-  const databaseUrl = pickEnv(env, ["MARKET_DATA_SEGMENTS_DATABASE_URL"]);
-  const forcedSource = pickEnv(env, ["MARKET_DATA_COVERAGE_SOURCE"]).toLowerCase();
-  if (!databaseUrl && forcedSource !== "postgres") return null;
-  const resolvedUrl = databaseUrl || pickEnv(env, ["DATABASE_URL", "POSTGRES_URL"]);
-  if (!resolvedUrl) {
-    const error = new Error("missing Vercel environment variable: MARKET_DATA_SEGMENTS_DATABASE_URL");
+  const databaseUrl = pickEnv(env, ["DATABASE_URL"]);
+  if (!databaseUrl) {
+    const error = new Error("missing environment variable: DATABASE_URL");
     error.statusCode = 500;
     error.publicMessage = error.message;
     throw error;
@@ -149,7 +138,7 @@ function buildSegmentDbConfigFromEnv(env) {
     pickEnv(env, ["MARKET_DATA_SEGMENTS_TABLE", "MARKET_DATA_SEGMENTS_TABLE_NAME"]) ||
     DEFAULT_SEGMENTS_TABLE;
   return {
-    databaseUrl: resolvedUrl,
+    databaseUrl,
     tableName: quoteTableName(tableName),
     sourceLabel: `${tableName} metadata catalog`,
   };
