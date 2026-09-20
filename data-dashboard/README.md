@@ -96,3 +96,19 @@ between hours with the arrow keys. Missing data appears as a gap.
 Time ticks use 3-hour intervals for one day, 6-hour intervals for two days,
 12-hour intervals for three or four days, and 24-hour intervals for longer
 ranges. Long charts scroll horizontally to keep the tick labels readable.
+
+A second chart shows hourly notional traded as bars on the left axis and the
+hourly start price as a line on the right axis. Both axes use round tick steps
+of 1, 2, or 5 times a power of ten. The notional axis starts at zero; the price
+axis follows the available price range. Hover or use the arrow keys to see both
+values for an hour. Missing prices leave gaps in the line.
+
+The hourly table defaults to 100 rows per page. Use Rows per page and the
+Previous/Next buttons to navigate. Charts and summary totals always use the full
+selected date range. Loading a range or changing page size returns to page one.
+The update time is shown beside the filters, and the instrument selector is
+sized to the longest available instrument name with extra space.
+
+Use the download icon beside the pagination controls to export all hourly rows
+in the selected range as CSV, including the instrument and unformatted numeric
+values. The export includes all pages.
