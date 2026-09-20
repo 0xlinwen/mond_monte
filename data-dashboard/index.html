@@ -114,7 +114,8 @@
       border-radius: 8px;
     }
 
-    .toolbar > label { flex: 1 1 210px; }
+    .toolbar > label { flex: 0 1 240px; width: 100%; max-width: 240px; min-width: 0; }
+    .toolbar-spacer { flex: 1 1 0; }
 
     label {
       display: grid;
@@ -356,6 +357,7 @@
     }
 
     @media (max-width: 960px) {
+      .toolbar-spacer { display: none; }
       header,
       .toolbar {
         display: grid;
@@ -389,7 +391,7 @@
       }
     }
   </style>
-  <link rel="stylesheet" href="/theme.css?v=mds-2026-1">
+  <link rel="stylesheet" href="/theme.css?v=mds-2026-2">
 </head>
 <body>
   <nav class="top-tabs" aria-label="Dashboard views">
@@ -399,11 +401,7 @@
     </div>
   </nav>
   <main>
-    <header>
-      <div>
-        <h1>Market Data Availability</h1>
-        <div class="source" id="source">source pending</div>
-      </div>
+    <header style="justify-content: flex-end">
       <div class="header-actions">
         <div class="status" id="status">idle</div>
       </div>
@@ -412,11 +410,11 @@
     <form class="toolbar" id="rangeForm">
       <label>
         Start UTC
-        <input id="startInput" type="text" inputmode="numeric" placeholder="2026-06-20T23:00:00Z" required>
+        <input id="startInput" type="datetime-local" step="900" required>
       </label>
       <label>
         End UTC
-        <input id="endInput" type="text" inputmode="numeric" placeholder="2026-06-21T00:00:00Z" required>
+        <input id="endInput" type="datetime-local" step="900" required>
       </label>
       <div class="quick" aria-label="quick ranges">
         <button type="button" data-minutes="60">1h</button>
@@ -425,6 +423,7 @@
         <button type="button" data-minutes="10080">7d</button>
         <button type="button" id="nowButton">Now</button>
       </div>
+      <div class="toolbar-spacer" aria-hidden="true"></div>
       <div class="filters" aria-label="Availability filters">
         <div class="filter" data-filter="exchange"></div>
         <div class="filter" data-filter="family"></div>
@@ -445,7 +444,6 @@
       end: document.getElementById("endInput"),
       refresh: document.getElementById("refreshButton"),
       status: document.getElementById("status"),
-      source: document.getElementById("source"),
       summary: document.getElementById("summary"),
       warnings: document.getElementById("warnings"),
       exchanges: document.getElementById("exchanges"),
@@ -454,7 +452,7 @@
 
     const nf = new Intl.NumberFormat();
     const pct = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    const fiveMinutesMs = 5 * 60 * 1000;
+    const quarterHourMs = 15 * 60 * 1000;
     const catalogFreshnessLagMs = 2 * 60 * 1000;
     let coverageData = null;
     const filterState = { exchange: null, family: null };
@@ -586,24 +584,30 @@
     }
 
     function setRange(minutes) {
-      const end = mostRecentFiveMinuteMark();
+      const end = mostRecentQuarterHourMark();
       const start = new Date(end.getTime() - minutes * 60 * 1000);
       els.start.value = toUtcInput(start);
       els.end.value = toUtcInput(end);
     }
 
-    function mostRecentFiveMinuteMark() {
-      return new Date(Math.floor((Date.now() - catalogFreshnessLagMs) / fiveMinutesMs) * fiveMinutesMs);
+    function mostRecentQuarterHourMark() {
+      return new Date(Math.floor((Date.now() - catalogFreshnessLagMs) / quarterHourMs) * quarterHourMs);
     }
 
     function toUtcInput(date) {
-      return date.toISOString().replace(".000Z", "Z");
+      // datetime-local displays these UTC clock fields without a timezone conversion.
+      return new Date(Math.floor(date.getTime() / quarterHourMs) * quarterHourMs).toISOString().slice(0, 16);
     }
 
     function inputToIso(value) {
       const trimmed = value.trim();
-      if (/[zZ]$/.test(trimmed)) return trimmed;
+      if (!trimmed || /(?:Z|[+-]\d{2}:\d{2})$/i.test(trimmed)) return trimmed;
       return `${trimmed.length === 16 ? `${trimmed}:00` : trimmed}Z`;
+    }
+
+    function restoreUtcInput(value) {
+      const date = new Date(inputToIso(value));
+      return Number.isFinite(date.getTime()) ? toUtcInput(date) : "";
     }
 
     function updateRangeButtons() {
@@ -638,7 +642,8 @@
         render(payload);
       } catch (error) {
         els.status.textContent = "error";
-        els.source.textContent = error.message;
+        els.warnings.textContent = error.message;
+        els.warnings.style.display = "block";
         els.summary.innerHTML = "";
         els.exchanges.innerHTML = "";
         els.empty.style.display = "block";
@@ -649,7 +654,6 @@
 
     function render(data) {
       data = filteredCoverage(data);
-      els.source.textContent = data.market_data_root || "bucket catalog";
       els.summary.innerHTML = [
         metric("Exchanges", data.exchange_count, `${data.instrument_count} instruments`),
         metric("Segments", nf.format(data.file_count), "closed catalog windows"),
@@ -688,7 +692,17 @@
             <span>${humanBytes(exchange.data_size_bytes)}</span>
             <span>${humanDuration(exchange.covered_ns)}</span>
           </summary>
+          <div class="table-scroll">
           <table>
+            <colgroup>
+              <col style="width: 240px">
+              <col style="width: 140px">
+              <col style="width: 100px">
+              <col style="width: 100px">
+              <col style="width: 110px">
+              <col style="width: 110px">
+              <col>
+            </colgroup>
             <thead>
               <tr>
                 <th>Instrument</th>
@@ -702,6 +716,7 @@
             </thead>
             <tbody>${rows}</tbody>
           </table>
+          </div>
         </details>
       `;
     }
@@ -859,15 +874,15 @@
       renderFilters();
       setRange(60);
       const params = new URLSearchParams(window.location.search);
-      if (params.has('start')) els.start.value = params.get('start');
-      if (params.has('end')) els.end.value = params.get('end');
+      if (params.has('start')) els.start.value = restoreUtcInput(params.get('start'));
+      if (params.has('end')) els.end.value = restoreUtcInput(params.get('end'));
       loadCoverage();
     });
 
     setRange(60);
     const initialParams = new URLSearchParams(window.location.search);
-    if (initialParams.has("start")) els.start.value = initialParams.get("start");
-    if (initialParams.has("end")) els.end.value = initialParams.get("end");
+    if (initialParams.has("start")) els.start.value = restoreUtcInput(initialParams.get("start"));
+    if (initialParams.has("end")) els.end.value = restoreUtcInput(initialParams.get("end"));
     loadCoverage();
   </script>
 </body>
