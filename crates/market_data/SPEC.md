@@ -680,13 +680,13 @@ The writer fetches logs for the configured exchange instance address and decodes
 the Perpl exchange events needed to reconstruct the book and persisted event
 feed:
 
-- `OrderRequest`
+- `OrderRequest` and `OrderRequestV2`
 - `OrderPlaced`
 - `OrderChanged`
 - `OrderCancelled`
 - `OrderCancelledByAuthority`
-- `MakerOrderFilled`
-- `TakerOrderFilled`
+- `MakerOrderFilled` and `MakerOrderFilledV2`
+- `TakerOrderFilled` and `TakerOrderFilledV2`
 - `ClearingOrder`
 - `OrderPostFailed`
 - `UnableToCancelOrder`
@@ -767,8 +767,23 @@ The persisted event feed includes both book-mutating events and auxiliary order
 lifecycle events. Consumers that only need order book state should apply
 `OrderPlaced`, `OrderChanged`, `OrderCancelled`,
 `OrderCancelledByAuthority`, `MakerOrderFilled`, relevant `ClearingOrder` rows,
-and `MakerOrderSettlementFailed`, then treat the other rows as diagnostics or
+`MakerOrderSettlementFailed`, and synthetic `OrderExpired` rows, then treat the other rows as diagnostics or
 trade/position context.
+
+`OrderPlaced` persists nullable `expiryBlock`. Legacy placements recover it from
+preceding `OrderRequest` context in the same transaction. Auxiliary events still
+advance the replay block clock. Old files without explicit expiry records remove
+expired depth at the next known block; exact empty-block timing requires rebuilding.
+
+The writer emits synthetic `OrderExpired` records after all real events in the
+expiry block, including blocks with no market logs. Their transaction/log indices
+are `i64::MAX`. Orders remain executable during their expiry block. Snapshots
+before that block retain the order. Expired metadata is excluded from displayed
+depth but retained in checkpoints so a later change can recover its side.
+
+Same-price quantity reductions retain FIFO priority; increases and price changes
+lose priority. Snapshot, replay, live transport, and simulation preserve this queue
+sequence. `ClearingRemainingOrderLockBeyondBalance` is context, not a depth removal.
 
 ### Snapshot Schema
 
@@ -807,7 +822,7 @@ The Perpl checkpoint contains:
 - per-market `last_snapshot_minute_ns`
 - per-market `next_queue_sequence`
 - per-market last processed position
-- active order state per market
+- active and expired order metadata per market (expired metadata supports renewal)
 - current order-event and snapshot file append state per market, including sync
   markers
 

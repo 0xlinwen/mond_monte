@@ -941,3 +941,51 @@ fn kuru_trade_order_update(
         },
     )
 }
+
+#[test]
+fn venue_priority_change_moves_real_order_behind_simulated_order() {
+    let mut simulator = simulator(0, 0);
+    let instrument = InstrumentId::from("KURU.MONUSDC");
+    let mut real = OrderBookUpdate::new(
+        BookUpdate::new(1, Side::Sell, 100.0, 0.0, 10.0),
+        "real",
+        10.0,
+    );
+    real.queue_sequence = Some(1);
+    simulator.on_order_book_update(&instrument, &real);
+    let local = ClientOrderId::from("local");
+    simulator
+        .submit_order(2, GenericOrder::new(local.clone(), Side::Sell, 100.0, 1.0))
+        .unwrap();
+    simulator.advance_to(2);
+    assert_eq!(
+        simulator
+            .live_order(&local)
+            .unwrap()
+            .attached_behind_order_id,
+        Some(OrderId::from("real"))
+    );
+    // A reduction keeps the venue sequence, and our order remains behind it.
+    real.book_update.timestamp = 3;
+    real.order_qty_after = 5.0;
+    simulator.on_order_book_update(&instrument, &real);
+    assert_eq!(
+        simulator
+            .live_order(&local)
+            .unwrap()
+            .attached_behind_order_id,
+        Some(OrderId::from("real"))
+    );
+    // A subsequent increase loses priority: our already-resting order is ahead.
+    real.book_update.timestamp = 4;
+    real.order_qty_after = 20.0;
+    real.queue_sequence = Some(2);
+    simulator.on_order_book_update(&instrument, &real);
+    assert_eq!(
+        simulator
+            .live_order(&local)
+            .unwrap()
+            .attached_behind_order_id,
+        None
+    );
+}

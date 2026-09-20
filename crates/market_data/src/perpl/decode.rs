@@ -2,7 +2,10 @@ use super::*;
 
 pub(super) fn decode_payload(topic0: &str, words: &[Vec<u8>]) -> Result<Option<RawPayload>> {
     match topic0 {
-        ORDER_REQUEST_TOPIC0 => {
+        ORDER_REQUEST_TOPIC0 | ORDER_REQUEST_V2_TOPIC0 => {
+            if topic0 == ORDER_REQUEST_V2_TOPIC0 {
+                validate_request_extension(words)?;
+            }
             ensure_words(words, 17, "OrderRequest")?;
             Ok(Some(RawPayload::OrderRequest(OrderRequest {
                 perp_id: word_to_u64(&words[0])?,
@@ -73,7 +76,10 @@ pub(super) fn decode_payload(topic0: &str, words: &[Vec<u8>]) -> Result<Option<R
                 gas_left: word_to_u64(&words[0])?,
             })))
         }
-        MAKER_ORDER_FILLED_TOPIC0 => {
+        MAKER_ORDER_FILLED_TOPIC0 | MAKER_ORDER_FILLED_V2_TOPIC0 => {
+            if topic0 == MAKER_ORDER_FILLED_V2_TOPIC0 {
+                ensure_words(words, 11, "MakerOrderFilledV2")?;
+            }
             ensure_words(words, 9, "MakerOrderFilled")?;
             Ok(Some(RawPayload::MakerOrderFilled(MakerOrderFilled {
                 perp_id: word_to_u64(&words[0])?,
@@ -87,7 +93,10 @@ pub(super) fn decode_payload(topic0: &str, words: &[Vec<u8>]) -> Result<Option<R
                 balance_cns: word_to_biguint(&words[8])?,
             })))
         }
-        TAKER_ORDER_FILLED_TOPIC0 => {
+        TAKER_ORDER_FILLED_TOPIC0 | TAKER_ORDER_FILLED_V2_TOPIC0 => {
+            if topic0 == TAKER_ORDER_FILLED_V2_TOPIC0 {
+                ensure_words(words, 9, "TakerOrderFilledV2")?;
+            }
             ensure_words(words, 7, "TakerOrderFilled")?;
             Ok(Some(RawPayload::TakerOrderFilled(TakerOrderFilled {
                 entry_price_pns: word_to_biguint(&words[0])?,
@@ -174,4 +183,19 @@ pub(super) fn decode_payload(topic0: &str, words: &[Vec<u8>]) -> Result<Option<R
         }
         _ => Ok(None),
     }
+}
+
+// V2 keeps the V1 book fields and appends builder attribution. Validate the
+// dynamic request extension even though builder fees are not book quantities.
+fn validate_request_extension(words: &[Vec<u8>]) -> Result<()> {
+    ensure_words(words, 19, "OrderRequestV2")?;
+    let offset = word_to_u64(&words[17])?;
+    if offset != 18 * 32 {
+        bail!("invalid OrderRequestV2 extension offset {offset}");
+    }
+    let length = word_to_u64(&words[18])?;
+    if length > ((words.len() - 19) as u64) * 32 {
+        bail!("truncated OrderRequestV2 extension");
+    }
+    Ok(())
 }

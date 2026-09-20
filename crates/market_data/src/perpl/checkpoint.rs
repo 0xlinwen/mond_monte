@@ -43,6 +43,8 @@ pub(super) struct PersistedMarketState {
     pub(super) next_queue_sequence: Option<u64>,
     pub(super) last_position: Option<PersistedPosition>,
     pub(super) orders: Vec<PersistedOrder>,
+    #[serde(default)]
+    pub(super) expired_orders: Vec<PersistedOrder>,
     pub(super) event_file: Option<PersistedOpenFile>,
     pub(super) snapshot_file: Option<PersistedOpenFile>,
 }
@@ -147,4 +149,17 @@ impl PersistedOrder {
             last_timestamp_ns: self.last_timestamp_ns,
         })
     }
+}
+
+pub(super) fn restore_expired_orders(
+    market: Option<&PersistedMarketState>,
+) -> Result<HashMap<OrderKey, ActiveOrder>> {
+    market
+        .into_iter()
+        .flat_map(|m| &m.expired_orders)
+        .map(|o| {
+            let order = o.to_active_order()?;
+            Ok((order.key(), order))
+        })
+        .collect()
 }

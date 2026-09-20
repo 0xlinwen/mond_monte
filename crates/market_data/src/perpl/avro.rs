@@ -35,6 +35,7 @@ pub(super) fn build_order_event_avro(
 
 pub(super) fn event_type_avro(payload: &NormalizedPayload) -> Value {
     match payload {
+        NormalizedPayload::OrderExpired { .. } => Value::Enum(14, "OrderExpired".to_string()),
         NormalizedPayload::OrderRequest(_) => Value::Enum(1, "OrderRequest".to_string()),
         NormalizedPayload::OrderPlaced(_) => Value::Enum(2, "OrderPlaced".to_string()),
         NormalizedPayload::OrderChanged(_) => Value::Enum(3, "OrderChanged".to_string()),
@@ -61,6 +62,16 @@ pub(super) fn event_type_avro(payload: &NormalizedPayload) -> Value {
 
 pub(super) fn payload_avro(payload: &NormalizedPayload, market: &MarketConfig) -> Result<Value> {
     match payload {
+        NormalizedPayload::OrderExpired {
+            account_id,
+            order_id,
+        } => Ok(Value::Union(
+            13,
+            Box::new(Value::Record(vec![
+                ("accountId".to_string(), Value::Long(*account_id as i64)),
+                ("orderId".to_string(), Value::Long(*order_id as i64)),
+            ])),
+        )),
         NormalizedPayload::OrderRequest(request) => {
             let mut fields = vec![
                 (
@@ -417,6 +428,7 @@ pub(super) fn order_payload_fields(
         &order.lot_raw,
         market.size_decimals,
     );
+    fields.push(optional_u64_field("expiryBlock", order.expiry_block));
     if include_amount {
         fields.push((
             "lockedBalanceCNSRaw".to_string(),
@@ -436,7 +448,6 @@ pub(super) fn order_payload_fields(
             decimal_value_from_biguint(order.balance_cns.as_ref().unwrap_or(&BigUint::zero())),
         ));
     } else {
-        fields.push(optional_u64_field("expiryBlock", order.expiry_block));
         fields.push((
             "lockedBalanceCNSRaw".to_string(),
             decimal_value_from_biguint(

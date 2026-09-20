@@ -201,6 +201,7 @@ struct PerplRawEvent {
 
 #[derive(Clone, Debug)]
 enum PerplRawEventKind {
+    Clock,
     Snapshot {
         bids: Vec<PerplOrder>,
         asks: Vec<PerplOrder>,
@@ -230,6 +231,7 @@ struct PerplOrder {
     price: f64,
     lot: f64,
     expiry_block: Option<u64>,
+    queue_sequence: u64,
 }
 
 impl PerplOrder {
@@ -265,6 +267,7 @@ impl PerplOrderKey {
 #[derive(Default)]
 struct PerplOrderBookState {
     orders: HashMap<PerplOrderKey, PerplOrder>,
+    next_queue_sequence: u64,
 }
 
 impl PerplOrderBookState {
@@ -273,17 +276,34 @@ impl PerplOrderBookState {
         event: PerplRawEvent,
         instrument: InstrumentId,
     ) -> Result<Vec<MarketDataUpdate>> {
+        let mut updates = Vec::new();
+        if !matches!(event.kind, PerplRawEventKind::Snapshot { .. }) {
+            if let Some(position) = event
+                .blockchain_attrs
+                .as_ref()
+                .map(ChainPosition::from_attrs)
+                .or(event.chain_position)
+            {
+                updates = self.prune_expired_orders_before(
+                    position.block_number,
+                    Timestamp::try_from(event.timestamp_ns)?,
+                    instrument.clone(),
+                );
+            }
+        }
+        updates.extend(self.apply_event(event, instrument)?);
+        Ok(updates)
+    }
+
+    fn apply_event(
+        &mut self,
+        event: PerplRawEvent,
+        instrument: InstrumentId,
+    ) -> Result<Vec<MarketDataUpdate>> {
         let timestamp =
             Timestamp::try_from(event.timestamp_ns).context("market-data timestamp is negative")?;
-        if let Some(position) = event
-            .blockchain_attrs
-            .as_ref()
-            .map(ChainPosition::from_attrs)
-            .or(event.chain_position)
-        {
-            self.prune_expired_orders_before(position.block_number);
-        }
         match event.kind {
+            PerplRawEventKind::Clock => Ok(Vec::new()),
             PerplRawEventKind::Snapshot { bids, asks } => {
                 self.orders = bids
                     .into_iter()
@@ -295,6 +315,13 @@ impl PerplOrderBookState {
                     })
                     .map(|order| (order.key(), order))
                     .collect();
+                self.next_queue_sequence = self
+                    .orders
+                    .values()
+                    .map(|o| o.queue_sequence)
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
                 Ok(vec![MarketDataUpdate::book_snapshot(BookSnapshot::new(
                     timestamp,
                     instrument,
@@ -398,11 +425,26 @@ impl PerplOrderBookState {
         &mut self,
         timestamp: Timestamp,
         instrument: InstrumentId,
-        order: PerplOrder,
+        mut order: PerplOrder,
         source_event_type: PerplSourceEventType,
         blockchain_attrs: Option<BlockchainAttrs>,
     ) -> MarketDataUpdate {
         let key = order.key();
+        order.queue_sequence = match self.orders.get(&key) {
+            Some(previous)
+                if previous.side == order.side
+                    && previous.price == order.price
+                    && order.lot <= previous.lot =>
+            {
+                previous.queue_sequence
+            }
+            _ => {
+                let sequence = self.next_queue_sequence;
+                self.next_queue_sequence += 1;
+                sequence
+            }
+        };
+        let sequence = order.queue_sequence;
         let side = order.side;
         let price = order.price;
         let order_lot = order.lot;
@@ -414,21 +456,19 @@ impl PerplOrderBookState {
         };
         let qty_after = self.quantity_at(side, price);
         let previous_location = previous_order_location(replaced.as_ref(), side, price);
-        MarketDataUpdate::perpl_order_update(
-            instrument,
-            source_event_type,
-            order_book_update_with_attrs(
-                timestamp,
-                side,
-                price,
-                qty_before,
-                qty_after,
-                key,
-                order_lot,
-                previous_location,
-                blockchain_attrs,
-            ),
-        )
+        let mut update = order_book_update_with_attrs(
+            timestamp,
+            side,
+            price,
+            qty_before,
+            qty_after,
+            key,
+            order_lot,
+            previous_location,
+            blockchain_attrs,
+        );
+        update.queue_sequence = Some(sequence);
+        MarketDataUpdate::perpl_order_update(instrument, source_event_type, update)
     }
 
     fn quantity_at(&self, side: Side, price: f64) -> f64 {
@@ -441,15 +481,27 @@ impl PerplOrderBookState {
 
     fn feed_levels(&self, side: Side) -> Vec<FeedBookLevel> {
         let mut levels: Vec<FeedBookLevel> = Vec::new();
-        for order in self.orders.values().filter(|order| order.side == side) {
+        let mut orders: Vec<_> = self
+            .orders
+            .values()
+            .filter(|order| order.side == side)
+            .collect();
+        orders.sort_by_key(|o| (o.queue_sequence, o.account_id, o.order_id));
+        for order in orders {
             if let Some(level) = levels.iter_mut().find(|level| level.price == order.price) {
-                level
-                    .orders
-                    .push(BookOrder::new(order.key().feed_order_id(), order.lot));
+                level.orders.push(BookOrder {
+                    order_id: Some(order.key().feed_order_id().into()),
+                    quantity: order.lot,
+                    queue_sequence: Some(order.queue_sequence),
+                });
             } else {
                 levels.push(FeedBookLevel::new(
                     order.price,
-                    vec![BookOrder::new(order.key().feed_order_id(), order.lot)],
+                    vec![BookOrder {
+                        order_id: Some(order.key().feed_order_id().into()),
+                        quantity: order.lot,
+                        queue_sequence: Some(order.queue_sequence),
+                    }],
                 ));
             }
         }
@@ -470,9 +522,31 @@ impl PerplOrderBookState {
         levels
     }
 
-    fn prune_expired_orders_before(&mut self, block_number: u64) {
-        self.orders
-            .retain(|_, order| !order.expires_before(block_number));
+    fn prune_expired_orders_before(
+        &mut self,
+        block_number: u64,
+        timestamp: Timestamp,
+        instrument: InstrumentId,
+    ) -> Vec<MarketDataUpdate> {
+        let mut expired: Vec<_> = self
+            .orders
+            .values()
+            .filter(|o| o.expires_before(block_number))
+            .cloned()
+            .collect();
+        expired.sort_by_key(|o| (o.account_id, o.order_id));
+        expired
+            .into_iter()
+            .map(|order| {
+                self.upsert_order(
+                    timestamp,
+                    instrument.clone(),
+                    PerplOrder { lot: 0.0, ..order },
+                    PerplSourceEventType::ClearingOrder,
+                    None,
+                )
+            })
+            .collect()
     }
 }
 
@@ -563,7 +637,8 @@ fn read_latest_snapshot_file(
 fn snapshot_orders(values: &[AvroValue], side: Side) -> Result<Vec<PerplOrder>> {
     values
         .iter()
-        .map(|value| {
+        .enumerate()
+        .map(|(index, value)| {
             let fields = record_fields(value)?;
             Ok(PerplOrder {
                 account_id: u64::try_from(long_field(fields, "accountId")?)
@@ -574,6 +649,8 @@ fn snapshot_orders(values: &[AvroValue], side: Side) -> Result<Vec<PerplOrder>> 
                 price: decimal_to_f64(fields, "price", 6)?,
                 lot: decimal_to_f64(fields, "lot", 6)?,
                 expiry_block: optional_u64_field(fields, "expiryBlock")?,
+                queue_sequence: optional_u64_field(fields, "queueSequence")?
+                    .unwrap_or(index as u64 + 1),
             })
         })
         .collect()
@@ -598,8 +675,16 @@ fn read_order_events(
     if require_end_coverage {
         ensure_avro_files_cover_end(&paths, end_ns, dataset_name)?;
     }
+    let mut request_context = None;
     for path in paths {
-        read_order_event_file(&path, size_decimals, start_ns, end_ns, events)?;
+        read_order_event_file(
+            &path,
+            size_decimals,
+            start_ns,
+            end_ns,
+            events,
+            &mut request_context,
+        )?;
     }
     Ok(())
 }
@@ -610,6 +695,7 @@ fn read_order_event_file(
     start_ns: i64,
     end_ns: i64,
     events: &mut Vec<PerplRawEvent>,
+    request_context: &mut Option<(Option<String>, Option<u64>)>,
 ) -> Result<()> {
     let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let reader = Reader::new(file).with_context(|| format!("failed to read {}", path.display()))?;
@@ -620,10 +706,28 @@ fn read_order_event_file(
         if timestamp_ns < start_ns || timestamp_ns >= end_ns {
             continue;
         }
-        let Some(kind) = order_event_kind(fields, size_decimals)? else {
-            continue;
-        };
         let blockchain_attrs = blockchain_attrs(fields)?;
+        if request_context
+            .as_ref()
+            .is_some_and(|(tx, _)| *tx != blockchain_attrs.transaction_hash)
+        {
+            *request_context = None;
+        }
+        let (payload_index, payload_fields) = union_record_field(fields, "payload")?;
+        if payload_index == 0 {
+            *request_context = Some((
+                blockchain_attrs.transaction_hash.clone(),
+                optional_u64_field(payload_fields, "expiryBlock")?,
+            ));
+        } else if payload_index == 11 {
+            *request_context = None;
+        }
+        let mut kind = order_event_kind(fields, size_decimals)?.unwrap_or(PerplRawEventKind::Clock);
+        if let PerplRawEventKind::OrderPlaced(ref mut order) = kind {
+            if !payload_fields.iter().any(|(name, _)| name == "expiryBlock") {
+                order.expiry_block = request_context.as_ref().and_then(|(_, expiry)| *expiry);
+            }
+        }
         events.push(PerplRawEvent {
             timestamp_ns,
             chain_position: Some(ChainPosition::from_attrs(&blockchain_attrs)),
@@ -644,7 +748,7 @@ fn order_event_kind(
         2 => Ok(Some(PerplRawEventKind::OrderChanged(order(
             payload_fields,
         )?))),
-        3 | 4 | 10 => Ok(Some(PerplRawEventKind::OrderCancelled {
+        3 | 4 | 10 | 13 => Ok(Some(PerplRawEventKind::OrderCancelled {
             account_id: u64::try_from(long_field(payload_fields, "accountId")?)
                 .context("Perpl accountId must be non-negative")?,
             order_id: u64::try_from(long_field(payload_fields, "orderId")?)
@@ -687,6 +791,7 @@ fn order(fields: &[(String, AvroValue)]) -> Result<PerplOrder> {
         price: decimal_to_f64(fields, "price", 6)?,
         lot: decimal_to_f64(fields, "lot", 6)?,
         expiry_block: optional_u64_field(fields, "expiryBlock")?,
+        queue_sequence: 0,
     })
 }
 
@@ -809,6 +914,7 @@ mod tests {
                 price: 0.021,
                 lot: 100.0,
                 expiry_block: None,
+                queue_sequence: 0,
             }),
         };
         let updates = book.apply_to_updates(placed, instrument.clone()).unwrap();
@@ -865,6 +971,7 @@ mod tests {
                                 price: 0.630275,
                                 lot: 100.0,
                                 expiry_block: Some(10),
+                                queue_sequence: 0,
                             },
                             PerplOrder {
                                 account_id: 25,
@@ -873,6 +980,7 @@ mod tests {
                                 price: 0.0188,
                                 lot: 200.0,
                                 expiry_block: Some(11),
+                                queue_sequence: 0,
                             },
                         ],
                         asks: vec![PerplOrder {
@@ -882,6 +990,7 @@ mod tests {
                             price: 0.0189,
                             lot: 300.0,
                             expiry_block: None,
+                            queue_sequence: 0,
                         }],
                     },
                 },
@@ -913,6 +1022,7 @@ mod tests {
                     price: 0.630275,
                     lot: 100.0,
                     expiry_block: Some(10),
+                    queue_sequence: 0,
                 }),
             },
             instrument.clone(),
@@ -932,6 +1042,7 @@ mod tests {
                     price: 0.0188,
                     lot: 200.0,
                     expiry_block: None,
+                    queue_sequence: 0,
                 }),
             },
             instrument,
@@ -958,6 +1069,7 @@ mod tests {
                     price: 0.021,
                     lot: 100.0,
                     expiry_block: None,
+                    queue_sequence: 0,
                 }),
             },
             instrument.clone(),
@@ -1012,6 +1124,7 @@ mod tests {
                     price: 0.021098,
                     lot: 97_998.0,
                     expiry_block: None,
+                    queue_sequence: 0,
                 }),
             },
             instrument.clone(),
@@ -1072,6 +1185,7 @@ mod tests {
                         price,
                         lot: 6.0,
                         expiry_block: None,
+                        queue_sequence: 0,
                     }),
                 },
                 instrument.clone(),
@@ -1182,3 +1296,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "perpl/regressions.rs"]
+mod regressions;

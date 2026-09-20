@@ -347,11 +347,16 @@ fn live_order_book_delta_from_update(
 pub struct LiveBookLevel {
     pub price: f64,
     pub quantity: f64,
+    pub orders: Vec<algo_mm_feed::BookOrder>,
 }
 
 impl LiveBookLevel {
     pub fn new(price: f64, quantity: f64) -> Self {
-        Self { price, quantity }
+        Self {
+            price,
+            quantity,
+            orders: Vec::new(),
+        }
     }
 }
 
@@ -777,6 +782,9 @@ fn typed_order_update_json(
     value.insert("qty_after".to_string(), json!(update.book_update.qty_after));
     value.insert("order_id".to_string(), json!(update.order_id.to_string()));
     value.insert("order_qty_after".to_string(), json!(update.order_qty_after));
+    if let Some(sequence) = update.queue_sequence {
+        value.insert("queue_sequence".to_string(), json!(sequence));
+    }
     if let Some(previous_order_side) = update.previous_order_side {
         value.insert(
             "previous_order_side".to_string(),
@@ -849,10 +857,20 @@ fn drake_source_event_type_str(source_event_type: DrakeSourceEventType) -> &'sta
 }
 
 fn level_json(level: LiveBookLevel) -> JsonValue {
-    json!({
-        "price": level.price,
-        "quantity": level.quantity,
-    })
+    let mut value = json!({ "price": level.price, "quantity": level.quantity });
+    if !level.orders.is_empty() {
+        value["orders"] = json!(
+            level
+                .orders
+                .iter()
+                .map(|o| json!({
+                    "order_id": o.order_id.as_ref().map(ToString::to_string),
+                    "quantity": o.quantity, "queue_sequence": o.queue_sequence,
+                }))
+                .collect::<Vec<_>>()
+        );
+    }
+    value
 }
 
 fn subject_token(value: &str) -> String {
@@ -1167,3 +1185,7 @@ mod tests {
         assert_eq!(update.remaining_size, Some(0.003));
     }
 }
+
+#[cfg(test)]
+#[path = "live_priority_tests.rs"]
+mod priority_tests;

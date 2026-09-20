@@ -35,6 +35,7 @@ fn test_runtime(market: MarketConfig) -> MarketRuntime {
         publisher_session_id: "test-session".to_string(),
         live_sequence_number: 0,
         orders: HashMap::new(),
+        expired_orders: HashMap::new(),
         next_queue_sequence: 1,
         last_snapshot_minute_ns: None,
         last_position: None,
@@ -412,6 +413,7 @@ fn reducer_places_fills_and_cancels_order() {
         publisher_session_id: "test-session".to_string(),
         live_sequence_number: 0,
         orders: HashMap::new(),
+        expired_orders: HashMap::new(),
         next_queue_sequence: 1,
         last_snapshot_minute_ns: None,
         last_position: None,
@@ -731,3 +733,5 @@ fn order_event_filter_keeps_closing_order_context() {
     assert!(ORDER_EVENT_TOPIC0S.contains(&POSITION_CLOSED_TOPIC0));
     assert!(ORDER_EVENT_TOPIC0S.contains(&ORDER_BATCH_COMPLETED_TOPIC0));
 }
+
+mod regressions;

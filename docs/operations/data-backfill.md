@@ -238,3 +238,24 @@ in this workspace because filesystem permissions block Cargo build cleanup.
 
 For on-chain feeds, see the backpopulation notes in
 [Live Deployment Design](../architecture/live-deployment-design.md).
+
+## Perpl V1/V2, expiry, and queue repair
+
+The acquisition filter and decoder accept both V1 and V2 request/maker/taker
+logs, without a date switch. Historical ranges can cross the upgrade. Recorded
+mainnet logs of both formats and an offline RPC-to-Avro-to-replay capture cover
+this compatibility (`tests.test_perpl_book_capture`).
+
+Existing Avro files remain readable. Legacy placement expiry is recovered from
+request context where available, but missing V2 events, previously discarded
+expired-order metadata, and exact expiry times in empty blocks cannot be restored
+from those files alone. Rebuild affected history from raw chain logs using a
+separate `MARKET_DATA_ROOT` and fresh checkpoint, starting early enough to reconstruct
+the orders present at the requested interval. Do not seed that rebuild with a
+checkpoint that already lost expired orders or missed V2 events.
+
+New order-event files include placement expiry and synthetic `OrderExpired`
+records. Resuming an old container with the new schema is rejected explicitly;
+use a separate data root instead of appending incompatible records to its header.
+The reader supports both old and new containers. New checkpoints retain expired
+metadata; old checkpoints deserialize with an empty expired-order map.

@@ -23,7 +23,8 @@
           "UnableToCancelOrder",
           "MakerOrderSettlementFailed",
           "OrderBatchCompleted",
-          "PositionClosed"
+          "PositionClosed",
+          "OrderExpired"
         ]
       }
     },
@@ -145,6 +146,7 @@
               "name": "lot",
               "type": { "type": "bytes", "logicalType": "decimal", "precision": 84, "scale": 6 }
             },
+            { "name": "expiryBlock", "type": ["null", "long"], "default": null },
             {
               "name": "lockedBalanceCNSRaw",
               "type": { "type": "bytes", "logicalType": "decimal", "precision": 78, "scale": 0 }
@@ -425,6 +427,14 @@
               "name": "fundingCNSRaw",
               "type": { "type": "bytes", "logicalType": "decimal", "precision": 78, "scale": 0 }
             }
+          ]
+        },
+        {
+          "type": "record",
+          "name": "OrderExpiredPayload",
+          "fields": [
+            { "name": "accountId", "type": "long" },
+            { "name": "orderId", "type": "long" }
           ]
         }
       ]

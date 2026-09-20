@@ -21,14 +21,15 @@ def build_binaries():
                    cwd=REPO, check=True)
 
 
-def write_fixture(root, span=241):
+def write_fixture(root, span=241, end_offset=LAST_OFFSET):
+    (root / ".env").write_text("")  # Stop dotenv from searching parent directories.
     with rpc_server() as url:
         # Do not inherit deployment credentials, publishers, or .env settings.
         env = {k: os.environ[k] for k in ('PATH', 'HOME') if k in os.environ}
         env.update(RPC_URL=url, RPC_WEBSOCKET_URL='ws://127.0.0.1:1',
                    PERPL_MARKET_DATA_CONFIG=str(REPO/'crates/market_data/config/perpl-market-data.json'),
                    MARKET_DATA_ROOT=str(root/'market_data'), START_BLOCK=str(FIRST_BLOCK),
-                   END_BLOCK=str(FIRST_BLOCK+LAST_OFFSET), CONFIRMATIONS='0',
+                   END_BLOCK=str(FIRST_BLOCK+end_offset), CONFIRMATIONS='0',
                    RPC_LOG_BLOCK_SPAN=str(span), AVRO_CODEC='null')
         subprocess.run([str(REPO/'target/debug/perpl_backfill')], cwd=root, env=env,
                        check=True, capture_output=True, text=True)
@@ -66,7 +67,47 @@ class PerplBookCaptureTests(unittest.TestCase):
             if os.environ.get('REGENERATE_PERPL_CAPTURE') == '1':
                 expected.parent.mkdir(parents=True, exist_ok=True)
                 expected.write_text(capture)
-            self.assertEqual(capture, expected.read_text())
+            self.assertEqual(capture.splitlines(), expected.read_text().splitlines())
+
+    def test_range_size_and_checkpoint_resume_do_not_change_capture(self):
+        captures = []
+        for span, restart in [(241, False), (17, False), (17, True)]:
+            with self.subTest(span=span, restart=restart), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                if restart:
+                    write_fixture(root, span=span, end_offset=35)
+                    cp = json.loads((root/'market_data/perpl/checkpoints/perpl.checkpoint.json').read_text())
+                    market = next(m for m in cp['markets'] if m['market_id']==10)
+                    self.assertIn(20, [o['order_id'] for o in market['expired_orders']])
+                write_fixture(root, span=span)
+                captures.append(capture_fixture(root).splitlines())
+        self.assertEqual(captures[0], captures[1])
+        self.assertEqual(captures[0], captures[2])
+
+    def test_expected_book_transitions_and_trades(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_fixture(root)
+            rows = list(csv.DictReader(capture_fixture(root).splitlines()))
+        # Independent protocol expectations, checked at every captured sample.
+        # time, bid price, bid quantity, ask quantity, ask price
+        transitions = [
+            (0,99,100,100,101), (30,95,350,100,101), (40,99,80,100,101),
+            (50,99,70,100,101), (75,99,70,100,110), (85,99,70,60,102),
+            (100,96,100,60,102), (105,96,100,100,110), (121,98,120,100,110),
+            (122,98,120,90,103), (125,98,130,90,103), (130,98,130,70,103),
+            (140,98,130,30,102), (145,98,130,70,103), (155,96,100,70,103),
+            (170,96,100,60,103),
+        ]
+        trades = []
+        for row in rows:
+            time = (int(row['timestamp'])-START*10**9)/10**9
+            expected = next(t[1:] for t in reversed(transitions) if t[0] <= time)
+            actual = tuple(float(row[k]) for k in ('best_bid_price_0','best_bid_quantity_0','best_ask_quantity_0','best_ask_price_0'))
+            self.assertEqual(actual,expected, f'at second {time}')
+            if float(row['trade_signed_quantity']):
+                trades.append((time,float(row['trade_signed_quantity']),float(row['trade_price'])))
+        self.assertEqual(trades,[(50,-10,99),(130,20,103),(145,5,102),(170,10,103)])
 
 
 if __name__ == '__main__':

@@ -10,6 +10,8 @@ const TRADE_IMPACT_QTY_EPSILON: f64 = 1e-9;
 pub struct BookOrder {
     pub order_id: Option<OrderId>,
     pub quantity: f64,
+    /// Optional venue FIFO priority; absent for feeds that order by identifier.
+    pub queue_sequence: Option<u64>,
 }
 
 impl BookOrder {
@@ -17,6 +19,7 @@ impl BookOrder {
         Self {
             order_id: Some(order_id.into()),
             quantity,
+            queue_sequence: None,
         }
     }
 
@@ -24,6 +27,7 @@ impl BookOrder {
         Self {
             order_id: None,
             quantity,
+            queue_sequence: None,
         }
     }
 }
@@ -426,6 +430,22 @@ impl Feed {
         if let Some(attrs) = book_update.blockchain_attrs.clone() {
             self.blockchain_attrs = Some(attrs);
         }
+        if let Some(sequence) = update.queue_sequence {
+            let levels = match book_update.side {
+                Side::Buy => Arc::make_mut(&mut self.buy_book.levels),
+                Side::Sell => Arc::make_mut(&mut self.sell_book.levels),
+            };
+            if let Some(level) = levels.iter_mut().find(|l| l.price == book_update.price) {
+                if let Some(order) = level
+                    .orders
+                    .iter_mut()
+                    .find(|o| o.order_id.as_ref() == Some(&update.order_id))
+                {
+                    order.queue_sequence = Some(sequence);
+                }
+                sort_orders(&mut level.orders);
+            }
+        }
     }
 
     pub fn apply_trade_impact(&mut self, update: &TradeUpdate) -> bool {
@@ -574,6 +594,7 @@ pub struct OrderBookUpdate {
     pub order_qty_after: f64,
     pub previous_order_side: Option<Side>,
     pub previous_order_price: Option<f64>,
+    pub queue_sequence: Option<u64>,
 }
 
 impl OrderBookUpdate {
@@ -588,6 +609,7 @@ impl OrderBookUpdate {
             order_qty_after: order_qty_after.max(0.0),
             previous_order_side: None,
             previous_order_price: None,
+            queue_sequence: None,
         }
     }
 
@@ -773,16 +795,7 @@ fn set_order_quantity(
                 .push(BookOrder::new(order_id.clone(), quantity));
         }
 
-        level.orders.sort_by(|left, right| {
-            left.order_id
-                .as_ref()
-                .cmp(&right.order_id.as_ref())
-                .then_with(|| {
-                    left.quantity
-                        .partial_cmp(&right.quantity)
-                        .unwrap_or(Ordering::Equal)
-                })
-        });
+        sort_orders(&mut level.orders);
         level.orders.is_empty()
     };
     if remove_level {
@@ -957,4 +970,17 @@ mod tests {
 
         assert_eq!(level.quantity(), 5.0);
     }
+}
+
+fn sort_orders(orders: &mut [BookOrder]) {
+    orders.sort_by(|left, right| {
+        left.queue_sequence
+            .cmp(&right.queue_sequence)
+            .then_with(|| left.order_id.cmp(&right.order_id))
+            .then_with(|| {
+                left.quantity
+                    .partial_cmp(&right.quantity)
+                    .unwrap_or(Ordering::Equal)
+            })
+    });
 }

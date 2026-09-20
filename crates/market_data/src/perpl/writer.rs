@@ -291,6 +291,14 @@ impl RotatingAvroWriterInner {
         }
         if let Some(existing_path) = find_avro_file_by_start(&path, window_start_ns)? {
             if let Some(marker) = self.known_markers.get(&window_start_ns).copied() {
+                let reader = apache_avro::Reader::new(File::open(&existing_path)?)?;
+                if reader.writer_schema() != self.schema {
+                    bail!(
+                        "Perpl Avro schema changed for {}; rebuild into a separate data root instead of appending incompatible records",
+                        existing_path.display()
+                    );
+                }
+                drop(reader);
                 if existing_path != path {
                     fs::rename(&existing_path, &path).with_context(|| {
                         format!(

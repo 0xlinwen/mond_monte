@@ -751,12 +751,12 @@ class StrategySimulationTests(unittest.TestCase):
             self.assertEqual(result.summary, expected_result)
             self.assert_summary_pnl_identity(result.summary)
             stats = result.summary["instr_stats"]["PERPL.MONAUSDP"]
-            self.assertEqual(stats["num_submit_attempts"], 359)
-            self.assertEqual(stats["num_cancel_successes"], 347)
-            self.assertEqual(stats["num_fills"], 11)
-            self.assertEqual(stats["ending_position"], 300.0)
-            self.assertEqual(stats["ending_mark_price"], 0.018915500000000002)
-            self.assertAlmostEqual(result.summary["pnl"], 0.005950000000000344)
+            self.assertEqual(stats["num_submit_attempts"], 579)
+            self.assertEqual(stats["num_cancel_successes"], 556)
+            self.assertEqual(stats["num_fills"], 21)
+            self.assertEqual(stats["ending_position"], 100.0)
+            self.assertEqual(stats["ending_mark_price"], 0.018885)
+            self.assertAlmostEqual(result.summary["pnl"], -0.06829999999999958)
             self.assertEqual(
                 output.actions_csv.read_text(),
                 (expected_dir / "actions.csv").read_text(),
@@ -771,7 +771,7 @@ class StrategySimulationTests(unittest.TestCase):
             )
             with output.actions_csv.open() as handle:
                 action_rows = list(csv.DictReader(handle))
-            self.assertEqual(len(action_rows), 706)
+            self.assertEqual(len(action_rows), 1136)
             self.assertEqual({row["actor_type"] for row in action_rows}, {"Quoter"})
             self.assertEqual({row["prod_strategy_id"] for row in action_rows}, {"0"})
             self.assertEqual({row["instrument"] for row in action_rows}, {"PERPL.MONAUSDP"})
@@ -804,9 +804,9 @@ class StrategySimulationTests(unittest.TestCase):
             with output.responses_csv.open() as handle:
                 response_rows = list(csv.DictReader(handle))
             response_types = [row["response_type"] for row in response_rows]
-            self.assertEqual(response_types.count("accepted"), 359)
-            self.assertEqual(response_types.count("cancel_accepted"), 347)
-            self.assertEqual(response_types.count("fill"), 11)
+            self.assertEqual(response_types.count("accepted"), 579)
+            self.assertEqual(response_types.count("cancel_accepted"), 556)
+            self.assertEqual(response_types.count("fill"), 21)
             self.assertEqual({row["prod_strategy_id"] for row in response_rows}, {"0"})
             accepted = next(
                 row for row in response_rows if row["response_type"] == "accepted"

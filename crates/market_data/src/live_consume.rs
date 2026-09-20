@@ -598,6 +598,8 @@ fn order_book_update_from_value(
         ],
     )?;
     let mut update = OrderBookUpdate::new(book_update, order_id, order_qty_after);
+    update.queue_sequence =
+        field(value, &["queue_sequence", "queueSequence"]).and_then(JsonValue::as_u64);
     let previous_side = optional_side(value, &["previous_order_side", "previousOrderSide"])?;
     let previous_price = optional_f64(value, &["previous_order_price", "previousOrderPrice"])?;
     if let (Some(side), Some(price)) = (previous_side, previous_price) {
@@ -618,7 +620,22 @@ fn book_levels(value: &JsonValue, keys: &[&str]) -> Result<Vec<FeedBookLevel>> {
         .map(|level| {
             let price = required_f64(level, &["price", "px"])?;
             let quantity = required_f64(level, &["quantity", "qty", "size"])?;
-            Ok(FeedBookLevel::aggregate(price, quantity))
+            if let Some(orders) = level.get("orders").and_then(JsonValue::as_array) {
+                let orders = orders
+                    .iter()
+                    .map(|o| {
+                        let mut order = algo_mm_feed::BookOrder::new(
+                            required_string(o, &["order_id"])?,
+                            required_f64(o, &["quantity"])?,
+                        );
+                        order.queue_sequence = o.get("queue_sequence").and_then(JsonValue::as_u64);
+                        Ok(order)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(FeedBookLevel::new(price, orders))
+            } else {
+                Ok(FeedBookLevel::aggregate(price, quantity))
+            }
         })
         .collect()
 }

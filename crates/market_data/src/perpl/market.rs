@@ -19,6 +19,12 @@ pub(super) fn order_change_book_attrs(
         .get(&request.perp_id)?
         .orders
         .get(&OrderKey::new(request.account_id, order_id))
+        .or_else(|| {
+            markets
+                .get(&request.perp_id)?
+                .expired_orders
+                .get(&OrderKey::new(request.account_id, order_id))
+        })
         .map(|order| (order.order_type, order.side))
 }
 
@@ -28,6 +34,7 @@ pub(super) struct MarketRuntime {
     pub(super) publisher_session_id: String,
     pub(super) live_sequence_number: i64,
     pub(super) orders: HashMap<OrderKey, ActiveOrder>,
+    pub(super) expired_orders: HashMap<OrderKey, ActiveOrder>,
     pub(super) next_queue_sequence: u64,
     pub(super) last_snapshot_minute_ns: Option<i64>,
     pub(super) last_position: Option<PersistedPosition>,
@@ -121,6 +128,10 @@ impl MarketRuntime {
                 )
             }
             NormalizedPayload::ClearingOrder {
+                reason: ClearingReason::RemainingLockBeyondBalance,
+                ..
+            } => Ok(Vec::new()),
+            NormalizedPayload::ClearingOrder {
                 account_id,
                 order_id,
                 ..
@@ -171,7 +182,7 @@ impl MarketRuntime {
                     scaled_biguint_to_f64(&order_before.lot_raw, self.config.size_decimals)?;
                 let qty_before = self.quantity_at(side, price)?;
                 let qty_after = (qty_before - previous_lot + remaining_lot).max(0.0);
-                let order_book_update = order_book_update(
+                let mut order_book_update = order_book_update(
                     event.timestamp_ns,
                     side,
                     price,
@@ -182,6 +193,7 @@ impl MarketRuntime {
                     None,
                     blockchain_attrs_from_event(event),
                 )?;
+                order_book_update.queue_sequence = Some(order_before.queue_sequence);
                 Ok(live_updates_from_market_data_updates(vec![
                     MarketDataUpdate::perpl_maker_order_filled(
                         self.instrument_id(),
@@ -206,7 +218,8 @@ impl MarketRuntime {
                     ),
                 ]))
             }
-            NormalizedPayload::OrderRequest(_)
+            NormalizedPayload::OrderExpired { .. }
+            | NormalizedPayload::OrderRequest(_)
             | NormalizedPayload::TakerOrderFilled(_)
             | NormalizedPayload::OrderPostFailed { .. }
             | NormalizedPayload::UnableToCancelOrder { .. }
@@ -240,7 +253,7 @@ impl MarketRuntime {
         let qty_after = (qty_before - previous_same_location_lot + order_qty_after).max(0.0);
         let previous_location = previous_order
             .and_then(|previous| previous_order_price.map(|price| (previous.side, price)));
-        let update = order_book_update(
+        let mut update = order_book_update(
             event.timestamp_ns,
             order.side,
             price,
@@ -251,44 +264,47 @@ impl MarketRuntime {
             previous_location,
             blockchain_attrs_from_event(event),
         )?;
+        update.queue_sequence = Some(match self.orders.get(&order.key()) {
+            Some(previous)
+                if previous.price_raw == order.price_raw && order.lot_raw <= previous.lot_raw =>
+            {
+                previous.queue_sequence
+            }
+            _ => self.next_queue_sequence,
+        });
         Ok(live_updates_from_market_data_updates(vec![
             MarketDataUpdate::perpl_order_update(self.instrument_id(), source_event_type, update),
         ]))
     }
 
     pub(super) fn live_snapshot_update(&self) -> Result<LiveMarketDataUpdate> {
-        let mut bid_levels: BTreeMap<BigUint, BigUint> = BTreeMap::new();
-        let mut ask_levels: BTreeMap<BigUint, BigUint> = BTreeMap::new();
-        for order in self.orders.values() {
-            let levels = match order.side {
-                BookSide::Buy => &mut bid_levels,
-                BookSide::Sell => &mut ask_levels,
-            };
-            let entry = levels
-                .entry(order.price_raw.clone())
-                .or_insert_with(BigUint::zero);
-            *entry += &order.lot_raw;
-        }
-        let bids = bid_levels
-            .iter()
-            .rev()
-            .map(|(price_raw, lot_raw)| {
-                Ok(LiveBookLevel::new(
-                    scaled_biguint_to_f64(price_raw, self.config.price_decimals)?,
-                    scaled_biguint_to_f64(lot_raw, self.config.size_decimals)?,
-                ))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let asks = ask_levels
-            .iter()
-            .map(|(price_raw, lot_raw)| {
-                Ok(LiveBookLevel::new(
-                    scaled_biguint_to_f64(price_raw, self.config.price_decimals)?,
-                    scaled_biguint_to_f64(lot_raw, self.config.size_decimals)?,
-                ))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(LiveMarketDataUpdate::BookSnapshot { bids, asks })
+        let levels = |side| -> Result<Vec<LiveBookLevel>> {
+            let mut orders: Vec<_> = self.orders.values().filter(|o| o.side == side).collect();
+            orders.sort_by_key(|o| o.queue_sequence);
+            let mut levels: BTreeMap<BigUint, LiveBookLevel> = BTreeMap::new();
+            for order in orders {
+                let price = scaled_biguint_to_f64(&order.price_raw, self.config.price_decimals)?;
+                let quantity = scaled_biguint_to_f64(&order.lot_raw, self.config.size_decimals)?;
+                let level = levels
+                    .entry(order.price_raw.clone())
+                    .or_insert_with(|| LiveBookLevel::new(price, 0.0));
+                level.quantity += quantity;
+                level.orders.push(algo_mm_feed::BookOrder {
+                    order_id: Some(perpl_order_id(order.account_id, order.order_id).into()),
+                    quantity,
+                    queue_sequence: Some(order.queue_sequence),
+                });
+            }
+            let mut levels: Vec<_> = levels.into_values().collect();
+            if side == BookSide::Buy {
+                levels.reverse();
+            }
+            Ok(levels)
+        };
+        Ok(LiveMarketDataUpdate::BookSnapshot {
+            bids: levels(BookSide::Buy)?,
+            asks: levels(BookSide::Sell)?,
+        })
     }
 
     fn quantity_at(&self, side: BookSide, price: f64) -> Result<f64> {
@@ -309,6 +325,7 @@ impl MarketRuntime {
 
     pub(super) fn insert_order(&mut self, order: &NormalizedOrder, event: &DecodedEvent) {
         let queue_sequence = self.allocate_queue_sequence();
+        self.expired_orders.remove(&order.key());
         self.orders.insert(
             order.key(),
             ActiveOrder {
@@ -331,9 +348,14 @@ impl MarketRuntime {
     pub(super) fn change_order(&mut self, order: &NormalizedOrder, event: &DecodedEvent) {
         let key = order.key();
         let queue_sequence = match self.orders.get(&key) {
-            Some(active) if active.price_raw == order.price_raw => active.queue_sequence,
+            Some(active)
+                if active.price_raw == order.price_raw && order.lot_raw <= active.lot_raw =>
+            {
+                active.queue_sequence
+            }
             _ => self.allocate_queue_sequence(),
         };
+        self.expired_orders.remove(&key);
         let active = self.orders.entry(key).or_insert_with(|| ActiveOrder {
             order_id: order.order_id,
             account_id: order.account_id,
@@ -395,21 +417,29 @@ impl MarketRuntime {
 
     pub(super) fn remove_order(&mut self, account_id: u64, order_id: u64) {
         self.orders.remove(&OrderKey::new(account_id, order_id));
+        self.expired_orders
+            .remove(&OrderKey::new(account_id, order_id));
     }
 
     pub(super) fn prune_expired_orders_before(
         &mut self,
         block_number: u64,
     ) -> Result<Vec<LiveMarketDataUpdate>> {
-        let expired_updates = self
+        let mut keys: Vec<_> = self
             .orders
             .values()
             .filter(|order| order.expires_before(block_number))
-            .map(|order| self.live_order_removal_delta(order))
-            .collect::<Result<Vec<_>>>()?;
-        self.orders
-            .retain(|_, order| !order.expires_before(block_number));
-        Ok(expired_updates)
+            .map(|order| order.key())
+            .collect();
+        keys.sort_by_key(|key| (key.account_id, key.order_id));
+        let mut updates = Vec::new();
+        for key in keys {
+            let order = self.orders.get(&key).expect("collected order");
+            updates.push(self.live_order_removal_delta(order)?);
+            let order = self.orders.remove(&key).expect("collected order");
+            self.expired_orders.insert(key, order);
+        }
+        Ok(updates)
     }
 
     pub(super) fn live_order_removal(

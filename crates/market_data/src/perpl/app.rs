@@ -103,6 +103,7 @@ impl App {
                     publisher_session_id: publisher_session_id.clone(),
                     live_sequence_number: 0,
                     orders,
+                    expired_orders: restore_expired_orders(cp_market)?,
                     next_queue_sequence: cp_market
                         .and_then(|market| market.next_queue_sequence)
                         .unwrap_or(1),
@@ -272,6 +273,7 @@ impl App {
                 publisher_session_id: self.publisher_session_id.clone(),
                 live_sequence_number: 0,
                 orders,
+                expired_orders: restore_expired_orders(cp_market)?,
                 next_queue_sequence: cp_market
                     .and_then(|market| market.next_queue_sequence)
                     .unwrap_or(1),
@@ -333,15 +335,8 @@ impl App {
         }
         events.sort_by_key(|event| (event.block_number, event.transaction_index, event.log_index));
 
-        let range_end_timestamp_ns = self.block_info(to_block).await?.timestamp_ns;
-        for event in events {
-            let snapshot_target_ns = floor_to_minute(event.timestamp_ns.saturating_sub(1));
-            self.prune_expired_orders_before(event.block_number, Some(event.timestamp_ns))?;
-            self.emit_snapshots_through(snapshot_target_ns)?;
-            self.apply_event(event)?;
-        }
-        self.prune_expired_orders_before(to_block.saturating_add(1), Some(range_end_timestamp_ns))?;
-        self.emit_snapshots_through(floor_to_minute(range_end_timestamp_ns))?;
+        self.process_ordered_events(from_block, to_block, events)
+            .await?;
         Ok(())
     }
 
@@ -439,7 +434,8 @@ impl App {
             } => {
                 market.remove_order(*account_id, *order_id);
             }
-            NormalizedPayload::OrderRequest(_)
+            NormalizedPayload::OrderExpired { .. }
+            | NormalizedPayload::OrderRequest(_)
             | NormalizedPayload::TakerOrderFilled(_)
             | NormalizedPayload::ClearingOrder { .. }
             | NormalizedPayload::OrderPostFailed { .. }
@@ -790,6 +786,12 @@ impl App {
                     last_position: market.last_position.clone(),
                     orders: market
                         .orders
+                        .values()
+                        .cloned()
+                        .map(PersistedOrder::from_active_order)
+                        .collect(),
+                    expired_orders: market
+                        .expired_orders
                         .values()
                         .cloned()
                         .map(PersistedOrder::from_active_order)

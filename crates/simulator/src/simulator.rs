@@ -97,6 +97,7 @@ struct RealOrderState {
     key: LevelKey,
     remaining_size: f64,
     aggressed_size: f64,
+    queue_sequence: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -603,6 +604,7 @@ impl OrderBookExchangeSimulator {
                 key,
                 remaining_size,
                 aggressed_size,
+                queue_sequence: order.queue_sequence,
             },
         );
     }
@@ -637,7 +639,13 @@ impl OrderBookExchangeSimulator {
 
         self.simulated_only_real_orders.remove(&order_id);
         if let Some(current_key) = self.real_order_locations.get(&order_id).copied() {
-            if current_key != key {
+            let loses_priority = update.queue_sequence.is_some_and(|next| {
+                self.real_orders
+                    .get(&order_id)
+                    .and_then(|o| o.queue_sequence)
+                    .is_some_and(|previous| previous != next)
+            });
+            if current_key != key || loses_priority {
                 self.remove_real_order_from_key(&order_id, current_key);
             }
         }
@@ -650,6 +658,7 @@ impl OrderBookExchangeSimulator {
                 key,
                 remaining_size,
                 aggressed_size,
+                queue_sequence: update.queue_sequence,
             },
         );
     }

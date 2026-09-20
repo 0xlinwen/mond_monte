@@ -357,6 +357,10 @@ pub(super) struct NormalizedEvent {
 
 #[derive(Clone)]
 pub(super) enum NormalizedPayload {
+    OrderExpired {
+        account_id: u64,
+        order_id: u64,
+    },
     OrderRequest(OrderRequest),
     OrderPlaced(NormalizedOrder),
     OrderChanged(NormalizedOrder),
