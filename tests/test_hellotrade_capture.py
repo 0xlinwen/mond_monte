@@ -47,7 +47,7 @@ class HelloTradeWireCaptureTests(unittest.TestCase):
         self.assertIn('NVDA', {b['symbol'] for b in books})
 
 
-def replay_capture(data_root, output_dir):
+def replay_capture(data_root, output_dir, diagnostics=None):
     import csv
     from algo_trading.capture import BookSampler, TradeSampler, Capturer, DataCaptureSpec
     from algo_trading.signals import BookField, TradeAttrImpulse
@@ -67,9 +67,11 @@ def replay_capture(data_root, output_dir):
         output = output_dir / f'{raw}.csv'
         spec = DataCaptureSpec(signals=signals,capture_signals=signals,samplers=[book,trade],
                                start_ts=start,end_ts=end,output_path=str(output),output_format='csv')
-        Capturer.capture_data(spec,binary_path=repo/'target/debug/signal_dump',
+        result = Capturer.capture_data(spec,binary_path=repo/'target/debug/signal_dump',
                               env={'MARKET_DATA_ROOT':str(data_root),
                                    'MARKET_DATA_CONFIG':str(repo/'crates/market_data/config/hellotrade-market-data.json')})
+        if diagnostics is not None:
+            diagnostics.append(result.stderr)
         for row in csv.DictReader(output.read_text().splitlines()):
             keys=['timestamp','best_bid_price_0','best_bid_quantity_0','best_ask_quantity_0','best_ask_price_0',
                   'trade_signed_quantity','trade_price',book.id,trade.id]
@@ -105,6 +107,55 @@ class HelloTradeReplayCaptureTests(unittest.TestCase):
         expected=FIXTURE.parent/'signals.csv'
         if os.environ.get('UPDATE_HELLOTRADE_FIXTURE')=='1': expected.write_text(output.getvalue())
         self.assertEqual(output.getvalue().splitlines(),expected.read_text().splitlines())
+
+    def test_archived_cancellations_preserve_observed_capture(self):
+        import copy
+        import os
+        from tempfile import TemporaryDirectory
+
+        # Add synthetic cancellations after positive prints in the recorded
+        # capture, including initial history and live trades across symbols.
+        messages = []
+        corrections = 0
+        for line in FIXTURE.read_text().splitlines():
+            row = json.loads(line)
+            messages.append(row)
+            message = row['message']
+            if (message.get('channel') == 'trades'
+                    and float(message.get('data', {}).get('quantity', '0')) > 0):
+                correction = copy.deepcopy(row)
+                correction['received_ns'] = str(int(row['received_ns']) + 1)
+                correction['message']['data']['quantity'] = '-' + message['data']['quantity']
+                messages.append(correction)
+                corrections += 1
+        self.assertGreater(corrections, 1)
+        times = [int(row['received_ns']) for row in messages]
+        self.assertEqual(times, sorted(times))
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wire = root / 'with-cancellations.jsonl'
+            wire.write_text(''.join(json.dumps(row) + '\n' for row in messages))
+            (root / '.env').write_text('')
+            env = {k: os.environ[k] for k in ('PATH', 'HOME') if k in os.environ}
+            env.update(
+                HELLOTRADE_INPUT_JSONL=str(wire),
+                MARKET_DATA_ROOT=str(root / 'data'),
+                HELLOTRADE_MARKET_DATA_CONFIG=str(REPO / 'crates/market_data/config/hellotrade-market-data.json'),
+                AVRO_CODEC='null', SEGMENT_SECONDS='900',
+            )
+            writer = subprocess.run(
+                [str(REPO / 'target/debug/hellotrade_market_data_writer')],
+                cwd=root, env=env, check=True, capture_output=True, text=True,
+            )
+            self.assertIn('trade cancellation', writer.stderr)
+            diagnostics = []
+            rows = replay_capture(root / 'data', root, diagnostics)
+            self.assertTrue(any('trade cancellation(s)' in log for log in diagnostics))
+            self.assertTrue(any('original trades remain in replay' in log for log in diagnostics))
+        import csv
+        expected = list(csv.DictReader((FIXTURE.parent / 'signals.csv').read_text().splitlines()))
+        self.assertGreaterEqual(len(rows), 200)
+        self.assertEqual(rows, expected)
 
     def test_canonical_catalog_mapping(self):
         from algo_trading.market_data.catalog import MarketConfigIndex,classify_partition,UnresolvedMarketError
