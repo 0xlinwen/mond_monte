@@ -13,6 +13,10 @@ from ._validation import positive_number_sequence
 
 PFN_NOTIONALS = (100, 1000, 10000, 50000)
 PFS_QUANTITIES = (100, 1000, 10000, 50000)
+# Book walks ignore levels this far from the best price, so stray far-away
+# orders on thin books cannot distort them. Large walks on deep books can reach
+# past it; pass a wider limit, or None to walk the whole book.
+BOOK_WALK_MAX_DEPTH_BPS = 25
 
 
 def get_midpoint_signal(instrument: str) -> list[MidpointFitSignal]:
@@ -23,14 +27,22 @@ def get_midpoint_signal(instrument: str) -> list[MidpointFitSignal]:
 def get_pfn_signals(
     instrument: str,
     notionals: Sequence[int | float] = PFN_NOTIONALS,
+    max_depth_bps: int | float | None = BOOK_WALK_MAX_DEPTH_BPS,
 ) -> list[PriceForNotionalFitSignal]:
-    """Return PriceForNotional fit signals for the requested notional sizes."""
+    """Return PriceForNotional fit signals for the requested notional sizes.
+
+    ``max_depth_bps`` ignores book levels that far from the best price, so stray
+    far-away orders on thin books cannot distort the walk. Depth the limit cuts
+    off is priced at the limit; a book that ends inside it is priced as without
+    a limit. Pass ``None`` to walk the whole book.
+    """
     positive_number_sequence("notionals", notionals)
     return [
         PriceForNotionalFitSignal(
             instrument=instrument,
             notional=notional,
             invalid_if_out_of_size=False,
+            max_depth_bps=max_depth_bps,
         )
         for notional in notionals
     ]
@@ -40,8 +52,12 @@ def get_pfs_signals(
     instrument: str,
     quantities: Sequence[int | float] = PFS_QUANTITIES,
     metric: str = "mean",
+    max_depth_bps: int | float | None = BOOK_WALK_MAX_DEPTH_BPS,
 ) -> list[PriceForSizeFitSignal]:
-    """Return PriceForSize fit signals for the requested base quantities."""
+    """Return PriceForSize fit signals for the requested base quantities.
+
+    ``max_depth_bps`` behaves as in :func:`get_pfn_signals`.
+    """
     positive_number_sequence("quantities", quantities)
     return [
         PriceForSizeFitSignal(
@@ -49,6 +65,7 @@ def get_pfs_signals(
             quantity=quantity,
             metric=metric,
             invalid_if_out_of_size=False,
+            max_depth_bps=max_depth_bps,
         )
         for quantity in quantities
     ]

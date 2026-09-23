@@ -16,6 +16,15 @@ from algo_trading.signals import (
 )
 
 
+def _depth_suffix(max_depth_bps: int | float | None) -> str:
+    if max_depth_bps is None:
+        return ""
+    # 100.0 and 100 name the same limit.
+    if isinstance(max_depth_bps, float) and max_depth_bps.is_integer():
+        max_depth_bps = int(max_depth_bps)
+    return f"_d{max_depth_bps}"
+
+
 @dataclass(frozen=True)
 class MidpointFitSignal(FitSignal):
     """Fit signal for the midpoint of one instrument."""
@@ -63,14 +72,16 @@ class PriceForNotionalFitSignal(FitSignal):
     notional: int | float
     metric: str = "mean"
     invalid_if_out_of_size: bool = False
+    max_depth_bps: int | float | None = None
 
     price_centered: ClassVar[bool] = True
 
     @property
     def name(self) -> str:
+        depth = _depth_suffix(self.max_depth_bps)
         if self.metric == "mean":
-            return f"pfn_{self.notional}_{self.instrument}"
-        return f"pfn_{self.metric}_{self.notional}_{self.instrument}"
+            return f"pfn_{self.notional}{depth}_{self.instrument}"
+        return f"pfn_{self.metric}_{self.notional}{depth}_{self.instrument}"
 
     def get_signal(self) -> PriceForNotional:
         return PriceForNotional(
@@ -78,6 +89,7 @@ class PriceForNotionalFitSignal(FitSignal):
             self.notional,
             self.metric,
             invalid_if_out_of_size=self.invalid_if_out_of_size,
+            max_depth_bps=self.max_depth_bps,
         )
 
 
@@ -89,14 +101,16 @@ class PriceForSizeFitSignal(FitSignal):
     quantity: int | float
     metric: str = "mean"
     invalid_if_out_of_size: bool = False
+    max_depth_bps: int | float | None = None
 
     price_centered: ClassVar[bool] = True
 
     @property
     def name(self) -> str:
+        depth = _depth_suffix(self.max_depth_bps)
         if self.metric == "mean":
-            return f"pfs_{self.quantity}_{self.instrument}"
-        return f"pfs_{self.metric}_{self.quantity}_{self.instrument}"
+            return f"pfs_{self.quantity}{depth}_{self.instrument}"
+        return f"pfs_{self.metric}_{self.quantity}{depth}_{self.instrument}"
 
     def get_signal(self) -> PriceForSize:
         return PriceForSize(
@@ -104,6 +118,7 @@ class PriceForSizeFitSignal(FitSignal):
             self.quantity,
             self.metric,
             invalid_if_out_of_size=self.invalid_if_out_of_size,
+            max_depth_bps=self.max_depth_bps,
         )
 
 

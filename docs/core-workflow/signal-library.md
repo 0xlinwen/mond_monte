@@ -80,9 +80,10 @@ around a single underlying Signal:
 
 - `MidpointFitSignal`: wraps `Midpoint` for one instrument.
 - `PriceForNotionalFitSignal`: size-aware book price for a target quote
-  notional, backed by `PriceForNotional`.
+  notional, backed by `PriceForNotional`. Optional `max_depth_bps` ignores
+  far-away levels and adds `_d<bps>` to the feature name.
 - `PriceForSizeFitSignal`: size-aware book price for a target base quantity,
-  backed by `PriceForSize`.
+  backed by `PriceForSize`, with the same optional `max_depth_bps`.
 - `PriceForRestingQuantityFitSignal`: book price inferred from resting quantity
   across one or more levels, backed by `PriceForRestingQuantity`. The underlying
   signal requires `max_depth_bps`, and can optionally cap resting quantity with
@@ -142,6 +143,27 @@ fair_value = LinearCombination(
 `PriceForNotional` defaults to `invalid_if_out_of_size=True`. Set it to `False`
 when the valuation should fall back to the outermost available level instead of
 becoming invalid.
+
+On thin books, set `max_depth_bps` on `PriceForNotional` or `PriceForSize`.
+Levels priced more than that many basis points from the best level are ignored.
+Without it, a stray far-away order can dominate the walk. For example, a
+2-cent bid behind about $1,000 of real XAUt0 depth priced a $1,000 sale near
+zero. Depth missing inside the limit makes the signal invalid. With
+`invalid_if_out_of_size=False`, it is priced at the limit when the limit cut
+off a level, as in `PriceForRestingQuantity`. If the book simply ends inside
+the limit, it is priced at the last level, as without a limit, so the limit
+changes nothing unless it excludes a level. `invalid_if_out_of_size=True` alone
+does not protect against this: a large enough stray order counts as available
+depth.
+
+```python
+PriceForNotional("KURU.XAUT0USDC", 1_000, metric="mean", max_depth_bps=25)
+```
+
+`get_pfn_signals` and `get_pfs_signals` default to `max_depth_bps=25`, so
+their feature names carry `_d25`. Large walks on deep books can reach past
+25 bps: 50k MON walks often do. That depth is then priced at the limit, so pass
+a wider limit for those sizes, or `max_depth_bps=None` to walk the whole book.
 
 ### Event-Weighted Recent Trade Price
 
