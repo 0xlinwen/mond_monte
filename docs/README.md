@@ -8,7 +8,10 @@ the resulting datasets.
 
 ## Quickstart
 
-Start with the full research workflow in
+Start with [the quickstart guide](quickstart.md): set up a server, capture data,
+check coverage, fit a model, and build a production strategy.
+
+For the Python research workflow, see
 [examples/build_strategy.ipynb](../examples/build_strategy.ipynb).
 
 ## Core Principles

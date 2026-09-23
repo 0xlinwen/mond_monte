@@ -18,27 +18,26 @@ Pages:
 
 ## Data Sources
 
-The availability API reads a Postgres or Neon segment metadata table when
-`MARKET_DATA_SEGMENTS_DATABASE_URL` is set. It falls back to object-store
-catalog manifests. The stats API reads a Postgres or Neon table populated by the
-market stats job.
+Both APIs use Postgres/Neon through `DATABASE_URL`. Availability reads
+`market_data_segments`; Stats reads `hourly_market_stats`. The availability API
+has no object-storage fallback. Capture ingestion populates the segment index;
+the separate market stats job populates the hourly table.
 
 ## Environment
 
-Required production environment variables include:
+Set this in the repository `.env` for local use, or in Vercel for deployment:
 
-```text
-MARKET_DATA_S3_ENDPOINT
-MARKET_DATA_S3_BUCKET
-MARKET_DATA_S3_REGION
-MARKET_DATA_S3_ACCESS_KEY_ID
-MARKET_DATA_S3_SECRET_ACCESS_KEY
-MARKET_DATA_CATALOG_PREFIX
-MARKET_DATA_SEGMENTS_DATABASE_URL
-MARKET_DATA_SEGMENTS_TABLE
-MARKET_STATS_DATABASE_URL
-MARKET_STATS_TABLE
+```dotenv
+DATABASE_URL=postgresql://user:password@host/db?sslmode=require
+# Optional table overrides:
+MARKET_DATA_SEGMENTS_TABLE=market_data_segments
+MARKET_STATS_TABLE=hourly_market_stats
 ```
+
+The dashboard does not need S3 credentials. Capture and upload services keep
+their own environment settings. Use the same database for those services and
+the dashboard. For Vercel, set the Root Directory to `data-dashboard` and
+redeploy after changing environment variables.
 
 ## References
 
