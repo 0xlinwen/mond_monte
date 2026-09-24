@@ -5,8 +5,9 @@ use algo_mm_engine::{
     VenueEventLoop,
 };
 use algo_mm_execution::{
-    CancelOrderRequest, ExecutionError, ExecutionVenue, ModifyOrderRequest, OrderEvent,
-    SubmitOrderRequest, TimedActionLifecycle, TimedOrderEvent,
+    BatchSendError, CANCEL_BATCH_ROLLBACK_REASON, CancelOrderRequest, ExecutionError,
+    ExecutionVenue, ModifyOrderRequest, OrderEvent, OrderRequest, SubmitOrderRequest,
+    TimedActionLifecycle, TimedOrderEvent,
 };
 use algo_mm_market_data::live_consume::{
     EnvelopeMeta, NatsClient, market_data_subject_for_instrument, parse_market_data_envelope,
@@ -882,6 +883,35 @@ impl<C> KuruLiveSafetyVenue<C> {
         }
     }
 
+    /// Expire, rather than send, a cancel for an order absent from the local
+    /// order book; on chain it would revert.
+    fn suppress_absent_cancel(&mut self, request: &CancelOrderRequest) -> bool {
+        let Some(venue_order_id) = request.venue_order_id.as_ref() else {
+            return false;
+        };
+        if self.live_venue_order_ids.contains(venue_order_id) {
+            return false;
+        }
+        eprintln!(
+            "kuru-live suppressing cancel for {} venue_order_id={} because it is absent from the local order book",
+            request.client_order_id, venue_order_id
+        );
+        self.forget_client_order(&request.client_order_id);
+        let client_order_id = request.client_order_id.clone();
+        self.pending_events
+            .push_back(TimedOrderEvent::untimed(OrderEvent::Expired {
+                timestamp: request.timestamp,
+                client_order_id: client_order_id.clone(),
+                transaction_hash: None,
+            }));
+        self.pending_action_lifecycle_timestamps
+            .push_back(TimedActionLifecycle::new(
+                client_order_id,
+                ActionLifecycleTimestamps::default(),
+            ));
+        true
+    }
+
     fn poll_events(&mut self) -> Vec<TimedOrderEvent> {
         let events = self.pending_events.drain(..).collect::<Vec<_>>();
         for timed_event in events.iter() {
@@ -901,29 +931,31 @@ impl<C: KuruExecutionClient> ExecutionVenue for KuruLiveSafetyVenue<C> {
     }
 
     fn cancel(&mut self, request: CancelOrderRequest) -> Result<(), ExecutionError> {
-        if let Some(venue_order_id) = request.venue_order_id.as_ref() {
-            if !self.live_venue_order_ids.contains(venue_order_id) {
-                eprintln!(
-                    "kuru-live suppressing cancel for {} venue_order_id={} because it is absent from the local order book",
-                    request.client_order_id, venue_order_id
-                );
-                self.forget_client_order(&request.client_order_id);
-                let client_order_id = request.client_order_id.clone();
-                self.pending_events
-                    .push_back(TimedOrderEvent::untimed(OrderEvent::Expired {
-                        timestamp: request.timestamp,
-                        client_order_id: client_order_id.clone(),
-                        transaction_hash: None,
-                    }));
-                self.pending_action_lifecycle_timestamps
-                    .push_back(TimedActionLifecycle::new(
-                        client_order_id,
-                        ActionLifecycleTimestamps::default(),
-                    ));
-                return Ok(());
-            }
+        if self.suppress_absent_cancel(&request) {
+            return Ok(());
         }
         self.inner.cancel(request)
+    }
+
+    fn send_batch(&mut self, requests: &[OrderRequest]) -> Result<(), BatchSendError> {
+        let mut completed = Vec::new();
+        let requests: Vec<OrderRequest> = requests
+            .iter()
+            .filter(|request| {
+                if let OrderRequest::Cancel(cancel) = request
+                    && self.suppress_absent_cancel(cancel)
+                {
+                    completed.push(cancel.client_order_id.clone());
+                    return false;
+                }
+                true
+            })
+            .cloned()
+            .collect();
+        self.inner.send_batch(&requests).map_err(|mut error| {
+            error.sent_client_order_ids.extend(completed);
+            error
+        })
     }
 
     fn poll(&mut self) -> Vec<OrderEvent> {
@@ -989,6 +1021,8 @@ impl CancelRejectPolicy {
 
     fn record_applied_order_event(&mut self, event: &OrderEvent) {
         match event {
+            OrderEvent::CancelRejected { reason, .. } if reason == CANCEL_BATCH_ROLLBACK_REASON => {
+            }
             OrderEvent::CancelRejected {
                 client_order_id, ..
             } => {
@@ -2219,6 +2253,35 @@ mod tests {
     }
 
     #[test]
+    fn batch_failure_preserves_locally_expired_cancel_timing() {
+        let inner = KuruExecutionVenue::new(
+            RecordingKuruClient::default(),
+            KuruMarket::new("KURU.TEST", "0xmarket"),
+        );
+        let mut venue = KuruLiveSafetyVenue::new(inner);
+        venue.live_venue_order_ids.insert("venue-2".into());
+        let mut invalid = cancel_request("client-2", "venue-2");
+        invalid.instrument = "WRONG.INSTRUMENT".into();
+        let error = venue
+            .send_batch(&[
+                OrderRequest::Cancel(cancel_request("client-1", "venue-1")),
+                OrderRequest::Cancel(invalid),
+            ])
+            .unwrap_err();
+        assert_eq!(
+            error.sent_client_order_ids,
+            vec![ClientOrderId::from("client-1")]
+        );
+        assert!(matches!(
+            venue.poll().as_slice(),
+            [OrderEvent::Expired { .. }]
+        ));
+        let timing = venue.poll_action_lifecycle_timestamps();
+        assert_eq!(timing.len(), 1);
+        assert_eq!(timing[0].client_order_id.as_str(), "client-1");
+    }
+
+    #[test]
     fn kuru_live_safety_venue_allows_cancel_after_submit_ack() {
         let inner = KuruExecutionVenue::new(
             RecordingKuruClient::default(),
@@ -2304,6 +2367,29 @@ mod tests {
                 transaction_hash: None,
             }]
         );
+    }
+
+    #[test]
+    fn batch_rollbacks_do_not_count_or_reset_standalone_cancel_failures() {
+        let mut policy = CancelRejectPolicy::default();
+        policy.record_applied_order_event(&cancel_rejected("old"));
+        for _ in 0..6 {
+            let mut event = cancel_rejected("old");
+            if let OrderEvent::CancelRejected { reason, .. } = &mut event {
+                *reason = CANCEL_BATCH_ROLLBACK_REASON.into();
+            }
+            policy.record_applied_order_event(&event);
+        }
+        assert!(policy.take_shutdown_reason().is_none());
+        assert!(policy.stop_reason().is_none());
+        assert_eq!(policy.counts.get(&ClientOrderId::from("old")), Some(&1));
+        policy.record_applied_order_event(&cancel_rejected("old"));
+        policy.record_applied_order_event(&cancel_rejected("old"));
+        assert!(policy.take_shutdown_reason().is_some());
+        for _ in 0..3 {
+            policy.record_applied_order_event(&cancel_rejected("old"));
+        }
+        assert!(policy.stop_reason().is_some());
     }
 
     #[test]
