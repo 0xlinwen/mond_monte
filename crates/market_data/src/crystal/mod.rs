@@ -1,15 +1,20 @@
-//! Experimental Crystal singleton-contract market data.
+//! Crystal singleton-contract market data, normalized order-by-order.
 //!
-//! Snapshots are resting CLOB liquidity at block end. Trades are aggregate
-//! taker transfers (including fees), not individual executions.
+//! Per-order events are decoded from the on-chain `OrdersUpdated` and `Fill`
+//! logs (each carries the maker order id); the aggregate `Trade` log is dropped
+//! in favor of per-`Fill` trades. Replay seeds from periodic per-order snapshots
+//! reconstructed by walking the contract's FIFO order queues. Only CLOB orders
+//! are event tracked, so any AMM depth is not represented.
 mod archive;
+mod capture;
 mod decode;
 mod event_book;
-mod event_history;
 mod event_seed;
-mod history;
+mod normalize;
+mod order_events;
 pub(crate) mod replay;
-mod rpc_capture;
+mod seed;
+mod store;
 
 pub use archive::run_from_env;
 pub use decode::{decode_snapshot, decode_trade, snapshot_call};
@@ -113,17 +118,6 @@ fn validate_address(address: &str) -> Result<()> {
         "expected nonzero 20-byte Crystal address"
     );
     Ok(())
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct BlockRecord {
-    pub timestamp_ns: i64,
-    pub block_number: u64,
-    pub block_hash: String,
-    pub router_address: String,
-    pub market: CrystalMarket,
-    pub snapshot: String,
-    pub trades: Vec<serde_json::Value>,
 }
 
 #[cfg(test)]
