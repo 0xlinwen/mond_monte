@@ -16,7 +16,9 @@ const SNAPSHOT_SECONDS: i64 = 60;
 /// Settings every on-chain writer reads the same way.
 pub(crate) struct RunConfig {
     pub root: PathBuf,
-    pub start: u64,
+    /// `None` in follow mode means start at the finalized head, for a writer
+    /// whose services never set it because they resume from a checkpoint.
+    pub start: Option<u64>,
     /// Inclusive; `None` follows finalized blocks indefinitely.
     pub end: Option<u64>,
     segment_seconds: i64,
@@ -41,22 +43,32 @@ impl RunConfig {
     /// `MARKET_DATA_ROOT`, `START_BLOCK`, `END_BLOCK` / `FOLLOW`,
     /// `SEGMENT_SECONDS` (default 900), `BATCH_BLOCKS` (default 100),
     /// `AVRO_CODEC`, and `MARKET_DATA_SEGMENT_SPOOL`.
+    ///
+    /// `END_BLOCK` makes the run a bounded backfill; without it the writer
+    /// follows, which is what every on-chain writer meant before the engine
+    /// existed. `FOLLOW` is accepted for clarity but only has to agree.
     pub(crate) fn from_env() -> Result<Self> {
         let root =
             PathBuf::from(env::var("MARKET_DATA_ROOT").context("MARKET_DATA_ROOT is required")?);
-        let start = env_u64("START_BLOCK")?.context("START_BLOCK is required")?;
+        let start = env_u64("START_BLOCK")?;
         let end = env_u64("END_BLOCK")?;
-        let follow = match env::var("FOLLOW").as_deref().unwrap_or("false") {
-            "true" => true,
-            "false" => false,
-            other => bail!("FOLLOW must be true or false, got {other}"),
-        };
+        let follow = end.is_none();
+        match env::var("FOLLOW").as_deref() {
+            Err(_) => {}
+            Ok("true") if follow => {}
+            Ok("false") if !follow => {}
+            Ok("true") | Ok("false") => bail!(
+                "FOLLOW contradicts END_BLOCK: END_BLOCK makes the run a bounded backfill, \
+                 omitting it follows"
+            ),
+            Ok(other) => bail!("FOLLOW must be true or false, got {other}"),
+        }
         ensure!(
-            follow != end.is_some(),
-            "set exactly one of END_BLOCK or FOLLOW=true"
+            end.is_none() || start.is_some(),
+            "START_BLOCK is required with END_BLOCK"
         );
         ensure!(
-            end.is_none_or(|end| end >= start),
+            !matches!((start, end), (Some(start), Some(end)) if end < start),
             "END_BLOCK precedes START_BLOCK"
         );
         for ignored in ["CONFIRMATIONS", "CRYSTAL_SNAPSHOT_INTERVAL_BLOCKS"] {
@@ -109,6 +121,24 @@ pub(crate) async fn run<V: OnchainVenue>(
     publisher: &str,
 ) -> Result<()> {
     let source = RpcLogSource::new(rpc.clone());
+    // Report the mode the environment resolved to. A misspelled END_BLOCK
+    // silently becomes a live run, which no amount of validation can catch,
+    // so say plainly which one is starting.
+    match config.end {
+        Some(end) => eprintln!(
+            "{}: bounded backfill of blocks {:?}..={end}",
+            venue.exchange(),
+            config.start
+        ),
+        None => eprintln!(
+            "{}: following finalized blocks, from {}",
+            venue.exchange(),
+            match config.start {
+                Some(start) => format!("block {start} if there is no checkpoint"),
+                None => "the checkpoint, else the finalized head".to_string(),
+            }
+        ),
+    }
     match config.end {
         Some(end) => {
             let (finalized, _) = rpc.finalized_head().await?;
@@ -116,8 +146,11 @@ pub(crate) async fn run<V: OnchainVenue>(
                 end <= finalized,
                 "END_BLOCK {end} is not finalized yet (finalized: {finalized})"
             );
+            let start = config
+                .start
+                .context("START_BLOCK is required with END_BLOCK")?;
             let settings = config.settings(false);
-            let mut engine = Engine::open(venue, &source, &settings, config.start).await?;
+            let mut engine = Engine::open(venue, &source, &settings, start).await?;
             let mut no_live = NoLive;
             engine
                 .capture_to(&source, &settings, &mut no_live, end)
@@ -127,12 +160,20 @@ pub(crate) async fn run<V: OnchainVenue>(
         None => {
             let label = venue.exchange();
             let mut sink = NatsLiveSink::from_env(publisher, &label.to_ascii_lowercase());
+            let start = match config.start {
+                Some(start) => start,
+                None => {
+                    let (finalized, _) = rpc.finalized_head().await?;
+                    eprintln!("{label}: no START_BLOCK; starting at finalized block {finalized}");
+                    finalized
+                }
+            };
             let mut tracker = MonadBlockTracker::new(rpc, label);
             follow(
                 venue,
                 &source,
                 &config.settings(true),
-                config.start,
+                start,
                 &mut tracker,
                 &mut sink,
             )
@@ -178,5 +219,113 @@ impl LiveSink for NoLive {
         _: i64,
         _: Vec<algo_mm_engine::MarketDataUpdate>,
     ) {
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `RunConfig::from_env` reads process-wide state, so these run under one
+    /// lock and restore what they touched.
+    fn with_env(vars: &[(&str, Option<&str>)], body: impl FnOnce()) {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let saved: Vec<_> = vars
+            .iter()
+            .map(|(key, _)| (*key, env::var(key).ok()))
+            .collect();
+        for (key, value) in vars {
+            match value {
+                Some(value) => unsafe { env::set_var(key, value) },
+                None => unsafe { env::remove_var(key) },
+            }
+        }
+        body();
+        for (key, value) in saved {
+            match value {
+                Some(value) => unsafe { env::set_var(key, value) },
+                None => unsafe { env::remove_var(key) },
+            }
+        }
+    }
+
+    const BASE: [(&str, Option<&str>); 4] = [
+        ("MARKET_DATA_ROOT", Some("/tmp/onchain-run-tests")),
+        ("START_BLOCK", None),
+        ("END_BLOCK", None),
+        ("FOLLOW", None),
+    ];
+
+    fn env_with(overrides: &[(&str, Option<&str>)]) -> Vec<(&'static str, Option<&'static str>)> {
+        let mut vars = BASE.to_vec();
+        for (key, value) in overrides {
+            let key: &'static str = Box::leak(key.to_string().into_boxed_str());
+            let value = value.map(|v| &*Box::leak(v.to_string().into_boxed_str()));
+            vars.retain(|(existing, _)| existing != &key);
+            vars.push((key, value));
+        }
+        vars
+    }
+
+    #[test]
+    fn end_block_alone_decides_the_mode_for_every_venue() {
+        // No END_BLOCK means follow, which is what every on-chain writer meant
+        // before the engine existed; no venue has to opt in with FOLLOW.
+        with_env(&env_with(&[]), || {
+            let config = RunConfig::from_env().unwrap();
+            assert!(config.end.is_none());
+            assert!(config.start.is_none(), "start at the finalized head");
+        });
+        with_env(
+            &env_with(&[("START_BLOCK", Some("10")), ("END_BLOCK", Some("20"))]),
+            || {
+                let config = RunConfig::from_env().unwrap();
+                assert_eq!((config.start, config.end), (Some(10), Some(20)));
+            },
+        );
+    }
+
+    #[test]
+    fn start_block_without_end_block_is_a_follow_mode_fallback() {
+        with_env(&env_with(&[("START_BLOCK", Some("10"))]), || {
+            let config = RunConfig::from_env().unwrap();
+            assert_eq!((config.start, config.end), (Some(10), None));
+        });
+    }
+
+    #[test]
+    fn follow_must_agree_with_end_block_rather_than_override_it() {
+        for (follow, end) in [("false", None), ("true", Some("20"))] {
+            with_env(
+                &env_with(&[
+                    ("FOLLOW", Some(follow)),
+                    ("END_BLOCK", end),
+                    ("START_BLOCK", Some("10")),
+                ]),
+                || {
+                    let error = match RunConfig::from_env() {
+                        Err(error) => error.to_string(),
+                        Ok(_) => panic!("FOLLOW contradicting END_BLOCK must be rejected"),
+                    };
+                    assert!(error.contains("contradicts END_BLOCK"), "{error}");
+                },
+            );
+        }
+        // Agreeing is accepted, so existing services that set it keep working.
+        with_env(&env_with(&[("FOLLOW", Some("true"))]), || {
+            assert!(RunConfig::from_env().unwrap().end.is_none());
+        });
+    }
+
+    #[test]
+    fn end_block_still_requires_a_start_block() {
+        with_env(&env_with(&[("END_BLOCK", Some("20"))]), || {
+            let error = match RunConfig::from_env() {
+                Err(error) => error.to_string(),
+                Ok(_) => panic!("END_BLOCK without START_BLOCK must be rejected"),
+            };
+            assert!(error.contains("START_BLOCK is required"), "{error}");
+        });
     }
 }
