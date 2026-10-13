@@ -30,6 +30,8 @@ Related documents:
 - [Hyperliquid Public Market Data](#hyperliquid-public-market-data)
 - [Coinbase Advanced Trade Public Market Data](#coinbase-advanced-trade-public-market-data)
 - [Replay Contract](#replay-contract)
+- [Timestamp Basis](#timestamp-basis)
+  - [Clock field per venue](#clock-field-per-venue)
 - [Kuru Market Data Writer Behavior](#kuru-market-data-writer-behavior)
   - [Purpose](#purpose)
   - [Scope](#scope)
@@ -83,7 +85,7 @@ data/
           MM/
             DD/
               <segment_start_ns>.avro
-              <segment_start_ns>_<last_timestamp_ns>.avro
+              <segment_start_ns>_<segment_end_ns>.avro
 ```
 
 The authoritative schema is
@@ -97,7 +99,8 @@ connection open. The first file after process start can therefore be shorter
 than the configured interval. Without `SEGMENT_SECONDS`, it cuts over at UTC day
 boundaries. Files are created as `<segment_start_ns>.avro`; when a file is
 closed, the writer reads the Avro rows and renames it to
-`<segment_start_ns>_<last_timestamp_ns>.avro` when a final row timestamp exists.
+`<segment_start_ns>_<segment_end_ns>.avro`, clipped at the writer's stop for
+the last file of a run.
 
 `l2Book` rows are full aggregate book snapshots for the levels Hyperliquid
 publishes. `bbo` rows are top-of-book corrections between `l2Book` snapshots.
@@ -132,7 +135,7 @@ data/
           MM/
             DD/
               <segment_start_ns>.avro
-              <segment_start_ns>_<last_timestamp_ns>.avro
+              <segment_start_ns>_<segment_end_ns>.avro
 ```
 
 The authoritative schema is
@@ -141,7 +144,8 @@ The authoritative schema is
 Live websocket capture follows the same segment naming contract as Hyperliquid:
 the first segment starts at capture start, configured `SEGMENT_SECONDS` segments
 close on even interval boundaries, and closed files are finalized from
-`START.avro` to `START_STOP.avro` using the last persisted event timestamp.
+`START.avro` to `START_STOP.avro` naming the interval the file covers (see
+[Timestamp Basis](#timestamp-basis)).
 
 `snapshot` rows replace the full aggregate L2 book. `l2update` rows apply
 Coinbase's `side`/`price_level`/`new_quantity` price-level updates, where
@@ -171,13 +175,69 @@ Historical replay is split into two layers:
   per-feed packet streams before handing packets to `MarketDataEngine`.
 
 Readers preserve record order within each loaded feed window.
-WebSocket archives can interleave streams with regressing event timestamps.
 CSV SignalDump loads one-minute windows, which can change order across window boundaries.
 See [Capture input memory](../../docs/core-workflow/profiling.md#capture-input-memory). When a run includes multiple feeds,
 `HistoricalReplayRun` performs the only cross-feed merge: it repeatedly selects
 the lowest-timestamp stream head, using the configured feed order to break ties.
 This keeps multi-feed historical runs deterministic without changing the
 authoritative order of events inside a feed.
+
+## Timestamp Basis
+
+Replay stamps every market-data row with the time the data was received, and
+live stamps it the same way, so a strategy sees one ordering in production and
+in research. There is one exception: **on-chain venues** (Crystal, Kuru,
+Perpl, Drake) use the timestamp of the block that contains the event.
+
+The exception is per venue, not per mode: it holds in live as well as replay.
+On-chain history is mostly back-generated from the chain rather than captured
+live, so for most of it there is no meaningful receive time at all, only
+whenever the backfill happened to run. The block is the ordering the chain
+itself gives, and it is the only clock a backfilled range and a live feed can
+agree on.
+
+Everywhere else, receive time is what a live strategy actually had: exchange
+clocks lag, round to the millisecond, and occasionally jump, so ordering by
+them puts events in an order no live system ever saw. Live delivers each
+packet whenever it arrives, which is that same clock.
+
+### Clock field per venue
+
+| Venue | Clock field | Also archived |
+| --- | --- | --- |
+| Binance, Bybit, Coinbase, Hyperliquid, Lighter, OKX | `receivedTimestampNs` | `timestampNs`, the exchange's event time |
+| Databento | `tsRecvNs` | `tsEventNs` |
+| HelloTrade | `timestampNs` | `sourceTimestampNs` |
+| Crystal, Kuru, Perpl, Drake | `timestampNs`, the block time | — |
+| On-chain snapshot streams | `snapshotTimestampNs`, the block time | — |
+
+Two things the field names do not say. Receive time is the capture writer's
+own clock for the websocket venues, but for Databento it is `ts_recv` as the
+DBN message carries it, which is Databento's gateway rather than our host.
+And HelloTrade is off-chain and stores receive time, but under `timestampNs`
+rather than `receivedTimestampNs`, the name the on-chain venues use for block
+time; its files carry a `timestamp_basis` metadata key saying which it is.
+
+That basis decides three things together, and they have to agree:
+
+- which timestamp a row is filtered and ordered by on replay,
+- which one groups rows into a packet, so a packet is one source message
+  rather than an arbitrary collection sharing a rounded exchange timestamp,
+- which one segments archive files, so a file's name describes the interval
+  of the clock replay searches by.
+
+Archive files are named for the interval they cover, not for the rows in
+them: `<window_start_ns>_<window_end_ns>`, clipped at the run's start for its
+first file and at the writer's stop for its last. A file never claims coverage
+it does not have, and consecutive files leave no gap.
+
+Archives written before that was true are named from their last row, and
+off-chain ones are named on a clock replay no longer searches by, so a row
+inside a replay range can sit in a file whose name falls outside it. File
+discovery therefore searches one second either side of the requested range
+and leaves it to each reader's own row filter to decide what is in range.
+A second is far wider than the worst gap observed in practice, which is
+around 200ms.
 
 ## Kuru Market Data Writer Behavior
 
@@ -273,14 +333,14 @@ data/
           MM/
             DD/
               <window_start_ns>.avro
-              <window_start_ns>_<last_timestamp_ns>.avro
+              <window_start_ns>_<window_end_ns>.avro
     snapshot/
       <market_address>/
         YYYY/
           MM/
             DD/
               <window_start_ns>.avro
-              <window_start_ns>_<last_timestamp_ns>.avro
+              <window_start_ns>_<window_end_ns>.avro
     checkpoints/
       <writer_run_id>.checkpoint.json
 ```
@@ -292,7 +352,8 @@ Where:
 - `<window_start_ns>` is the inclusive 3-hour window start in Unix epoch nanoseconds
 - Files are created as `<window_start_ns>.avro`; when a file stops being
   written, the writer reads the Avro rows and renames it to
-  `<window_start_ns>_<last_timestamp_ns>.avro` when a final row timestamp exists
+  `<window_start_ns>_<window_end_ns>.avro`, clipped at the writer's stop for
+  the last file of a run
 - `<writer_run_id>` identifies the writer run or configured market set
 
 The authoritative Avro schemas are:
@@ -756,14 +817,14 @@ data/
           MM/
             DD/
               <window_start_ns>.avro
-              <window_start_ns>_<last_timestamp_ns>.avro
+              <window_start_ns>_<window_end_ns>.avro
     orderbook_snapshots/
       <market_id>/
         YYYY/
           MM/
             DD/
               <window_start_ns>.avro
-              <window_start_ns>_<last_timestamp_ns>.avro
+              <window_start_ns>_<window_end_ns>.avro
     checkpoints/
       perpl.checkpoint.json
 ```
@@ -775,7 +836,8 @@ Where:
 - `<window_start_ns>` is the inclusive window start in Unix epoch nanoseconds.
 - Files are created as `<window_start_ns>.avro`; when a file stops being
   written, the writer reads the Avro rows and renames it to
-  `<window_start_ns>_<last_timestamp_ns>.avro` when a final row timestamp exists.
+  `<window_start_ns>_<window_end_ns>.avro`, clipped at the writer's stop for
+  the last file of a run.
 
 The authoritative Avro schemas are:
 
