@@ -11,7 +11,7 @@
 use super::files::{WindowFile, publish, published_through};
 use super::live::LiveSink;
 use super::source::LogSource;
-use super::{BlockRef, MarketKey, OnchainVenue};
+use super::{BlockRef, MarketKey, OnchainVenue, Seed, SeedBlock};
 use crate::evm_rpc::{RpcLog, parse_hex_u64};
 use anyhow::{Result, ensure};
 use apache_avro::{Codec, types::Value as AvroValue};
@@ -79,6 +79,15 @@ impl MarketWindow {
     }
 }
 
+/// Opt-in to starting capture from an empty book away from genesis.
+const ALLOW_EMPTY_BOOK_START: &str = "ALLOW_EMPTY_BOOK_START";
+
+fn empty_book_start_allowed() -> bool {
+    std::env::var(ALLOW_EMPTY_BOOK_START)
+        .map(|value| value.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
 impl<V: OnchainVenue> Engine<V> {
     /// Resume from the checkpoint in follow mode, or start at `start` from a
     /// seeded (or empty) book.
@@ -102,23 +111,53 @@ impl<V: OnchainVenue> Engine<V> {
             false => Some(&before),
         };
         let recovered = venue.seed(settings.root, target).await?;
+        let exchange = venue.exchange();
         let (state, last_block) = match recovered {
-            Some(seed) if seed.at + 1 >= start => {
-                let at = source.block(seed.at).await?;
-                (seed.state, at)
+            // Resume where the book is actually valid, even when that is
+            // behind `start`. Carrying a stale book forward to `start` would
+            // miss everything in between, and an empty one is worse: it
+            // reports orders resting on chain as absent. Replaying from the
+            // snapshot re-derives the gap, and `published_through_ns` keeps
+            // windows already on disk from being written twice, so blocks
+            // that were never captured get captured now.
+            Some(Seed {
+                at: SeedBlock::At(at),
+                state,
+            }) => {
+                if at + 1 < start {
+                    eprintln!(
+                        "{exchange}: archive is valid as of block {at}, behind START_BLOCK \
+                         {start}; replaying {}..{start} to carry the book forward",
+                        at + 1
+                    );
+                }
+                (state, source.block(at).await?)
             }
-            Some(_) => {
+            // The snapshot cannot say which block it is valid as of, so there
+            // is no point to replay from. Guessing is what handed capture an
+            // empty book in the first place.
+            Some(Seed {
+                at: SeedBlock::Unknown,
+                ..
+            }) => {
+                ensure!(
+                    empty_book_start_allowed(),
+                    "{exchange}: refusing to start from an empty book: the newest snapshot \
+                     predates `snapshotBlockNumber`, so the block it is valid as of is \
+                     unknown. An empty book is correct only at genesis; anywhere else it \
+                     silently reports orders that rest on chain as absent. Regenerate the \
+                     {exchange} archive, or set {ALLOW_EMPTY_BOOK_START}=true to start \
+                     empty on purpose."
+                );
                 eprintln!(
-                    "{}: START_BLOCK {start} is past what the archive holds; starting from an empty book",
-                    venue.exchange()
+                    "{exchange}: starting from an empty book on request; the newest \
+                     snapshot does not say which block it is valid as of"
                 );
                 (venue.empty_state(), before.clone())
             }
+            // Nothing archived at all: at genesis an empty book is the truth.
             None => {
-                eprintln!(
-                    "{}: nothing to recover; starting from an empty book",
-                    venue.exchange()
-                );
+                eprintln!("{exchange}: nothing to recover; starting from an empty book");
                 (venue.empty_state(), before.clone())
             }
         };

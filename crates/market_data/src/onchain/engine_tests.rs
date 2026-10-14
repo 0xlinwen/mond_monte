@@ -84,6 +84,9 @@ fn market_key(dir: &str) -> MarketKey {
 /// Counts events; one market unless a test drives `desired`.
 struct FakeVenue {
     markets: Vec<MarketKey>,
+    /// Force what `seed` reports, standing in for an archive whose snapshots
+    /// predate `snapshotBlockNumber` or stop short of the requested start.
+    force_seed: Option<SeedBlock>,
     /// Count `verify` replaces the book with, standing in for a chain walk
     /// that found drift.
     repair: Option<i64>,
@@ -101,6 +104,7 @@ struct FakeVenue {
 fn venue() -> FakeVenue {
     FakeVenue {
         markets: vec![market_key("m")],
+        force_seed: None,
         repair: None,
         reconciled: Rc::new(RefCell::new(Vec::new())),
         desired: Rc::new(RefCell::new(Vec::new())),
@@ -160,7 +164,13 @@ impl OnchainVenue for FakeVenue {
                 }
             }
         }
-        Ok(newest.map(|(_, at, state)| Seed { at, state }))
+        if let Some(at) = self.force_seed {
+            return Ok(Some(Seed { at, state: 0 }));
+        }
+        Ok(newest.map(|(_, at, state)| Seed {
+            at: SeedBlock::At(at),
+            state,
+        }))
     }
     fn apply_block(
         &mut self,
@@ -681,4 +691,64 @@ async fn a_venue_is_applied_at_blocks_it_schedules_even_with_no_logs() {
         "blocks stay in chain order: {applied:?}"
     );
     let _ = fs::remove_dir_all(&root);
+}
+
+/// A book that stops short of `START_BLOCK` is carried forward by replaying
+/// the gap, not by starting at `START_BLOCK` from a stale or empty one. The
+/// blocks between were never captured, so capture them now.
+#[tokio::test]
+async fn an_archive_behind_the_start_is_replayed_forward() {
+    let root = temp_root("seed-behind");
+    let source = FakeSource { quiet: 0..0 };
+    let settings = settings(&root, false);
+    let applied = Rc::new(RefCell::new(Vec::new()));
+    let venue = FakeVenue {
+        force_seed: Some(SeedBlock::At(900)),
+        applied: applied.clone(),
+        ..venue()
+    };
+
+    let mut engine = Engine::open(venue, &source, &settings, 1_000)
+        .await
+        .expect("a seed behind START_BLOCK is replayed, not refused");
+    engine
+        .capture_to(&source, &settings, &mut RecordingSink::default(), 1_010)
+        .await
+        .unwrap();
+
+    // The fake only carries logs on every fifth block, so the first applied
+    // block is the first one after the snapshot that has any.
+    let applied = applied.borrow();
+    let first = applied.first().copied().expect("blocks were applied");
+    assert!(
+        (901..1_000).contains(&first),
+        "replay starts in the gap after the snapshot, not at START_BLOCK: {applied:?}"
+    );
+    assert!(
+        applied.contains(&1_000),
+        "the gap is captured through START_BLOCK: {applied:?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A snapshot written before `snapshotBlockNumber` cannot say where to resume,
+/// and guessing from the newest event each market saw is what produced the
+/// empty books in the first place.
+#[tokio::test]
+async fn a_snapshot_without_a_block_is_refused() {
+    let root = temp_root("seed-unknown");
+    let source = FakeSource { quiet: 0..0 };
+    let settings = settings(&root, false);
+    let venue = FakeVenue {
+        force_seed: Some(SeedBlock::Unknown),
+        ..venue()
+    };
+
+    let Err(error) = Engine::open(venue, &source, &settings, 1_000).await else {
+        panic!("an unknown seed block must not start from an empty book");
+    };
+
+    let message = format!("{error:#}");
+    assert!(message.contains("snapshotBlockNumber"), "{message}");
+    let _ = std::fs::remove_dir_all(&root);
 }

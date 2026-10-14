@@ -5,7 +5,8 @@
 //! engine only has to re-capture at most a minute of blocks after it.
 use super::*;
 use crate::avro_files::discover_avro_files_at_or_before;
-use crate::onchain::Seed;
+use crate::onchain::files::newest_event_block_before;
+use crate::onchain::{Seed, SeedBlock};
 use apache_avro::{Reader, types::Value as AvroValue};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -85,7 +86,16 @@ pub(super) fn recover(
     target_ns: i64,
 ) -> Result<Option<Seed<KuruState>>> {
     let mut books = Vec::with_capacity(addresses.len());
-    let mut at: Option<u64> = None;
+    // Every market is snapshotted at the same block, so these agree. Take
+    // the earliest anyway so a market the engine had not reached is not
+    // skipped, and treat a snapshot with no block as unknown rather than
+    // carrying the book forward from a point we cannot name.
+    let mut at: Option<SeedBlock> = None;
+    // The derived block is venue-wide and every market snapshots at the same
+    // boundary, so this resolves once. Deriving per market would walk every
+    // market's partition tree once per market.
+    let mut derived: Option<(i64, Option<u64>)> = None;
+    let mut recovered_any = false;
     for address_hex in addresses {
         let address_hex = address_hex.clone();
         let mut book = KuruMarketState {
@@ -116,22 +126,45 @@ pub(super) fn recover(
                     }
                 }
                 newest_ns = stamp;
-                found = Some((orders, optional_long(&fields, "lastBlockNumber")));
+                found = Some((orders, optional_long(&fields, "snapshotBlockNumber"), stamp));
             }
-            if let Some((orders, last_block)) = found {
+            if let Some((orders, snapshot_block, snapshot_ns)) = found {
                 book.orders = orders;
-                if let Some(block) = last_block {
-                    let block = u64::try_from(block)?;
-                    // Resume from the earliest market, so none is skipped.
-                    at = Some(at.map_or(block, |seen: u64| seen.min(block)));
-                }
+                recovered_any = true;
+                let snapshot_block = snapshot_block.map(u64::try_from).transpose()?;
+                // Written before the field existed: the engine's cursor is
+                // the newest event any market saw before the snapshot, which
+                // the incremental stream still records.
+                let snapshot_block = match snapshot_block {
+                    Some(block) => Some(block),
+                    None => match derived {
+                        Some((ns, block)) if ns == snapshot_ns => block,
+                        _ => {
+                            let block = newest_event_block_before(
+                                &root.join(KURU_DATA_DIR_NAME).join("incremental"),
+                                addresses,
+                                snapshot_ns,
+                            )?;
+                            derived = Some((snapshot_ns, block));
+                            block
+                        }
+                    },
+                };
+                at = Some(match (at, snapshot_block) {
+                    (Some(SeedBlock::Unknown), _) | (_, None) => SeedBlock::Unknown,
+                    (None, Some(block)) => SeedBlock::At(block),
+                    (Some(SeedBlock::At(seen)), Some(block)) => SeedBlock::At(seen.min(block)),
+                });
                 break 'files;
             }
         }
         books.push(book);
     }
-    Ok(at.map(|at| Seed {
-        at,
+    if !recovered_any {
+        return Ok(None);
+    }
+    Ok(Some(Seed {
+        at: at.unwrap_or(SeedBlock::Unknown),
         state: KuruState { markets: books },
     }))
 }

@@ -1,5 +1,7 @@
 //! Immutable window files.
-use crate::avro_files::write_segment_spool_event;
+use crate::avro_files::{
+    DAY_NS, dated_partition_dir, floor_to_utc_day_start, write_segment_spool_event,
+};
 use anyhow::{Context, Result, bail, ensure};
 use apache_avro::{Codec, Reader, Schema, Writer, types::Value as AvroValue};
 use chrono::{Datelike, TimeZone, Utc};
@@ -143,6 +145,66 @@ mod tests {
         AvroValue::Record(vec![("n".into(), AvroValue::Long(n))])
     }
 
+    static EVENT: LazyLock<Schema> = LazyLock::new(|| {
+        Schema::parse_str(
+            r#"{"type":"record","name":"Event","fields":[
+                 {"name":"blockNumber","type":"long"},
+                 {"name":"timestampNs","type":"long"}]}"#,
+        )
+        .unwrap()
+    });
+
+    fn event(block: i64, stamp: i64) -> AvroValue {
+        AvroValue::Record(vec![
+            ("blockNumber".into(), AvroValue::Long(block)),
+            ("timestampNs".into(), AvroValue::Long(stamp)),
+        ])
+    }
+
+    /// A quiet market's own last event lags, so the resume point has to come
+    /// from the newest event across the venue. Market `b` here stopped
+    /// trading a window earlier; the answer must still be `a`'s block.
+    #[test]
+    fn the_derived_block_is_the_newest_across_markets_before_the_target() {
+        let root = std::env::temp_dir().join(format!("onchain_derive_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let window = 1_699_999_200_000_000_000_i64;
+        let incremental = root.join("incremental");
+        for (market, rows) in [
+            ("a", vec![event(500, window + 1), event(900, window + 800)]),
+            ("b", vec![event(100, window - 600)]),
+        ] {
+            let file = WindowFile {
+                market_dir: incremental.join(market),
+                start_ns: window - 900 * 1_000_000_000,
+                end_ns: window + 900 * 1_000_000_000,
+                schema: &EVENT,
+                rows: &rows,
+                metadata: &[],
+            };
+            publish(&file, Codec::Null, None).unwrap();
+        }
+        let markets = ["a".to_string(), "b".to_string()];
+
+        let at = newest_event_block_before(&incremental, &markets, window + 900)
+            .unwrap()
+            .expect("an event precedes the target");
+        assert_eq!(at, 900, "the venue's newest event, not the quiet market's");
+
+        // Events at or after the target belong to the next snapshot.
+        let earlier = newest_event_block_before(&incremental, &markets, window + 500)
+            .unwrap()
+            .expect("an earlier event still precedes it");
+        assert_eq!(earlier, 500);
+
+        assert_eq!(
+            newest_event_block_before(&incremental, &markets, window - 1_000).unwrap(),
+            None,
+            "nothing before the first event"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn republishing_keeps_identical_files_and_refuses_different_ones() {
         let root = std::env::temp_dir().join(format!("onchain_files_{}", std::process::id()));
@@ -207,6 +269,107 @@ pub(crate) fn published_through(market_dir: &Path) -> Result<Option<i64>> {
                 continue;
             };
             newest = Some(newest.map_or(end, |seen: i64| seen.max(end)));
+        }
+    }
+    Ok(newest)
+}
+
+/// How far back to look for an event when the target day holds none. A
+/// snapshot is taken by a running engine, so events are normally in the same
+/// day; this only covers a venue that went quiet across a boundary.
+const DERIVE_LOOKBACK_DAYS: i64 = 7;
+
+/// The newest block any market saw an event in before `target_ns`.
+///
+/// Snapshots written before `snapshotBlockNumber` existed do not say which
+/// block they are valid as of, and each market's own `lastBlockNumber` is the
+/// last event *that market* saw, which lags arbitrarily when it is quiet. The
+/// engine's cursor is venue-wide, so recover it the same way: the newest event
+/// across every market, which is what the engine had applied when it took the
+/// snapshot.
+///
+/// Blocks between that event and the boundary carried nothing, so resuming
+/// there re-scans them and finds nothing. An incomplete archive only pushes
+/// the answer earlier, which costs replay rather than correctness.
+///
+/// The archive path encodes the date, so the day holding `target_ns` is
+/// addressed directly and only that day's files are read. Enumerating the
+/// partition instead sorts thousands of names to pick one.
+pub(crate) fn newest_event_block_before(
+    incremental_root: &Path,
+    market_dirs: &[String],
+    target_ns: i64,
+) -> Result<Option<u64>> {
+    let mut newest: Option<u64> = None;
+    for dir in market_dirs {
+        let partition = incremental_root.join(dir);
+        let mut day_ns = floor_to_utc_day_start(target_ns);
+        for _ in 0..=DERIVE_LOOKBACK_DAYS {
+            if let Some(block) = newest_event_block_in_day(&partition, day_ns, target_ns)? {
+                newest = Some(newest.map_or(block, |seen: u64| seen.max(block)));
+                break;
+            }
+            day_ns -= DAY_NS;
+        }
+    }
+    Ok(newest)
+}
+
+/// The newest qualifying block in one day directory, newest window first.
+fn newest_event_block_in_day(partition: &Path, day_ns: i64, target_ns: i64) -> Result<Option<u64>> {
+    let day_dir = dated_partition_dir(partition, day_ns)?;
+    if !day_dir.exists() {
+        return Ok(None);
+    }
+    // One file per window, so this is bounded by the windows in a day.
+    let mut candidates = Vec::new();
+    for entry in fs::read_dir(&day_dir)
+        .with_context(|| format!("failed to read directory {}", day_dir.display()))?
+    {
+        let path = entry
+            .with_context(|| format!("failed to read entry in {}", day_dir.display()))?
+            .path();
+        match window_start_of(&path) {
+            Some(start_ns) if start_ns <= target_ns => candidates.push((start_ns, path)),
+            _ => {}
+        }
+    }
+    candidates.sort_by(|left, right| right.0.cmp(&left.0));
+    for (_, path) in candidates {
+        if let Some(block) = newest_event_block_in_file(&path, target_ns)? {
+            return Ok(Some(block));
+        }
+    }
+    Ok(None)
+}
+
+fn window_start_of(path: &Path) -> Option<i64> {
+    if path.extension()? != "avro" {
+        return None;
+    }
+    path.file_stem()?.to_str()?.split('_').next()?.parse().ok()
+}
+
+fn newest_event_block_in_file(path: &Path, target_ns: i64) -> Result<Option<u64>> {
+    let mut newest: Option<u64> = None;
+    for value in Reader::new(File::open(path)?)? {
+        let AvroValue::Record(fields) = value? else {
+            continue;
+        };
+        let (mut block, mut stamp) = (None, None);
+        for (name, value) in &fields {
+            match (name.as_str(), value) {
+                ("blockNumber", AvroValue::Long(value)) => block = Some(*value),
+                ("timestampNs", AvroValue::Long(value)) => stamp = Some(*value),
+                _ => {}
+            }
+        }
+        let (Some(block), Some(stamp)) = (block, stamp) else {
+            continue;
+        };
+        if stamp < target_ns && block >= 0 {
+            let block = block as u64;
+            newest = Some(newest.map_or(block, |seen: u64| seen.max(block)));
         }
     }
     Ok(newest)

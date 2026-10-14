@@ -480,6 +480,7 @@ pub(super) fn order_payload_fields(
 
 pub(super) fn build_snapshot_avro(
     snapshot_timestamp_ns: i64,
+    snapshot_block_number: u64,
     market: &PerplMarketState,
     config: &MarketConfig,
 ) -> Result<Value> {
@@ -509,6 +510,10 @@ pub(super) fn build_snapshot_avro(
             "snapshotTimestampNs".to_string(),
             Value::Long(snapshot_timestamp_ns),
         ),
+        (
+            "snapshotBlockNumber".to_string(),
+            Value::Union(1, Box::new(Value::Long(snapshot_block_number as i64))),
+        ),
         ("marketId".to_string(), Value::Long(config.id as i64)),
         ("symbol".to_string(), Value::String(config.symbol.clone())),
         (
@@ -524,14 +529,17 @@ pub(super) fn build_snapshot_avro(
         (
             "lastTransactionHash".to_string(),
             match &market.last_position {
-                Some(position) => Value::Union(
+                // A book recovered from a snapshot that recorded no hash has
+                // nothing to write back. Refusing here would fail the first
+                // snapshot after every such resume.
+                Some(position) if !position.transaction_hash_hex.is_empty() => Value::Union(
                     1,
                     Box::new(Value::Fixed(
                         32,
                         parse_hash32(&position.transaction_hash_hex)?.to_vec(),
                     )),
                 ),
-                None => Value::Union(0, Box::new(Value::Null)),
+                _ => Value::Union(0, Box::new(Value::Null)),
             },
         ),
         (
