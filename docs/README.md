@@ -79,7 +79,7 @@ For the Python research workflow, see
 - [Market Data Correctness](core-workflow/market-data-correctness.md)
 - [Data Backfill](operations/data-backfill.md)
 - [Deployment](operations/deployment.md)
-- [Shadow Live Strategies](operations/shadow-live.md)
+- [Running Live Strategies](operations/live-strategies.md)
 
 ## Tools
 
