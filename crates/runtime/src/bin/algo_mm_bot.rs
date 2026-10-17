@@ -6,7 +6,7 @@ use algo_mm_engine::{
 };
 use algo_mm_execution::{
     BatchSendError, CANCEL_BATCH_ROLLBACK_REASON, CancelOrderRequest, ExecutionError,
-    ExecutionVenue, ModifyOrderRequest, OrderEvent, OrderRequest, SubmitOrderRequest,
+    ExecutionVenue, ModifyOrderRequest, OrderEvent, OrderManager, OrderRequest, SubmitOrderRequest,
     TimedActionLifecycle, TimedOrderEvent,
 };
 use algo_mm_market_data::live_consume::{
@@ -35,7 +35,7 @@ use std::env;
 use std::ffi::c_void;
 use std::fmt;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -183,6 +183,7 @@ impl CliArgs {
         let mut status_every_messages = 1_000;
         let mut strategy_status_subject = None;
         let mut strategy_control_subject = None;
+        let mut strategy_log_dir = None;
         let mut initial_strategy_mode = Some(StrategyMode::Stopped);
         let mut args = args.into_iter();
 
@@ -260,6 +261,12 @@ impl CliArgs {
                     strategy_control_subject =
                         Some(next_cli_value(&mut args, "--strategy-control-subject")?);
                 }
+                "--strategy-log-dir" => {
+                    strategy_log_dir = Some(PathBuf::from(next_cli_value(
+                        &mut args,
+                        "--strategy-log-dir",
+                    )?));
+                }
                 "--start-running" => {
                     initial_strategy_mode = Some(StrategyMode::Normal);
                 }
@@ -298,6 +305,7 @@ impl CliArgs {
                 status_every_messages,
                 strategy_status_subject,
                 strategy_control_subject,
+                strategy_log_dir,
                 initial_strategy_mode,
             };
             mode = Some(match mode {
@@ -342,6 +350,9 @@ struct ShadowLiveSettings {
     status_every_messages: u64,
     strategy_status_subject: Option<String>,
     strategy_control_subject: Option<String>,
+    /// `--strategy-log-dir` as given: unset means the default beside the
+    /// post-trade output, `none` means no file.
+    strategy_log_dir: Option<PathBuf>,
     initial_strategy_mode: Option<StrategyMode>,
 }
 
@@ -374,7 +385,7 @@ fn parse_initial_strategy_mode(value: &str) -> Result<StrategyMode, CliError> {
 }
 
 fn usage() -> &'static str {
-    "usage: algo_mm_bot --config <RUNTIME_JSON> --strategy <STRATEGY_JSON> [--secrets-env PATH] [--prod-strategy-id ID] (--validate-only | --dry-run | --shadow-live | --kuru-live [--nats-url URL] [--subject SUBJECT]... [--max-messages N] [--start-running] [--initial-strategy-mode MODE] [--strategy-status-subject SUBJECT] [--strategy-control-subject SUBJECT])"
+    "usage: algo_mm_bot --config <RUNTIME_JSON> --strategy <STRATEGY_JSON> [--secrets-env PATH] [--prod-strategy-id ID] (--validate-only | --dry-run | --shadow-live | --kuru-live [--nats-url URL] [--subject SUBJECT]... [--max-messages N] [--start-running] [--initial-strategy-mode MODE] [--strategy-status-subject SUBJECT] [--strategy-control-subject SUBJECT] [--strategy-log-dir DIR|none])"
 }
 
 #[derive(Debug)]
@@ -462,10 +473,25 @@ fn run_shadow_live(
         .map_err(|error| CliError::Shadow(format!("{error:#}")))?;
     let mut stats = ShadowLiveStats::default();
     let comms = start_strategy_comms(config, prod_strategy_id, &settings)?;
+    runtime.strategy_log.attach(&comms);
     runtime.publish_status_force(&comms, now_timestamp_ns());
 
+    // However the loop ends, the strategy log's tail is only worth having if it
+    // goes out before the process does.
+    let result = run_shadow_live_loop(&mut runtime, &comms, &mut client, &settings, &mut stats);
+    runtime.strategy_log.flush();
+    result
+}
+
+fn run_shadow_live_loop(
+    runtime: &mut ShadowRuntime,
+    comms: &strategy_control::StrategyComms,
+    client: &mut NatsClient,
+    settings: &ShadowLiveSettings,
+    stats: &mut ShadowLiveStats,
+) -> Result<String, CliError> {
     loop {
-        drain_shadow_controls(&mut runtime, &comms, &mut stats)?;
+        drain_shadow_controls(runtime, comms, stats)?;
         let Some(message) = client
             .next_message_timeout(LIVE_NATS_POLL_TIMEOUT)
             .map_err(|error| CliError::Shadow(format!("{error:#}")))?
@@ -487,8 +513,8 @@ fn run_shadow_live(
                         )
                         .map_err(|error| CliError::Shadow(format!("{error:?}")))?;
                     stats.record_market_cycles(&cycles);
-                    drain_shadow_venue(&mut runtime, &mut stats)?;
-                    runtime.publish_status_if_due(&comms, now_timestamp_ns());
+                    drain_shadow_venue(runtime, stats)?;
+                    runtime.publish_status_if_due(comms, now_timestamp_ns());
                 }
             }
             Ok(None) => stats.heartbeats += 1,
@@ -513,7 +539,7 @@ fn run_shadow_live(
             .max_messages
             .is_some_and(|max_messages| stats.messages >= max_messages)
         {
-            runtime.publish_status_force(&comms, now_timestamp_ns());
+            runtime.publish_status_force(comms, now_timestamp_ns());
             return Ok(stats.status_line(runtime.post_trade_metrics()));
         }
     }
@@ -592,6 +618,7 @@ fn run_kuru_live(
         .map_err(|error| CliError::Live(format!("{error:#}")))?;
     let mut stats = ShadowLiveStats::default();
     let comms = start_strategy_comms(config, prod_strategy_id, &settings)?;
+    runtime.strategy_log.attach(&comms);
     runtime.publish_status_force(&comms, now_timestamp_ns());
 
     loop {
@@ -696,6 +723,9 @@ fn stop_kuru_live_after_error(
     error: CliError,
 ) -> CliError {
     eprintln!("kuru-live fatal error ({reason}): {error}; attempting graceful shutdown");
+    runtime
+        .strategy_log
+        .error(now_timestamp_ns(), format!("fatal {reason}: {error}"));
     let shutdown_result = graceful_shutdown_kuru_live(runtime, stats, reason);
     live_error_after_shutdown_result(error, shutdown_result)
 }
@@ -715,7 +745,19 @@ fn live_error_after_shutdown_result(
     }
 }
 
+/// Every kuru-live exit runs through here, so this is the one place that has to
+/// get the shutdown's own log entries out before the process goes away.
 fn graceful_shutdown_kuru_live(
+    runtime: &mut KuruLiveRuntime,
+    stats: &mut ShadowLiveStats,
+    reason: &str,
+) -> Result<String, CliError> {
+    let result = cancel_open_orders_for_shutdown(runtime, stats, reason);
+    runtime.strategy_log.flush();
+    result
+}
+
+fn cancel_open_orders_for_shutdown(
     runtime: &mut KuruLiveRuntime,
     stats: &mut ShadowLiveStats,
     reason: &str,
@@ -753,9 +795,16 @@ fn maybe_handle_kuru_cancel_reject_policy(
     stats: &mut ShadowLiveStats,
 ) -> Result<Option<String>, CliError> {
     if let Some(reason) = runtime.cancel_reject_stop_reason() {
+        runtime
+            .strategy_log
+            .error(now_timestamp_ns(), format!("stopping: {reason}"));
+        runtime.strategy_log.flush();
         return Err(CliError::Live(reason));
     }
     if let Some(reason) = runtime.take_cancel_reject_shutdown_reason() {
+        runtime
+            .strategy_log
+            .error(now_timestamp_ns(), format!("graceful shutdown: {reason}"));
         return graceful_shutdown_kuru_live(runtime, stats, &reason).map(Some);
     }
     Ok(None)
@@ -1086,6 +1135,7 @@ struct KuruLiveRuntime {
     status_dirty: bool,
     action_diagnostics: strategy_control::StrategyActionDiagnostics,
     cancel_reject_policy: CancelRejectPolicy,
+    strategy_log: strategy_control::StrategyLog,
 }
 
 impl KuruLiveRuntime {
@@ -1125,6 +1175,7 @@ impl KuruLiveRuntime {
             status_dirty: false,
             action_diagnostics: strategy_control::StrategyActionDiagnostics::default(),
             cancel_reject_policy: CancelRejectPolicy::default(),
+            strategy_log: strategy_control::StrategyLog::disabled(),
         })
     }
 
@@ -1256,6 +1307,7 @@ impl KuruLiveRuntime {
             record_action_diagnostics(&mut self.action_diagnostics, &cycle.action_records);
             self.last_metrics = cycle.metrics;
         }
+        self.strategy_log.publish(market_cycle_log_entries(cycles));
     }
 
     fn record_order_event_cycles(&mut self, cycles: &[StrategyEngineOrderEventCycle]) {
@@ -1266,6 +1318,10 @@ impl KuruLiveRuntime {
             record_action_diagnostics(&mut self.action_diagnostics, &cycle.action_records);
             self.last_metrics = cycle.metrics;
         }
+        self.strategy_log.publish(order_event_cycle_log_entries(
+            cycles,
+            &self.runner.engine.order_manager,
+        ));
         self.cancel_reject_policy.record_cycles(cycles);
     }
 
@@ -1318,7 +1374,23 @@ fn start_strategy_comms(
         prod_strategy_id,
         settings.strategy_status_subject.clone(),
         settings.strategy_control_subject.clone(),
+        strategy_log_dir(config, settings),
     ))
+}
+
+/// Where this run's strategy log file goes. `--strategy-log-dir` wins; `none`
+/// turns the file off; otherwise it sits beside the post-trade output, the
+/// directory the runtime config already names for this strategy's per-run files.
+fn strategy_log_dir(config: &RuntimeConfig, settings: &ShadowLiveSettings) -> Option<PathBuf> {
+    match settings.strategy_log_dir.as_deref() {
+        Some(dir) if dir == Path::new(strategy_control::NO_LOG_DIR) => None,
+        Some(dir) => Some(dir.to_path_buf()),
+        None => Some(
+            Path::new(config.post_trade.as_ref()?.jsonl_path.as_ref()?)
+                .parent()?
+                .join("strategy_log"),
+        ),
+    }
 }
 
 fn next_status_snapshot(
@@ -1367,6 +1439,33 @@ fn order_event_cycles_change_order_state(cycles: &[StrategyEngineOrderEventCycle
             || !cycle.order_requests.is_empty()
             || !cycle.action_records.is_empty()
     })
+}
+
+fn market_cycle_log_entries(
+    cycles: &[StrategyEngineCycle],
+) -> Vec<strategy_control::StrategyLogEntry> {
+    cycles
+        .iter()
+        .flat_map(|cycle| strategy_control::action_entries(&cycle.action_records))
+        .collect()
+}
+
+/// The order event first, then the actions it triggered.
+fn order_event_cycle_log_entries(
+    cycles: &[StrategyEngineOrderEventCycle],
+    orders: &OrderManager,
+) -> Vec<strategy_control::StrategyLogEntry> {
+    cycles
+        .iter()
+        .flat_map(|cycle| {
+            cycle
+                .applied_order_event
+                .as_ref()
+                .and_then(|event| strategy_control::order_event_entry(event, orders))
+                .into_iter()
+                .chain(strategy_control::action_entries(&cycle.action_records))
+        })
+        .collect()
 }
 
 fn record_action_diagnostics(
@@ -1433,6 +1532,7 @@ struct ShadowRuntime {
     last_status_publish: Option<Instant>,
     status_dirty: bool,
     action_diagnostics: strategy_control::StrategyActionDiagnostics,
+    strategy_log: strategy_control::StrategyLog,
 }
 
 impl ShadowRuntime {
@@ -1460,6 +1560,7 @@ impl ShadowRuntime {
             last_status_publish: None,
             status_dirty: false,
             action_diagnostics: strategy_control::StrategyActionDiagnostics::default(),
+            strategy_log: strategy_control::StrategyLog::disabled(),
         })
     }
 
@@ -1566,6 +1667,7 @@ impl ShadowRuntime {
             record_action_diagnostics(&mut self.action_diagnostics, &cycle.action_records);
             self.last_metrics = cycle.metrics;
         }
+        self.strategy_log.publish(market_cycle_log_entries(cycles));
     }
 
     fn record_order_event_cycles(&mut self, cycles: &[StrategyEngineOrderEventCycle]) {
@@ -1576,6 +1678,10 @@ impl ShadowRuntime {
             record_action_diagnostics(&mut self.action_diagnostics, &cycle.action_records);
             self.last_metrics = cycle.metrics;
         }
+        self.strategy_log.publish(order_event_cycle_log_entries(
+            cycles,
+            &self.runner.engine.order_manager,
+        ));
     }
 }
 
@@ -1907,6 +2013,7 @@ mod tests {
                     status_every_messages: 5,
                     strategy_status_subject: None,
                     strategy_control_subject: None,
+                    strategy_log_dir: None,
                     initial_strategy_mode: Some(StrategyMode::Stopped),
                 }),
                 prod_strategy_id: 0,
@@ -1941,6 +2048,7 @@ mod tests {
                     status_every_messages: 1_000,
                     strategy_status_subject: None,
                     strategy_control_subject: None,
+                    strategy_log_dir: None,
                     initial_strategy_mode: Some(StrategyMode::Stopped),
                 }),
                 prod_strategy_id: 0,
@@ -1972,6 +2080,7 @@ mod tests {
                     status_every_messages: 1_000,
                     strategy_status_subject: None,
                     strategy_control_subject: None,
+                    strategy_log_dir: None,
                     initial_strategy_mode: Some(StrategyMode::Normal),
                 }),
                 prod_strategy_id: 0,
@@ -2004,6 +2113,7 @@ mod tests {
                     status_every_messages: 1_000,
                     strategy_status_subject: None,
                     strategy_control_subject: None,
+                    strategy_log_dir: None,
                     initial_strategy_mode: Some(StrategyMode::ReducePosition),
                 }),
                 prod_strategy_id: 0,
@@ -2038,6 +2148,7 @@ mod tests {
                     status_every_messages: 1_000,
                     strategy_status_subject: None,
                     strategy_control_subject: None,
+                    strategy_log_dir: None,
                     initial_strategy_mode: Some(StrategyMode::Stopped),
                 }),
                 prod_strategy_id: 0,
@@ -2082,6 +2193,48 @@ mod tests {
         let error = read_config(&runtime_path, &strategy_path).unwrap_err();
 
         assert!(error.to_string().contains("must not embed strategy"));
+    }
+
+    #[test]
+    fn strategy_log_dir_defaults_beside_the_post_trade_output() {
+        let config = RuntimeConfig::from_json(runtime_config_json()).unwrap();
+        let mut settings = ShadowLiveSettings::default();
+
+        assert_eq!(
+            strategy_log_dir(&config, &settings),
+            Some(PathBuf::from("target/strategy_log"))
+        );
+
+        settings.strategy_log_dir = Some(PathBuf::from("/data/logs/kuru"));
+        assert_eq!(
+            strategy_log_dir(&config, &settings),
+            Some(PathBuf::from("/data/logs/kuru"))
+        );
+
+        settings.strategy_log_dir = Some(PathBuf::from(strategy_control::NO_LOG_DIR));
+        assert_eq!(strategy_log_dir(&config, &settings), None);
+    }
+
+    #[test]
+    fn parses_strategy_log_dir_after_mode_flag() {
+        let args = CliArgs::parse([
+            "--config".to_owned(),
+            "bot.json".to_owned(),
+            "--strategy".to_owned(),
+            "strategy.json".to_owned(),
+            "--kuru-live".to_owned(),
+            "--strategy-log-dir".to_owned(),
+            "/data/logs/kuru".to_owned(),
+        ])
+        .unwrap();
+
+        let CliMode::KuruLive(settings) = args.mode else {
+            panic!("expected kuru-live mode");
+        };
+        assert_eq!(
+            settings.strategy_log_dir,
+            Some(PathBuf::from("/data/logs/kuru"))
+        );
     }
 
     #[test]
