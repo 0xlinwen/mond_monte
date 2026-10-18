@@ -96,14 +96,24 @@ fn decoded_order_events_aggregate_to_event_book() {
 }
 
 #[test]
-fn fill_carries_maker_order_id_and_remaining() {
+fn fill_carries_maker_order_id_remaining_and_received() {
     let f = fixture();
+    let scale: u128 = f["config"]["markets"][0]["scale_factor"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     let mut saw_fill = false;
     for block in f["blocks"].as_array().unwrap() {
         for log in block["logs"].as_array().unwrap() {
             for event in decode_log(log).unwrap() {
                 if let CrystalOrderEvent::Fill {
-                    order_id, fill_raw, ..
+                    maker_side,
+                    price_raw,
+                    order_id,
+                    fill_raw,
+                    received_raw,
+                    ..
                 } = event
                 {
                     saw_fill = true;
@@ -111,9 +121,67 @@ fn fill_carries_maker_order_id_and_remaining() {
                     // real (nonzero) id drawn from the 56-bit id field.
                     assert!(fill_raw > 0);
                     assert!(order_id > 0);
+                    // Both sides of the fill, valued in raw quote units, so the
+                    // comparison is exact. A maker that received nothing would
+                    // read as a fee of the entire notional, which is how an
+                    // unpopulated high word in this fixture would show up.
+                    let received = received_raw.expect("captured fills record what was received");
+                    let (paid_value, received_value) = match maker_side {
+                        Side::Buy => (fill_raw * scale, received * price_raw),
+                        Side::Sell => (fill_raw * price_raw, received * scale),
+                    };
+                    assert!(
+                        received_value >= paid_value,
+                        "Crystal pays a maker rebate, so {received_value} should not be below \
+                         {paid_value}"
+                    );
+                    assert!(
+                        received_value <= paid_value / 100 * 101,
+                        "a maker rebate over 1% means the received amount is misread"
+                    );
                 }
             }
         }
     }
     assert!(saw_fill, "fixture should exercise at least one Fill event");
+}
+
+/// Pin the `fillAmount` split against a real captured MON/USDC fill. The high
+/// half is the only record of what the maker got back, and so the only way to
+/// recover the fee; reading the wrong 16 bytes would silently invent one.
+#[test]
+fn fill_decodes_what_the_maker_received_from_a_captured_log() {
+    let capture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/crystal_monusdc_2026-09-20_061250_062250.json"
+    ))
+    .unwrap();
+    let topic = fill_topic();
+    let log = capture["logs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|log| log["topics"][0].as_str() == Some(topic.as_str()))
+        .expect("the captured window contains a Fill log");
+
+    let events = decode_log(log).unwrap();
+    let [
+        CrystalOrderEvent::Fill {
+            maker_side,
+            price_raw,
+            fill_raw,
+            remaining_raw,
+            received_raw,
+            ..
+        },
+    ] = events[..]
+    else {
+        panic!("expected one Fill, got {events:?}");
+    };
+    // A resting bid fully consumed: it paid 5 USDC (6 decimals) and received
+    // 208.34375 MON (18 decimals), which at 0.024 is worth 5.00025 USDC.
+    assert_eq!(maker_side, Side::Buy);
+    assert_eq!(price_raw, 24_000_000);
+    assert_eq!(fill_raw, 5_000_000);
+    assert_eq!(remaining_raw, 0);
+    assert_eq!(received_raw, Some(208_343_750_520_859_376_301));
 }
