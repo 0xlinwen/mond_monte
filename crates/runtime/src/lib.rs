@@ -23,6 +23,8 @@ use algo_mm_venues::kuru::{
     KuruMarketDataClient, KuruMarketDataClientError, KuruMarketDataError, KuruOrderBookTradeEvent,
     KuruTradeSideMode, KuruTradeStreamUpdate,
 };
+pub mod crystal;
+
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter};
@@ -46,6 +48,8 @@ pub enum RuntimeBuildError {
         message: String,
     },
     UnsupportedVenue(String),
+    /// A venue's startup checks or connection failed.
+    Venue(String),
 }
 
 #[derive(Debug)]
@@ -354,6 +358,7 @@ impl fmt::Display for RuntimeBuildError {
                 write!(f, "invalid runtime config field {field}: {message}")
             }
             Self::UnsupportedVenue(venue_type) => write!(f, "unsupported venue type {venue_type}"),
+            Self::Venue(message) => write!(f, "venue setup failed: {message}"),
         }
     }
 }
@@ -398,13 +403,14 @@ pub fn build_runtime_options_with_prod_strategy_id(
         .strategy_id
         .clone()
         .ok_or(RuntimeBuildError::MissingField("strategy_id"))?;
-    let venue = ensure_kuru_venue(&config.venue)?;
-    let instrument = venue
-        .instrument
-        .clone()
+    let instrument = config
+        .venue
+        .instrument()
+        .cloned()
         .ok_or(RuntimeBuildError::MissingField("venue.instrument"))?;
-    let tick_size = venue
-        .tick_size
+    let tick_size = config
+        .venue
+        .tick_size()
         .ok_or(RuntimeBuildError::MissingField("venue.tick_size"))?;
 
     let options = RuntimeBuildOptions::new(tick_size)
@@ -420,7 +426,8 @@ pub fn build_runtime_options_with_prod_strategy_id(
 
 fn cancel_identifier_for_venue(venue: &VenueConfig) -> CancelOrderIdentifier {
     match venue {
-        VenueConfig::Kuru(_) => CancelOrderIdentifier::VenueOrderId,
+        // Crystal reports the cloid as the venue order id, so both cancel by it.
+        VenueConfig::Kuru(_) | VenueConfig::Crystal(_) => CancelOrderIdentifier::VenueOrderId,
     }
 }
 
@@ -653,6 +660,9 @@ pub fn open_jsonl_post_trade_sink(
 fn ensure_kuru_venue(venue: &VenueConfig) -> Result<&KuruVenueConfig, RuntimeBuildError> {
     match venue {
         VenueConfig::Kuru(config) => Ok(config),
+        other => Err(RuntimeBuildError::UnsupportedVenue(
+            other.venue_type().to_owned(),
+        )),
     }
 }
 
@@ -775,7 +785,9 @@ mod tests {
     #[test]
     fn builds_kuru_execution_limits_from_venue_config() {
         let mut config = valid_config();
-        let VenueConfig::Kuru(venue) = &mut config.venue;
+        let VenueConfig::Kuru(venue) = &mut config.venue else {
+            unreachable!("the fixture is a Kuru venue")
+        };
         venue
             .params
             .insert("max_order_quantity".to_owned(), serde_json::json!(0.05));
@@ -833,7 +845,9 @@ mod tests {
     #[test]
     fn builds_guarded_runner_with_external_prod_strategy_id_and_limits() {
         let mut config = valid_config();
-        let VenueConfig::Kuru(venue) = &mut config.venue;
+        let VenueConfig::Kuru(venue) = &mut config.venue else {
+            unreachable!("the fixture is a Kuru venue")
+        };
         venue
             .params
             .insert("max_order_quantity".to_owned(), serde_json::json!(0.05));
