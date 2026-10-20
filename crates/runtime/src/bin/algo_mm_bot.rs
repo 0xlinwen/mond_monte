@@ -1,7 +1,7 @@
 use algo_mm_config::{RuntimeConfig, VenueConfig};
 use algo_mm_core::{ActionLifecycleTimestamps, ClientOrderId, InstrumentId, VenueOrderId};
 use algo_mm_engine::{
-    BookSnapshot, ClockTick, EventLoopClockConfig, EventLoopHandler, MarketDataPacket,
+    ClockTick, EventLoopClockConfig, EventLoopHandler, MarketDataEngine, MarketDataPacket,
     VenueEventLoop,
 };
 use algo_mm_execution::{
@@ -842,6 +842,11 @@ impl ShadowRuntime {
         packet: MarketDataPacket,
         action_lifecycle_timestamps: ActionLifecycleTimestamps,
     ) -> Result<Vec<StrategyEngineCycle>, CliError> {
+        let Some(packet) =
+            without_seeded_recorder_snapshots(packet, &self.runner.engine.market_data)
+        else {
+            return Ok(Vec::new());
+        };
         let cycles = {
             let mut handler = ShadowRuntimeLoopHandler {
                 runner: &mut self.runner,
@@ -993,6 +998,31 @@ impl EventLoopHandler for ShadowRuntimeLoopHandler<'_> {
 
 fn runner_error<E: fmt::Debug>(error: StrategyRunnerError<E>) -> CliError {
     CliError::Shadow(format!("{error:?}"))
+}
+
+/// Drop recorders' book snapshots for feeds that are already seeded; `None` if
+/// nothing is left. An order-by-order recorder publishes a book snapshot every
+/// minute; a live strategy seeds from the first and then follows incremental
+/// updates only, since re-applying each one is a blind resync and recovering
+/// from missed messages belongs with detecting them, which the live loop does
+/// not do yet. Venue snapshots (Binance sends every book update as one) are
+/// always applied.
+fn without_seeded_recorder_snapshots(
+    packet: MarketDataPacket,
+    market_data: &MarketDataEngine,
+) -> Option<MarketDataPacket> {
+    let is_seeded_snapshot = |update: &algo_mm_engine::MarketDataUpdate| {
+        update.is_recorder_book_snapshot() && market_data.feed_is_valid(update.instrument())
+    };
+    if !packet.updates().iter().any(is_seeded_snapshot) {
+        return Some(packet);
+    }
+    let updates = packet
+        .into_updates()
+        .into_iter()
+        .filter(|update| !is_seeded_snapshot(update))
+        .collect::<Vec<_>>();
+    (!updates.is_empty()).then(|| MarketDataPacket::new(updates))
 }
 
 fn shadow_subjects(
@@ -1711,6 +1741,133 @@ mod tests {
             ),
         ]));
         assert_eq!(venue.inner.client().gone, vec![VenueOrderId::from("41")]);
+    }
+
+    #[test]
+    fn live_runtimes_ignore_recorder_snapshots_of_seeded_feeds() {
+        use algo_mm_engine::MarketDataUpdate;
+        let mut market_data = MarketDataEngine::from_signal_configs(
+            &[],
+            [
+                InstrumentId::from("KURU2.TEST"),
+                InstrumentId::from("COINBASE.TEST"),
+                InstrumentId::from("BINANCE.TEST"),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+        let snapshot = |timestamp, price| {
+            MarketDataUpdate::kuru2_order_book_snapshot(algo_mm_engine::BookSnapshot::new(
+                timestamp,
+                "KURU2.TEST",
+                vec![algo_mm_feed::FeedBookLevel::new(
+                    price,
+                    vec![algo_mm_feed::BookOrder::new("1", 1.0)],
+                )],
+                vec![algo_mm_feed::FeedBookLevel::new(
+                    price + 1.0,
+                    vec![algo_mm_feed::BookOrder::new("2", 1.0)],
+                )],
+            ))
+        };
+        let venue_snapshot = |timestamp, price| {
+            MarketDataUpdate::book_snapshot(algo_mm_engine::BookSnapshot::new(
+                timestamp,
+                "BINANCE.TEST",
+                vec![algo_mm_feed::FeedBookLevel::aggregate(price, 1.0)],
+                vec![algo_mm_feed::FeedBookLevel::aggregate(price + 1.0, 1.0)],
+            ))
+        };
+        let level = |timestamp| {
+            MarketDataUpdate::book_update(
+                "COINBASE.TEST",
+                algo_mm_feed::BookUpdate::new(timestamp, algo_mm_core::Side::Buy, 1.0, 1.0, 0.0),
+            )
+        };
+
+        // The first snapshot seeds the feed, so it passes through.
+        let seed = MarketDataPacket::single(snapshot(10, 100.0));
+        assert_eq!(
+            without_seeded_recorder_snapshots(seed.clone(), &market_data),
+            Some(seed.clone())
+        );
+        market_data.on_packet(seed);
+        assert!(market_data.feed_is_valid(&InstrumentId::from("KURU2.TEST")));
+
+        // A venue snapshot is how Binance sends every book update, so it is
+        // applied however long the feed has been seeded.
+        let binance = MarketDataPacket::single(venue_snapshot(15, 50.0));
+        market_data.on_packet(binance.clone());
+        assert!(market_data.feed_is_valid(&InstrumentId::from("BINANCE.TEST")));
+        let binance = MarketDataPacket::single(venue_snapshot(16, 51.0));
+        assert_eq!(
+            without_seeded_recorder_snapshots(binance.clone(), &market_data),
+            Some(binance)
+        );
+
+        // Later book snapshots of the seeded feed are dropped; everything
+        // else is kept.
+        assert_eq!(
+            without_seeded_recorder_snapshots(
+                MarketDataPacket::new(vec![snapshot(20, 200.0), level(20)]),
+                &market_data
+            ),
+            Some(MarketDataPacket::single(level(20)))
+        );
+        assert_eq!(
+            without_seeded_recorder_snapshots(
+                MarketDataPacket::single(snapshot(30, 300.0)),
+                &market_data
+            ),
+            None
+        );
+    }
+
+    /// Market data lags our receipts (the KURU2 recorder follows finalized
+    /// blocks), so a snapshot can predate an order we already know is live.
+    /// Dropping it then expired the cancel locally and orphaned the order on
+    /// chain, live on 2026-10-20.
+    #[test]
+    fn kuru_live_safety_venue_sends_cancel_for_order_missing_from_a_stale_snapshot() {
+        let inner = KuruExecutionVenue::new(
+            RecordingKuruClient::default(),
+            KuruMarket::new("KURU2.TEST", "0xmarket"),
+        );
+        let mut venue = KuruLiveSafetyVenue::new(inner);
+        venue
+            .inner
+            .client_mut()
+            .events
+            .push_back(KuruOrderEvent::Accepted {
+                timestamp: 9,
+                client_order_id: "client-1".into(),
+                venue_order_id: "443452".into(),
+                transaction_hash: Some("0xsubmit".to_owned()),
+            });
+        venue.poll();
+
+        venue.apply_market_data_packet(&MarketDataPacket::single(
+            algo_mm_engine::MarketDataUpdate::kuru2_order_book_snapshot(
+                algo_mm_engine::BookSnapshot::new(
+                    11,
+                    "KURU2.TEST",
+                    vec![algo_mm_feed::FeedBookLevel::new(
+                        1.0,
+                        vec![algo_mm_feed::BookOrder::new("443400", 1.0)],
+                    )],
+                    Vec::<algo_mm_feed::FeedBookLevel>::new(),
+                ),
+            ),
+        ));
+        let mut cancel = cancel_request("client-1", "443452");
+        cancel.instrument = "KURU2.TEST".into();
+        venue.cancel(cancel).unwrap();
+
+        assert_eq!(venue.inner.client().cancels.len(), 1);
+        assert_eq!(
+            venue.inner.client().cancels[0].venue_order_id,
+            VenueOrderId::from("443452")
+        );
     }
 
     #[test]
