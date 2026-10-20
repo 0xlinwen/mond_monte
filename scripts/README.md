@@ -8,7 +8,8 @@ operator workflow.
 
 - `market_data/` - capture metadata, backfill, sync, and statistics commands.
   Most entry points delegate to `src/algo_trading`.
-- `capture/` - historical replay, capture research, and signal-viewer helpers.
+- `signal_sampling/` - historical replay, signal sampling research, and
+  signal-viewer helpers.
 - `deployment/` - host and service deployment helpers.
 - `notebooks/` - notebook server helpers.
 - `presentations/` - one-off presentation/document generation helpers.
@@ -21,8 +22,8 @@ Keep these direct entrypoints working:
 
 - `scripts/deployment/hosts.py`
 - `scripts/deployment/services.py`
-- `scripts/capture/historical_dispatch.py`
-- `scripts/capture/historical_research.py`
+- `scripts/signal_sampling/historical_dispatch.py`
+- `scripts/signal_sampling/historical_research.py`
 - `scripts/market_data/backfill.py`
 - `scripts/market_data/catalog.py`
 - `scripts/market_data/metadata_db.py`
@@ -39,4 +40,4 @@ Keep these direct entrypoints working:
 - `scripts/research/kuru_xaut0usdc/build_kuru_xaut0usdc_runtime_config.py`
 - `scripts/research/kuru_xaut0usdc/fit_kuru_xaut0usdc_valuation.py`
 - `scripts/research/kuru_xaut0usdc/run_kuru_xaut0usdc_sims.py`
-- `scripts/capture/signal_viewer_sim.py`
+- `scripts/signal_sampling/signal_viewer_sim.py`
