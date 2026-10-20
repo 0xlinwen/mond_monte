@@ -99,14 +99,12 @@ The authoritative schema is
 [schemas/hyperliquid_market_event.avsc](schemas/hyperliquid_market_event.avsc).
 
 Live websocket capture opens the first file with `<segment_start_ns>` equal to
-the capture start timestamp. When `SEGMENT_SECONDS` is configured, the writer
-cuts over at even interval boundaries measured from the Unix epoch, such as
-`:00`, `:15`, `:30` for `SEGMENT_SECONDS=900`, while keeping the websocket
-connection open. The first file after process start can therefore be shorter
-than the configured interval. Without `SEGMENT_SECONDS`, it cuts over at UTC day
-boundaries. Files are created as `<segment_start_ns>.avro`; when a file is
-closed, the writer reads the Avro rows and renames it to
-`<segment_start_ns>_<segment_end_ns>.avro`, clipped at the writer's stop for
+the capture start timestamp. The writer cuts over at even `SEGMENT_SECONDS`
+boundaries (default 900) measured from the Unix epoch, such as `:00`, `:15`,
+`:30`, while keeping the websocket connection open. The first file after
+process start can therefore be shorter than the interval. Files are created as
+`<segment_start_ns>.avro`; when a file is closed, the writer reads the Avro
+rows and renames it to `<segment_start_ns>_<segment_end_ns>.avro`, clipped at the writer's stop for
 the last file of a run.
 
 `l2Book` rows are full aggregate book snapshots for the levels Hyperliquid
@@ -355,8 +353,8 @@ data/
 Where:
 
 - `<market_address>` is lowercase hex with `0x` prefix
-- `YYYY/MM/DD` is derived from the 3-hour window start in UTC
-- `<window_start_ns>` is the inclusive 3-hour window start in Unix epoch nanoseconds
+- `YYYY/MM/DD` is derived from the window start in UTC
+- `<window_start_ns>` is the inclusive window start in Unix epoch nanoseconds
 - Files are created as `<window_start_ns>.avro`; when a file stops being
   written, the writer reads the Avro rows and renames it to
   `<window_start_ns>_<window_end_ns>.avro`, clipped at the writer's stop for
@@ -586,19 +584,9 @@ write a snapshot so downstream consumers have a regular time series.
 
 ### File Rotation
 
-By default, both feed writers rotate files on fixed 3-hour UTC windows aligned
-to `00:00`.
-
-Valid windows are:
-
-- `00:00:00Z` to `03:00:00Z`
-- `03:00:00Z` to `06:00:00Z`
-- `06:00:00Z` to `09:00:00Z`
-- `09:00:00Z` to `12:00:00Z`
-- `12:00:00Z` to `15:00:00Z`
-- `15:00:00Z` to `18:00:00Z`
-- `18:00:00Z` to `21:00:00Z`
-- `21:00:00Z` to `24:00:00Z`
+Both recorders rotate files on fixed UTC windows of `SEGMENT_SECONDS`
+(default 900, so `:00`, `:15`, `:30`, `:45`), aligned to the Unix epoch.
+`SEGMENT_SECONDS` must be a whole number of minutes that divides a day.
 
 Assignment rules:
 
@@ -611,12 +599,9 @@ Writers must close the current file and open the next window file when the
 window changes. File creation must be idempotent, and appends must preserve
 valid Avro OCF output.
 
-This 3-hour partitioning is the intended backfill unit.
+This window is also the backfill unit.
 
-When `SEGMENT_SECONDS` is set, that duration replaces the default 3-hour window
-and files are aligned to even Unix-epoch segment boundaries.
-
-Late events whose timestamps belong to an earlier 3-hour window are written to
+Late events whose timestamps belong to an earlier window are written to
 that earlier window file. Book mutation still follows canonical event order.
 
 ### Persistence and Resume
@@ -769,7 +754,7 @@ entrypoints. It:
 Like Kuru, Perpl has two modes. If `END_BLOCK` is set, the writer performs a
 bounded historical backfill and exits after finalizing files through that block.
 If `END_BLOCK` is omitted, it resumes from its checkpoint, catches up to the
-confirmed head, subscribes to websocket `newHeads`, and keeps running.
+finalized head, subscribes to websocket `newHeads`, and keeps running.
 `START_BLOCK` is only valid together with `END_BLOCK`.
 
 In live mode, Avro row appends are queued onto bounded background writer
@@ -923,10 +908,8 @@ last block/log position that updated the order.
 
 ### File Rotation
 
-Perpl uses the same rotation contract as Kuru. By default, files rotate on fixed
-3-hour UTC windows aligned to `00:00`. When `SEGMENT_SECONDS` is set, that
-duration replaces the default 3-hour window and files are aligned to even
-Unix-epoch segment boundaries.
+Perpl uses the same rotation contract as Kuru: fixed UTC windows of
+`SEGMENT_SECONDS` (default 900), aligned to the Unix epoch.
 
 Order event rows are assigned by `timestampNs`; snapshot rows are assigned by
 `snapshotTimestampNs`. Book mutation still follows canonical event order, even
@@ -968,15 +951,15 @@ from the checked-in market data config:
 - `RPC_URL` / `HTTP_RPC_URL`: HTTP JSON-RPC endpoint override.
 - `RPC_WEBSOCKET_URL` / `WS_RPC_URL`: websocket endpoint override for live
   wakeups.
-- `CONFIRMATIONS`: confirmation depth before logs are processed.
+- `CONFIRMATIONS`: ignored, and logged as ignored; the writer follows
+  finalized blocks.
 - `START_BLOCK`: first block for a bounded backfill; valid only with
   `END_BLOCK`.
 - `END_BLOCK`: final block for a bounded backfill. When omitted, the writer
   runs in live mode from its checkpoint.
 - `WRITE_START_NS`: optional inclusive persisted timestamp lower bound.
 - `WRITE_END_NS`: optional exclusive persisted timestamp upper bound.
-- `SEGMENT_SECONDS`: optional file rotation interval; defaults to 3-hour
-  windows.
+- `SEGMENT_SECONDS`: optional file rotation interval; defaults to 900.
 - `MARKET_DATA_CONFIG_REFRESH_SECONDS` / `CONFIG_REFRESH_SECONDS`: optional
   live-mode config-file mtime check interval. Defaults to 60 seconds; set to
   `0` to disable. Changed configs are parsed in a background task, and refresh
