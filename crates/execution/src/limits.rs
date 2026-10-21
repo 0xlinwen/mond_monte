@@ -1,10 +1,10 @@
 //! Per-order size caps every live venue enforces before sending.
 
 use crate::{
-    BatchSendError, CancelOrderRequest, ExecutionError, ExecutionVenue, ModifyOrderRequest,
-    OrderEvent, OrderRequest, SubmitOrderRequest, TimedActionLifecycle, TimedOrderEvent,
+    BatchSendError, CancelOrderRequest, ExecutionError, ExecutionVenue, OrderEvent, OrderRequest,
+    ReplaceOrderRequest, SubmitOrderRequest, TimedActionLifecycle, TimedOrderEvent,
 };
-use algo_mm_core::ClientOrderId;
+use algo_mm_core::InternalOrderId;
 use serde::{Deserialize, Serialize};
 
 /// Caps on a single order; `None` leaves that dimension unchecked.
@@ -16,23 +16,23 @@ pub struct ExecutionLimits {
 
 impl ExecutionLimits {
     /// Reject a non-positive or non-finite order, or one over either cap.
-    /// `venue` and `action` only shape the message, e.g. `"Kuru"`, `"modify"`.
+    /// `venue` and `action` only shape the message, e.g. `"Kuru"`, `"replace"`.
     pub fn check(
         &self,
         venue: &str,
         action: &str,
-        client_order_id: &ClientOrderId,
+        internal_order_id: &InternalOrderId,
         price: f64,
         base_quantity: f64,
     ) -> Result<(), String> {
         if !price.is_finite() || price <= 0.0 {
             return Err(format!(
-                "{venue} {action} for {client_order_id} has invalid price {price}"
+                "{venue} {action} for {internal_order_id} has invalid price {price}"
             ));
         }
         if !base_quantity.is_finite() || base_quantity <= 0.0 {
             return Err(format!(
-                "{venue} {action} for {client_order_id} has invalid base quantity {base_quantity}"
+                "{venue} {action} for {internal_order_id} has invalid base quantity {base_quantity}"
             ));
         }
 
@@ -44,7 +44,7 @@ impl ExecutionLimits {
             }
             if base_quantity > max_base_quantity {
                 return Err(format!(
-                    "{venue} {action} for {client_order_id} exceeds max_base_quantity: {base_quantity} > {max_base_quantity}"
+                    "{venue} {action} for {internal_order_id} exceeds max_base_quantity: {base_quantity} > {max_base_quantity}"
                 ));
             }
         }
@@ -52,7 +52,7 @@ impl ExecutionLimits {
         let quote_notional = price * base_quantity;
         if !quote_notional.is_finite() || quote_notional <= 0.0 {
             return Err(format!(
-                "{venue} {action} for {client_order_id} has invalid quote notional {quote_notional}"
+                "{venue} {action} for {internal_order_id} has invalid quote notional {quote_notional}"
             ));
         }
         if let Some(max_quote_notional) = self.max_quote_notional {
@@ -63,7 +63,7 @@ impl ExecutionLimits {
             }
             if quote_notional > max_quote_notional {
                 return Err(format!(
-                    "{venue} {action} for {client_order_id} exceeds max_quote_notional: {quote_notional} > {max_quote_notional}"
+                    "{venue} {action} for {internal_order_id} exceeds max_quote_notional: {quote_notional} > {max_quote_notional}"
                 ));
             }
         }
@@ -73,7 +73,7 @@ impl ExecutionLimits {
 }
 
 /// An [`ExecutionVenue`] that checks [`ExecutionLimits`] before every submit
-/// and modify. A breach is an error, not a rejection: the strategy asked for an
+/// and replace. A breach is an error, not a rejection: the strategy asked for an
 /// order the operator capped, so the runner should stop rather than retry.
 pub struct GuardedExecutionVenue<V> {
     inner: V,
@@ -105,12 +105,12 @@ impl<V> GuardedExecutionVenue<V> {
     fn check(
         &self,
         action: &str,
-        client_order_id: &ClientOrderId,
+        internal_order_id: &InternalOrderId,
         price: f64,
         quantity: f64,
     ) -> Result<(), ExecutionError> {
         self.limits
-            .check(self.venue, action, client_order_id, price, quantity)
+            .check(self.venue, action, internal_order_id, price, quantity)
             .map_err(ExecutionError::new)
     }
 }
@@ -119,21 +119,21 @@ impl<V: ExecutionVenue> ExecutionVenue for GuardedExecutionVenue<V> {
     fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError> {
         self.check(
             "submit",
-            &request.client_order_id,
+            &request.internal_order_id,
             request.price,
             request.quantity,
         )?;
         self.inner.submit(request)
     }
 
-    fn modify(&mut self, request: ModifyOrderRequest) -> Result<(), ExecutionError> {
+    fn replace(&mut self, request: ReplaceOrderRequest) -> Result<(), ExecutionError> {
         self.check(
-            "modify",
-            &request.client_order_id,
-            request.price,
-            request.quantity,
+            "replace",
+            &request.submit.internal_order_id,
+            request.submit.price,
+            request.submit.quantity,
         )?;
-        self.inner.modify(request)
+        self.inner.replace(request)
     }
 
     fn cancel(&mut self, request: CancelOrderRequest) -> Result<(), ExecutionError> {
@@ -167,17 +167,17 @@ impl<V: ExecutionVenue> ExecutionVenue for GuardedExecutionVenue<V> {
                 OrderRequest::Submit(submit) => self
                     .check(
                         "submit",
-                        &submit.client_order_id,
+                        &submit.internal_order_id,
                         submit.price,
                         submit.quantity,
                     )
                     .map_err(BatchSendError::from)?,
-                OrderRequest::Modify(modify) => self
+                OrderRequest::Replace(replace) => self
                     .check(
-                        "modify",
-                        &modify.client_order_id,
-                        modify.price,
-                        modify.quantity,
+                        "replace",
+                        &replace.submit.internal_order_id,
+                        replace.submit.price,
+                        replace.submit.quantity,
                     )
                     .map_err(BatchSendError::from)?,
                 OrderRequest::Cancel(_) => {}
@@ -191,8 +191,8 @@ impl<V: ExecutionVenue> ExecutionVenue for GuardedExecutionVenue<V> {
 mod tests {
     use super::*;
 
-    fn id() -> ClientOrderId {
-        ClientOrderId::from("a|b|buy|1")
+    fn id() -> InternalOrderId {
+        InternalOrderId::from("a|b|buy|1")
     }
 
     #[test]
@@ -210,9 +210,9 @@ mod tests {
         );
         assert!(
             limits
-                .check("Kuru", "modify", &id(), 20.0, 1.0)
+                .check("Kuru", "replace", &id(), 20.0, 1.0)
                 .unwrap_err()
-                .starts_with("Kuru modify for a|b|buy|1 exceeds max_quote_notional")
+                .starts_with("Kuru replace for a|b|buy|1 exceeds max_quote_notional")
         );
         assert!(limits.check("Kuru", "submit", &id(), 0.0, 1.0).is_err());
         assert!(

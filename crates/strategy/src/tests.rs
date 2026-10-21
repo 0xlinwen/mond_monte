@@ -5,7 +5,7 @@ use algo_mm_actors::{
 };
 use algo_mm_config::{SignalConfig, StrategyConfig};
 use algo_mm_core::{
-    ActorId, BookEvent, BookLevel, ClientOrderId, OrderType, Side, TimeInForce, VenueOrderId,
+    ActorId, BookEvent, BookLevel, InternalOrderId, OrderType, Side, TimeInForce, VenueOrderId,
 };
 use algo_mm_execution::{
     CancelOrderIdentifier, FillLiquidity, OrderEvent, OrderManager, OrderRequest,
@@ -374,11 +374,12 @@ fn runtime_treats_cancel_and_replacement_sell_as_repricing_for_short_limits() {
             0.01,
         )
         .with_resting_orders(vec![RestingOrder {
-            client_order_id: ClientOrderId::from("resting-sell"),
+            internal_order_id: InternalOrderId::from("resting-sell"),
             side: Side::Sell,
             price: 100.0,
             quantity: 100.0,
             status: ActorOrderStatus::Resting,
+            parent_internal_order_id: None,
         }]),
     );
 
@@ -399,6 +400,57 @@ fn runtime_treats_cancel_and_replacement_sell_as_repricing_for_short_limits() {
                 post_only: false,
             },
         ]
+    );
+}
+
+/// A modify in flight lists the old and the new sell, but only one can end
+/// up resting, so short capacity counts the larger, not both.
+#[test]
+fn runtime_short_limit_counts_a_modify_in_flight_once() {
+    let state = flat_state(DrawdownParams::new(500.0, 1500.0)).with_max_short_position(1000.0);
+    let submit = OrderIntent::SubmitLimit {
+        actor_id: ActorId::from("Actor:test"),
+        instrument: InstrumentId::from("KURU.MONUSDC"),
+        side: Side::Sell,
+        price: 102.0,
+        quantity: 80.0,
+        post_only: false,
+    };
+
+    let mut runtime = StrategyRuntime::new(state);
+    runtime.set_position_for_instrument("KURU.MONUSDC", -800.0);
+    runtime.add_actor(
+        ActorSlot::new(
+            Box::new(StaticIntentActor::new("Actor:test", vec![submit.clone()])),
+            "Midpoint:fair",
+            "KURU.MONUSDC",
+            0.01,
+        )
+        .with_resting_orders(vec![
+            RestingOrder {
+                internal_order_id: InternalOrderId::from("old-sell"),
+                side: Side::Sell,
+                price: 100.0,
+                quantity: 100.0,
+                status: ActorOrderStatus::PendingCancel,
+                parent_internal_order_id: None,
+            },
+            RestingOrder {
+                internal_order_id: InternalOrderId::from("new-sell"),
+                side: Side::Sell,
+                price: 101.0,
+                quantity: 120.0,
+                status: ActorOrderStatus::PendingSubmit,
+                parent_internal_order_id: Some(InternalOrderId::from("old-sell")),
+            },
+        ]),
+    );
+
+    assert_eq!(runtime.working_sell_quantity(), 120.0);
+    // 800 short plus 120 working plus 80 more is exactly the 1000 limit.
+    assert_eq!(
+        runtime.collect_actor_intents(fair_value(100.0, true), &books()),
+        vec![submit]
     );
 }
 
@@ -425,11 +477,12 @@ fn runtime_short_limit_for_modify_counts_only_added_sell_quantity() {
             0.01,
         )
         .with_resting_orders(vec![RestingOrder {
-            client_order_id: ClientOrderId::from("resting-sell"),
+            internal_order_id: InternalOrderId::from("resting-sell"),
             side: Side::Sell,
             price: 100.0,
             quantity: 100.0,
             status: ActorOrderStatus::Resting,
+            parent_internal_order_id: None,
         }]),
     );
 
@@ -558,7 +611,7 @@ fn runtime_routes_order_events_to_owner_actor() {
     let fair_values = BTreeMap::from([(SignalId::from("Midpoint:fair"), fair_value(100.0, true))]);
     let event = ActorOrderEvent {
         timestamp: 42,
-        client_order_id: ClientOrderId::from("Strategy:test|Actor:probe|buy|1"),
+        internal_order_id: InternalOrderId::from("Strategy:test|Actor:probe|buy|1"),
         actor_id: ActorId::from("Actor:probe"),
         instrument: InstrumentId::from("KURU.MONUSDC"),
         side: Side::Buy,
@@ -638,7 +691,7 @@ fn runtime_wakes_all_actors_after_fill_order_event() {
     ]);
     let event = ActorOrderEvent {
         timestamp: 42,
-        client_order_id: ClientOrderId::from("Strategy:test|Actor:kuru|buy|1"),
+        internal_order_id: InternalOrderId::from("Strategy:test|Actor:kuru|buy|1"),
         actor_id: ActorId::from("Actor:kuru"),
         instrument: InstrumentId::from("KURU.MONUSDC"),
         side: Side::Buy,
@@ -685,17 +738,18 @@ fn quoter_replenishes_fully_filled_side_on_fill_wakeup() {
             0.01,
         )
         .with_resting_orders(vec![RestingOrder {
-            client_order_id: ClientOrderId::from("resting-sell"),
+            internal_order_id: InternalOrderId::from("resting-sell"),
             side: Side::Sell,
             price: 100.02,
             quantity: 1000.0,
             status: ActorOrderStatus::Resting,
+            parent_internal_order_id: None,
         }]),
     );
     let fair_values = BTreeMap::from([(SignalId::from("Midpoint:fair"), fair_value(100.0, true))]);
     let event = ActorOrderEvent {
         timestamp: 42,
-        client_order_id: ClientOrderId::from("Strategy:test|Quoter:q1|buy|1"),
+        internal_order_id: InternalOrderId::from("Strategy:test|Quoter:q1|buy|1"),
         actor_id: ActorId::from("Quoter:q1"),
         instrument: InstrumentId::from("KURU.MONUSDC"),
         side: Side::Buy,
@@ -1989,6 +2043,47 @@ fn engine_processes_book_events_through_valuation_and_strategy() {
 
 #[test]
 fn engine_submit_reject_policy_suppresses_immediate_matching_resubmit() {
+    let (mut engine, same_price_cycle, buy_price) =
+        requote_after_buy_reject("transaction reverted");
+
+    assert!(same_price_cycle.order_intents.iter().any(|intent| matches!(
+        intent,
+        OrderIntent::SubmitLimit {
+            side: Side::Buy,
+            price,
+            ..
+        } if *price == buy_price
+    )));
+    assert!(same_price_cycle.order_requests.is_empty());
+
+    let changed_price_cycle = engine
+        .on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(8, Side::Buy, 100.10, 0.0, 10_000.0),
+        )
+        .unwrap();
+
+    assert!(changed_price_cycle.order_requests.iter().any(|request| matches!(
+        request,
+        OrderRequest::Submit(request) if request.side == Side::Buy && request.price != buy_price
+    )));
+}
+
+/// A modify whose parent had already left the book rejects the new order, but
+/// nothing was wrong with it, so the same quote may go straight back out.
+#[test]
+fn engine_submit_reject_policy_ignores_a_modify_of_an_order_already_gone() {
+    let (_, same_price_cycle, buy_price) =
+        requote_after_buy_reject(algo_mm_execution::REPLACED_ORDER_GONE_REASON);
+
+    assert!(same_price_cycle.order_requests.iter().any(|request| matches!(
+        request,
+        OrderRequest::Submit(request) if request.side == Side::Buy && request.price == buy_price
+    )));
+}
+
+/// Quote, reject the bid with `reason`, then requote the same bid price.
+fn requote_after_buy_reject(reason: &str) -> (StrategyEngine, StrategyEngineCycle, f64) {
     let config = StrategyConfig::from_json(
         r#"
         {
@@ -2077,14 +2172,14 @@ fn engine_submit_reject_policy_suppresses_immediate_matching_resubmit() {
             _ => None,
         })
         .unwrap();
-    let buy_order_id = buy_request.client_order_id.clone();
+    let buy_order_id = buy_request.internal_order_id.clone();
     let buy_price = buy_request.price;
 
     let reject_cycle = engine
         .on_order_event(OrderEvent::Rejected {
             timestamp: 6,
-            client_order_id: buy_order_id,
-            reason: "transaction reverted".to_owned(),
+            internal_order_id: buy_order_id,
+            reason: reason.to_owned(),
             transaction_hash: None,
         })
         .unwrap();
@@ -2097,28 +2192,7 @@ fn engine_submit_reject_policy_suppresses_immediate_matching_resubmit() {
             BookUpdate::new(7, Side::Buy, 100.0001, 0.0, 10_000.0),
         )
         .unwrap();
-
-    assert!(same_price_cycle.order_intents.iter().any(|intent| matches!(
-        intent,
-        OrderIntent::SubmitLimit {
-            side: Side::Buy,
-            price,
-            ..
-        } if *price == buy_price
-    )));
-    assert!(same_price_cycle.order_requests.is_empty());
-
-    let changed_price_cycle = engine
-        .on_book_update(
-            "REF.MONUSDC",
-            BookUpdate::new(8, Side::Buy, 100.10, 0.0, 10_000.0),
-        )
-        .unwrap();
-
-    assert!(changed_price_cycle.order_requests.iter().any(|request| matches!(
-        request,
-        OrderRequest::Submit(request) if request.side == Side::Buy && request.price != buy_price
-    )));
+    (engine, same_price_cycle, buy_price)
 }
 
 #[test]
@@ -2675,20 +2749,20 @@ fn engine_applies_order_events_to_execution_and_strategy_state() {
         OrderRequest::Submit(request) => {
             assert_eq!(request.order_type, OrderType::Limit);
             assert_eq!(request.time_in_force, TimeInForce::Gtc);
-            (request.client_order_id.clone(), request.price)
+            (request.internal_order_id.clone(), request.price)
         }
-        OrderRequest::Modify(_) => panic!("expected submit request"),
+        OrderRequest::Replace(_) => panic!("expected submit request"),
         OrderRequest::Cancel(_) => panic!("expected submit request"),
     };
     assert_eq!(
         buy_order_id,
-        ClientOrderId::from("Strategy:engine|Quoter:engine|buy|1")
+        InternalOrderId::from("Strategy:engine|Quoter:engine|buy|1")
     );
 
     engine
         .on_order_event(OrderEvent::Accepted {
             timestamp: 6,
-            client_order_id: buy_order_id.clone(),
+            internal_order_id: buy_order_id.clone(),
             venue_order_id: VenueOrderId::from("venue-buy-1"),
             transaction_hash: None,
         })
@@ -2696,7 +2770,7 @@ fn engine_applies_order_events_to_execution_and_strategy_state() {
     let fill_cycle = engine
         .on_order_event(OrderEvent::Filled {
             timestamp: 7,
-            client_order_id: buy_order_id.clone(),
+            internal_order_id: buy_order_id.clone(),
             fill_id: "fill-1".to_owned(),
             liquidity: FillLiquidity::Unknown,
             side: Side::Buy,
@@ -2735,7 +2809,7 @@ fn engine_applies_order_events_to_execution_and_strategy_state() {
     let duplicate_fill_cycle = engine
         .on_order_event(OrderEvent::Filled {
             timestamp: 8,
-            client_order_id: buy_order_id.clone(),
+            internal_order_id: buy_order_id.clone(),
             fill_id: "fill-1".to_owned(),
             liquidity: FillLiquidity::Unknown,
             side: Side::Buy,
@@ -2760,7 +2834,7 @@ fn engine_applies_order_events_to_execution_and_strategy_state() {
     let stale_cancel_reject_cycle = engine
         .on_order_event(OrderEvent::CancelRejected {
             timestamp: 9,
-            client_order_id: buy_order_id,
+            internal_order_id: buy_order_id,
             reason: "already filled".to_owned(),
             transaction_hash: Some("0xcancel".to_owned()),
         })
@@ -2873,18 +2947,18 @@ fn runner_dispatches_requests_and_writes_post_trade_records() {
 
     let buy_request = match &runner.venue.requests()[0] {
         OrderRequest::Submit(request) => request.clone(),
-        OrderRequest::Modify(_) => panic!("expected submit request"),
+        OrderRequest::Replace(_) => panic!("expected submit request"),
         OrderRequest::Cancel(_) => panic!("expected submit request"),
     };
     runner.venue.push_event(OrderEvent::Accepted {
         timestamp: 6,
-        client_order_id: buy_request.client_order_id.clone(),
+        internal_order_id: buy_request.internal_order_id.clone(),
         venue_order_id: VenueOrderId::from("venue-buy-1"),
         transaction_hash: None,
     });
     runner.venue.push_event(OrderEvent::Filled {
         timestamp: 7,
-        client_order_id: buy_request.client_order_id,
+        internal_order_id: buy_request.internal_order_id,
         fill_id: "fill-1".to_owned(),
         liquidity: FillLiquidity::Unknown,
         side: Side::Buy,
@@ -2930,7 +3004,7 @@ fn runner_shutdown_cancels_open_orders_and_records_shutdown_actions() {
     for (index, request) in submit_requests.iter().enumerate() {
         runner.venue.push_event(OrderEvent::Accepted {
             timestamp: 6 + index as u64,
-            client_order_id: request.client_order_id.clone(),
+            internal_order_id: request.internal_order_id.clone(),
             venue_order_id: VenueOrderId::from(format!("venue-{index}")),
             transaction_hash: None,
         });
@@ -2978,7 +3052,7 @@ fn stopped_runner_cancels_late_accepted_venue_order_id_submit() {
 
     runner.venue.push_event(OrderEvent::Accepted {
         timestamp: 7,
-        client_order_id: submit_request.client_order_id,
+        internal_order_id: submit_request.internal_order_id,
         venue_order_id: VenueOrderId::from("late-venue-order"),
         transaction_hash: None,
     });
@@ -3020,7 +3094,7 @@ fn a_crossed_book_cancels_each_quote_as_it_is_acknowledged() {
         .venue
         .requests()
         .iter()
-        .map(|request| request.client_order_id().clone())
+        .map(|request| request.internal_order_id().clone())
         .collect::<Vec<_>>();
 
     // A bid above the 101 ask crosses the traded book.
@@ -3048,7 +3122,7 @@ fn a_crossed_book_cancels_each_quote_as_it_is_acknowledged() {
     for (index, id) in submits.iter().enumerate() {
         runner.venue.push_event(OrderEvent::Accepted {
             timestamp: 7,
-            client_order_id: id.clone(),
+            internal_order_id: id.clone(),
             venue_order_id: VenueOrderId::from(format!("venue-{index}")),
             transaction_hash: None,
         });
@@ -3059,7 +3133,7 @@ fn a_crossed_book_cancels_each_quote_as_it_is_acknowledged() {
         .into_iter()
         .flat_map(|cycle| cycle.order_requests)
         .map(|request| match request {
-            OrderRequest::Cancel(cancel) => cancel.client_order_id,
+            OrderRequest::Cancel(cancel) => cancel.internal_order_id,
             other => panic!("expected only cancels while crossed, got {other:?}"),
         })
         .collect::<Vec<_>>();
@@ -3075,7 +3149,7 @@ fn a_crossed_book_cancels_each_quote_as_it_is_acknowledged() {
     for id in &submits {
         runner.venue.push_event(OrderEvent::CancelAccepted {
             timestamp: 9,
-            client_order_id: id.clone(),
+            internal_order_id: id.clone(),
             transaction_hash: None,
         });
     }
@@ -3095,14 +3169,99 @@ fn a_crossed_book_cancels_each_quote_as_it_is_acknowledged() {
     );
 }
 
+/// Strategy 2's crash, end to end: a Quoter in `modify` mode reprices both
+/// quotes, the strategy shuts down while the modifies are in flight, and then
+/// the venue confirms them. Nothing can be canceled until the new orders are
+/// acknowledged, and then they are.
+#[test]
+fn shutdown_during_modifies_cancels_the_new_orders_once_acknowledged() {
+    let mut runner = runner_with_quotes(
+        RuntimeBuildOptions::new(0.01)
+            .with_strategy_id("Strategy:runner")
+            .with_cancel_identifier_for_instrument(
+                "KURU.MONUSDC",
+                CancelOrderIdentifier::VenueOrderId,
+            ),
+        r#""price_change_mode": "modify", "post_only": true,"#,
+    );
+    let parents = runner
+        .venue
+        .requests()
+        .iter()
+        .map(|request| request.internal_order_id().clone())
+        .collect::<Vec<_>>();
+    for (index, parent) in parents.iter().enumerate() {
+        runner.venue.push_event(OrderEvent::Accepted {
+            timestamp: 6,
+            internal_order_id: parent.clone(),
+            venue_order_id: VenueOrderId::from(format!("venue-{index}")),
+            transaction_hash: None,
+        });
+    }
+    runner.poll_venue().unwrap();
+
+    let reprice = runner
+        .on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(7, Side::Buy, 100.2, 100.0, 10_000.0),
+        )
+        .unwrap();
+    let replacements = reprice
+        .order_requests
+        .iter()
+        .map(|request| match request {
+            OrderRequest::Replace(replace) => replace.replacement(),
+            other => panic!("expected a replace, got {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(replacements.len(), 2);
+    assert!(reprice.action_records.iter().all(|record| {
+        record.action_type == ActionType::Modify && record.parent_internal_order_id.is_some()
+    }));
+
+    let shutdown_cycle = runner.request_shutdown_cancels(8).unwrap();
+    assert!(shutdown_cycle.order_requests.is_empty());
+
+    for replacement in &replacements {
+        for event in replacement.accepted(9, VenueOrderId::from("venue-new"), None) {
+            runner.venue.push_event(event);
+        }
+    }
+    let cycles = runner.poll_venue().unwrap();
+    let canceled = cycles
+        .iter()
+        .flat_map(|cycle| &cycle.order_requests)
+        .map(|request| match request {
+            OrderRequest::Cancel(cancel) => cancel.internal_order_id.clone(),
+            other => panic!("expected a cancel, got {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        canceled,
+        replacements
+            .iter()
+            .map(|replacement| replacement.child.clone())
+            .collect::<Vec<_>>()
+    );
+}
+
 fn runner_with_two_pending_quotes(
     options: RuntimeBuildOptions,
 ) -> StrategyRunner<RecordingExecutionVenue, InMemoryPostTradeSink> {
-    let config = StrategyConfig::from_json(
+    runner_with_quotes(options, "")
+}
+
+/// A runner whose Quoter has just sent its first bid and ask. `quoter_fields`
+/// adds JSON fields to the Quoter's config.
+fn runner_with_quotes(
+    options: RuntimeBuildOptions,
+    quoter_fields: &str,
+) -> StrategyRunner<RecordingExecutionVenue, InMemoryPostTradeSink> {
+    let config = StrategyConfig::from_json(&format!(
         r#"
-        {
+        {{
           "actors": [
-            {
+            {{
               "id": "Quoter:runner",
               "type": "Quoter",
               "valuation": "Midpoint:fair",
@@ -3112,33 +3271,34 @@ fn runner_with_two_pending_quotes(
               "baseline_edge_bps": 2,
               "prop_skew_entry": 0.5,
               "prop_skew_exit": 0.25,
+              {quoter_fields}
               "prop_maintain": 0.3
-            }
+            }}
           ],
           "signals": [
-            {
+            {{
               "id": "Midpoint:fair",
               "type": "Midpoint",
               "instrument": "REF.MONUSDC"
-            }
+            }}
           ],
           "feeds": [
-            {
+            {{
               "instrument": "KURU.MONUSDC"
-            },
-            {
+            }},
+            {{
               "instrument": "REF.MONUSDC"
-            }
+            }}
           ],
           "starting_position": 0,
-          "pnl_monitor_params": {
+          "pnl_monitor_params": {{
             "drawdown_reduce": 500,
             "drawdown_shutdown": 1500,
             "pnl_mark_resume_delay_seconds": 0
-          }
-        }
+          }}
+        }}
         "#,
-    )
+    ))
     .unwrap();
     let engine =
         StrategyEngine::from_config(&config, &options, &SignalRegistry::with_builtins()).unwrap();

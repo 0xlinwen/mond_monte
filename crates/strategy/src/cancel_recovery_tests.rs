@@ -1,5 +1,5 @@
 use super::*;
-use algo_mm_core::{ClientOrderId, Side};
+use algo_mm_core::{InternalOrderId, Side};
 use algo_mm_execution::{CANCEL_BATCH_ROLLBACK_REASON, FillLiquidity};
 use algo_mm_signals::SignalRegistry;
 
@@ -66,15 +66,15 @@ fn submit(side: Side, price: f64) -> OrderIntent {
     }
 }
 
-fn start_recovery(engine: &mut StrategyEngine) -> ClientOrderId {
+fn start_recovery(engine: &mut StrategyEngine) -> InternalOrderId {
     let requests = engine
         .apply_order_intents(vec![submit(Side::Buy, 99.0)], 1)
         .unwrap();
-    let id = requests[0].client_order_id().clone();
+    let id = requests[0].internal_order_id().clone();
     engine
         .on_order_event(OrderEvent::Accepted {
             timestamp: 2,
-            client_order_id: id.clone(),
+            internal_order_id: id.clone(),
             venue_order_id: "42".into(),
             transaction_hash: None,
         })
@@ -85,7 +85,7 @@ fn start_recovery(engine: &mut StrategyEngine) -> ClientOrderId {
                 OrderIntent::CancelOrder {
                     actor_id: "Quoter:runner".into(),
                     instrument: "KURU.MONUSDC".into(),
-                    client_order_id: id.clone(),
+                    internal_order_id: id.clone(),
                 },
                 submit(Side::Buy, 100.0),
             ],
@@ -96,23 +96,23 @@ fn start_recovery(engine: &mut StrategyEngine) -> ClientOrderId {
         .iter()
         .find(|r| matches!(r, OrderRequest::Submit(_)))
         .unwrap()
-        .client_order_id()
+        .internal_order_id()
         .clone();
     let cycle = engine
         .on_order_event(OrderEvent::CancelRejected {
             timestamp: 4,
-            client_order_id: id.clone(),
+            internal_order_id: id.clone(),
             reason: CANCEL_BATCH_ROLLBACK_REASON.into(),
             transaction_hash: Some("0xbatch".into()),
         })
         .unwrap();
     assert!(
-        matches!(cycle.order_requests.as_slice(), [OrderRequest::Cancel(cancel)] if cancel.client_order_id == id)
+        matches!(cycle.order_requests.as_slice(), [OrderRequest::Cancel(cancel)] if cancel.internal_order_id == id)
     );
     engine
         .on_order_event(OrderEvent::Rejected {
             timestamp: 4,
-            client_order_id: replacement,
+            internal_order_id: replacement,
             reason: "transaction reverted".into(),
             transaction_hash: Some("0xbatch".into()),
         })
@@ -129,13 +129,13 @@ fn rollback_retries_cancels_without_replacements_until_acknowledged() {
         let cycle = engine
             .on_order_event(OrderEvent::CancelRejected {
                 timestamp,
-                client_order_id: id.clone(),
+                internal_order_id: id.clone(),
                 reason: "transaction reverted".into(),
                 transaction_hash: None,
             })
             .unwrap();
         assert!(
-            matches!(cycle.order_requests.as_slice(), [OrderRequest::Cancel(cancel)] if cancel.client_order_id == id)
+            matches!(cycle.order_requests.as_slice(), [OrderRequest::Cancel(cancel)] if cancel.internal_order_id == id)
         );
         let requests = engine
             .apply_order_intents(vec![submit(Side::Buy, 101.0)], timestamp)
@@ -150,7 +150,7 @@ fn rollback_retries_cancels_without_replacements_until_acknowledged() {
     engine
         .on_order_event(OrderEvent::CancelAccepted {
             timestamp: 9,
-            client_order_id: id,
+            internal_order_id: id,
             transaction_hash: None,
         })
         .unwrap();
@@ -170,7 +170,7 @@ fn fill_or_expiry_clears_recovery_but_partial_fill_does_not() {
         engine
             .on_order_event(OrderEvent::Filled {
                 timestamp: 5,
-                client_order_id: id.clone(),
+                internal_order_id: id.clone(),
                 fill_id: "partial".into(),
                 liquidity: FillLiquidity::Passive,
                 side: Side::Buy,
@@ -188,13 +188,13 @@ fn fill_or_expiry_clears_recovery_but_partial_fill_does_not() {
         let terminal = if expired {
             OrderEvent::Expired {
                 timestamp: 7,
-                client_order_id: id,
+                internal_order_id: id,
                 transaction_hash: None,
             }
         } else {
             OrderEvent::Filled {
                 timestamp: 7,
-                client_order_id: id,
+                internal_order_id: id,
                 fill_id: "remaining".into(),
                 liquidity: FillLiquidity::Passive,
                 side: Side::Buy,
@@ -209,4 +209,122 @@ fn fill_or_expiry_clears_recovery_but_partial_fill_does_not() {
             .unwrap();
         assert!(matches!(requests.as_slice(), [OrderRequest::Submit(_)]));
     }
+}
+
+fn modify_bid(price: f64) -> OrderIntent {
+    OrderIntent::ModifyLimit {
+        actor_id: "Quoter:runner".into(),
+        instrument: "KURU.MONUSDC".into(),
+        side: Side::Buy,
+        price,
+        quantity: 10.0,
+    }
+}
+
+/// A failed modify rejects the new order and rolls back the old one's cancel.
+/// The strategy asked to move the old order, not to remove it, so it is left
+/// resting for its actor to decide on, and the side can be quoted again.
+#[test]
+fn failed_modify_leaves_the_old_order_to_its_actor() {
+    let mut engine = engine();
+    let requests = engine
+        .apply_order_intents(vec![submit(Side::Buy, 99.0)], 1)
+        .unwrap();
+    let parent = requests[0].internal_order_id().clone();
+    engine
+        .on_order_event(OrderEvent::Accepted {
+            timestamp: 2,
+            internal_order_id: parent.clone(),
+            venue_order_id: "42".into(),
+            transaction_hash: None,
+        })
+        .unwrap();
+    let requests = engine
+        .apply_order_intents(vec![modify_bid(100.0)], 3)
+        .unwrap();
+    let [OrderRequest::Replace(replace)] = requests.as_slice() else {
+        panic!("expected a replace, got {requests:?}");
+    };
+
+    for event in replace
+        .replacement()
+        .rejected(4, "transaction reverted", Some("0xreplace".into()))
+    {
+        let cycle = engine.on_order_event(event).unwrap();
+        assert!(cycle.order_requests.is_empty());
+    }
+
+    assert_eq!(
+        engine.order_manager.live_order(&parent).unwrap().status,
+        algo_mm_execution::OrderStatus::Resting
+    );
+    let requests = engine
+        .apply_order_intents(vec![modify_bid(101.0)], 5)
+        .unwrap();
+    assert!(
+        matches!(requests.as_slice(), [OrderRequest::Replace(replace)] if replace.cancel.internal_order_id == parent)
+    );
+}
+
+/// The new order of a failed modify stays in the order manager for good, so it
+/// must not shield the old order from recovery once the modify is done: a
+/// later rollback of a standalone cancel still gets its own retry.
+#[test]
+fn a_rollback_after_a_failed_modify_still_recovers_the_old_order() {
+    let mut engine = engine();
+    let requests = engine
+        .apply_order_intents(vec![submit(Side::Buy, 99.0)], 1)
+        .unwrap();
+    let parent = requests[0].internal_order_id().clone();
+    engine
+        .on_order_event(OrderEvent::Accepted {
+            timestamp: 2,
+            internal_order_id: parent.clone(),
+            venue_order_id: "42".into(),
+            transaction_hash: None,
+        })
+        .unwrap();
+    let requests = engine
+        .apply_order_intents(vec![modify_bid(100.0)], 3)
+        .unwrap();
+    let [OrderRequest::Replace(replace)] = requests.as_slice() else {
+        panic!("expected a replace, got {requests:?}");
+    };
+    for event in replace
+        .replacement()
+        .rejected(4, "transaction reverted", Some("0xreplace".into()))
+    {
+        engine.on_order_event(event).unwrap();
+    }
+
+    let requests = engine
+        .apply_order_intents(
+            vec![OrderIntent::CancelOrder {
+                actor_id: "Quoter:runner".into(),
+                instrument: "KURU.MONUSDC".into(),
+                internal_order_id: parent.clone(),
+            }],
+            5,
+        )
+        .unwrap();
+    assert!(matches!(requests.as_slice(), [OrderRequest::Cancel(_)]));
+    let cycle = engine
+        .on_order_event(OrderEvent::CancelRejected {
+            timestamp: 6,
+            internal_order_id: parent.clone(),
+            reason: CANCEL_BATCH_ROLLBACK_REASON.into(),
+            transaction_hash: Some("0xbatch".into()),
+        })
+        .unwrap();
+
+    assert!(
+        matches!(cycle.order_requests.as_slice(), [OrderRequest::Cancel(cancel)] if cancel.internal_order_id == parent)
+    );
+    // The side stays quiet until that cancel is acknowledged.
+    assert!(
+        engine
+            .apply_order_intents(vec![submit(Side::Buy, 101.0)], 7)
+            .unwrap()
+            .is_empty()
+    );
 }

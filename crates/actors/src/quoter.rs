@@ -327,7 +327,7 @@ impl Quoter {
             intents.push(OrderIntent::CancelOrder {
                 actor_id: self.params.id.clone(),
                 instrument: self.params.instrument.clone(),
-                client_order_id: order.client_order_id.clone(),
+                internal_order_id: order.internal_order_id.clone(),
             });
         }
     }
@@ -341,13 +341,13 @@ impl Quoter {
             .iter()
             .filter(|order| {
                 order.side == event.side
-                    && order.client_order_id != event.client_order_id
+                    && order.internal_order_id != event.internal_order_id
                     && cancelable_resting_status(order.status, ctx.can_cancel_pending_submit)
             })
             .map(|order| OrderIntent::CancelOrder {
                 actor_id: self.params.id.clone(),
                 instrument: self.params.instrument.clone(),
-                client_order_id: order.client_order_id.clone(),
+                internal_order_id: order.internal_order_id.clone(),
             })
             .collect()
     }
@@ -426,26 +426,17 @@ fn has_pending_submit(ctx: &ActorContext, side: Side) -> bool {
 fn active_replacement_status(status: ActorOrderStatus) -> bool {
     matches!(
         status,
-        ActorOrderStatus::PendingSubmit
-            | ActorOrderStatus::Resting
-            | ActorOrderStatus::PartiallyFilled
-            | ActorOrderStatus::PendingModify
+        ActorOrderStatus::PendingSubmit | ActorOrderStatus::Resting
     )
 }
 
 fn replacement_is_live(status: ActorOrderStatus) -> bool {
-    matches!(
-        status,
-        ActorOrderStatus::Resting | ActorOrderStatus::PartiallyFilled
-    )
+    status == ActorOrderStatus::Resting
 }
 
 fn resting_order_priority(status: ActorOrderStatus) -> u8 {
     match status {
-        ActorOrderStatus::PendingSubmit
-        | ActorOrderStatus::PendingModify
-        | ActorOrderStatus::Resting
-        | ActorOrderStatus::PartiallyFilled => 0,
+        ActorOrderStatus::PendingSubmit | ActorOrderStatus::Resting => 0,
         ActorOrderStatus::PendingCancel => 1,
         ActorOrderStatus::Filled
         | ActorOrderStatus::Canceled
@@ -457,9 +448,7 @@ fn resting_order_priority(status: ActorOrderStatus) -> u8 {
 fn cancelable_resting_status(status: ActorOrderStatus, can_cancel_pending_submit: bool) -> bool {
     match status {
         ActorOrderStatus::PendingSubmit => can_cancel_pending_submit,
-        ActorOrderStatus::Resting
-        | ActorOrderStatus::PartiallyFilled
-        | ActorOrderStatus::PendingModify => true,
+        ActorOrderStatus::Resting => true,
         ActorOrderStatus::PendingCancel
         | ActorOrderStatus::Filled
         | ActorOrderStatus::Canceled

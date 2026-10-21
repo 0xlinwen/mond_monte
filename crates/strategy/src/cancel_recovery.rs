@@ -1,24 +1,28 @@
 use algo_mm_actors::OrderIntent;
-use algo_mm_core::ClientOrderId;
-use algo_mm_execution::{CANCEL_BATCH_ROLLBACK_REASON, OrderEvent, OrderManager};
+use algo_mm_core::InternalOrderId;
+use algo_mm_execution::{CANCEL_BATCH_ROLLBACK_REASON, OrderEvent, OrderManager, OrderStatus};
 use std::collections::BTreeSet;
 
 /// Cancel orders left live by atomic cancel/replace rollbacks before requoting.
+///
+/// The old order of a failed modify is left alone: the strategy asked to move
+/// it, not to remove it, so its actor decides again whether to keep it.
 #[derive(Default)]
 pub(crate) struct CancelRecovery {
-    orders: BTreeSet<ClientOrderId>,
+    orders: BTreeSet<InternalOrderId>,
 }
 
 impl CancelRecovery {
-    pub fn record_event(&mut self, event: &OrderEvent) {
+    pub fn record_event(&mut self, event: &OrderEvent, manager: &OrderManager) {
         if let OrderEvent::CancelRejected {
-            client_order_id,
+            internal_order_id,
             reason,
             ..
         } = event
             && reason == CANCEL_BATCH_ROLLBACK_REASON
+            && !has_replace_in_flight(manager, internal_order_id)
         {
-            self.orders.insert(client_order_id.clone());
+            self.orders.insert(internal_order_id.clone());
         }
     }
 
@@ -45,7 +49,7 @@ impl CancelRecovery {
             .map(|order| OrderIntent::CancelOrder {
                 actor_id: order.actor_id.clone(),
                 instrument: order.instrument.clone(),
-                client_order_id: order.client_order_id.clone(),
+                internal_order_id: order.internal_order_id.clone(),
             })
             .collect();
         result.extend(intents.into_iter().filter(|intent| {
@@ -63,4 +67,19 @@ impl CancelRecovery {
         }));
         result
     }
+}
+
+/// Whether this rolled-back cancel is the parent's leg of a modify still
+/// waiting on the venue: a new order naming the parent was sent and has not
+/// been accepted, rejected, or withdrawn. Terminal orders stay in the order
+/// manager, so a modify that already failed must not keep the parent out of
+/// recovery when a later standalone cancel of it rolls back too.
+fn has_replace_in_flight(manager: &OrderManager, internal_order_id: &InternalOrderId) -> bool {
+    manager.orders().values().any(|order| {
+        order.parent_internal_order_id.as_ref() == Some(internal_order_id)
+            && matches!(
+                order.status,
+                OrderStatus::PendingSubmit | OrderStatus::PendingSubmitAndCancel
+            )
+    })
 }

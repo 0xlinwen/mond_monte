@@ -3,8 +3,7 @@ use crate::RuntimeBuildOptions;
 use algo_mm_config::StrategyConfig;
 use algo_mm_core::{OrderType, Side, TimeInForce};
 use algo_mm_execution::{
-    BatchSendError, CancelOrderRequest, ModifyOrderRequest, SubmitOrderRequest,
-    TimedActionLifecycle,
+    BatchSendError, CancelOrderRequest, SubmitOrderRequest, TimedActionLifecycle,
 };
 use algo_mm_post_trade::{
     BboRecord, DecisionContextRecord, InMemoryPostTradeSink, PostTradeRecord, RecordStrategyMode,
@@ -23,9 +22,6 @@ impl ExecutionVenue for PartialVenue {
     fn cancel(&mut self, _: CancelOrderRequest) -> Result<(), ExecutionError> {
         unreachable!()
     }
-    fn modify(&mut self, _: ModifyOrderRequest) -> Result<(), ExecutionError> {
-        unreachable!()
-    }
     fn poll(&mut self) -> Vec<OrderEvent> {
         Vec::new()
     }
@@ -39,10 +35,10 @@ impl ExecutionVenue for PartialVenue {
         // The buy-side transaction is queued; the sell-side transaction fails.
         Err(BatchSendError {
             error: ExecutionError::new("sell queue full"),
-            sent_client_order_ids: requests
+            sent_internal_order_ids: requests
                 .iter()
                 .filter(|r| r.side() == Side::Buy)
-                .map(|r| r.client_order_id().clone())
+                .map(|r| r.internal_order_id().clone())
                 .collect(),
         })
     }
@@ -111,7 +107,7 @@ fn partial_batch_failure_preserves_both_legs_until_timing_arrives() {
     ] {
         requests.push(OrderRequest::Cancel(CancelOrderRequest {
             timestamp: 1,
-            client_order_id: old.into(),
+            internal_order_id: old.into(),
             venue_order_id: Some(old.into()),
             actor_id: "Quoter:runner".into(),
             instrument: "KURU.MONUSDC".into(),
@@ -119,7 +115,7 @@ fn partial_batch_failure_preserves_both_legs_until_timing_arrives() {
         }));
         requests.push(OrderRequest::Submit(SubmitOrderRequest {
             timestamp: 1,
-            client_order_id: new.into(),
+            internal_order_id: new.into(),
             actor_id: "Quoter:runner".into(),
             instrument: "KURU.MONUSDC".into(),
             side,
@@ -168,7 +164,7 @@ fn partial_batch_failure_preserves_both_legs_until_timing_arrives() {
         assert!(
             runner
                 .pending_action_records
-                .contains_key(&ClientOrderId::from(id))
+                .contains_key(&InternalOrderId::from(id))
         );
     }
     assert!(runner.post_trade_sink.records().is_empty());
@@ -191,7 +187,7 @@ fn partial_batch_failure_preserves_both_legs_until_timing_arrives() {
         let PostTradeRecord::Action(record) = record else {
             panic!("expected action")
         };
-        assert_eq!(record.client_order_id.as_ref().unwrap().as_str(), id);
+        assert_eq!(record.internal_order_id.as_ref().unwrap().as_str(), id);
         assert_eq!(record.lifecycle_timestamps.rpc_submit_done_ts, Some(20));
     }
 }

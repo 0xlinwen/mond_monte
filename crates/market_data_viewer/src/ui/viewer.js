@@ -467,6 +467,8 @@ const LOG_SIDE_CLASS = {
   "submit:sell": "log-ask",
   "cancel:buy": "log-bid",
   "cancel:sell": "log-ask",
+  "modify:buy": "log-bid",
+  "modify:sell": "log-ask",
   "fill:buy": "log-fill",
   "fill:sell": "log-fill",
 };
@@ -474,7 +476,7 @@ const LOG_SIDE_CLASS = {
 function renderLogLine(line) {
   const kindClass = LOG_SIDE_CLASS[`${line.kind}:${line.side}`];
   const title = [
-    line.client_order_id ? `order ${line.client_order_id}` : "",
+    line.internal_order_id ? `order ${line.internal_order_id}` : "",
     line.transaction_hash ? `tx ${line.transaction_hash}` : "",
   ].filter(Boolean).join("\n");
   const classes = `log-line log-${escapeHtml(line.level)}${kindClass ? ` ${kindClass}` : ""}`;

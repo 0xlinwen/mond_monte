@@ -1,7 +1,10 @@
-use super::super::tests::{Mock, OWNER, PRICE, QUOTE, order_log, params, receipt, submit};
+use super::super::tests::{
+    Mock, OWNER, PRICE, QUOTE, full_fill, order_log, params, receipt, replace, submit,
+};
 use super::super::{CrystalReceipt, DEFAULT_ROUTER};
 use super::*;
 use algo_mm_core::{Side, VenueOrderId};
+use algo_mm_execution::CANCEL_BATCH_ROLLBACK_REASON;
 use std::sync::{Arc, Mutex};
 
 /// The scripted transport, shared so a test can feed it while the worker runs.
@@ -93,7 +96,7 @@ fn a_request_refused_before_broadcast_is_rejected_not_fatal() {
     venue
         .cancel(CancelOrderRequest {
             timestamp: 2,
-            client_order_id: request.client_order_id,
+            internal_order_id: request.internal_order_id,
             venue_order_id: None,
             actor_id: request.actor_id,
             instrument: request.instrument,
@@ -106,6 +109,60 @@ fn a_request_refused_before_broadcast_is_rejected_not_fatal() {
         [OrderEvent::CancelRejected { .. }]
     ));
     assert!(venue.check_health().is_ok());
+}
+
+/// A refused replace sent nothing, so the parent still rests: its cancel is
+/// rolled back rather than failed, and the new order is rejected.
+#[test]
+fn a_replace_refused_before_broadcast_rejects_the_new_order() {
+    let (mut venue, _transport) = spawn(fast());
+    venue.replace(replace(0.021, 300.0)).unwrap();
+    let events = wait_for(&mut venue, |events, _| events.len() >= 2);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                OrderEvent::CancelRejected { internal_order_id: parent, reason: rollback, .. },
+                OrderEvent::Rejected { internal_order_id: child, reason, .. },
+            ] if parent.as_str() == "test-order"
+                && rollback == CANCEL_BATCH_ROLLBACK_REASON
+                && child.as_str() == "test-order-2"
+                && reason == "unknown internal order ID"
+        ),
+        "{events:?}"
+    );
+    assert!(venue.check_health().is_ok());
+}
+
+/// The worker can confirm the parent's fill before the strategy sees it; a
+/// replace sent in that window reports the parent gone, not a rejection.
+#[test]
+fn a_replace_of_a_filled_parent_reports_the_parent_gone() {
+    let (mut venue, transport) = spawn(fast());
+    venue.submit(submit(Side::Buy)).unwrap();
+    wait_for(&mut venue, |_, _| {
+        !transport.0.lock().unwrap().sent.is_empty()
+    });
+    transport
+        .0
+        .lock()
+        .unwrap()
+        .receipts
+        .extend([receipt(1, vec![order_log(2, PRICE, QUOTE, 0)]), full_fill()]);
+    wait_for(&mut venue, |events, _| events.len() >= 2);
+
+    venue.replace(replace(0.021, 300.0)).unwrap();
+    let events = wait_for(&mut venue, |events, _| !events.is_empty());
+    assert!(
+        matches!(
+            events.as_slice(),
+            [OrderEvent::Rejected { internal_order_id, reason, .. }]
+                if internal_order_id.as_str() == "test-order-2"
+                    && reason == algo_mm_execution::REPLACED_ORDER_GONE_REASON
+        ),
+        "{events:?}"
+    );
+    assert_eq!(transport.0.lock().unwrap().sent.len(), 1);
 }
 
 /// The transport rereads blocks after a failed poll, so a short outage loses

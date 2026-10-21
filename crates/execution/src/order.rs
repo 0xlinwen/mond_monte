@@ -1,5 +1,5 @@
 use algo_mm_core::{
-    ActorId, ClientOrderId, InstrumentId, OrderType, Side, StrategyId, TimeInForce, Timestamp,
+    ActorId, InstrumentId, InternalOrderId, OrderType, Side, StrategyId, TimeInForce, Timestamp,
     VenueOrderId,
 };
 use std::collections::BTreeSet;
@@ -7,12 +7,14 @@ use std::collections::BTreeSet;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OrderStatus {
     PendingSubmit,
-    /// On the book: accepted, not yet filled, canceled, or expired.
+    /// On the book: accepted, and not yet fully filled, canceled, or expired.
+    /// A partial fill leaves the order resting with less remaining.
     Resting,
-    PartiallyFilled,
     Filled,
+    /// A cancel sent for an order that was resting.
     PendingCancel,
-    PendingModify,
+    /// A cancel sent before the venue acknowledged the submit.
+    PendingSubmitAndCancel,
     Canceled,
     Rejected,
     Expired,
@@ -21,19 +23,19 @@ pub enum OrderStatus {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CancelOrderIdentifier {
     #[default]
-    ClientOrderId,
+    InternalOrderId,
     VenueOrderId,
 }
 
 impl CancelOrderIdentifier {
     pub fn can_cancel_pending_submit(self) -> bool {
-        matches!(self, Self::ClientOrderId)
+        matches!(self, Self::InternalOrderId)
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveOrder {
-    pub client_order_id: ClientOrderId,
+    pub internal_order_id: InternalOrderId,
     pub venue_order_id: Option<VenueOrderId>,
     pub strategy_id: StrategyId,
     pub actor_id: ActorId,
@@ -50,8 +52,9 @@ pub struct LiveOrder {
     pub status: OrderStatus,
     pub created_timestamp: Timestamp,
     pub updated_timestamp: Timestamp,
-    pub pending_price: Option<f64>,
-    pub pending_quantity: Option<f64>,
+    /// The order this one replaces: a modify cancels the parent and submits
+    /// this order in one venue request.
+    pub parent_internal_order_id: Option<InternalOrderId>,
     pub(crate) fill_ids: BTreeSet<String>,
 }
 
@@ -61,14 +64,13 @@ impl LiveOrder {
             self.status,
             OrderStatus::PendingSubmit
                 | OrderStatus::Resting
-                | OrderStatus::PartiallyFilled
                 | OrderStatus::PendingCancel
-                | OrderStatus::PendingModify
+                | OrderStatus::PendingSubmitAndCancel
         )
     }
 
     pub fn is_cancelable(&self) -> bool {
-        self.is_cancelable_with(CancelOrderIdentifier::ClientOrderId)
+        self.is_cancelable_with(CancelOrderIdentifier::InternalOrderId)
     }
 
     pub fn is_cancelable_with(&self, cancel_identifier: CancelOrderIdentifier) -> bool {
@@ -77,29 +79,19 @@ impl LiveOrder {
         }
 
         match cancel_identifier {
-            CancelOrderIdentifier::ClientOrderId => matches!(
+            CancelOrderIdentifier::InternalOrderId => matches!(
                 self.status,
-                OrderStatus::PendingSubmit
-                    | OrderStatus::Resting
-                    | OrderStatus::PartiallyFilled
-                    | OrderStatus::PendingModify
+                OrderStatus::PendingSubmit | OrderStatus::Resting
             ),
             CancelOrderIdentifier::VenueOrderId => {
-                matches!(
-                    self.status,
-                    OrderStatus::Resting
-                        | OrderStatus::PartiallyFilled
-                        | OrderStatus::PendingModify
-                ) && self.venue_order_id.is_some()
+                self.status == OrderStatus::Resting && self.venue_order_id.is_some()
             }
         }
     }
 
     pub fn is_modifiable(&self) -> bool {
-        matches!(
-            self.status,
-            OrderStatus::Resting | OrderStatus::PartiallyFilled
-        ) && self.order_type == OrderType::Limit
+        self.status == OrderStatus::Resting
+            && self.order_type == OrderType::Limit
             && self.time_in_force == TimeInForce::Gtc
     }
 

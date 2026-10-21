@@ -1,13 +1,14 @@
 use super::*;
 use crate::util::opposite_side;
 use algo_mm_core::{
-    ActorId, ClientOrderId, InstrumentId, OrderId, OrderType, Side, TimeInForce, Timestamp,
+    ActorId, InstrumentId, InternalOrderId, OrderId, OrderType, Side, TimeInForce, Timestamp,
     VenueOrderId,
 };
 use algo_mm_engine::{BookSnapshot, KuruTradeOrderUpdate, MarketDataUpdate};
 use algo_mm_execution::{
-    ExecutionVenue, FillLiquidity, Gateway, GenericCancel, GenericModify, GenericOrder, OrderEvent,
-    SubmitOrderRequest,
+    CANCEL_BATCH_ROLLBACK_REASON, CancelOrderRequest, ExecutionVenue, FillLiquidity, Gateway,
+    GenericCancel, GenericOrder, GenericReplace, OrderEvent, REPLACED_ORDER_GONE_REASON,
+    ReplaceOrderRequest, SubmitOrderRequest,
 };
 use algo_mm_feed::{BookOrder, BookUpdate, FeedBookLevel, OrderBookUpdate, TradeUpdate};
 use std::fs;
@@ -41,16 +42,16 @@ fn multi_instrument_simulator_routes_requests_by_instrument() {
     assert!(events.iter().any(|event| matches!(
         event,
         OrderEvent::Accepted {
-            client_order_id,
+            internal_order_id,
             ..
-        } if client_order_id == &ClientOrderId::from("kuru-1")
+        } if internal_order_id == &InternalOrderId::from("kuru-1")
     )));
     assert!(events.iter().any(|event| matches!(
         event,
         OrderEvent::Accepted {
-            client_order_id,
+            internal_order_id,
             ..
-        } if client_order_id == &ClientOrderId::from("perpl-1")
+        } if internal_order_id == &InternalOrderId::from("perpl-1")
     )));
     assert_eq!(
         simulator
@@ -72,7 +73,7 @@ fn multi_instrument_simulator_routes_requests_by_instrument() {
 #[test]
 fn submit_accepts_when_market_data_reaches_submit_latency() {
     let mut simulator = simulator(5, 0);
-    let local_order_id = ClientOrderId::from("local-1");
+    let local_order_id = InternalOrderId::from("local-1");
     simulator
         .submit_order(
             1_000,
@@ -88,7 +89,7 @@ fn submit_accepts_when_market_data_reaches_submit_latency() {
         simulator.poll_order_events(),
         vec![OrderEvent::Accepted {
             timestamp: 5_001_000,
-            client_order_id: local_order_id,
+            internal_order_id: local_order_id,
             venue_order_id: VenueOrderId::from("sim-1"),
             transaction_hash: None,
         }]
@@ -107,7 +108,7 @@ fn submitted_order_reanchors_when_attached_real_order_cancels() {
         )],
         Vec::<FeedBookLevel>::new(),
     ));
-    let local_order_id = ClientOrderId::from("local-1");
+    let local_order_id = InternalOrderId::from("local-1");
     simulator
         .submit_order(
             1,
@@ -161,7 +162,7 @@ fn submitted_order_reanchors_when_attached_real_order_cancels() {
 #[test]
 fn front_order_fills_from_trade_without_creating_market_data() {
     let mut simulator = simulator(0, 0);
-    let local_order_id = ClientOrderId::from("local-1");
+    let local_order_id = InternalOrderId::from("local-1");
     simulator
         .submit_order(
             1,
@@ -180,7 +181,7 @@ fn front_order_fills_from_trade_without_creating_market_data() {
         simulator.poll_order_events(),
         vec![OrderEvent::Filled {
             timestamp: 2,
-            client_order_id: local_order_id.clone(),
+            internal_order_id: local_order_id.clone(),
             fill_id: "sim-fill-1".to_owned(),
             liquidity: FillLiquidity::Passive,
             side: Side::Sell,
@@ -201,7 +202,7 @@ fn front_order_fills_from_trade_without_creating_market_data() {
 #[test]
 fn passive_order_fills_when_trade_prints_through_its_price() {
     let mut simulator = simulator(0, 0);
-    let local_order_id = ClientOrderId::from("local-1");
+    let local_order_id = InternalOrderId::from("local-1");
     simulator
         .submit_order(
             1,
@@ -220,7 +221,7 @@ fn passive_order_fills_when_trade_prints_through_its_price() {
         simulator.poll_order_events(),
         vec![OrderEvent::Filled {
             timestamp: 2,
-            client_order_id: local_order_id.clone(),
+            internal_order_id: local_order_id.clone(),
             fill_id: "sim-fill-1".to_owned(),
             liquidity: FillLiquidity::Passive,
             side: Side::Sell,
@@ -238,7 +239,7 @@ fn fill_event_waits_for_positive_fill_delta() {
         "KURU.MONUSDC",
         OrderBookExchangeSimulatorConfig::new(0, 0).with_fill_delta_vs_md_ms(5),
     );
-    let local_order_id = ClientOrderId::from("local-1");
+    let local_order_id = InternalOrderId::from("local-1");
     simulator
         .submit_order(
             1,
@@ -265,7 +266,7 @@ fn fill_event_waits_for_positive_fill_delta() {
         simulator.poll_order_events(),
         vec![OrderEvent::Filled {
             timestamp: 5_000_002,
-            client_order_id: local_order_id,
+            internal_order_id: local_order_id,
             fill_id: "sim-fill-1".to_owned(),
             liquidity: FillLiquidity::Passive,
             side: Side::Sell,
@@ -317,7 +318,7 @@ fn fill_event_timestamp_allows_negative_fill_delta_after_acceptance() {
         "KURU.MONUSDC",
         OrderBookExchangeSimulatorConfig::new(5, 5).with_fill_delta_vs_md_ms(-5),
     );
-    let local_order_id = ClientOrderId::from("local-1");
+    let local_order_id = InternalOrderId::from("local-1");
     simulator
         .submit_order(
             0,
@@ -337,13 +338,13 @@ fn fill_event_timestamp_allows_negative_fill_delta_after_acceptance() {
         vec![
             OrderEvent::Accepted {
                 timestamp: 5_000_000,
-                client_order_id: local_order_id.clone(),
+                internal_order_id: local_order_id.clone(),
                 venue_order_id: VenueOrderId::from("sim-1"),
                 transaction_hash: None,
             },
             OrderEvent::Filled {
                 timestamp: 5_000_000,
-                client_order_id: local_order_id,
+                internal_order_id: local_order_id,
                 fill_id: "sim-fill-1".to_owned(),
                 liquidity: FillLiquidity::Passive,
                 side: Side::Sell,
@@ -359,8 +360,8 @@ fn fill_event_timestamp_allows_negative_fill_delta_after_acceptance() {
 #[test]
 fn same_price_trade_is_eaten_by_simulated_orders_before_traded_real_order() {
     let mut simulator = simulator(0, 0);
-    let order_1 = ClientOrderId::from("sim-o1");
-    let order_2 = ClientOrderId::from("sim-o2");
+    let order_1 = InternalOrderId::from("sim-o1");
+    let order_2 = InternalOrderId::from("sim-o2");
     simulator
         .submit_order(
             1,
@@ -386,7 +387,7 @@ fn same_price_trade_is_eaten_by_simulated_orders_before_traded_real_order() {
         simulator.poll_order_events(),
         vec![OrderEvent::Filled {
             timestamp: 6,
-            client_order_id: order_1.clone(),
+            internal_order_id: order_1.clone(),
             fill_id: "sim-fill-1".to_owned(),
             liquidity: FillLiquidity::Passive,
             side: Side::Sell,
@@ -409,7 +410,7 @@ fn same_price_trade_is_eaten_by_simulated_orders_before_traded_real_order() {
         simulator.poll_order_events(),
         vec![OrderEvent::Filled {
             timestamp: 8,
-            client_order_id: order_2.clone(),
+            internal_order_id: order_2.clone(),
             fill_id: "sim-fill-2".to_owned(),
             liquidity: FillLiquidity::Passive,
             side: Side::Sell,
@@ -434,7 +435,7 @@ fn crossing_submit_matches_resting_orders_at_resting_price_and_caps_liquidity() 
         )],
     ));
 
-    let first = ClientOrderId::from("first");
+    let first = InternalOrderId::from("first");
     simulator
         .submit_order(1, GenericOrder::new(first.clone(), Side::Buy, 101.0, 2.0))
         .unwrap();
@@ -444,13 +445,13 @@ fn crossing_submit_matches_resting_orders_at_resting_price_and_caps_liquidity() 
         vec![
             OrderEvent::Accepted {
                 timestamp: 1,
-                client_order_id: first.clone(),
+                internal_order_id: first.clone(),
                 venue_order_id: VenueOrderId::from("sim-1"),
                 transaction_hash: None,
             },
             OrderEvent::Filled {
                 timestamp: 1,
-                client_order_id: first.clone(),
+                internal_order_id: first.clone(),
                 fill_id: "sim-fill-1".to_owned(),
                 liquidity: FillLiquidity::Aggressive,
                 side: Side::Buy,
@@ -471,7 +472,7 @@ fn crossing_submit_matches_resting_orders_at_resting_price_and_caps_liquidity() 
         ),
     );
 
-    let second = ClientOrderId::from("second");
+    let second = InternalOrderId::from("second");
     simulator
         .submit_order(3, GenericOrder::new(second.clone(), Side::Buy, 101.0, 2.0))
         .unwrap();
@@ -481,13 +482,13 @@ fn crossing_submit_matches_resting_orders_at_resting_price_and_caps_liquidity() 
         vec![
             OrderEvent::Accepted {
                 timestamp: 3,
-                client_order_id: second.clone(),
+                internal_order_id: second.clone(),
                 venue_order_id: VenueOrderId::from("sim-2"),
                 transaction_hash: None,
             },
             OrderEvent::Filled {
                 timestamp: 3,
-                client_order_id: second.clone(),
+                internal_order_id: second.clone(),
                 fill_id: "sim-fill-2".to_owned(),
                 liquidity: FillLiquidity::Aggressive,
                 side: Side::Buy,
@@ -510,7 +511,7 @@ fn crossing_submit_matches_resting_orders_at_resting_price_and_caps_liquidity() 
     );
     assert!(simulator.real_queue(Side::Sell, 100.0).is_empty());
 
-    let third = ClientOrderId::from("third");
+    let third = InternalOrderId::from("third");
     simulator
         .submit_order(5, GenericOrder::new(third.clone(), Side::Buy, 101.0, 1.0))
         .unwrap();
@@ -519,7 +520,7 @@ fn crossing_submit_matches_resting_orders_at_resting_price_and_caps_liquidity() 
         simulator.poll_order_events(),
         vec![OrderEvent::Accepted {
             timestamp: 5,
-            client_order_id: third.clone(),
+            internal_order_id: third.clone(),
             venue_order_id: VenueOrderId::from("sim-3"),
             transaction_hash: None,
         }]
@@ -540,11 +541,11 @@ fn post_only_submit_rejects_instead_of_crossing_resting_liquidity() {
         )],
     ));
 
-    let local_order_id = ClientOrderId::from("post-only-1");
+    let local_order_id = InternalOrderId::from("post-only-1");
     simulator
         .submit(SubmitOrderRequest {
             timestamp: 1,
-            client_order_id: local_order_id.clone(),
+            internal_order_id: local_order_id.clone(),
             actor_id: ActorId::from("Quoter:q1"),
             instrument: InstrumentId::from("KURU.MONUSDC"),
             side: Side::Buy,
@@ -561,7 +562,7 @@ fn post_only_submit_rejects_instead_of_crossing_resting_liquidity() {
         simulator.poll_order_events(),
         vec![OrderEvent::Rejected {
             timestamp: 1,
-            client_order_id: local_order_id.clone(),
+            internal_order_id: local_order_id.clone(),
             reason: RejectReason::PostOnlyWouldCrossRestingLiquidity
                 .id()
                 .to_owned(),
@@ -579,7 +580,7 @@ fn post_only_submit_rejects_instead_of_crossing_resting_liquidity() {
 #[test]
 fn post_only_submit_reports_crossing_simulated_only_liquidity() {
     let mut simulator = simulator(0, 0);
-    let passive_order_id = ClientOrderId::from("passive-sell");
+    let passive_order_id = InternalOrderId::from("passive-sell");
     simulator
         .submit_order(
             1,
@@ -591,7 +592,7 @@ fn post_only_submit_reports_crossing_simulated_only_liquidity() {
         simulator.poll_order_events(),
         vec![OrderEvent::Accepted {
             timestamp: 1,
-            client_order_id: passive_order_id.clone(),
+            internal_order_id: passive_order_id.clone(),
             venue_order_id: VenueOrderId::from("sim-1"),
             transaction_hash: None,
         }]
@@ -610,7 +611,7 @@ fn post_only_submit_reports_crossing_simulated_only_liquidity() {
         simulator.poll_order_events(),
         vec![OrderEvent::Filled {
             timestamp: 3,
-            client_order_id: passive_order_id,
+            internal_order_id: passive_order_id,
             fill_id: "sim-fill-1".to_owned(),
             liquidity: FillLiquidity::Passive,
             side: Side::Sell,
@@ -624,11 +625,11 @@ fn post_only_submit_reports_crossing_simulated_only_liquidity() {
         vec![OrderId::from("real-a")]
     );
 
-    let post_only_order_id = ClientOrderId::from("post-only-1");
+    let post_only_order_id = InternalOrderId::from("post-only-1");
     simulator
         .submit(SubmitOrderRequest {
             timestamp: 4,
-            client_order_id: post_only_order_id.clone(),
+            internal_order_id: post_only_order_id.clone(),
             actor_id: ActorId::from("Quoter:q1"),
             instrument: InstrumentId::from("KURU.MONUSDC"),
             side: Side::Buy,
@@ -645,7 +646,7 @@ fn post_only_submit_reports_crossing_simulated_only_liquidity() {
         simulator.poll_order_events(),
         vec![OrderEvent::Rejected {
             timestamp: 4,
-            client_order_id: post_only_order_id,
+            internal_order_id: post_only_order_id,
             reason: RejectReason::PostOnlyWouldCrossSimulatedLiquidity
                 .id()
                 .to_owned(),
@@ -667,11 +668,11 @@ fn ioc_submit_crosses_real_liquidity_and_expires_unfilled_remainder() {
         )],
     ));
 
-    let local_order_id = ClientOrderId::from("ioc-1");
+    let local_order_id = InternalOrderId::from("ioc-1");
     simulator
         .submit(SubmitOrderRequest {
             timestamp: 1,
-            client_order_id: local_order_id.clone(),
+            internal_order_id: local_order_id.clone(),
             actor_id: ActorId::from("Aggressor:a1"),
             instrument: InstrumentId::from("KURU.MONUSDC"),
             side: Side::Buy,
@@ -689,13 +690,13 @@ fn ioc_submit_crosses_real_liquidity_and_expires_unfilled_remainder() {
         vec![
             OrderEvent::Accepted {
                 timestamp: 1,
-                client_order_id: local_order_id.clone(),
+                internal_order_id: local_order_id.clone(),
                 venue_order_id: VenueOrderId::from("sim-1"),
                 transaction_hash: None,
             },
             OrderEvent::Filled {
                 timestamp: 1,
-                client_order_id: local_order_id.clone(),
+                internal_order_id: local_order_id.clone(),
                 fill_id: "sim-fill-1".to_owned(),
                 liquidity: FillLiquidity::Aggressive,
                 side: Side::Buy,
@@ -705,7 +706,7 @@ fn ioc_submit_crosses_real_liquidity_and_expires_unfilled_remainder() {
             },
             OrderEvent::Expired {
                 timestamp: 1,
-                client_order_id: local_order_id.clone(),
+                internal_order_id: local_order_id.clone(),
                 transaction_hash: None,
             },
         ]
@@ -726,7 +727,7 @@ fn ioc_submit_crosses_real_liquidity_and_expires_unfilled_remainder() {
 #[test]
 fn writes_order_and_fill_csv_logs() {
     let mut simulator = simulator(0, 0);
-    let local_order_id = ClientOrderId::from("local-1");
+    let local_order_id = InternalOrderId::from("local-1");
     simulator
         .submit_order(
             1,
@@ -769,7 +770,7 @@ fn writes_order_and_fill_csv_logs() {
 #[test]
 fn cancel_accepts_when_market_data_reaches_cancel_latency() {
     let mut simulator = simulator(0, 5);
-    let local_order_id = ClientOrderId::from("local-1");
+    let local_order_id = InternalOrderId::from("local-1");
     simulator
         .submit_order(
             1,
@@ -790,35 +791,61 @@ fn cancel_accepts_when_market_data_reaches_cancel_latency() {
         simulator.poll_order_events(),
         vec![OrderEvent::CancelAccepted {
             timestamp: 5_000_010,
-            client_order_id: local_order_id.clone(),
+            internal_order_id: local_order_id.clone(),
             transaction_hash: None,
         }]
     );
     assert!(simulator.live_order(&local_order_id).is_none());
 }
 
-#[test]
-fn modify_accepts_when_market_data_reaches_modify_latency() {
-    let mut simulator = simulator(0, 5);
-    let local_order_id = ClientOrderId::from("local-1");
+/// A resting bid `local-1` at 100 for 10, accepted at 1.
+fn simulator_with_resting_bid(cancel_latency_to_md_ms: u64) -> OrderBookExchangeSimulator {
+    let mut simulator = simulator(0, cancel_latency_to_md_ms);
     simulator
         .submit_order(
             1,
-            GenericOrder::new(local_order_id.clone(), Side::Buy, 100.0, 10.0),
+            GenericOrder::new(InternalOrderId::from("local-1"), Side::Buy, 100.0, 10.0),
         )
         .unwrap();
     simulator.advance_to(1);
     simulator.poll_order_events();
+    simulator
+}
+
+/// Replace `local-1` with `local-2` at `price` for 4.
+fn replace_request(timestamp: Timestamp, price: f64, post_only: bool) -> ReplaceOrderRequest {
+    ReplaceOrderRequest {
+        cancel: CancelOrderRequest {
+            timestamp,
+            internal_order_id: InternalOrderId::from("local-1"),
+            venue_order_id: Some(VenueOrderId::from("sim-1")),
+            actor_id: ActorId::from("Actor:test"),
+            instrument: InstrumentId::from("KURU.MONUSDC"),
+            side: Side::Buy,
+        },
+        submit: SubmitOrderRequest {
+            timestamp,
+            internal_order_id: InternalOrderId::from("local-2"),
+            price,
+            quantity: 4.0,
+            post_only,
+            ..submit_request("local-2", "KURU.MONUSDC", Side::Buy)
+        },
+    }
+}
+
+#[test]
+fn replace_accepts_when_market_data_reaches_modify_latency() {
+    let mut simulator = simulator_with_resting_bid(5);
+    let parent = InternalOrderId::from("local-1");
+    let child = InternalOrderId::from("local-2");
 
     simulator
-        .modify_order(
+        .replace_order(
             10,
-            GenericModify::new(
-                local_order_id.clone(),
-                Some(VenueOrderId::from("sim-1")),
-                Side::Buy,
-                99.5,
-                4.0,
+            GenericReplace::new(
+                GenericCancel::new(parent.clone(), Some(VenueOrderId::from("sim-1"))),
+                GenericOrder::new(child.clone(), Side::Buy, 99.5, 4.0),
             ),
         )
         .unwrap();
@@ -828,18 +855,151 @@ fn modify_accepts_when_market_data_reaches_modify_latency() {
     simulator.advance_to(5_000_010);
     assert_eq!(
         simulator.poll_order_events(),
-        vec![OrderEvent::ModifyAccepted {
-            timestamp: 5_000_010,
-            client_order_id: local_order_id.clone(),
-            price: 99.5,
-            quantity: 4.0,
-            transaction_hash: None,
-        }]
+        vec![
+            OrderEvent::CancelAccepted {
+                timestamp: 5_000_010,
+                internal_order_id: parent.clone(),
+                transaction_hash: None,
+            },
+            OrderEvent::Accepted {
+                timestamp: 5_000_010,
+                internal_order_id: child.clone(),
+                venue_order_id: VenueOrderId::from("sim-1"),
+                transaction_hash: None,
+            },
+        ]
     );
-    let order = simulator.live_order(&local_order_id).unwrap();
+    assert!(simulator.live_order(&parent).is_none());
+    let order = simulator.live_order(&child).unwrap();
     assert_eq!(order.price, 99.5);
     assert_eq!(order.size, 4.0);
     assert_eq!(order.remaining_size, 4.0);
+}
+
+#[test]
+fn replace_of_a_filled_order_rejects_only_the_new_order() {
+    let mut simulator = simulator_with_resting_bid(5);
+    simulator.replace(replace_request(10, 99.5, false)).unwrap();
+    // The parent fills while the replace is in flight.
+    simulator.on_trade_update(
+        &InstrumentId::from("KURU.MONUSDC"),
+        &TradeUpdate::new(2_000_000, Side::Sell, 100.0, 10.0),
+    );
+    simulator.advance_to(5_000_010);
+    let events = simulator.poll_order_events();
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                OrderEvent::Filled { internal_order_id: filled, quantity, .. },
+                OrderEvent::Rejected { internal_order_id: rejected, reason, .. },
+            ] if filled.as_str() == "local-1"
+                && *quantity == 10.0
+                && rejected.as_str() == "local-2"
+                && reason == REPLACED_ORDER_GONE_REASON
+        ),
+        "{events:?}"
+    );
+    assert!(
+        simulator
+            .live_order(&InternalOrderId::from("local-2"))
+            .is_none()
+    );
+}
+
+#[test]
+fn post_only_replace_that_would_cross_leaves_the_parent_resting() {
+    let mut simulator = simulator_with_resting_bid(0);
+    simulator.on_book_snapshot(&BookSnapshot::new(
+        2,
+        "KURU.MONUSDC",
+        Vec::<FeedBookLevel>::new(),
+        vec![FeedBookLevel::new(
+            101.0,
+            vec![BookOrder::new("real-a", 3.0)],
+        )],
+    ));
+
+    simulator.replace(replace_request(3, 101.0, true)).unwrap();
+    simulator.advance_to(3);
+
+    assert_eq!(
+        simulator.poll_order_events(),
+        vec![
+            OrderEvent::CancelRejected {
+                timestamp: 3,
+                internal_order_id: InternalOrderId::from("local-1"),
+                reason: CANCEL_BATCH_ROLLBACK_REASON.to_owned(),
+                transaction_hash: None,
+            },
+            OrderEvent::Rejected {
+                timestamp: 3,
+                internal_order_id: InternalOrderId::from("local-2"),
+                reason: RejectReason::PostOnlyWouldCrossRestingLiquidity
+                    .id()
+                    .to_owned(),
+                transaction_hash: None,
+            },
+        ]
+    );
+    assert_eq!(
+        simulator
+            .live_order(&InternalOrderId::from("local-1"))
+            .unwrap()
+            .price,
+        100.0
+    );
+}
+
+#[test]
+fn cancel_of_the_new_order_before_its_replace_arrives_cancels_both() {
+    let mut simulator = OrderBookExchangeSimulator::new(
+        "KURU.MONUSDC",
+        OrderBookExchangeSimulatorConfig::new(0, 1).with_modify_latency_to_md_ms(5),
+    );
+    simulator
+        .submit_order(
+            1,
+            GenericOrder::new(InternalOrderId::from("local-1"), Side::Buy, 100.0, 10.0),
+        )
+        .unwrap();
+    simulator.advance_to(1);
+    simulator.poll_order_events();
+    simulator.replace(replace_request(10, 99.5, false)).unwrap();
+    simulator
+        .cancel_order(
+            20,
+            GenericCancel::new(InternalOrderId::from("local-2"), None),
+        )
+        .unwrap();
+
+    simulator.advance_to(5_000_010);
+    let events = simulator.poll_order_events();
+    assert_eq!(
+        events,
+        vec![
+            OrderEvent::CancelAccepted {
+                timestamp: 1_000_020,
+                internal_order_id: InternalOrderId::from("local-1"),
+                transaction_hash: None,
+            },
+            OrderEvent::CancelAccepted {
+                timestamp: 1_000_020,
+                internal_order_id: InternalOrderId::from("local-2"),
+                transaction_hash: None,
+            },
+        ]
+    );
+    assert!(
+        simulator
+            .live_order(&InternalOrderId::from("local-1"))
+            .is_none()
+    );
+    assert!(
+        simulator
+            .live_order(&InternalOrderId::from("local-2"))
+            .is_none()
+    );
 }
 
 #[test]
@@ -872,13 +1032,13 @@ fn simulator(
 }
 
 fn submit_request(
-    client_order_id: impl Into<ClientOrderId>,
+    internal_order_id: impl Into<InternalOrderId>,
     instrument: impl Into<InstrumentId>,
     side: Side,
 ) -> SubmitOrderRequest {
     SubmitOrderRequest {
         timestamp: 1,
-        client_order_id: client_order_id.into(),
+        internal_order_id: internal_order_id.into(),
         actor_id: ActorId::from("Actor:test"),
         instrument: instrument.into(),
         side,
@@ -953,7 +1113,7 @@ fn venue_priority_change_moves_real_order_behind_simulated_order() {
     );
     real.queue_sequence = Some(1);
     simulator.on_order_book_update(&instrument, &real);
-    let local = ClientOrderId::from("local");
+    let local = InternalOrderId::from("local");
     simulator
         .submit_order(2, GenericOrder::new(local.clone(), Side::Sell, 100.0, 1.0))
         .unwrap();

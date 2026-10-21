@@ -5,15 +5,12 @@ struct SequentialClient;
 
 impl KuruExecutionClient for SequentialClient {
     fn submit_limit(&mut self, request: KuruLimitOrderRequest) -> Result<(), KuruClientError> {
-        if request.client_order_id.as_str() == "sell-new" {
+        if request.internal_order_id.as_str() == "sell-new" {
             return Err(KuruClientError::new("submit failed"));
         }
         Ok(())
     }
     fn submit_ioc(&mut self, _: KuruIocOrderRequest) -> Result<(), KuruClientError> {
-        unreachable!()
-    }
-    fn modify_order(&mut self, _: KuruModifyOrderRequest) -> Result<(), KuruClientError> {
         unreachable!()
     }
     fn cancel_order(&mut self, _: KuruCancelOrderRequest) -> Result<(), KuruClientError> {
@@ -32,7 +29,7 @@ fn cycle(post_only: bool) -> Vec<OrderRequest> {
     ] {
         requests.push(OrderRequest::Cancel(CancelOrderRequest {
             timestamp: 1,
-            client_order_id: old.into(),
+            internal_order_id: old.into(),
             venue_order_id: Some("42".into()),
             actor_id: "Quoter:q".into(),
             instrument: "KURU.MONUSDC".into(),
@@ -40,7 +37,7 @@ fn cycle(post_only: bool) -> Vec<OrderRequest> {
         }));
         requests.push(OrderRequest::Submit(SubmitOrderRequest {
             timestamp: 1,
-            client_order_id: new.into(),
+            internal_order_id: new.into(),
             actor_id: "Quoter:q".into(),
             instrument: "KURU.MONUSDC".into(),
             side,
@@ -64,7 +61,7 @@ fn sequential_client_preserves_partial_progress_within_a_side() {
     let error = venue.send_batch(&cycle(true)).unwrap_err();
     assert_eq!(error.error.message(), "Kuru client error: submit failed");
     let ids: Vec<_> = error
-        .sent_client_order_ids
+        .sent_internal_order_ids
         .iter()
         .map(|id| id.as_str())
         .collect();
@@ -79,7 +76,7 @@ fn unbatched_cycle_reports_successful_requests_in_strategy_order() {
     );
     let error = venue.send_batch(&cycle(false)).unwrap_err();
     let ids: Vec<_> = error
-        .sent_client_order_ids
+        .sent_internal_order_ids
         .iter()
         .map(|id| id.as_str())
         .collect();

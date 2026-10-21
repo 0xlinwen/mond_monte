@@ -84,7 +84,7 @@ pub(crate) struct StrategyActorSnapshot {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct StrategyOrderSnapshot {
-    pub(crate) client_order_id: String,
+    pub(crate) internal_order_id: String,
     pub(crate) venue_order_id: Option<String>,
     pub(crate) actor_id: String,
     pub(crate) instrument: String,
@@ -208,15 +208,15 @@ fn signal_snapshot_value(snapshot: &SignalSnapshot) -> JsonValue {
 
 fn order_snapshot(order: &LiveOrder) -> StrategyOrderSnapshot {
     StrategyOrderSnapshot {
-        client_order_id: order.client_order_id.to_string(),
+        internal_order_id: order.internal_order_id.to_string(),
         venue_order_id: order.venue_order_id.as_ref().map(ToString::to_string),
         actor_id: order.actor_id.to_string(),
         instrument: order.instrument.to_string(),
         side: format!("{:?}", order.side).to_ascii_lowercase(),
         order_type: format!("{:?}", order.order_type).to_ascii_lowercase(),
         time_in_force: format!("{:?}", order.time_in_force).to_ascii_lowercase(),
-        price: order.pending_price.unwrap_or(order.price),
-        quantity: order.pending_quantity.unwrap_or(order.quantity),
+        price: order.price,
+        quantity: order.quantity,
         remaining_quantity: order.remaining_quantity,
         filled_quantity: order.filled_quantity,
         fee_quote: order.fee_quote,
@@ -240,10 +240,9 @@ fn order_status_text(status: OrderStatus) -> &'static str {
     match status {
         OrderStatus::PendingSubmit => "pending_submit",
         OrderStatus::Resting => "resting",
-        OrderStatus::PartiallyFilled => "partially_filled",
         OrderStatus::Filled => "filled",
         OrderStatus::PendingCancel => "pending_cancel",
-        OrderStatus::PendingModify => "pending_modify",
+        OrderStatus::PendingSubmitAndCancel => "pending_submit_and_cancel",
         OrderStatus::Canceled => "canceled",
         OrderStatus::Rejected => "rejected",
         OrderStatus::Expired => "expired",

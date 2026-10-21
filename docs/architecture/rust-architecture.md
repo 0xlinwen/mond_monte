@@ -87,6 +87,9 @@ An applied fill updates positions before actors reevaluate orders.
 All actors can react to the resulting local and projected position changes.
 A stale response can remain in the response log without changing order state.
 
+Order states, modifies, and reject handling are described in
+[Order Management](../concepts/order-management.md).
+
 The strategy tracks positions by instrument.
 Global position projectors convert those positions into actor-specific units.
 PnL can use one mark signal or an instrument-to-mark-signal map.

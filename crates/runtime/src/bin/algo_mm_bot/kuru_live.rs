@@ -113,7 +113,7 @@ impl LiveVenue for KuruLiveVenue {
 pub(super) struct KuruLiveSafetyVenue<C> {
     pub(super) inner: KuruExecutionVenue<C>,
     pub(super) live_venue_order_ids: BTreeSet<VenueOrderId>,
-    client_venue_order_ids: BTreeMap<ClientOrderId, VenueOrderId>,
+    client_venue_order_ids: BTreeMap<InternalOrderId, VenueOrderId>,
     pending_events: VecDeque<TimedOrderEvent>,
     pending_action_lifecycle_timestamps: VecDeque<TimedActionLifecycle>,
 }
@@ -159,26 +159,26 @@ impl<C> KuruLiveSafetyVenue<C> {
     fn record_order_event(&mut self, event: &OrderEvent) {
         match event {
             OrderEvent::Accepted {
-                client_order_id,
+                internal_order_id,
                 venue_order_id,
                 ..
             } => {
                 self.live_venue_order_ids.insert(venue_order_id.clone());
                 self.client_venue_order_ids
-                    .insert(client_order_id.clone(), venue_order_id.clone());
+                    .insert(internal_order_id.clone(), venue_order_id.clone());
             }
             OrderEvent::CancelAccepted {
-                client_order_id, ..
+                internal_order_id, ..
             }
             | OrderEvent::Expired {
-                client_order_id, ..
-            } => self.forget_client_order(client_order_id),
+                internal_order_id, ..
+            } => self.forget_client_order(internal_order_id),
             _ => {}
         }
     }
 
-    fn forget_client_order(&mut self, client_order_id: &ClientOrderId) {
-        if let Some(venue_order_id) = self.client_venue_order_ids.remove(client_order_id) {
+    fn forget_client_order(&mut self, internal_order_id: &InternalOrderId) {
+        if let Some(venue_order_id) = self.client_venue_order_ids.remove(internal_order_id) {
             self.live_venue_order_ids.remove(&venue_order_id);
         }
     }
@@ -194,19 +194,19 @@ impl<C> KuruLiveSafetyVenue<C> {
         }
         eprintln!(
             "kuru suppressing cancel for {} venue_order_id={} because it is absent from the local order book",
-            request.client_order_id, venue_order_id
+            request.internal_order_id, venue_order_id
         );
-        self.forget_client_order(&request.client_order_id);
-        let client_order_id = request.client_order_id.clone();
+        self.forget_client_order(&request.internal_order_id);
+        let internal_order_id = request.internal_order_id.clone();
         self.pending_events
             .push_back(TimedOrderEvent::untimed(OrderEvent::Expired {
                 timestamp: request.timestamp,
-                client_order_id: client_order_id.clone(),
+                internal_order_id: internal_order_id.clone(),
                 transaction_hash: None,
             }));
         self.pending_action_lifecycle_timestamps
             .push_back(TimedActionLifecycle::new(
-                client_order_id,
+                internal_order_id,
                 ActionLifecycleTimestamps::default(),
             ));
         true
@@ -226,10 +226,6 @@ impl<C: KuruExecutionClient> ExecutionVenue for KuruLiveSafetyVenue<C> {
         self.inner.submit(request)
     }
 
-    fn modify(&mut self, request: ModifyOrderRequest) -> Result<(), ExecutionError> {
-        self.inner.modify(request)
-    }
-
     fn cancel(&mut self, request: CancelOrderRequest) -> Result<(), ExecutionError> {
         if self.suppress_absent_cancel(&request) {
             return Ok(());
@@ -237,15 +233,17 @@ impl<C: KuruExecutionClient> ExecutionVenue for KuruLiveSafetyVenue<C> {
         self.inner.cancel(request)
     }
 
+    /// A replace's cancel can be for an order already gone, so replaces are
+    /// split here, before absent cancels are expired locally.
     fn send_batch(&mut self, requests: &[OrderRequest]) -> Result<(), BatchSendError> {
         let mut completed = Vec::new();
-        let requests: Vec<OrderRequest> = requests
+        let requests: Vec<OrderRequest> = split_replaces(requests)
             .iter()
             .filter(|request| {
                 if let OrderRequest::Cancel(cancel) = request
                     && self.suppress_absent_cancel(cancel)
                 {
-                    completed.push(cancel.client_order_id.clone());
+                    completed.push(cancel.internal_order_id.clone());
                     return false;
                 }
                 true
@@ -253,7 +251,7 @@ impl<C: KuruExecutionClient> ExecutionVenue for KuruLiveSafetyVenue<C> {
             .cloned()
             .collect();
         self.inner.send_batch(&requests).map_err(|mut error| {
-            error.sent_client_order_ids.extend(completed);
+            error.sent_internal_order_ids.extend(completed);
             error
         })
     }

@@ -9,7 +9,7 @@ pub use csv::{
 
 use algo_mm_actors::StrategyMode;
 use algo_mm_core::{
-    ActionLifecycleTimestamps, ActorId, BookEvent, ClientOrderId, InstrumentId, OrderType,
+    ActionLifecycleTimestamps, ActorId, BookEvent, InstrumentId, InternalOrderId, OrderType,
     ResponseLifecycleTimestamps, Side, SignalId, StrategyId, TimeInForce, Timestamp, VenueOrderId,
 };
 use algo_mm_execution::{FillLiquidity, LiveOrder, OrderEvent, OrderRequest};
@@ -66,8 +66,6 @@ pub enum ActionTriggerType {
     Rejected,
     CancelAccepted,
     CancelRejected,
-    ModifyAccepted,
-    ModifyRejected,
     Fill,
     Expired,
 }
@@ -79,8 +77,6 @@ impl ActionTriggerType {
             OrderEvent::Rejected { .. } => Self::Rejected,
             OrderEvent::CancelAccepted { .. } => Self::CancelAccepted,
             OrderEvent::CancelRejected { .. } => Self::CancelRejected,
-            OrderEvent::ModifyAccepted { .. } => Self::ModifyAccepted,
-            OrderEvent::ModifyRejected { .. } => Self::ModifyRejected,
             OrderEvent::Filled { .. } => Self::Fill,
             OrderEvent::Expired { .. } => Self::Expired,
         }
@@ -182,8 +178,12 @@ pub struct ActionRecord {
     pub strategy_mode: RecordStrategyMode,
     pub action_type: ActionType,
     pub trigger_type: ActionTriggerType,
-    pub client_order_id: Option<ClientOrderId>,
+    pub internal_order_id: Option<InternalOrderId>,
     pub venue_order_id: Option<VenueOrderId>,
+    /// For a modify, the order it replaces; `internal_order_id` is the new order
+    /// and `venue_order_id` the parent's.
+    #[serde(default)]
+    pub parent_internal_order_id: Option<InternalOrderId>,
     pub instrument: InstrumentId,
     pub side: Side,
     pub price: Option<f64>,
@@ -245,8 +245,9 @@ impl ActionRecord {
                     ActionType::Submit
                 },
                 trigger_type,
-                client_order_id: Some(request.client_order_id.clone()),
+                internal_order_id: Some(request.internal_order_id.clone()),
                 venue_order_id: None,
+                parent_internal_order_id: None,
                 instrument: request.instrument.clone(),
                 side: request.side,
                 price: Some(request.price),
@@ -275,8 +276,9 @@ impl ActionRecord {
                     strategy_mode: context.strategy_mode,
                     action_type: ActionType::Cancel,
                     trigger_type,
-                    client_order_id: Some(request.client_order_id.clone()),
+                    internal_order_id: Some(request.internal_order_id.clone()),
                     venue_order_id: request.venue_order_id.clone(),
+                    parent_internal_order_id: None,
                     instrument: request.instrument.clone(),
                     side: request.side,
                     price: order_price,
@@ -291,24 +293,25 @@ impl ActionRecord {
                     top_level_signals: context.top_level_signals,
                 }
             }
-            OrderRequest::Modify(request) => Self {
-                timestamp: request.timestamp,
+            OrderRequest::Replace(request) => Self {
+                timestamp: request.submit.timestamp,
                 lifecycle_timestamps: ActionLifecycleTimestamps::default(),
                 strategy_id: context.strategy_id,
                 prod_strategy_id: context.prod_strategy_id,
-                actor_id: request.actor_id.clone(),
+                actor_id: request.submit.actor_id.clone(),
                 actor_type: context.actor_type,
                 strategy_mode: context.strategy_mode,
                 action_type: ActionType::Modify,
                 trigger_type,
-                client_order_id: Some(request.client_order_id.clone()),
-                venue_order_id: request.venue_order_id.clone(),
-                instrument: request.instrument.clone(),
-                side: request.side,
-                price: Some(request.price),
-                quantity: Some(request.quantity),
-                order_type: Some(OrderType::Limit),
-                time_in_force: Some(TimeInForce::Gtc),
+                internal_order_id: Some(request.submit.internal_order_id.clone()),
+                venue_order_id: request.cancel.venue_order_id.clone(),
+                parent_internal_order_id: Some(request.cancel.internal_order_id.clone()),
+                instrument: request.submit.instrument.clone(),
+                side: request.submit.side,
+                price: Some(request.submit.price),
+                quantity: Some(request.submit.quantity),
+                order_type: Some(request.submit.order_type),
+                time_in_force: Some(request.submit.time_in_force),
                 position_instr: context.position_instr,
                 fair_value_signal_id: context.fair_value_signal_id,
                 fair_value: context.fair_value,
@@ -329,7 +332,7 @@ pub struct FillRecord {
     pub prod_strategy_id: u64,
     pub actor_id: ActorId,
     pub actor_type: String,
-    pub client_order_id: ClientOrderId,
+    pub internal_order_id: InternalOrderId,
     pub transaction_hash: String,
     pub liquidity: FillLiquidity,
     pub instrument: InstrumentId,
@@ -355,7 +358,7 @@ impl FillRecord {
     ) -> Option<Self> {
         let OrderEvent::Filled {
             timestamp,
-            client_order_id,
+            internal_order_id,
             fill_id,
             liquidity,
             side,
@@ -374,7 +377,7 @@ impl FillRecord {
             prod_strategy_id: context.prod_strategy_id,
             actor_id: order.actor_id.clone(),
             actor_type: context.actor_type,
-            client_order_id: client_order_id.clone(),
+            internal_order_id: internal_order_id.clone(),
             transaction_hash: fill_id.clone(),
             liquidity: *liquidity,
             instrument: order.instrument.clone(),
@@ -530,7 +533,7 @@ mod tests {
     fn action_record_captures_submit_request_context() {
         let request = OrderRequest::Submit(algo_mm_execution::SubmitOrderRequest {
             timestamp: 100,
-            client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+            internal_order_id: InternalOrderId::from("Strategy:s|Quoter:q|buy|1"),
             actor_id: ActorId::from("Quoter:q"),
             instrument: InstrumentId::from("KURU.MONUSDC"),
             side: Side::Buy,
@@ -560,7 +563,7 @@ mod tests {
         let order = live_order(Side::Buy, 900.0);
         let event = OrderEvent::Filled {
             timestamp: 200,
-            client_order_id: order.client_order_id.clone(),
+            internal_order_id: order.internal_order_id.clone(),
             fill_id: "tx-1".to_owned(),
             liquidity: FillLiquidity::Passive,
             side: Side::Buy,
@@ -587,7 +590,7 @@ mod tests {
         let live_order = live_order(Side::Buy, 900.0);
         let request = OrderRequest::Cancel(algo_mm_execution::CancelOrderRequest {
             timestamp: 300,
-            client_order_id: live_order.client_order_id.clone(),
+            internal_order_id: live_order.internal_order_id.clone(),
             venue_order_id: live_order.venue_order_id.clone(),
             actor_id: live_order.actor_id.clone(),
             instrument: live_order.instrument.clone(),
@@ -609,17 +612,30 @@ mod tests {
     }
 
     #[test]
-    fn modify_action_record_captures_replacement_details() {
+    fn modify_action_record_names_the_new_order_and_its_parent() {
         let live_order = live_order(Side::Buy, 900.0);
-        let request = OrderRequest::Modify(algo_mm_execution::ModifyOrderRequest {
-            timestamp: 320,
-            client_order_id: live_order.client_order_id.clone(),
-            venue_order_id: live_order.venue_order_id.clone(),
-            actor_id: live_order.actor_id.clone(),
-            instrument: live_order.instrument.clone(),
-            side: live_order.side,
-            price: 98.75,
-            quantity: 500.0,
+        let child = InternalOrderId::from("Strategy:s|Quoter:q|buy|2");
+        let request = OrderRequest::Replace(algo_mm_execution::ReplaceOrderRequest {
+            cancel: algo_mm_execution::CancelOrderRequest {
+                timestamp: 320,
+                internal_order_id: live_order.internal_order_id.clone(),
+                venue_order_id: live_order.venue_order_id.clone(),
+                actor_id: live_order.actor_id.clone(),
+                instrument: live_order.instrument.clone(),
+                side: live_order.side,
+            },
+            submit: algo_mm_execution::SubmitOrderRequest {
+                timestamp: 320,
+                internal_order_id: child.clone(),
+                actor_id: live_order.actor_id.clone(),
+                instrument: live_order.instrument.clone(),
+                side: live_order.side,
+                order_type: OrderType::Limit,
+                time_in_force: TimeInForce::Gtc,
+                price: 98.75,
+                quantity: 500.0,
+                post_only: true,
+            },
         });
 
         let record = ActionRecord::from_order_request_with_live_order(
@@ -630,6 +646,12 @@ mod tests {
 
         assert_eq!(record.action_type, ActionType::Modify);
         assert_eq!(record.trigger_type, ActionTriggerType::MarketData);
+        assert_eq!(record.internal_order_id, Some(child));
+        assert_eq!(
+            record.parent_internal_order_id,
+            Some(live_order.internal_order_id.clone())
+        );
+        assert_eq!(record.venue_order_id, live_order.venue_order_id);
         assert_eq!(record.price, Some(98.75));
         assert_eq!(record.quantity, Some(500.0));
         assert_eq!(record.order_type, Some(OrderType::Limit));
@@ -640,7 +662,7 @@ mod tests {
     fn action_record_can_capture_fill_trigger() {
         let request = OrderRequest::Cancel(algo_mm_execution::CancelOrderRequest {
             timestamp: 300,
-            client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+            internal_order_id: InternalOrderId::from("Strategy:s|Quoter:q|buy|1"),
             venue_order_id: Some(algo_mm_core::VenueOrderId::from("11560335")),
             actor_id: ActorId::from("Quoter:q"),
             instrument: InstrumentId::from("KURU.MONUSDC"),
@@ -671,7 +693,7 @@ mod tests {
         let action = ActionRecord::from_order_request(
             &OrderRequest::Submit(algo_mm_execution::SubmitOrderRequest {
                 timestamp: 100,
-                client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+                internal_order_id: InternalOrderId::from("Strategy:s|Quoter:q|buy|1"),
                 actor_id: ActorId::from("Quoter:q"),
                 instrument: InstrumentId::from("KURU.MONUSDC"),
                 side: Side::Buy,
@@ -686,7 +708,7 @@ mod tests {
         let fill = FillRecord::from_order_event(
             &OrderEvent::Filled {
                 timestamp: 200,
-                client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+                internal_order_id: InternalOrderId::from("Strategy:s|Quoter:q|buy|1"),
                 fill_id: "tx-1".to_owned(),
                 liquidity: FillLiquidity::Unknown,
                 side: Side::Buy,
@@ -714,7 +736,7 @@ mod tests {
         let action = ActionRecord::from_order_request(
             &OrderRequest::Cancel(algo_mm_execution::CancelOrderRequest {
                 timestamp: 300,
-                client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+                internal_order_id: InternalOrderId::from("Strategy:s|Quoter:q|buy|1"),
                 venue_order_id: Some(algo_mm_core::VenueOrderId::from("11560335")),
                 actor_id: ActorId::from("Quoter:q"),
                 instrument: InstrumentId::from("KURU.MONUSDC"),
@@ -738,7 +760,7 @@ mod tests {
         let action = ActionRecord::from_order_request(
             &OrderRequest::Cancel(algo_mm_execution::CancelOrderRequest {
                 timestamp: 300,
-                client_order_id: ClientOrderId::from("Strategy:s|Quoter:q|buy|1"),
+                internal_order_id: InternalOrderId::from("Strategy:s|Quoter:q|buy|1"),
                 venue_order_id: Some(algo_mm_core::VenueOrderId::from("11560335")),
                 actor_id: ActorId::from("Quoter:q"),
                 instrument: InstrumentId::from("KURU.MONUSDC"),
@@ -813,11 +835,11 @@ mod tests {
                 100,
             )
             .unwrap();
-        let client_order_id = requests[0].client_order_id().clone();
+        let internal_order_id = requests[0].internal_order_id().clone();
         manager
             .apply_order_event(OrderEvent::Accepted {
                 timestamp: 101,
-                client_order_id: client_order_id.clone(),
+                internal_order_id: internal_order_id.clone(),
                 venue_order_id: VenueOrderId::from("venue-1"),
                 transaction_hash: None,
             })
@@ -825,7 +847,7 @@ mod tests {
         manager
             .apply_order_event(OrderEvent::Filled {
                 timestamp: 200,
-                client_order_id: client_order_id.clone(),
+                internal_order_id: internal_order_id.clone(),
                 fill_id: "prior-fill".to_owned(),
                 liquidity: FillLiquidity::Unknown,
                 side,
@@ -834,7 +856,7 @@ mod tests {
                 fee_quote: 0.10,
             })
             .unwrap();
-        manager.live_order(&client_order_id).unwrap().clone()
+        manager.live_order(&internal_order_id).unwrap().clone()
     }
 
     fn assert_close(actual: f64, expected: f64) {

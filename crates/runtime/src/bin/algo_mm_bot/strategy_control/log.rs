@@ -26,7 +26,6 @@ pub(crate) enum StrategyLogKind {
     Fill,
     Reject,
     CancelReject,
-    ModifyReject,
     Error,
     /// The runtime repaired something that should not have happened, such as
     /// a feed removing stale orders a trade crossed, and carried on.
@@ -40,7 +39,7 @@ pub(crate) enum StrategyLogKind {
 pub(crate) struct StrategyLogEntry {
     pub(crate) timestamp_ns: Timestamp,
     pub(crate) kind: StrategyLogKind,
-    pub(crate) client_order_id: Option<String>,
+    pub(crate) internal_order_id: Option<String>,
     pub(crate) instrument: Option<String>,
     pub(crate) side: Option<&'static str>,
     pub(crate) price: Option<f64>,
@@ -121,7 +120,7 @@ impl StrategyLog {
         self.publish(vec![StrategyLogEntry {
             timestamp_ns,
             kind,
-            client_order_id: None,
+            internal_order_id: None,
             instrument: None,
             side: None,
             price: None,
@@ -132,6 +131,8 @@ impl StrategyLog {
     }
 }
 
+/// A modify is logged as the new order, naming the order it replaces; its
+/// outcome arrives as the parent's cancel and the new order's ack or reject.
 pub(crate) fn action_entries(records: &[ActionRecord]) -> impl Iterator<Item = StrategyLogEntry> {
     records.iter().map(|record| StrategyLogEntry {
         timestamp_ns: record.timestamp,
@@ -140,12 +141,15 @@ pub(crate) fn action_entries(records: &[ActionRecord]) -> impl Iterator<Item = S
             ActionType::Cancel => StrategyLogKind::Cancel,
             ActionType::Modify => StrategyLogKind::Modify,
         },
-        client_order_id: record.client_order_id.as_ref().map(ToString::to_string),
+        internal_order_id: record.internal_order_id.as_ref().map(ToString::to_string),
         instrument: Some(record.instrument.to_string()),
         side: Some(side_text(record.side)),
         price: record.price,
         quantity: record.quantity,
-        message: None,
+        message: record
+            .parent_internal_order_id
+            .as_ref()
+            .map(|parent| format!("replaces {parent}")),
         transaction_hash: None,
     })
 }
@@ -156,7 +160,7 @@ pub(crate) fn order_event_entry(
     event: &OrderEvent,
     orders: &OrderManager,
 ) -> Option<StrategyLogEntry> {
-    let order = orders.live_order(event.client_order_id());
+    let order = orders.live_order(event.internal_order_id());
     let (kind, reason, transaction_hash) = match event {
         OrderEvent::Rejected {
             reason,
@@ -168,14 +172,9 @@ pub(crate) fn order_event_entry(
             transaction_hash,
             ..
         } => (StrategyLogKind::CancelReject, reason, transaction_hash),
-        OrderEvent::ModifyRejected {
-            reason,
-            transaction_hash,
-            ..
-        } => (StrategyLogKind::ModifyReject, reason, transaction_hash),
         OrderEvent::Filled {
             timestamp,
-            client_order_id,
+            internal_order_id,
             side,
             price,
             quantity,
@@ -184,7 +183,7 @@ pub(crate) fn order_event_entry(
             return Some(StrategyLogEntry {
                 timestamp_ns: *timestamp,
                 kind: StrategyLogKind::Fill,
-                client_order_id: Some(client_order_id.to_string()),
+                internal_order_id: Some(internal_order_id.to_string()),
                 instrument: order.map(|order| order.instrument.to_string()),
                 side: Some(side_text(*side)),
                 price: Some(*price),
@@ -196,7 +195,7 @@ pub(crate) fn order_event_entry(
         _ => return None,
     };
     // A rejected submit never rested, so its size is the order's; a rejected
-    // cancel or modify leaves what was still resting.
+    // cancel leaves what was still resting.
     let quantity = order.map(|order| match kind {
         StrategyLogKind::Reject => order.quantity,
         _ => order.remaining_quantity,
@@ -204,10 +203,10 @@ pub(crate) fn order_event_entry(
     Some(StrategyLogEntry {
         timestamp_ns: event.timestamp(),
         kind,
-        client_order_id: Some(event.client_order_id().to_string()),
+        internal_order_id: Some(event.internal_order_id().to_string()),
         instrument: order.map(|order| order.instrument.to_string()),
         side: order.map(|order| side_text(order.side)),
-        price: order.map(|order| order.pending_price.unwrap_or(order.price)),
+        price: order.map(|order| order.price),
         quantity,
         message: Some(reason.clone()),
         transaction_hash: transaction_hash.clone(),
@@ -225,7 +224,7 @@ fn side_text(side: Side) -> &'static str {
 mod tests {
     use super::*;
     use algo_mm_actors::OrderIntent;
-    use algo_mm_core::{ActorId, ClientOrderId, InstrumentId};
+    use algo_mm_core::{ActorId, InstrumentId, InternalOrderId};
     use algo_mm_execution::{CancelOrderRequest, OrderRequest};
     use algo_mm_post_trade::{BboRecord, DecisionContextRecord};
     use algo_mm_strategy::StrategyMode;
@@ -294,7 +293,7 @@ mod tests {
         let mut manager = manager_with_pending_bid();
         let rejected = OrderEvent::Rejected {
             timestamp: 200,
-            client_order_id: ClientOrderId::from(BID),
+            internal_order_id: InternalOrderId::from(BID),
             reason: "transaction reverted: PostOnlyError()".to_owned(),
             transaction_hash: Some("0xabc".to_owned()),
         };
@@ -305,7 +304,7 @@ mod tests {
             Some(StrategyLogEntry {
                 timestamp_ns: 200,
                 kind: StrategyLogKind::Reject,
-                client_order_id: Some(BID.to_owned()),
+                internal_order_id: Some(BID.to_owned()),
                 instrument: Some("KURU.MONUSDC".to_owned()),
                 side: Some("buy"),
                 price: Some(0.0341),
@@ -328,7 +327,7 @@ mod tests {
             entries: vec![StrategyLogEntry {
                 timestamp_ns: 200,
                 kind: StrategyLogKind::CancelReject,
-                client_order_id: Some(BID.to_owned()),
+                internal_order_id: Some(BID.to_owned()),
                 instrument: Some("KURU.MONUSDC".to_owned()),
                 side: Some("sell"),
                 price: Some(0.0345),
@@ -348,7 +347,7 @@ mod tests {
                 "entries": [{
                     "timestamp_ns": 200,
                     "kind": "cancel_reject",
-                    "client_order_id": BID,
+                    "internal_order_id": BID,
                     "instrument": "KURU.MONUSDC",
                     "side": "sell",
                     "price": 0.0345,
@@ -365,7 +364,7 @@ mod tests {
         let manager = manager_with_pending_bid();
         let accepted = OrderEvent::Accepted {
             timestamp: 200,
-            client_order_id: ClientOrderId::from(BID),
+            internal_order_id: InternalOrderId::from(BID),
             venue_order_id: "7".into(),
             transaction_hash: None,
         };
@@ -375,10 +374,10 @@ mod tests {
     #[test]
     fn cancel_actions_carry_the_resting_order() {
         let manager = manager_with_pending_bid();
-        let order = manager.live_order(&ClientOrderId::from(BID));
+        let order = manager.live_order(&InternalOrderId::from(BID));
         let cancel = OrderRequest::Cancel(CancelOrderRequest {
             timestamp: 300,
-            client_order_id: ClientOrderId::from(BID),
+            internal_order_id: InternalOrderId::from(BID),
             venue_order_id: None,
             actor_id: ActorId::from("Quoter:q1"),
             instrument: InstrumentId::from("KURU.MONUSDC"),

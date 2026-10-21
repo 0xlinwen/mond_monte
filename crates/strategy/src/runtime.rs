@@ -554,18 +554,8 @@ impl StrategyRuntime {
     pub fn working_sell_quantities(&self) -> BTreeMap<InstrumentId, f64> {
         let mut quantities = BTreeMap::new();
         for slot in &self.actors {
-            let quantity: f64 = slot
-                .resting_orders
-                .iter()
-                .filter_map(|order| {
-                    if order.side == Side::Sell {
-                        Some(order.quantity)
-                    } else {
-                        None
-                    }
-                })
-                .sum();
-            *quantities.entry(slot.instrument.clone()).or_insert(0.0) += quantity;
+            *quantities.entry(slot.instrument.clone()).or_insert(0.0) +=
+                working_sell_quantity_of(&slot.resting_orders);
         }
         quantities
     }
@@ -678,11 +668,11 @@ fn project_cancelled_sell_quantity(
             side: Side::Sell, ..
         } => preferred_resting_quantity(slot, Side::Sell).unwrap_or(0.0),
         OrderIntent::CancelOrder {
-            client_order_id, ..
+            internal_order_id, ..
         } => slot
             .resting_orders
             .iter()
-            .find(|order| order.client_order_id == *client_order_id && order.side == Side::Sell)
+            .find(|order| order.internal_order_id == *internal_order_id && order.side == Side::Sell)
             .map(|order| order.quantity)
             .unwrap_or(0.0),
         OrderIntent::CancelAllForActor { .. } => slot
@@ -702,6 +692,21 @@ fn project_cancelled_sell_quantity(
     *projected_sell_quantity = (*projected_sell_quantity - cancelled_quantity).max(0.0);
 }
 
+/// Open sell quantity. A modify in flight lists its old and new orders, but
+/// at most one of them ends up resting, so the pair counts as the larger.
+fn working_sell_quantity_of(orders: &[RestingOrder]) -> f64 {
+    let sells = || orders.iter().filter(|order| order.side == Side::Sell);
+    let total: f64 = sells().map(|order| order.quantity).sum();
+    let overlap: f64 = sells()
+        .filter_map(|child| {
+            let parent_id = child.parent_internal_order_id.as_ref()?;
+            let parent = sells().find(|order| &order.internal_order_id == parent_id)?;
+            Some(parent.quantity.min(child.quantity))
+        })
+        .sum();
+    total - overlap
+}
+
 fn short_exposure(position: f64, working_sell_quantity: f64) -> f64 {
     (working_sell_quantity - position).max(0.0)
 }
@@ -716,10 +721,7 @@ fn preferred_resting_quantity(slot: &ActorSlot, side: Side) -> Option<f64> {
 
 fn resting_order_priority(status: ActorOrderStatus) -> u8 {
     match status {
-        ActorOrderStatus::PendingSubmit
-        | ActorOrderStatus::PendingModify
-        | ActorOrderStatus::Resting
-        | ActorOrderStatus::PartiallyFilled => 0,
+        ActorOrderStatus::PendingSubmit | ActorOrderStatus::Resting => 0,
         ActorOrderStatus::PendingCancel => 1,
         ActorOrderStatus::Filled
         | ActorOrderStatus::Canceled

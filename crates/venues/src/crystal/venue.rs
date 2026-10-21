@@ -2,10 +2,10 @@ mod reconcile;
 use super::{
     CrystalCall, CrystalEvent, CrystalMarketParams, CrystalReceipt, CrystalTransport, Result, error,
 };
-use algo_mm_core::{ClientOrderId, OrderType, Side, TimeInForce, VenueOrderId};
+use algo_mm_core::{InternalOrderId, OrderType, Side, TimeInForce, VenueOrderId};
 use algo_mm_execution::{
-    CancelOrderRequest, ExecutionError, ExecutionVenue, FillLiquidity, ModifyOrderRequest,
-    OrderEvent, SubmitOrderRequest,
+    CancelOrderRequest, ExecutionError, ExecutionVenue, FillLiquidity, OrderEvent,
+    ReplaceOrderRequest, Replacement, SubmitOrderRequest,
 };
 use reconcile::apply;
 use std::collections::{BTreeMap, HashMap};
@@ -20,27 +20,31 @@ pub(super) struct Order {
     live: bool,
     ioc: bool,
 }
+/// What a pending transaction does to the order it is keyed by. A replace is
+/// keyed by the new order, which takes over the parent's cloid only once the
+/// replace confirms.
 #[derive(Clone)]
 pub(super) enum Action {
     Submit,
     Cancel,
-    Modify {
-        price: u128,
-        size: u128,
-        quantity: f64,
-    },
+    Replace { parent: InternalOrderId },
 }
 #[derive(Clone, Default)]
 pub(super) struct State {
-    orders: BTreeMap<ClientOrderId, Order>,
-    pending: HashMap<String, (ClientOrderId, Action)>,
+    orders: BTreeMap<InternalOrderId, Order>,
+    pending: HashMap<String, (InternalOrderId, Action)>,
     next_cloid: u16,
 }
 
 /// Synchronous submission; confirmation and maker fills arrive through poll.
-/// Use a dedicated account with no pre-existing orders. Client IDs are never
-/// reused during a session. Crystal cloIds are reused only after confirmation
+/// Use a dedicated account with no pre-existing orders. Internal order IDs are
+/// never reused during a session. Crystal cloIds are reused only after confirmation
 /// of a terminal state and resolution of all pending actions for that order.
+///
+/// A replace keeps the cloid: the parent and its replacement share it, but only
+/// one of them is live at a time. The parent is live until the replace's
+/// receipt is applied, so a fill confirmed before it belongs to the parent and
+/// one after it to the replacement.
 pub struct CrystalExecutionVenue<T> {
     transport: T,
     params: CrystalMarketParams,
@@ -85,9 +89,22 @@ impl<T: CrystalTransport> CrystalExecutionVenue<T> {
         &self.params
     }
 
+    /// The order was resting and has since left the book (filled, canceled,
+    /// or expired) with nothing pending for it: a confirmed terminal state the
+    /// strategy may not have seen yet.
+    pub fn has_left_book(&self, id: &InternalOrderId) -> bool {
+        self.state.orders.get(id).is_some_and(|order| {
+            !order.live
+                && !order.ioc
+                && !self.state.pending.values().any(|(pending, action)| {
+                    pending == id || matches!(action, Action::Replace { parent } if parent == id)
+                })
+        })
+    }
+
     fn existing(
         &self,
-        id: &ClientOrderId,
+        id: &InternalOrderId,
         venue_id: &Option<VenueOrderId>,
         instrument: &algo_mm_core::InstrumentId,
         side: Side,
@@ -99,7 +116,7 @@ impl<T: CrystalTransport> CrystalExecutionVenue<T> {
             .state
             .orders
             .get(id)
-            .ok_or_else(|| error("unknown Crystal client order ID"))?;
+            .ok_or_else(|| error("unknown internal order ID"))?;
         if !order.live || order.ioc || order.side != side {
             return Err(error("Crystal order is not live on this side"));
         }
@@ -109,12 +126,9 @@ impl<T: CrystalTransport> CrystalExecutionVenue<T> {
         {
             return Err(error("Crystal venue order ID mismatch"));
         }
-        if self
-            .state
-            .pending
-            .values()
-            .any(|(pending, _)| pending == id)
-        {
+        if self.state.pending.values().any(|(pending, action)| {
+            pending == id || matches!(action, Action::Replace { parent } if parent == id)
+        }) {
             return Err(error("Crystal order already has a pending action"));
         }
         Ok(order)
@@ -153,7 +167,7 @@ impl<T: CrystalTransport> CrystalExecutionVenue<T> {
         Ok(events)
     }
 
-    fn send(&mut self, id: ClientOrderId, action: Action, call: CrystalCall) -> Result<()> {
+    fn send(&mut self, id: InternalOrderId, action: Action, call: CrystalCall) -> Result<()> {
         let data = call.encode(&self.params.market_address, self.deposited_balances)?;
         let hash = self.transport.send(data)?;
         if self.state.pending.insert(hash, (id, action)).is_some() {
@@ -171,8 +185,8 @@ impl<T: CrystalTransport> ExecutionVenue for CrystalExecutionVenue<T> {
         if request.instrument != self.params.instrument {
             return Err(error("Crystal instrument mismatch"));
         }
-        if self.state.orders.contains_key(&request.client_order_id) {
-            return Err(error("Crystal client order ID cannot be reused"));
+        if self.state.orders.contains_key(&request.internal_order_id) {
+            return Err(error("internal order ID cannot be reused"));
         }
         let ioc = request.order_type == OrderType::Ioc || request.time_in_force == TimeInForce::Ioc;
         if ioc && request.post_only {
@@ -201,7 +215,7 @@ impl<T: CrystalTransport> ExecutionVenue for CrystalExecutionVenue<T> {
                                     .any(|(pending, _)| pending == id))
                     })
                 })
-                .ok_or_else(|| error("all 1023 Crystal client order IDs are in use"))?
+                .ok_or_else(|| error("all 1023 Crystal cloids are in use"))?
         };
         let size = if ioc {
             base
@@ -222,12 +236,12 @@ impl<T: CrystalTransport> ExecutionVenue for CrystalExecutionVenue<T> {
                 cloid,
             }
         };
-        self.send(request.client_order_id.clone(), Action::Submit, call)?;
+        self.send(request.internal_order_id.clone(), Action::Submit, call)?;
         if !ioc {
             self.state.next_cloid = 1 + cloid % 1023;
         }
         self.state.orders.insert(
-            request.client_order_id,
+            request.internal_order_id,
             Order {
                 cloid,
                 side: request.side,
@@ -244,40 +258,69 @@ impl<T: CrystalTransport> ExecutionVenue for CrystalExecutionVenue<T> {
         self.check_health()?;
         let cloid = self
             .existing(
-                &request.client_order_id,
+                &request.internal_order_id,
                 &request.venue_order_id,
                 &request.instrument,
                 request.side,
             )?
             .cloid;
         self.send(
-            request.client_order_id,
+            request.internal_order_id,
             Action::Cancel,
             CrystalCall::Cancel { cloid },
         )
     }
-    fn modify(&mut self, request: ModifyOrderRequest) -> Result<()> {
+    /// One `replaceOrder` call: Crystal cancels the parent and rests the new
+    /// order under the same cloid, or reverts both.
+    fn replace(&mut self, request: ReplaceOrderRequest) -> Result<()> {
         self.check_health()?;
+        let ReplaceOrderRequest { cancel, submit } = request;
+        if submit.instrument != self.params.instrument {
+            return Err(error("Crystal instrument mismatch"));
+        }
+        if self.state.orders.contains_key(&submit.internal_order_id) {
+            return Err(error("internal order ID cannot be reused"));
+        }
+        if submit.side != cancel.side
+            || submit.order_type != OrderType::Limit
+            || submit.time_in_force != TimeInForce::Gtc
+            || !submit.post_only
+        {
+            return Err(error(
+                "Crystal replaces a resting order with a post-only GTC limit on the same side",
+            ));
+        }
         let cloid = self
             .existing(
-                &request.client_order_id,
-                &request.venue_order_id,
-                &request.instrument,
-                request.side,
+                &cancel.internal_order_id,
+                &cancel.venue_order_id,
+                &cancel.instrument,
+                cancel.side,
             )?
             .cloid;
-        let price = self.params.raw_price(request.price)?;
-        let base = self.params.raw_base(request.quantity)?;
-        let size = self.params.resting_size(request.side, price, base)?;
+        let price = self.params.raw_price(submit.price)?;
+        let base = self.params.raw_base(submit.quantity)?;
+        let size = self.params.resting_size(submit.side, price, base)?;
         self.send(
-            request.client_order_id,
-            Action::Modify {
-                price,
-                size,
-                quantity: request.quantity,
+            submit.internal_order_id.clone(),
+            Action::Replace {
+                parent: cancel.internal_order_id,
             },
             CrystalCall::Replace { cloid, price, size },
-        )
+        )?;
+        self.state.orders.insert(
+            submit.internal_order_id,
+            Order {
+                cloid,
+                side: submit.side,
+                raw_price: price,
+                raw_size: size,
+                remaining: submit.quantity,
+                live: false,
+                ioc: false,
+            },
+        );
+        Ok(())
     }
     fn poll(&mut self) -> Vec<OrderEvent> {
         match self.try_poll() {

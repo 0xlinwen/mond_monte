@@ -140,8 +140,7 @@ fn with_revert_reason(events: Vec<KuruOrderEvent>, decoded: &str) -> Vec<KuruOrd
         .into_iter()
         .map(|mut event| {
             if let KuruOrderEvent::Rejected { reason, .. }
-            | KuruOrderEvent::CancelRejected { reason, .. }
-            | KuruOrderEvent::ModifyRejected { reason, .. } = &mut event
+            | KuruOrderEvent::CancelRejected { reason, .. } = &mut event
                 && reason == REVERTED_REASON
             {
                 reason.clone_from(&annotated);
@@ -293,13 +292,13 @@ mod tests {
         let events = vec![
             KuruOrderEvent::Rejected {
                 timestamp: 1,
-                client_order_id: ClientOrderId::from("submit"),
+                internal_order_id: InternalOrderId::from("submit"),
                 reason: REVERTED_REASON.to_owned(),
                 transaction_hash: None,
             },
             KuruOrderEvent::CancelRejected {
                 timestamp: 1,
-                client_order_id: ClientOrderId::from("cancel"),
+                internal_order_id: InternalOrderId::from("cancel"),
                 reason: CANCEL_BATCH_ROLLBACK_REASON.to_owned(),
                 transaction_hash: None,
             },
