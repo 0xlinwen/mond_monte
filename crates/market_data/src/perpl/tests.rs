@@ -71,6 +71,51 @@ fn test_state() -> PerplState {
     }
 }
 
+/// Drive the shared reducer the way the recorder does: map a normalized
+/// payload to its book event and apply it, returning the feed updates.
+impl PerplMarketState {
+    fn payload_updates(
+        &mut self,
+        config: &MarketConfig,
+        event: &DecodedEvent,
+        payload: &NormalizedPayload,
+    ) -> Result<Vec<algo_mm_engine::MarketDataUpdate>> {
+        match BookEvent::from_payload(payload) {
+            Some(book_event) => self.apply(config, book_event, &EventAt::from_event(event)),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn insert_order(&mut self, order: &NormalizedOrder, event: &DecodedEvent) {
+        let payload = NormalizedPayload::OrderPlaced(order.clone());
+        self.payload_updates(&test_market(), event, &payload)
+            .unwrap();
+    }
+
+    fn change_order(&mut self, order: &NormalizedOrder, event: &DecodedEvent) {
+        let payload = NormalizedPayload::OrderChanged(order.clone());
+        self.payload_updates(&test_market(), event, &payload)
+            .unwrap();
+    }
+
+    fn fill_maker_order(&mut self, fill: &NormalizedMakerFill, event: &DecodedEvent) {
+        let payload = NormalizedPayload::MakerOrderFilled(fill.clone());
+        self.payload_updates(&test_market(), event, &payload)
+            .unwrap();
+    }
+
+    fn prune_expired_orders_before(
+        &mut self,
+        config: &MarketConfig,
+        block_number: u64,
+        event: Option<&DecodedEvent>,
+    ) -> Result<Vec<algo_mm_engine::MarketDataUpdate>> {
+        let attrs = event.map(blockchain_attrs_from_event);
+        let timestamp_ns = event.map_or(0, |event| event.timestamp_ns);
+        self.prune_expired_before(config, block_number, timestamp_ns, attrs.as_ref())
+    }
+}
+
 /// A venue over one market. `write` bounds which timestamps are persisted;
 /// `None`s persist everything.
 fn test_venue(write: (Option<i64>, Option<i64>)) -> PerplVenue {
@@ -708,7 +753,7 @@ fn live_maker_fill_trade_uses_taker_side() {
     };
 
     let updates = runtime
-        .live_order_updates(
+        .payload_updates(
             &test_market(),
             &event(
                 RawPayload::MakerOrderFilled(MakerOrderFilled {
@@ -803,4 +848,52 @@ fn default_markets_match_the_checked_in_config() {
         .map(|m| (m.id, m.symbol.clone(), m.price_decimals, m.size_decimals))
         .collect();
     assert_eq!(shipped, fallback);
+}
+
+/// A maker whose settlement fails is removed from the book by the contract
+/// (mainnet block 72917308: account 561's bid, order 26). The live feed was
+/// told, but the recorder's own book kept the order, so every later snapshot
+/// carried it and replays seeded from them held a bid far through the ask.
+#[test]
+fn a_failed_maker_settlement_removes_the_order_from_the_book() {
+    let mut book = test_book();
+    let resting = NormalizedOrder {
+        order_id: 26,
+        account_id: 561,
+        order_type: OrderType::OpenLong,
+        side: BookSide::Buy,
+        price_raw: BigUint::from(814_186u64),
+        lot_raw: BigUint::from(1_180u64),
+        expiry_block: None,
+        locked_balance_cns: None,
+        amount_cns: None,
+        balance_cns: None,
+    };
+    book.insert_order(
+        &resting,
+        &event(
+            RawPayload::OrderBatchCompleted(OrderBatchCompleted { gas_left: 0 }),
+            1,
+        ),
+    );
+    let (mut venue, mut state) = test_driver(book);
+
+    apply(
+        &mut venue,
+        &mut state,
+        event(
+            RawPayload::MakerOrderSettlementFailed(MakerOrderSettlementFailed {
+                perp_id: test_market().id,
+                account_id: 561,
+                order_id: 26,
+                order_type: 0,
+                price_pns: BigUint::from(814_186u64),
+                lot_lns: BigUint::from(1_179u64),
+                reason: 3,
+            }),
+            58,
+        ),
+    );
+
+    assert!(state.markets[0].orders.is_empty());
 }
