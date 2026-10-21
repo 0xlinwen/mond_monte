@@ -1,11 +1,12 @@
+use crate::stale_orders::{RecorderBook, remove_orders_crossed_by};
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_engine::{
-    BookSnapshot, ChangeOrderUpdate, GenericSourceEventType, KuruAddOrderUpdate,
-    KuruCancelOrderUpdate, KuruSourceEventType, KuruTradeOrderUpdate, MarketDataUpdate,
-    MarketDataUpdatePayload, MarketUpdateHeader, OrderUpdate, SourceEventType,
+    BookSnapshot, KuruAddOrderUpdate, KuruCancelOrderUpdate, KuruSourceEventType,
+    KuruTradeOrderUpdate, MarketDataUpdate,
 };
 use algo_mm_feed::{
-    BlockchainAttrs, BookOrder, BookUpdate, FeedBookLevel, OrderBookUpdate, TradeUpdate,
+    BlockchainAttrs, BookOrder, BookUpdate, CrossingEvidence, FeedBookLevel, OrderBookUpdate,
+    TradeUpdate,
 };
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
@@ -126,47 +127,14 @@ impl KuruBookState {
         blockchain_attrs: Option<BlockchainAttrs>,
         instrument: InstrumentId,
     ) -> Result<Vec<MarketDataUpdate>> {
-        // Crossing evidence invalidates resting orders even if their cancel was lost.
-        // Emit real book deltas so replay and live consumers remove the same orders.
-        let stale_ids: Vec<_> = self
-            .orders
-            .values()
-            .filter(|order| action.invalidates(order.side, order.price))
-            .map(|order| order.order_id)
-            .collect();
-        let mut updates = Vec::new();
-        for id in stale_ids {
-            let order = self.orders.remove(&id).expect("selected resting order");
-            let qty_after = self.quantity_at(order.side, order.price);
-            let delta = order_book_update_with_attrs(
-                timestamp,
-                order.side,
-                order.price,
-                qty_after + order.size,
-                qty_after,
-                id,
-                0.0,
-                None,
-                blockchain_attrs.clone(),
-            );
-            updates.push(MarketDataUpdate::new(
-                MarketUpdateHeader::new(
-                    timestamp,
-                    instrument.clone(),
-                    SourceEventType::Generic(GenericSourceEventType::LevelUpdate),
-                ),
-                MarketDataUpdatePayload::Order(OrderUpdate::Change(ChangeOrderUpdate::BookUpdate(
-                    delta,
-                ))),
-            ));
+        // Crossing evidence invalidates resting orders even if their cancel was
+        // lost. Drop them here so this book's snapshots stay clean, but emit
+        // nothing: every consumer's feed applies the same rule itself (see
+        // `Feed::remove_stale_orders`) and logs what it removed.
+        if let Some(evidence) = action.crossing_evidence() {
+            remove_orders_crossed_by(self, evidence);
         }
-        updates.extend(self.apply_observed_action(
-            action,
-            timestamp,
-            blockchain_attrs,
-            instrument,
-        )?);
-        Ok(updates)
+        self.apply_observed_action(action, timestamp, blockchain_attrs, instrument)
     }
 
     fn apply_observed_action(
@@ -415,18 +383,33 @@ fn opposite_side(side: Side) -> Side {
 }
 
 impl KuruIncrementalAction {
-    pub(super) fn invalidates(&self, side: Side, price: f64) -> bool {
-        let evidence_price = match self {
-            Self::OrderCreated(action) if action.resting_order.side != side => {
-                action.resting_order.price
-            }
-            Self::Trade(action) => action.price,
-            _ => return false,
-        };
-        match side {
-            Side::Buy => price > evidence_price,
-            Side::Sell => price < evidence_price,
+    /// What the action proves about the rest of the book: a trade's price, or
+    /// a created order's resting side and price. A cancel proves nothing.
+    pub(super) fn crossing_evidence(&self) -> Option<CrossingEvidence> {
+        match self {
+            Self::OrderCreated(action) => Some(CrossingEvidence::RestingOrder {
+                side: action.resting_order.side,
+                price: action.resting_order.price,
+            }),
+            Self::Trade(action) => Some(CrossingEvidence::Trade {
+                price: action.price,
+            }),
+            Self::OrderCanceled(_) => None,
         }
+    }
+}
+
+impl RecorderBook for KuruBookState {
+    type OrderKey = i64;
+
+    fn resting_orders(&self) -> impl Iterator<Item = (&i64, Side, f64)> {
+        self.orders
+            .iter()
+            .map(|(id, order)| (id, order.side, order.price))
+    }
+
+    fn remove_stale_order(&mut self, key: &i64) {
+        self.orders.remove(key);
     }
 }
 
