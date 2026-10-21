@@ -1,8 +1,12 @@
 pub mod crystal;
 pub mod evm;
+pub mod hellotrade;
 pub mod kuru;
 pub mod kuru2;
 pub mod strategy_key;
+mod worker;
+
+pub use worker::WorkerVenue;
 
 #[cfg(test)]
 mod mock_rpc;
