@@ -72,6 +72,9 @@ pub(super) fn run_live<V: LiveVenue>(
         if let Some(summary) = maybe_handle_cancel_reject_policy(&mut runtime, &mut stats)? {
             return Ok(summary);
         }
+        if runtime.release_expired_feed_holds(now_timestamp_ns()) {
+            runtime.publish_status_if_due(&comms, now_timestamp_ns());
+        }
 
         let message = match client.next_message_timeout(LIVE_NATS_POLL_TIMEOUT) {
             Ok(Some(message)) => message,
@@ -87,39 +90,36 @@ pub(super) fn run_live<V: LiveVenue>(
         match parse_market_data_envelope(&message.payload) {
             Ok(Some(envelope)) => {
                 stats.record_meta(&envelope.meta);
-                if let Some(packet) = envelope.packet {
-                    stats.packets += 1;
-                    let cycles = match runtime.on_market_data_packet(
-                        packet,
-                        action_lifecycle_from_envelope(&envelope.meta, packet_receive_ts),
-                        Some(&envelope.meta),
-                    ) {
-                        Ok(cycles) => cycles,
-                        Err(error) => {
-                            return Err(stop_after_error(
-                                &mut runtime,
-                                &mut stats,
-                                "market_data_error",
-                                error,
-                            ));
-                        }
-                    };
-                    stats.record_market_cycles(&cycles);
-                    if let Err(error) = drain_venue(&mut runtime, &mut stats) {
+                stats.packets += u64::from(envelope.packet.is_some());
+                // Every envelope goes to the runtime, with or without a
+                // packet: one that normalizes to nothing still accounts for
+                // its publisher sequence, and the cancels a gap forces have
+                // to reach the venue like any others.
+                let cycles = match runtime.on_envelope(envelope, packet_receive_ts) {
+                    Ok(cycles) => cycles,
+                    Err(error) => {
                         return Err(stop_after_error(
                             &mut runtime,
                             &mut stats,
-                            "venue_error",
+                            "market_data_error",
                             error,
                         ));
                     }
-                    if let Some(summary) =
-                        maybe_handle_cancel_reject_policy(&mut runtime, &mut stats)?
-                    {
-                        return Ok(summary);
-                    }
-                    runtime.publish_status_if_due(&comms, now_timestamp_ns());
+                };
+                stats.record_market_cycles(&cycles);
+                if let Err(error) = drain_venue(&mut runtime, &mut stats) {
+                    return Err(stop_after_error(
+                        &mut runtime,
+                        &mut stats,
+                        "venue_error",
+                        error,
+                    ));
                 }
+                if let Some(summary) = maybe_handle_cancel_reject_policy(&mut runtime, &mut stats)?
+                {
+                    return Ok(summary);
+                }
+                runtime.publish_status_if_due(&comms, now_timestamp_ns());
             }
             Ok(None) => stats.heartbeats += 1,
             Err(error) => {
@@ -391,6 +391,7 @@ pub(super) struct LiveRuntime<V: LiveVenue> {
     /// Validity as of the last packet, so the seeded transition is logged once.
     feeds_valid: bool,
     pub(super) strategy_log: strategy_control::StrategyLog,
+    feed_sequences: FeedSequences,
 }
 
 impl<V: LiveVenue> LiveRuntime<V> {
@@ -419,6 +420,7 @@ impl<V: LiveVenue> LiveRuntime<V> {
             shutdown_grace,
             feeds_valid: false,
             strategy_log: strategy_control::StrategyLog::disabled(),
+            feed_sequences: FeedSequences::default(),
         })
     }
 
@@ -457,6 +459,69 @@ impl<V: LiveVenue> LiveRuntime<V> {
         self.shutdown_grace
     }
 
+    /// Let go of any feed whose hold for lost messages has run out. Driven by
+    /// the loop's clock rather than by arriving data, so a feed that went quiet
+    /// right after its gap still comes back on time. Releasing cancels nothing:
+    /// the strategy requotes on its next packet. Returns whether any feed was
+    /// released, which the loop publishes a status for: this runs on the idle
+    /// path, where no packet follows to carry the change out.
+    fn release_expired_feed_holds(&mut self, now_ns: u64) -> bool {
+        let released = self
+            .feed_sequences
+            .release_expired(&mut self.runner.engine.market_data, now_ns);
+        for hold in &released {
+            report_feed_hold(
+                hold,
+                "live",
+                &mut self.strategy_log,
+                &mut self.status_dirty,
+                now_ns,
+            );
+        }
+        !released.is_empty()
+    }
+
+    /// Take one envelope: account for its publisher sequence, then apply the
+    /// packet it carries, if any. The sequence belongs to the envelope rather
+    /// than to the packet, and an envelope whose updates normalize to nothing
+    /// carries no packet while still having consumed one, so the loop hands
+    /// every envelope here and nothing else reads the sequence.
+    pub(super) fn on_envelope(
+        &mut self,
+        envelope: ParsedEnvelope,
+        packet_receive_ts: u64,
+    ) -> Result<Vec<StrategyEngineCycle>, CliError> {
+        let mut cycles = Vec::new();
+        let now = now_timestamp_ns();
+        if let Some(hold) =
+            self.feed_sequences
+                .observe(&mut self.runner.engine.market_data, &envelope.meta, now)
+            && let Some(trigger) = report_feed_hold(
+                &hold,
+                "live",
+                &mut self.strategy_log,
+                &mut self.status_dirty,
+                now,
+            )
+        {
+            cycles.push(
+                self.runner
+                    .cancel_all_for_invalid_feed(now, trigger)
+                    .map_err(|error| CliError::Live(format!("{error:?}")))?,
+            );
+            self.record_market_cycles(&cycles);
+        }
+        let Some(packet) = envelope.packet else {
+            return Ok(cycles);
+        };
+        cycles.extend(self.on_market_data_packet(
+            packet,
+            action_lifecycle_from_envelope(&envelope.meta, packet_receive_ts),
+            Some(&envelope.meta),
+        )?);
+        Ok(cycles)
+    }
+
     fn on_market_data_packet(
         &mut self,
         packet: MarketDataPacket,
@@ -465,21 +530,23 @@ impl<V: LiveVenue> LiveRuntime<V> {
     ) -> Result<Vec<StrategyEngineCycle>, CliError> {
         let mut cycles = Vec::new();
         let now = now_timestamp_ns();
-        // Marked before the packet is applied, so a stale packet cannot price
-        // an order and a fresh one releases the hold in the same cycle.
-        if let Some(change) = update_feed_age(&mut self.runner.engine.market_data, &packet, now) {
-            println!("live {}", change.message());
-            self.status_dirty = true;
-            if matches!(change, FeedAgeChange::Fresh { .. }) {
-                self.strategy_log.info(now, change.message());
-            } else {
-                self.strategy_log.error(now, change.message());
-                cycles.push(
-                    self.runner
-                        .cancel_all_for_stale_feed(now)
-                        .map_err(|error| CliError::Live(format!("{error:?}")))?,
-                );
-            }
+        // Marked before the packet is applied, so data the strategy cannot
+        // trust never prices an order, and recovering releases the hold in the
+        // same cycle.
+        if let Some(hold) = update_feed_age(&mut self.runner.engine.market_data, &packet, now)
+            && let Some(trigger) = report_feed_hold(
+                &hold,
+                "live",
+                &mut self.strategy_log,
+                &mut self.status_dirty,
+                now,
+            )
+        {
+            cycles.push(
+                self.runner
+                    .cancel_all_for_invalid_feed(now, trigger)
+                    .map_err(|error| CliError::Live(format!("{error:?}")))?,
+            );
         }
         let crossed_before = self.runner.engine.crossed_feeds().clone();
         if let Some(packet) =
