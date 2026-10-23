@@ -2,39 +2,60 @@ use super::abi::{address, call, read_uint, signature, uint};
 use super::events::{FILL, ORDERS, TRADE};
 use super::{
     CrystalLog, CrystalMarketParams, CrystalReceipt, CrystalTransport, MONAD_CHAIN_ID, Result,
-    error,
+    SendWaker, error,
 };
 use crate::evm::fees::{FeeCaps, GasFees};
 use crate::evm::hex::parse_hex_u64;
 use crate::evm::nonce::{NonceSequence, is_nonce_error};
 pub(super) use crate::evm::rpc::JsonRpc;
+use crate::evm::sync_send::{MAX_SEND_DURATION, SendOutcome, SignedTransaction, SyncSender};
 use crate::kuru::{Eip1559Transaction, EvmLocalSigner};
-use algo_mm_core::InstrumentId;
+use algo_mm_core::{ActionLifecycleTimestamps, InstrumentId};
 use algo_mm_execution::ExecutionError;
 use serde_json::{Value, json};
-use sha3::{Digest, Keccak256};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// How often polling checks the account's confirmed nonce for another sender.
 const RPC_TIMEOUT: Duration = Duration::from_secs(20);
+/// How often polling checks the account's confirmed nonce for another sender.
 const OUTSIDE_SENDER_CHECK: Duration = Duration::from_secs(5);
 const OUTSIDE_SENDER: &str = "Crystal account nonce used outside this transport";
+/// Blocks one poll loads at most, so catching up never stalls the worker.
+const MAX_BLOCKS_PER_POLL: u64 = 32;
 
 /// Private keys are supplied explicitly; this type deliberately has no Debug.
 pub struct CrystalRpcConfig {
     pub rpc_url: String,
     pub private_key_hex: String,
     pub router_address: String,
-    pub confirmations: u64,
-    pub gas_limit_cap: u64,
     pub fees: FeeCaps,
     pub pending_timeout: Duration,
 }
 
-#[derive(Clone)]
+/// A transaction this transport sent that polling has not returned yet.
 struct Pending {
     submitted: Instant,
+    /// The newest block seen when it was signed. It lands in a later block,
+    /// so polling may load up to this one without missing it.
+    after_block: u64,
+    state: SendState,
+}
+
+enum SendState {
+    /// The sync send has not returned.
+    InFlight,
+    /// The send got no receipt; polling asks for it by hash.
+    Unconfirmed,
+    /// The receipt, from the send or from polling.
+    Executed(Value),
+}
+
+/// What a send thread reports when its call returns.
+struct Sent {
+    hash: String,
+    outcome: SendOutcome<Value>,
+    timing: ActionLifecycleTimestamps,
 }
 
 /// What the router reports for a market, decoded from `getMarket` and the two
@@ -113,18 +134,32 @@ impl CrystalMarketParams {
     }
 }
 
+/// Sends on the shared [`SyncSender`] and reports each transaction as soon as
+/// its block executes: there is no wait for confirmations, so a reorg after
+/// that is not undone, only detected (the poll then fails). Polling loads
+/// blocks in order, and never past a block that a send still in flight could
+/// land in, so this account's own transactions and other users' fills of its
+/// orders come back in chain order.
 pub struct CrystalRpcTransport {
     rpc: JsonRpc,
     config: CrystalRpcConfig,
     fees: GasFees,
     signer: EvmLocalSigner,
+    sender: SyncSender,
+    sent_tx: mpsc::Sender<Sent>,
+    sent_rx: mpsc::Receiver<Sent>,
+    waker: Option<SendWaker>,
     market: String,
-    nonces: NonceSequence,
     next_block: u64,
     anchor: Option<(u64, String)>,
+    /// The newest block number seen; a transaction signed now lands after it.
+    head: u64,
     pending: HashMap<String, Pending>,
-    uncertain_send: Option<String>,
-    /// Set when another sender used this account; the venue then stops.
+    timings: Vec<(String, ActionLifecycleTimestamps)>,
+    /// The last poll left blocks it could have loaded for the next one.
+    behind: bool,
+    /// Set when a send is refused or another sender used this account; the
+    /// venue then stops.
     fault: Option<ExecutionError>,
     last_outside_sender_check: Option<Instant>,
 }
@@ -135,29 +170,18 @@ impl CrystalRpcTransport {
     pub fn new(config: CrystalRpcConfig, params: &CrystalMarketParams) -> Result<Self> {
         params.validate()?;
         address(&config.router_address)?;
-        if config.confirmations == 0
-            || config.gas_limit_cap == 0
-            || config.pending_timeout.is_zero()
-        {
+        if config.fees.validate().is_err() {
             return Err(error("invalid Crystal RPC limits"));
+        }
+        if config.pending_timeout <= MAX_SEND_DURATION {
+            return Err(error(format!(
+                "Crystal pending timeout must exceed {}s, the longest a send can run",
+                MAX_SEND_DURATION.as_secs()
+            )));
         }
         let signer = EvmLocalSigner::from_private_key_hex(&config.private_key_hex)
             .map_err(|_| error("invalid EVM signing key"))?;
-        let rpc = JsonRpc::new(config.rpc_url.clone(), Some(RPC_TIMEOUT))?;
-        let mut client = Self {
-            fees: GasFees::start(config.fees, &rpc)?,
-            rpc,
-            config,
-            signer,
-            market: params.market_address.clone(),
-            nonces: NonceSequence::default(),
-            next_block: 0,
-            anchor: None,
-            pending: HashMap::new(),
-            uncertain_send: None,
-            fault: None,
-            last_outside_sender_check: None,
-        };
+        let mut client = Self::unchecked(config, signer, params.market_address.clone())?;
         if client.number("eth_chainId", json!([]))? != MONAD_CHAIN_ID {
             return Err(error("Crystal RPC is not Monad mainnet (143)"));
         }
@@ -200,7 +224,7 @@ impl CrystalRpcTransport {
                 "Crystal account has pending transactions; reconcile them before starting",
             ));
         }
-        client.nonces = NonceSequence::starting_at(next_nonce);
+        client.sender.start_nonces_at(next_nonce);
         let head = client.number("eth_blockNumber", json!([]))?;
         // Start after the startup head. Replaying older fills could collide with
         // newly allocated cloIds even though those old orders are now closed.
@@ -210,11 +234,39 @@ impl CrystalRpcTransport {
             json!([format!("0x{block:x}"), false]),
         )?;
         client.anchor = Some((block, string(&header, "hash")?.to_owned()));
+        client.head = block;
         client.next_block = block
             .checked_add(1)
             .ok_or_else(|| error("block overflow"))?;
         Ok(client)
     }
+
+    /// A transport with no startup checks run and no nonce sequence started.
+    fn unchecked(config: CrystalRpcConfig, signer: EvmLocalSigner, market: String) -> Result<Self> {
+        let rpc = JsonRpc::new(config.rpc_url.clone(), Some(RPC_TIMEOUT))?;
+        let sender = SyncSender::new("Crystal", &config.rpc_url, NonceSequence::default())?;
+        let (sent_tx, sent_rx) = mpsc::channel();
+        Ok(Self {
+            fees: GasFees::start(config.fees, &rpc)?,
+            rpc,
+            config,
+            signer,
+            sender,
+            sent_tx,
+            sent_rx,
+            waker: None,
+            market,
+            next_block: 0,
+            anchor: None,
+            head: 0,
+            pending: HashMap::new(),
+            timings: Vec::new(),
+            behind: false,
+            fault: None,
+            last_outside_sender_check: None,
+        })
+    }
+
     pub fn address(&self) -> String {
         self.signer.address_hex()
     }
@@ -229,7 +281,7 @@ impl CrystalRpcTransport {
         {
             return Ok(());
         }
-        let Some(issued_end) = self.nonces.issued_end() else {
+        let Some(issued_end) = self.sender.issued_end() else {
             return Ok(());
         };
         let confirmed =
@@ -267,6 +319,119 @@ impl CrystalRpcTransport {
             .nullable::<Value>(method, params)?
             .unwrap_or(Value::Null))
     }
+
+    /// Take in what finished sends reported. A refused send never lands, but
+    /// any refusal stops the transport, as it does on Kuru.
+    fn collect_sent(&mut self) -> Result<()> {
+        while let Ok(Sent {
+            hash,
+            outcome,
+            timing,
+        }) = self.sent_rx.try_recv()
+        {
+            self.timings.push((hash.clone(), timing));
+            let Some(pending) = self.pending.get_mut(&hash) else {
+                continue;
+            };
+            match outcome {
+                SendOutcome::Receipt(receipt) if is_full_receipt(&receipt) => {
+                    pending.state = SendState::Executed(receipt)
+                }
+                // Polling places a receipt in its block by hash and index;
+                // without them, ask for the full receipt.
+                SendOutcome::Receipt(_) | SendOutcome::Unconfirmed => {
+                    pending.state = SendState::Unconfirmed
+                }
+                SendOutcome::Refused(refusal) => {
+                    self.pending.remove(&hash);
+                    // A nonce error means this account's sequence no longer
+                    // matches the chain.
+                    let fault = if is_nonce_error(&refusal.message) {
+                        error(format!("{OUTSIDE_SENDER}: {}", refusal.message))
+                    } else {
+                        error(format!("Crystal send refused: {}", refusal.message))
+                    };
+                    self.fault.get_or_insert(fault);
+                }
+            }
+        }
+        self.fault.clone().map_or(Ok(()), Err)
+    }
+
+    /// The `eth_getLogs` topics for this account's order events on this market:
+    /// any of the three event signatures, then the market, then the owner.
+    fn log_filter(&self) -> Result<Value> {
+        let signatures: Vec<_> = [ORDERS, FILL, TRADE]
+            .iter()
+            .map(|s| format!("0x{}", hex::encode(signature(s))))
+            .collect();
+        Ok(json!([
+            signatures,
+            format!("0x{}", hex::encode(address(&self.market)?)),
+            format!("0x{}", hex::encode(address(&self.address())?)),
+        ]))
+    }
+
+    /// Whether `eth_getLogs` with `filter` returns `log`.
+    fn matches_filter(&self, log: &Value, filter: &Value) -> bool {
+        let same = |a: &Value, b: &Value| {
+            a.as_str()
+                .zip(b.as_str())
+                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+        };
+        let topics = &log["topics"];
+        same(&log["address"], &json!(self.config.router_address))
+            && filter[0]
+                .as_array()
+                .is_some_and(|signatures| signatures.iter().any(|s| same(&topics[0], s)))
+            && same(&topics[1], &filter[1])
+            && same(&topics[2], &filter[2])
+    }
+
+    /// Ask for the receipts of sends that got none, and check every pending
+    /// transaction's deadline. Returns the receipts by block, and the last
+    /// block polling may load without passing a transaction still unaccounted
+    /// for.
+    fn pending_receipts(&mut self, head: u64) -> Result<(HashMap<u64, Vec<Value>>, u64)> {
+        let unconfirmed: Vec<String> = self
+            .pending
+            .iter()
+            .filter(|(_, pending)| matches!(pending.state, SendState::Unconfirmed))
+            .map(|(hash, _)| hash.clone())
+            .collect();
+        for hash in unconfirmed {
+            let receipt = self.rpc("eth_getTransactionReceipt", json!([hash]))?;
+            if !receipt.is_null()
+                && let Some(pending) = self.pending.get_mut(&hash)
+            {
+                pending.state = SendState::Executed(receipt);
+            }
+        }
+        let mut by_block: HashMap<u64, Vec<Value>> = HashMap::new();
+        let mut limit = head;
+        for (hash, pending) in &self.pending {
+            let SendState::Executed(receipt) = &pending.state else {
+                if pending.submitted.elapsed() > self.config.pending_timeout {
+                    return Err(error(
+                        "Crystal pending transaction timed out; reconcile nonce and receipt before restart",
+                    ));
+                }
+                limit = limit.min(pending.after_block);
+                continue;
+            };
+            if !string(receipt, "transactionHash")?.eq_ignore_ascii_case(hash) {
+                return Err(error("Crystal receipt transaction hash mismatch"));
+            }
+            let block = parse_hex_u64(string(receipt, "blockNumber")?)?;
+            if block < self.next_block {
+                return Err(error(
+                    "late Crystal receipt behind event cursor; reconciliation required",
+                ));
+            }
+            by_block.entry(block).or_default().push(receipt.clone());
+        }
+        Ok((by_block, limit))
+    }
 }
 
 impl CrystalTransport for CrystalRpcTransport {
@@ -274,35 +439,18 @@ impl CrystalTransport for CrystalRpcTransport {
         self.fault.clone()
     }
 
-    fn send(&mut self, data: Vec<u8>) -> Result<String> {
-        if self.uncertain_send.is_some() {
-            return Err(error(
-                "previous Crystal broadcast is uncertain; reconcile before sending again",
-            ));
-        }
+    fn send(&mut self, data: Vec<u8>, gas_limit: u64) -> Result<String> {
         if let Some(fault) = &self.fault {
             return Err(fault.clone());
         }
         let (max_fee_per_gas, max_priority_fee_per_gas) = self.fees.current();
-        let gas = self.number("eth_estimateGas",json!([{
-            "from":self.address(),"to":self.config.router_address,"data":format!("0x{}",hex::encode(&data)),
-            "value":"0x0","maxFeePerGas":format!("0x{max_fee_per_gas:x}"),
-            "maxPriorityFeePerGas":format!("0x{max_priority_fee_per_gas:x}")
-        }]))?;
-        let gas_limit = gas
-            .checked_add(gas / 5)
-            .ok_or_else(|| error("gas overflow"))?;
-        if gas_limit > self.config.gas_limit_cap {
-            return Err(error("Crystal estimated gas exceeds configured cap"));
-        }
         let word = address(&self.config.router_address)?;
         // The sequence is local: a node's pending count can omit a transaction
-        // this transport broadcast moments earlier (see `evm::nonce`).
-        let owner = self.address();
-        let rpc = &self.rpc;
+        // this transport sent moments earlier (see `evm::nonce`).
+        let (rpc, owner) = (&self.rpc, self.address());
         let nonce = self
-            .nonces
-            .allocate(|| rpc.hex_u64("eth_getTransactionCount", json!([owner, "pending"])))?;
+            .sender
+            .next_nonce(|| rpc.hex_u64("eth_getTransactionCount", json!([owner, "pending"])))?;
         let transaction = Eip1559Transaction {
             chain_id: MONAD_CHAIN_ID,
             nonce,
@@ -313,47 +461,48 @@ impl CrystalTransport for CrystalRpcTransport {
             value: 0,
             data,
         };
-        let signed = match self.signer.sign_eip1559(&transaction) {
-            Ok(signed) => signed,
+        let raw = match self.signer.sign_eip1559(&transaction) {
+            Ok(raw) => raw,
             Err(_) => {
-                self.nonces.release(nonce);
+                self.sender.release_nonce(nonce);
                 return Err(error("Crystal transaction signing failed"));
             }
         };
-        let hash = format!("0x{}", hex::encode(Keccak256::digest(&signed)));
-        // Once broadcast starts, failure is ambiguous. Keep the nonce and the
-        // local hash instead of issuing a false order rejection.
+        let signed = SignedTransaction::new(raw, nonce);
+        let hash = signed.hash.clone();
+        let (sent, waker, sent_hash) = (self.sent_tx.clone(), self.waker.clone(), hash.clone());
+        let started = self
+            .sender
+            .send(signed, format!("nonce {nonce}"), move |outcome, timing| {
+                let _ = sent.send(Sent {
+                    hash: sent_hash,
+                    outcome,
+                    timing,
+                });
+                if let Some(waker) = waker {
+                    waker();
+                }
+            });
+        if let Err(refused) = started {
+            // Nothing was sent, but the sender only refuses once sends have
+            // stopped completing.
+            let fault = error(format!("Crystal send not started: {refused}"));
+            self.fault = Some(fault.clone());
+            return Err(fault);
+        }
         self.pending.insert(
             hash.clone(),
             Pending {
                 submitted: Instant::now(),
+                after_block: self.head,
+                state: SendState::InFlight,
             },
         );
-        let result = self.rpc(
-            "eth_sendRawTransaction",
-            json!([format!("0x{}", hex::encode(signed))]),
-        );
-        // A nonce error is the node's definite refusal: nothing was broadcast,
-        // and this account's sequence no longer matches the chain.
-        if let Err(refusal) = &result
-            && is_nonce_error(&refusal.to_string())
-        {
-            self.pending.remove(&hash);
-            let fault = error(format!("{OUTSIDE_SENDER}: {refusal}"));
-            self.fault = Some(fault.clone());
-            return Err(fault);
-        }
-        if !result.as_ref().is_ok_and(|value| {
-            value
-                .as_str()
-                .is_some_and(|v| v.eq_ignore_ascii_case(&hash))
-        }) {
-            self.uncertain_send = Some(hash.clone());
-        }
         Ok(hash)
     }
 
     fn poll(&mut self) -> Result<Vec<CrystalReceipt>> {
+        self.collect_sent()?;
         self.check_outside_sender()?;
         if let Some((block, hash)) = &self.anchor {
             let header = self.rpc(
@@ -362,64 +511,78 @@ impl CrystalTransport for CrystalRpcTransport {
             )?;
             if string(&header, "hash")? != hash {
                 return Err(error(
-                    "Crystal confirmed chain reorganization; reconciliation required",
+                    "Crystal chain reorganization; reconciliation required",
                 ));
             }
         }
         let head = self.number("eth_blockNumber", json!([]))?;
-        let safe = head
-            .checked_sub(self.config.confirmations)
-            .ok_or_else(|| error("not enough confirmed blocks"))?;
-        let mut pending_by_block: HashMap<u64, Vec<Value>> = HashMap::new();
-        for (hash, pending) in &self.pending {
-            let receipt = self.rpc("eth_getTransactionReceipt", json!([hash]))?;
-            if receipt.is_null() {
-                if pending.submitted.elapsed() > self.config.pending_timeout {
-                    return Err(error(
-                        "Crystal pending transaction timed out; reconcile nonce and receipt before restart",
-                    ));
-                }
-            } else {
-                if !string(&receipt, "transactionHash")?.eq_ignore_ascii_case(hash) {
-                    return Err(error("Crystal receipt transaction hash mismatch"));
-                }
-                let block = parse_hex_u64(string(&receipt, "blockNumber")?)?;
-                if block < self.next_block {
-                    return Err(error(
-                        "late Crystal receipt behind event cursor; reconciliation required",
-                    ));
-                }
-                pending_by_block.entry(block).or_default().push(receipt);
-            }
-        }
-        let stop = safe.min(self.next_block.saturating_add(31));
+        // Nodes behind a load balancer can disagree; keep the newest seen.
+        self.head = self.head.max(head);
+        let (mut pending_by_block, limit) = self.pending_receipts(head)?;
+        let stop = limit.min(self.next_block.saturating_add(MAX_BLOCKS_PER_POLL - 1));
         let mut output = Vec::new();
         let mut anchor = self.anchor.clone();
+        let mut loaded = None;
+        // Set when a block is not ready on the node that answered, to retry soon.
+        let mut retry = false;
         for block in self.next_block..=stop {
             let header = self.rpc(
                 "eth_getBlockByNumber",
                 json!([format!("0x{block:x}"), false]),
             )?;
+            if header.is_null() {
+                // Behind a load balancer, this node has not seen the head yet.
+                retry = true;
+                break;
+            }
             let hash = string(&header, "hash")?;
-            if let Some((_, prev)) = &anchor {
-                if string(&header, "parentHash")? != prev {
-                    return Err(error("Crystal block parent mismatch"));
+            if let Some((_, prev)) = &anchor
+                && string(&header, "parentHash")? != prev
+            {
+                return Err(error("Crystal block parent mismatch"));
+            }
+            let receipts = pending_by_block.remove(&block).unwrap_or_default();
+            let stale: Vec<String> = receipts
+                .iter()
+                .filter(|receipt| receipt["blockHash"].as_str() != Some(hash))
+                .filter_map(|receipt| receipt["transactionHash"].as_str().map(str::to_owned))
+                .collect();
+            if !stale.is_empty() {
+                // The node that ran the send saw another block at this height.
+                // Ask for those receipts again rather than trust either.
+                for hash in stale {
+                    if let Some(pending) = self.pending.get_mut(&hash) {
+                        pending.state = SendState::Unconfirmed;
+                    }
                 }
+                retry = true;
+                break;
             }
             let timestamp = parse_hex_u64(string(&header, "timestamp")?)?
                 .checked_mul(1_000_000_000)
                 .ok_or_else(|| error("timestamp overflow"))?;
-            let topics: Vec<_> = [ORDERS, FILL, TRADE]
-                .iter()
-                .map(|s| format!("0x{}", hex::encode(signature(s))))
-                .collect();
-            let logs = self.rpc("eth_getLogs",json!([{"address":self.config.router_address,"blockHash":hash,"topics":[topics,
-                format!("0x{}",hex::encode(address(&self.market)?)),format!("0x{}",hex::encode(address(&self.address())?))]}]))?;
-            let mut transactions: BTreeMap<u64, CrystalReceipt> = BTreeMap::new();
-            for log in logs
+            let filter = self.log_filter()?;
+            let logs = self.rpc(
+                "eth_getLogs",
+                json!([{"address": self.config.router_address, "blockHash": hash, "topics": filter}]),
+            )?;
+            let logs = logs
                 .as_array()
-                .ok_or_else(|| error("invalid Crystal logs result"))?
-            {
+                .ok_or_else(|| error("invalid Crystal logs result"))?;
+            // A node answers `[]` for a block hash it does not have, so an empty
+            // answer is only trusted once the block is behind the head, and
+            // never when this account's own receipt has a log it should match.
+            let ours_logged = receipts.iter().any(|receipt| {
+                receipt["logs"]
+                    .as_array()
+                    .is_some_and(|logs| logs.iter().any(|log| self.matches_filter(log, &filter)))
+            });
+            if logs.is_empty() && (block >= head || ours_logged) {
+                retry = ours_logged;
+                break;
+            }
+            let mut transactions: BTreeMap<u64, CrystalReceipt> = BTreeMap::new();
+            for log in logs {
                 if string(log, "blockHash")? != hash {
                     return Err(error("Crystal log block mismatch"));
                 }
@@ -441,10 +604,7 @@ impl CrystalTransport for CrystalRpcTransport {
                         .map_err(|_| error("invalid Crystal log"))?,
                 );
             }
-            for receipt in pending_by_block.remove(&block).unwrap_or_default() {
-                if string(&receipt, "blockHash")? != hash {
-                    return Err(error("Crystal receipt block mismatch"));
-                }
+            for receipt in receipts {
                 let position = parse_hex_u64(string(&receipt, "transactionIndex")?)?;
                 let status = parse_hex_u64(string(&receipt, "status")?)?;
                 if status > 1 {
@@ -469,21 +629,56 @@ impl CrystalTransport for CrystalRpcTransport {
                 output.push(receipt);
             }
             anchor = Some((block, hash.to_owned()));
+            loaded = Some(block);
         }
         // Do not advance any cursor or drop pending hashes until the full poll
         // succeeds. This permits retries without losing earlier blocks.
         for receipt in &output {
             self.pending.remove(&receipt.transaction_hash);
-            if self.uncertain_send.as_ref() == Some(&receipt.transaction_hash) {
-                self.uncertain_send = None;
-            }
         }
         self.anchor = anchor;
-        if stop >= self.next_block {
-            self.next_block = stop.checked_add(1).ok_or_else(|| error("block overflow"))?;
+        if let Some(block) = loaded {
+            self.next_block = block
+                .checked_add(1)
+                .ok_or_else(|| error("block overflow"))?;
         }
+        // More can load now if this poll hit its block cap, a block was not
+        // ready on the node that answered, or a receipt is for a block this
+        // node has not reached. A send still in flight wakes the worker itself
+        // when it returns.
+        self.behind = retry
+            || (loaded == Some(stop) && stop < limit)
+            || pending_by_block.keys().any(|&block| block > head);
         Ok(output)
     }
+
+    fn send_timings(&mut self) -> Vec<(String, ActionLifecycleTimestamps)> {
+        // A refusal recorded here surfaces through `fault`.
+        let _ = self.collect_sent();
+        std::mem::take(&mut self.timings)
+    }
+
+    fn on_send_done(&mut self, waker: SendWaker) {
+        self.waker = Some(waker);
+    }
+
+    fn behind(&self) -> bool {
+        self.behind
+    }
+}
+
+/// Whether a receipt has every field polling reads.
+fn is_full_receipt(receipt: &Value) -> bool {
+    [
+        "transactionHash",
+        "blockNumber",
+        "blockHash",
+        "transactionIndex",
+        "status",
+    ]
+    .iter()
+    .all(|key| receipt[key].is_string())
+        && receipt["logs"].is_array()
 }
 
 fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
