@@ -15,16 +15,21 @@ use algo_mm_core::{
     InstrumentId, InternalOrderId, OrderId, OrderType, Side, TimeInForce, Timestamp, VenueOrderId,
 };
 use algo_mm_engine::{
-    BookSnapshot, MarketDataPacket, MarketDataUpdate, MarketDataUpdatePayload, TradeOrderUpdate,
+    BookSnapshot, MarketDataPacket, MarketDataUpdate, MarketDataUpdatePayload, SourceExchange,
+    TradeOrderUpdate,
 };
 use algo_mm_execution::{
     CancelOrderRequest, ExecutionError, ExecutionVenue, FillLiquidity, Gateway, GenericCancel,
     GenericOrder, GenericReplace, OrderEvent, ReplaceOrderRequest, SubmitOrderRequest,
 };
-use algo_mm_feed::{BookOrder, FeedBookLevel, OrderBookUpdate, TradeUpdate};
+use algo_mm_feed::{
+    BookOrder, CrossingEvidence, FeedBookLevel, OrderBookUpdate, OrderKeyedBook, TradeUpdate,
+    remove_orders_crossed_by,
+};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io,
+    ops::Bound,
     path::Path,
 };
 
@@ -67,6 +72,9 @@ enum DueAction {
     OrderEvent(usize),
 }
 
+/// A level's side and price. The price is stored in `f64::total_cmp` order
+/// (negative prices first, NaN last), so on each side the keys sort by price
+/// for every price, and a price range is one range of keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct LevelKey {
     side: u8,
@@ -74,10 +82,17 @@ struct LevelKey {
 }
 
 impl LevelKey {
+    const SIGN: u64 = 1 << 63;
+
     fn new(side: Side, price: f64) -> Self {
+        let bits = price.to_bits();
         Self {
             side: side_rank(side),
-            price: price.to_bits(),
+            price: if bits & Self::SIGN == 0 {
+                bits | Self::SIGN
+            } else {
+                !bits
+            },
         }
     }
 
@@ -89,7 +104,30 @@ impl LevelKey {
     }
 
     fn price(self) -> f64 {
-        f64::from_bits(self.price)
+        f64::from_bits(if self.price & Self::SIGN == 0 {
+            !self.price
+        } else {
+            self.price & !Self::SIGN
+        })
+    }
+
+    /// The keys on `side` priced within `prices`. An unbounded end is the
+    /// side's first or last key.
+    fn range(side: Side, (low, high): (Bound<f64>, Bound<f64>)) -> (Bound<Self>, Bound<Self>) {
+        let key = |price| Self::new(side, price);
+        let first = Self {
+            side: side_rank(side),
+            price: 0,
+        };
+        let last = Self {
+            side: side_rank(side),
+            price: u64::MAX,
+        };
+        let bound = |price: Bound<f64>, end| match price {
+            Bound::Unbounded => Bound::Included(end),
+            price => price.map(key),
+        };
+        (bound(low, first), bound(high, last))
     }
 }
 
@@ -116,6 +154,9 @@ enum CrossedRealLiquidity {
 pub struct OrderBookExchangeSimulator {
     instrument: InstrumentId,
     config: OrderBookExchangeSimulatorConfig,
+    /// Whether the venue is order-by-order, so updates remove the real orders
+    /// they prove stale, as the strategy's feed does.
+    removes_stale_orders: bool,
     next_request_sequence: u64,
     next_exchange_order_sequence: u64,
     next_fill_sequence: u64,
@@ -143,8 +184,10 @@ impl OrderBookExchangeSimulator {
         config: OrderBookExchangeSimulatorConfig,
     ) -> Self {
         config.assert_valid();
+        let instrument = instrument.into();
         Self {
-            instrument: instrument.into(),
+            removes_stale_orders: SourceExchange::from_instrument(&instrument).is_order_by_order(),
+            instrument,
             config,
             next_request_sequence: 1,
             next_exchange_order_sequence: 1,
@@ -484,14 +527,22 @@ impl OrderBookExchangeSimulator {
             self.on_book_snapshot(snapshot);
             return;
         }
-        if self.on_trade_order_update(update) {
-            return;
+        if !self.on_trade_order_update(update) {
+            if let Some(trade) = update.as_trade_update() {
+                self.on_trade_update(update.instrument(), trade);
+            }
+            if let Some(order_update) = update.as_order_book_update() {
+                self.on_order_book_update(update.instrument(), order_update);
+            }
         }
-        if let Some(trade) = update.as_trade_update() {
-            self.on_trade_update(update.instrument(), trade);
-        }
-        if let Some(order_update) = update.as_order_book_update() {
-            self.on_order_book_update(update.instrument(), order_update);
+        // The rule the strategy's feed applies (`Feed::remove_stale_orders`).
+        // Without it a stale order the feed no longer shows would keep
+        // rejecting post-only orders that cross it and absorb fills ahead of
+        // ours.
+        if self.removes_stale_orders {
+            for evidence in update.crossing_evidence().into_iter().flatten() {
+                remove_orders_crossed_by(self, evidence);
+            }
         }
     }
 
@@ -1550,6 +1601,41 @@ impl OrderBookExchangeSimulator {
         let sequence = self.next_fill_sequence;
         self.next_fill_sequence += 1;
         format!("sim-fill-{sequence}")
+    }
+}
+
+/// The simulator's real orders, so updates remove the ones they prove stale
+/// as the strategy's feed does. Simulated orders queued behind a removed
+/// order move up, as on a cancel.
+impl OrderKeyedBook for OrderBookExchangeSimulator {
+    type OrderKey = OrderId;
+
+    fn resting_orders(&self) -> impl Iterator<Item = (&OrderId, Side, f64)> {
+        self.real_queues.iter().flat_map(|(key, queue)| {
+            queue
+                .iter()
+                .map(move |order_id| (order_id, key.side(), key.price()))
+        })
+    }
+
+    /// Level keys sort by side, then price, so each side's crossed prices
+    /// are one range of keys. Each level found is still checked with
+    /// `crosses`, so the range only narrows the search: a level the rule
+    /// does not cross, such as one priced NaN, is never removed.
+    fn orders_crossed_by(&self, evidence: CrossingEvidence) -> Vec<OrderId> {
+        [Side::Buy, Side::Sell]
+            .into_iter()
+            .filter_map(|side| Some((side, evidence.crossed_prices(side)?)))
+            .flat_map(|(side, prices)| self.real_queues.range(LevelKey::range(side, prices)))
+            .filter(|(key, _)| evidence.crosses(key.side(), key.price()))
+            .flat_map(|(_, queue)| queue.iter().cloned())
+            .collect()
+    }
+
+    fn remove_stale_order(&mut self, order_id: &OrderId) {
+        if let Some(key) = self.real_order_locations.get(order_id).copied() {
+            self.remove_real_order_from_key(order_id, key);
+        }
     }
 }
 
