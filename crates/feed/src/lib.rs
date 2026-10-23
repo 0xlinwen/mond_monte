@@ -418,6 +418,74 @@ impl Feed {
         }
     }
 
+    /// Apply `update` and drop whatever it crosses on the other side. A level
+    /// venue sends absolute quantities per price and never a book that
+    /// crosses, so a level left resting through the other side is one whose
+    /// removal this feed missed: the venue would have matched it. A delta that
+    /// empties its own level leaves nothing resting and proves nothing.
+    /// Returns what was dropped, for an operator to see.
+    pub fn apply_book_update_uncrossed(
+        &mut self,
+        update: &BookUpdate,
+    ) -> Option<StaleOrderRemoval> {
+        self.apply_book_update(update);
+        let evidence = self.resting_level_evidence(update)?;
+        self.remove_stale_orders(update.timestamp, evidence)
+    }
+
+    /// Apply every level in `update`, then drop whatever the batch still
+    /// leaves crossed.
+    ///
+    /// The batch is one venue message, and the venue's own book does not
+    /// cross, so its levels are consistent with each other: a batch that
+    /// raises a bid through an ask carries that ask's removal too. Judging the
+    /// book only once the whole batch is applied lets the venue's own removal
+    /// clear the crossing, and leaves this rule for what the batch cannot
+    /// explain — a level whose removal never arrived. That also makes the
+    /// result independent of the order the venue happened to list the changes.
+    ///
+    /// Evidence is read back from the book rather than from the deltas, since
+    /// a later delta in the same batch may have emptied a level an earlier one
+    /// filled.
+    pub fn apply_multi_level_book_update_uncrossed(
+        &mut self,
+        update: &MultiLevelBookUpdate,
+    ) -> Vec<StaleOrderRemoval> {
+        self.apply_multi_level_book_update(update);
+        let evidence = update
+            .updates
+            .iter()
+            .filter_map(|level_update| self.resting_level_evidence(level_update))
+            .collect::<Vec<_>>();
+        // A batch that crosses itself says both sides at once and so says
+        // nothing about which one is stale. Removing on it would take the
+        // levels the batch itself just rested: everything on the other side
+        // from the touch up to the crossing price. What was left would no
+        // longer cross, so the crossed-book hold would not catch it either,
+        // and the book would look healthy with its levels nearest the touch
+        // gone. Leave it crossed for that hold instead.
+        if evidence_crosses_itself(&evidence) {
+            return Vec::new();
+        }
+        evidence
+            .into_iter()
+            .filter_map(|evidence| self.remove_stale_orders(update.timestamp, evidence))
+            .collect()
+    }
+
+    /// The evidence `update`'s price carries now, if the book still has a
+    /// level resting there once everything around it has been applied.
+    fn resting_level_evidence(&self, update: &BookUpdate) -> Option<CrossingEvidence> {
+        let resting = match update.side {
+            Side::Buy => self.buy_book.quantity_at(update.price),
+            Side::Sell => self.sell_book.quantity_at(update.price),
+        };
+        (resting > 0.0).then_some(CrossingEvidence::RestingOrder {
+            side: update.side,
+            price: update.price,
+        })
+    }
+
     pub fn apply_order_book_update(&mut self, update: &OrderBookUpdate) {
         let book_update = &update.book_update;
         if let (Some(previous_side), Some(previous_price)) =
@@ -479,8 +547,10 @@ impl Feed {
     /// below a trade or a resting bid. Comparisons are strict, so a locked
     /// book is left alone. Returns `None` when nothing crossed the evidence.
     ///
-    /// Only an order-by-order book can be repaired this way, and only where an
-    /// update was missed (usually a cancel), since no venue's book crosses.
+    /// No venue's book crosses, so anything resting through the evidence is a
+    /// level this feed missed the removal of. An order-by-order book names the
+    /// orders it drops; an aggregate book drops whole levels, which is what a
+    /// level venue's own delta proves stale. See `apply_book_update_uncrossed`.
     pub fn remove_stale_orders(
         &mut self,
         timestamp: Timestamp,
@@ -666,7 +736,26 @@ impl fmt::Display for CrossingEvidence {
     }
 }
 
-/// Orders a feed removed because `evidence` crossed them. See
+/// Whether a batch's own resting levels cross each other, which no venue
+/// sends and which leaves no side to trust. Strict, so a locked batch is fine.
+fn evidence_crosses_itself(evidence: &[CrossingEvidence]) -> bool {
+    let price_on = |want: Side| {
+        evidence.iter().filter_map(move |evidence| match *evidence {
+            CrossingEvidence::RestingOrder { side, price } if side == want => Some(price),
+            _ => None,
+        })
+    };
+    let Some(best_bid) = price_on(Side::Buy).reduce(f64::max) else {
+        return false;
+    };
+    let Some(best_ask) = price_on(Side::Sell).reduce(f64::min) else {
+        return false;
+    };
+    best_bid > best_ask
+}
+
+/// Orders a feed removed because `evidence` crossed them, or whole levels
+/// where the venue sends levels rather than orders. See
 /// `Feed::remove_stale_orders`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StaleOrderRemoval {
@@ -687,7 +776,18 @@ impl StaleOrderRemoval {
             if levels.is_empty() {
                 continue;
             }
-            let orders: usize = levels.iter().map(|level| level.orders.len()).sum();
+            // An aggregate level holds one unnamed order standing for the
+            // whole level, so counting orders there would say "order" for
+            // what is really a level.
+            let identified = levels
+                .iter()
+                .flat_map(|level| &level.orders)
+                .filter(|order| order.order_id.is_some())
+                .count();
+            let (count, noun) = match identified {
+                0 => (levels.len(), format!("{name} level")),
+                identified => (identified, name.to_owned()),
+            };
             let quantity: f64 = levels.iter().map(FeedBookLevel::quantity).sum();
             let prices = levels
                 .iter()
@@ -695,8 +795,8 @@ impl StaleOrderRemoval {
                 .collect::<Vec<_>>()
                 .join(", ");
             removed.push(format!(
-                "{orders} stale {name}{} ({quantity} at {prices})",
-                if orders == 1 { "" } else { "s" }
+                "{count} stale {noun}{} ({quantity} at {prices})",
+                if count == 1 { "" } else { "s" }
             ));
         }
         format!(

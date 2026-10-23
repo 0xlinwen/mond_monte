@@ -117,7 +117,14 @@ one synthetic order per band and side, `passive-bid-<lowPrice>` and
 only prints the trade. `minSizeAfterBlock` stale-size caps are not modelled.
 Perpl lifecycle records can provide reconstruction context without becoming public trades.
 
-## Removal of stale orders
+## Removal of stale orders and levels
+
+No venue publishes a book that crosses, so anything resting through the other
+side is something a consumer missed the removal of. Both venue kinds repair
+that, from the evidence each one actually sends: an order-by-order venue from
+trades and resting orders, a level venue from its own level deltas.
+
+### From orders and trades, on order-by-order venues
 
 On an order-by-order venue (Kuru, KURU2, Perpl, Drake, Crystal), a trade or a
 resting order proves that no order crossing its price is still on the book,
@@ -151,10 +158,61 @@ as a `WARN` line, which the viewer's log pane shows (and "Errors only" keeps):
 feed KURU.MONUSDC removed 1 stale bid (20 at 0.0215) crossed by a trade at 0.0213
 ```
 
-Venues that send levels are not covered: their updates do not say which orders
-are stale. A crossed level book is left to the
-[crossed-book hold](feed-validity.md#crossed), as is a crossed book a snapshot
-seeds.
+### From level deltas, on level venues
+
+A level venue (Binance, Bybit, OKX, Coinbase, Lighter, Databento, Hyperliquid,
+HelloTrade) sends an absolute quantity per price and never a crossing book, so
+a delta that leaves a level resting proves the other side does not rest through
+it:
+
+| Delta leaving a level resting at price P | Remove |
+| --- | --- |
+| An ask | Bid levels above P |
+| A bid | Ask levels below P |
+
+Comparisons are strict, so a locked book is left alone, and a delta that leaves
+its level empty proves nothing.
+
+A batch of levels is one venue message, and the venue's own book does not
+cross, so the levels in it are consistent with each other: a batch that raises
+a bid through an ask carries that ask's removal too. The batch is applied in
+full and only then judged, so the venue's own removal clears the crossing and
+this rule is left for what the batch cannot explain — a level whose removal
+never arrived. That also makes the result independent of the order the venue
+listed the changes in, and keeps a routine move of the market from being
+reported as a missed removal. Whether a level rests is read back from the book
+rather than from the delta, since a later delta in the same batch may have
+emptied a level an earlier one filled.
+
+Evidence only ever comes from a level the batch itself rests, so a stale level
+never removes a fresh one: whichever way the market moved, what goes is the
+level the move left behind. The exception is a batch whose own levels cross,
+which no venue sends and which says both sides at once. Removing on it would
+take the levels the batch just rested: everything on the other side from the
+touch up to the crossing price, and the whole side where nothing on it sits
+beyond that price. What was left would no longer cross, so the
+[crossed-book hold](feed-validity.md#crossed) would not catch it either, and
+the book would look healthy with its levels nearest the touch gone — which is
+where a strategy prices. Such a batch is applied and then left alone, so the
+book stays crossed and that hold does catch it.
+
+`Feed::apply_book_update_uncrossed` and
+`Feed::apply_multi_level_book_update_uncrossed` apply the rule, from the same
+`CrossingEvidence` the order rule uses, and the removal is logged the same way,
+naming levels rather than orders:
+
+```text
+feed COINBASE.BTCUSD removed 1 stale bid level (0.026 at 81453.3) crossed by an ask resting at 81440.69
+```
+
+This is what repairs a level book that missed a removal. Without it the book
+stays crossed until the venue happens to touch that price again, which for a
+level it only ever removes is never: Coinbase sends no periodic snapshot, so
+the [crossed-book hold](feed-validity.md#crossed) would hold the feed invalid
+indefinitely. Whole levels go, not orders, since an aggregate level names none.
+
+A trade on a level venue still proves nothing about which side is stale, and a
+book a snapshot seeds crossed is still left to the crossed-book hold.
 
 Every order-by-order recorder applies the same rule to the book it snapshots
 and checkpoints, so a book snapshot does not restore an order its consumers
