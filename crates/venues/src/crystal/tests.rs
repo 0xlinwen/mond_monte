@@ -2,57 +2,19 @@ use super::abi::{address, read_uint, signature, uint};
 use super::events::{FILL, ORDERS, TRADE};
 use super::*;
 use algo_mm_core::{
-    ActionLifecycleTimestamps, ActorId, InstrumentId, InternalOrderId, OrderType, Side,
-    TimeInForce, VenueOrderId,
+    ActorId, InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, VenueOrderId,
 };
 use algo_mm_execution::{
     CANCEL_BATCH_ROLLBACK_REASON, CancelOrderRequest, ExecutionVenue, OrderEvent,
     REPLACED_ORDER_GONE_REASON, ReplaceOrderRequest, SubmitOrderRequest,
 };
-use std::collections::VecDeque;
 
 pub(super) const OWNER: &str = "0x1111111111111111111111111111111111111111";
 pub(super) const PRICE: u128 = 20_000_000;
 const BASE: u128 = 300_000_000_000_000_000_000;
 pub(super) const QUOTE: u128 = 6_000_000;
 
-#[derive(Default)]
-pub(super) struct Mock {
-    pub(super) sent: Vec<Vec<u8>>,
-    pub(super) receipts: VecDeque<CrystalReceipt>,
-    pub(super) fail_send: bool,
-    pub(super) fail_poll: bool,
-    /// One per send, its call start time the send's position.
-    pub(super) timings: Vec<(String, ActionLifecycleTimestamps)>,
-    pub(super) waker: Option<SendWaker>,
-}
-impl CrystalTransport for Mock {
-    fn send(&mut self, data: Vec<u8>, _gas_limit: u64) -> Result<String> {
-        if self.fail_send {
-            return Err(error("preflight failed"));
-        }
-        self.sent.push(data);
-        let hash = format!("0x{:064x}", self.sent.len());
-        let timing = ActionLifecycleTimestamps {
-            rpc_submit_start_ts: Some(self.sent.len() as u64),
-            ..ActionLifecycleTimestamps::default()
-        };
-        self.timings.push((hash.clone(), timing));
-        Ok(hash)
-    }
-    fn poll(&mut self) -> Result<Vec<CrystalReceipt>> {
-        if self.fail_poll {
-            return Err(error("RPC down"));
-        }
-        Ok(self.receipts.drain(..).collect())
-    }
-    fn send_timings(&mut self) -> Vec<(String, ActionLifecycleTimestamps)> {
-        std::mem::take(&mut self.timings)
-    }
-    fn on_send_done(&mut self, waker: SendWaker) {
-        self.waker = Some(waker);
-    }
-}
+pub(super) use crate::evm::transport::mock::Mock;
 pub(super) fn params() -> CrystalMarketParams {
     CrystalMarketParams {
         instrument: InstrumentId::from("CRYSTAL.MONUSDC"),
@@ -98,8 +60,8 @@ fn packed(kind: u8, price: u128, size: u128) -> [u8; 32] {
     word[18..].copy_from_slice(&size.to_be_bytes()[2..]);
     word
 }
-fn log(name: &str, data: Vec<u8>, index: u64) -> CrystalLog {
-    CrystalLog {
+fn log(name: &str, data: Vec<u8>, index: u64) -> ChainLog {
+    ChainLog {
         address: DEFAULT_ROUTER.into(),
         topics: vec![
             format!("0x{}", hex::encode(signature(name))),
@@ -111,7 +73,7 @@ fn log(name: &str, data: Vec<u8>, index: u64) -> CrystalLog {
         removed: false,
     }
 }
-pub(super) fn order_log(kind: u8, price: u128, size: u128, index: u64) -> CrystalLog {
+pub(super) fn order_log(kind: u8, price: u128, size: u128, index: u64) -> ChainLog {
     log(
         ORDERS,
         [
@@ -123,8 +85,8 @@ pub(super) fn order_log(kind: u8, price: u128, size: u128, index: u64) -> Crysta
         index,
     )
 }
-pub(super) fn receipt(hash: u64, logs: Vec<CrystalLog>) -> CrystalReceipt {
-    CrystalReceipt {
+pub(super) fn receipt(hash: u64, logs: Vec<ChainLog>) -> ChainReceipt {
+    ChainReceipt {
         transaction_hash: format!("0x{hash:064x}"),
         timestamp: hash + 10,
         success: true,
@@ -160,7 +122,7 @@ pub(super) fn replace(price: f64, quantity: f64) -> ReplaceOrderRequest {
     }
 }
 /// A maker fill on our bid at `price`, paying `paid` quote of the collateral.
-fn bid_fill(price: u128, remaining: u128, received: u128, paid: u128) -> CrystalLog {
+fn bid_fill(price: u128, remaining: u128, received: u128, paid: u128) -> ChainLog {
     let data = [
         packed(1, price, remaining).to_vec(),
         received.to_be_bytes().to_vec(),
@@ -170,7 +132,7 @@ fn bid_fill(price: u128, remaining: u128, received: u128, paid: u128) -> Crystal
     log(FILL, data, 0)
 }
 /// Another trader's transaction that fills the whole accepted bid.
-pub(super) fn full_fill() -> CrystalReceipt {
+pub(super) fn full_fill() -> ChainReceipt {
     receipt(
         900,
         vec![bid_fill(PRICE, 0, 300_000_000_000_000_000_000, QUOTE)],
