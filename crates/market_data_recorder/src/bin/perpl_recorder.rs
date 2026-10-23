@@ -1,5 +1,7 @@
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    eprintln!("{}", algo_mm_core::startup_line!());
+
     // A read-only report of what a live resume would recover, for when recording
     // says it is starting from an empty book and does not say why.
     if std::env::args().any(|arg| arg == "--explain-seed") {
