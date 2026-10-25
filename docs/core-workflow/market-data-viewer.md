@@ -58,20 +58,36 @@ was built from on every page load, so a CSS, JavaScript, or HTML edit shows on
 the next browser refresh. Backend changes still need a rebuild.
 
 Keep `--read-only` whenever the viewer reads a production NATS. Strategy
-controls on the Strategies tab are sent over NATS to the running bots; with
+controls in the strategy table are sent over NATS to the running bots; with
 `--read-only` the viewer refuses them instead.
 
 Subscribing to `md.*.*.*` sends every feed over the tunnel. If that is slow,
 narrow it with `--clear-subjects --subject 'md.kuru.*.*'`.
 
-## Strategies Tab
+## Strategy Table
 
-The **Markets** tab holds the ladders above. The **Strategies** tab shows one row
-per strategy that has published `strategy_status`: telemetry freshness, PnL,
+The page shows the strategy table above the market ladders, with the selected
+log beside the ladders. Click **Strategies** to collapse or expand the table.
+The table starts expanded; `?strategies=collapsed` preserves a collapsed view.
+It shows one row per strategy that has published `strategy_status`: telemetry freshness, PnL,
 position per instrument, fair value, open orders, submits, cancels, a mode control, and a
 **Risk** toggle for drawdown limits, high-water mark reset, and per-actor fair
 values. A strategy publishing fresh telemetry shows as Online; one that stops publishing
 stays listed as Stale, then Offline.
+
+**Risk** also shows the strategy wallet, with a Monadscan link, and its funding
+balances. Kuru shows available deposits; KURU2 includes reserved deposits.
+Crystal shows deposits or wallet balances, as selected by the strategy config.
+Perpl and HelloTrade show deposited collateral and the signed base-asset position.
+Perpl collateral includes margin held in open positions. HelloTrade collateral
+excludes unrealized PnL. These are account balances, not funds allocated only to
+this strategy.
+
+The bot reads balances in a separate thread, with a 30-second pause between
+reads. The view shows the last update time. Failed reads and samples older than
+90 seconds show as unavailable. Bots without a signing key cannot report a
+wallet. Existing bots and viewer backends must be rebuilt and restarted to send
+and receive the new wallet fields; a browser refresh alone is not sufficient.
 
 Click a column header to sort the grid by it, and click it again to reverse
 the order. Rows with no value in that column, such as an invalid fair value,
@@ -106,7 +122,7 @@ viewer started are not shown; the bot's own
 complete record of a run. `GET /strategy-log?strategy_id=...` returns the
 stored lines, and the `strategy_log` server-sent event streams new ones.
 The viewer notes skipped batch sequence numbers and bot restarts in the log.
-The selected tab and log are kept in the `tab` and `log` URL parameters.
+The selected log is kept in the `log` URL parameter.
 
 Useful options:
 
@@ -143,7 +159,7 @@ The same values can be configured with environment variables:
 ## Private Vercel Frontend
 
 The repo also includes a static Vercel frontend under `apps/market-data-viewer/`.
-It has the Markets ladders only; the Strategies tab is served only by the
+It has the market ladders only; the strategy table is served only by the
 viewer server's own page.
 Keep the Rust backend on Hetzner and expose it through an authenticated
 Cloudflare Access/Tunnel hostname rather than a public port:
