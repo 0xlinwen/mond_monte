@@ -139,15 +139,12 @@ impl BookSamplerState {
     }
 
     fn on_market_data_cycle(&mut self, cycle: &MarketDataEngineCycle) -> bool {
-        let Some((feed, is_synthetic)) = book_cycle_feed(cycle) else {
+        // A synthetic cycle, the book a trade has changed, by cleaning a level
+        // or proving resting orders stale, is a book change like any other.
+        let Some(feed) = book_cycle_feed(cycle) else {
             return false;
         };
         if feed.instrument() != &self.instrument {
-            return false;
-        }
-        // Synthetic book callbacks refresh book-dependent signals after local
-        // trade cleaning, but they are not source book events to sample on.
-        if is_synthetic {
             return false;
         }
         let should_sample = match &self.mode {
@@ -181,10 +178,10 @@ impl BookSamplerState {
     }
 }
 
-fn book_cycle_feed(cycle: &MarketDataEngineCycle) -> Option<(&Feed, bool)> {
+fn book_cycle_feed(cycle: &MarketDataEngineCycle) -> Option<&Feed> {
     match cycle {
-        MarketDataEngineCycle::Book { update, .. } => Some((&update.feed, update.is_synthetic)),
-        MarketDataEngineCycle::MultiLevelBook { update, .. } => Some((&update.feed, false)),
+        MarketDataEngineCycle::Book { update, .. } => Some(&update.feed),
+        MarketDataEngineCycle::MultiLevelBook { update, .. } => Some(&update.feed),
         MarketDataEngineCycle::Trade { .. } => None,
     }
 }
