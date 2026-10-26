@@ -173,6 +173,12 @@ class StrategySimulationTests(unittest.TestCase):
             ],
             125,
         )
+        self.assertEqual(
+            SimulatorConfig(
+                "HELLOTRADE.BTCUSDCP", level_cancel_ahead_exponent=1.5
+            ).to_dict()["level_cancel_ahead_exponent"],
+            1.5,
+        )
 
     def test_kuru_perpl_global_position_simulation_serializes(self) -> None:
         valuation = Midpoint("COINBASE.MONUSD")
@@ -1276,6 +1282,317 @@ class StrategySimulationTests(unittest.TestCase):
                 (tmp_path / "edge_3" / "actions.csv").read_text(),
                 (tmp_path / "edge_5" / "actions.csv").read_text(),
             )
+
+    def test_hellotrade_btcusdcp_simulation_matches_fixtures(self) -> None:
+        """Prod strategy 4 quoting HELLOTRADE.BTCUSDCP, a level venue, with its
+        edge cut from 2 bps to 0.5 so that it meets HelloTrade's own offers.
+
+        The minute is inside a burst of 0.0002 BTC buys. One prints at
+        81665.74, through our ask at 81664.8, and fills it for the 0.0002
+        traded rather than its whole size. Three post-only bids priced through
+        the best ask are rejected against its level.
+        """
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+
+        expected_dir = (
+            self.FIXTURES / "simulations/hellotrade_btcusdcp_2026-10-22_135645_135745"
+        )
+        expected_config = json.loads((expected_dir / "simulation.json").read_text())
+        expected_strategy_path = expected_dir / "strategy.json"
+        self.assertEqual(expected_config["simulator"]["instrument"], "HELLOTRADE.BTCUSDCP")
+        expected_strategy = json.loads(expected_strategy_path.read_text())
+        self.assertEqual(expected_strategy["actors"][0]["baseline_edge_bps"], 0.5)
+        self.assertNotIn("level_cancel_ahead_exponent", expected_config["simulator"])
+
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            config = dict(expected_config)
+            config["market_data_root"] = str(self.FIXTURES / "market_data")
+            config["output"] = {
+                "actions_csv": str(tmp_path / "actions.csv"),
+                "responses_csv": str(tmp_path / "responses.csv"),
+                "states_csv": str(tmp_path / "states.csv"),
+            }
+            config_path = tmp_path / "simulation.json"
+            config_path.write_text(
+                json.dumps(config, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            shutil.copyfile(expected_strategy_path, tmp_path / "strategy.json")
+
+            completed = subprocess.run(
+                [
+                    cargo,
+                    "run",
+                    "-q",
+                    "-p",
+                    "algo-mm-runtime",
+                    "--bin",
+                    "strategy_simulation",
+                    "--",
+                    "--config",
+                    str(config_path),
+                ],
+                cwd=self.REPO_ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(
+                completed.returncode,
+                0,
+                "strategy simulation failed\n"
+                f"stdout:\n{completed.stdout}\n"
+                f"stderr:\n{completed.stderr}",
+            )
+
+            expected_result = self.load_result_fixture(expected_dir, completed.stdout)
+            self.assert_summary_pnl_identity(expected_result)
+            stats = expected_result["instr_stats"]["HELLOTRADE.BTCUSDCP"]
+            self.assertEqual(stats["num_submit_rejects"], 3)
+            self.assertEqual(stats["num_fills"], 1)
+            self.assertEqual(stats["pass_volume"], 0.0002)
+            self.assertEqual(stats["aggr_volume"], 0.0)
+            self.assert_matches_fixture(tmp_path, expected_dir, "actions.csv")
+            self.assert_matches_fixture(tmp_path, expected_dir, "responses.csv")
+            self.assert_matches_fixture(tmp_path, expected_dir, "states.csv")
+            with (tmp_path / "responses.csv").open() as handle:
+                responses = list(csv.DictReader(handle))
+            rejects = [row for row in responses if row["response_type"] == "rejected"]
+            self.assertEqual(
+                {row["response_detail"] for row in rejects},
+                {"post_only_would_cross_resting_liquidity"},
+            )
+            for row in rejects:
+                self.assertEqual(row["side"], "buy")
+                self.assertGreaterEqual(float(row["price"]), float(row["best_ask_price"]))
+            (fill,) = [row for row in responses if row["response_type"] == "fill"]
+            self.assertEqual(fill["side"], "sell")
+            self.assertEqual(fill["price"], "81664.8")
+            self.assertEqual(fill["quantity"], "0.0002")
+            self.assertEqual(fill["remaining_quantity"], "0.0008")
+
+    def test_binance_btcusdt_simulation_matches_fixtures(self) -> None:
+        """A Quoter on BINANCE.BTCUSDT, a level venue, at 0.25 bp either side of
+        Binance's own midpoint, 0.001 BTC a side: close enough that its quotes
+        rest on the 20 levels Binance shows.
+
+        47 fills over the minute: 32 from trades printing through our bids and
+        asks, each for no more than the trade's quantity, and 15 from trades at
+        an order's own price. At 22:22:46 a bid at 80466 joins behind 0.02407
+        BTC; trades of 0.008, 0.004, 0.008 and 0.004 there take the 0.024
+        ahead of it, and the next fifteen fill it. Five post-only orders reach
+        the simulator after the market moved through them and are rejected.
+        """
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+
+        expected_dir = self.FIXTURES / "simulations/binance_btcusdt_2026-10-25_222220_222320"
+        expected_config = json.loads((expected_dir / "simulation.json").read_text())
+        expected_strategy_path = expected_dir / "strategy.json"
+        expected_strategy = json.loads(expected_strategy_path.read_text())
+        self.assertEqual(expected_config["simulator"]["instrument"], "BINANCE.BTCUSDT")
+        self.assertEqual(expected_config["instruments"], ["BINANCE.BTCUSDT"])
+        (quoter,) = expected_strategy["actors"]
+        self.assertEqual(quoter["instrument"], "BINANCE.BTCUSDT")
+        self.assertEqual(quoter["quantity"], 0.001)
+        self.assertEqual(quoter["baseline_edge_bps"], 0.25)
+        (valuation,) = [
+            signal for signal in expected_strategy["signals"] if signal["id"] == quoter["valuation"]
+        ]
+        self.assertEqual(valuation["type"], "Midpoint")
+        self.assertEqual(valuation["instrument"], "BINANCE.BTCUSDT")
+
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            config = dict(expected_config)
+            config["market_data_root"] = str(self.FIXTURES / "market_data")
+            config["output"] = {
+                "actions_csv": str(tmp_path / "actions.csv"),
+                "responses_csv": str(tmp_path / "responses.csv"),
+                "states_csv": str(tmp_path / "states.csv"),
+            }
+            config_path = tmp_path / "simulation.json"
+            config_path.write_text(
+                json.dumps(config, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            shutil.copyfile(expected_strategy_path, tmp_path / "strategy.json")
+
+            completed = subprocess.run(
+                [
+                    cargo,
+                    "run",
+                    "-q",
+                    "-p",
+                    "algo-mm-runtime",
+                    "--bin",
+                    "strategy_simulation",
+                    "--",
+                    "--config",
+                    str(config_path),
+                ],
+                cwd=self.REPO_ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(
+                completed.returncode,
+                0,
+                "strategy simulation failed\n"
+                f"stdout:\n{completed.stdout}\n"
+                f"stderr:\n{completed.stderr}",
+            )
+
+            expected_result = self.load_result_fixture(expected_dir, completed.stdout)
+            self.assert_summary_pnl_identity(expected_result)
+            stats = expected_result["instr_stats"]["BINANCE.BTCUSDT"]
+            self.assertEqual(stats["num_fills"], 47)
+            self.assertAlmostEqual(stats["pass_volume"], 0.00898)
+            self.assertEqual(stats["aggr_volume"], 0.0)
+            self.assertEqual(stats["num_submit_rejects"], 5)
+            self.assert_matches_fixture(tmp_path, expected_dir, "actions.csv")
+            self.assert_matches_fixture(tmp_path, expected_dir, "responses.csv")
+            self.assert_matches_fixture(tmp_path, expected_dir, "states.csv")
+            with (tmp_path / "responses.csv").open() as handle:
+                responses = list(csv.DictReader(handle))
+            accepted = {
+                row["internal_order_id"]: row
+                for row in responses
+                if row["response_type"] == "accepted"
+            }
+            fills = [row for row in responses if row["response_type"] == "fill"]
+            for fill in fills:
+                order = accepted[fill["internal_order_id"]]
+                self.assertEqual(fill["side"], order["side"])
+                self.assertEqual(fill["price"], order["price"])
+            self.assertEqual({fill["side"] for fill in fills}, {"buy", "sell"})
+            filled = Counter()
+            for fill in fills:
+                filled[fill["internal_order_id"]] += float(fill["quantity"])
+            self.assertLessEqual(max(filled.values()), 0.001 + 1e-12)
+            queued = [fill for fill in fills if fill["price"] == "80466"]
+            self.assertEqual(len(queued), 15)
+            self.assertEqual(queued[-1]["remaining_quantity"], "0")
+            for reject in (row for row in responses if row["response_type"] == "rejected"):
+                self.assertEqual(reject["response_detail"], "post_only_would_cross_resting_liquidity")
+                if reject["side"] == "buy":
+                    self.assertGreaterEqual(float(reject["price"]), float(reject["best_ask_price"]))
+                else:
+                    self.assertLessEqual(float(reject["price"]), float(reject["best_bid_price"]))
+
+    def test_binance_btcusdtp_simulation_matches_fixtures(self) -> None:
+        """The same Quoter on BINANCE.BTCUSDTP, Binance's BTC perpetual: 0.25 bp
+        either side of its own midpoint, 0.001 BTC a side.
+
+        32 fills over the minute, 31 from trades printing through our bids and
+        asks. At 13:35:37 a bid at 81867.6 joins behind 0.001 BTC; a 0.001
+        trade there takes it, and the next fills the bid. 75 orders join
+        behind real quantity, so images split their cancels. The perpetual
+        moves faster than the 50 ms request latency often enough that eleven
+        post-only orders arrive already crossed and are rejected.
+        """
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            self.skipTest("cargo is required to run the Rust simulation backend")
+
+        expected_dir = self.FIXTURES / "simulations/binance_btcusdtp_2026-10-22_133500_133600"
+        expected_config = json.loads((expected_dir / "simulation.json").read_text())
+        expected_strategy_path = expected_dir / "strategy.json"
+        expected_strategy = json.loads(expected_strategy_path.read_text())
+        self.assertEqual(expected_config["simulator"]["instrument"], "BINANCE.BTCUSDTP")
+        self.assertEqual(expected_config["instruments"], ["BINANCE.BTCUSDTP"])
+        (quoter,) = expected_strategy["actors"]
+        self.assertEqual(quoter["instrument"], "BINANCE.BTCUSDTP")
+        self.assertEqual(quoter["quantity"], 0.001)
+        self.assertEqual(quoter["baseline_edge_bps"], 0.25)
+        (valuation,) = [
+            signal for signal in expected_strategy["signals"] if signal["id"] == quoter["valuation"]
+        ]
+        self.assertEqual(valuation["type"], "Midpoint")
+        self.assertEqual(valuation["instrument"], "BINANCE.BTCUSDTP")
+
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            config = dict(expected_config)
+            config["market_data_root"] = str(self.FIXTURES / "market_data")
+            config["output"] = {
+                "actions_csv": str(tmp_path / "actions.csv"),
+                "responses_csv": str(tmp_path / "responses.csv"),
+                "states_csv": str(tmp_path / "states.csv"),
+            }
+            config_path = tmp_path / "simulation.json"
+            config_path.write_text(
+                json.dumps(config, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            shutil.copyfile(expected_strategy_path, tmp_path / "strategy.json")
+
+            completed = subprocess.run(
+                [
+                    cargo,
+                    "run",
+                    "-q",
+                    "-p",
+                    "algo-mm-runtime",
+                    "--bin",
+                    "strategy_simulation",
+                    "--",
+                    "--config",
+                    str(config_path),
+                ],
+                cwd=self.REPO_ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(
+                completed.returncode,
+                0,
+                "strategy simulation failed\n"
+                f"stdout:\n{completed.stdout}\n"
+                f"stderr:\n{completed.stderr}",
+            )
+
+            expected_result = self.load_result_fixture(expected_dir, completed.stdout)
+            self.assert_summary_pnl_identity(expected_result)
+            stats = expected_result["instr_stats"]["BINANCE.BTCUSDTP"]
+            self.assertEqual(stats["num_fills"], 32)
+            self.assertAlmostEqual(stats["pass_volume"], 0.032)
+            self.assertEqual(stats["aggr_volume"], 0.0)
+            self.assertEqual(stats["num_submit_rejects"], 11)
+            self.assert_matches_fixture(tmp_path, expected_dir, "actions.csv")
+            self.assert_matches_fixture(tmp_path, expected_dir, "responses.csv")
+            self.assert_matches_fixture(tmp_path, expected_dir, "states.csv")
+            with (tmp_path / "responses.csv").open() as handle:
+                responses = list(csv.DictReader(handle))
+            accepted = {
+                row["internal_order_id"]: row
+                for row in responses
+                if row["response_type"] == "accepted"
+            }
+            fills = [row for row in responses if row["response_type"] == "fill"]
+            for fill in fills:
+                order = accepted[fill["internal_order_id"]]
+                self.assertEqual(fill["side"], order["side"])
+                self.assertEqual(fill["price"], order["price"])
+            self.assertEqual({fill["side"] for fill in fills}, {"buy", "sell"})
+            filled = Counter()
+            for fill in fills:
+                filled[fill["internal_order_id"]] += float(fill["quantity"])
+            self.assertLessEqual(max(filled.values()), 0.001 + 1e-12)
+            (queued,) = [fill for fill in fills if fill["price"] == "81867.6"]
+            self.assertEqual(queued["quantity"], "0.001")
+            for reject in (row for row in responses if row["response_type"] == "rejected"):
+                self.assertEqual(reject["response_detail"], "post_only_would_cross_resting_liquidity")
+                if reject["side"] == "buy":
+                    self.assertGreaterEqual(float(reject["price"]), float(reject["best_ask_price"]))
+                else:
+                    self.assertLessEqual(float(reject["price"]), float(reject["best_bid_price"]))
 
     def test_kuru_monusdc_20260628_simulation_rejects_cutoff_tail(self) -> None:
         cargo = shutil.which("cargo")

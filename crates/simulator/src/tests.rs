@@ -1326,3 +1326,353 @@ fn venue_priority_change_moves_real_order_behind_simulated_order() {
         None
     );
 }
+
+const HELLOTRADE: &str = "HELLOTRADE.BTCUSDCP";
+
+fn hellotrade_simulator() -> OrderBookExchangeSimulator {
+    OrderBookExchangeSimulator::new(HELLOTRADE, OrderBookExchangeSimulatorConfig::new(0, 0))
+}
+
+fn hellotrade_image(
+    simulator: &mut OrderBookExchangeSimulator,
+    timestamp: Timestamp,
+    bids: &[(f64, f64)],
+    asks: &[(f64, f64)],
+) {
+    let levels = |levels: &[(f64, f64)]| {
+        levels
+            .iter()
+            .map(|(price, quantity)| FeedBookLevel::aggregate(*price, *quantity))
+            .collect::<Vec<_>>()
+    };
+    simulator.on_market_data_update(&MarketDataUpdate::book_snapshot(BookSnapshot::new(
+        timestamp,
+        HELLOTRADE,
+        levels(bids),
+        levels(asks),
+    )));
+}
+
+fn hellotrade_trade(
+    simulator: &mut OrderBookExchangeSimulator,
+    timestamp: Timestamp,
+    taker_side: Side,
+    price: f64,
+    quantity: f64,
+) {
+    simulator.on_market_data_update(&MarketDataUpdate::trade_update(
+        HELLOTRADE,
+        TradeUpdate::new(timestamp, taker_side, price, quantity),
+    ));
+}
+
+fn filled_quantities(events: &[OrderEvent]) -> Vec<(String, f64)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            OrderEvent::Filled {
+                internal_order_id,
+                quantity,
+                ..
+            } => Some((internal_order_id.to_string(), *quantity)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ahead(simulator: &OrderBookExchangeSimulator, local_order_id: &str) -> Option<f64> {
+    simulator
+        .live_order(&InternalOrderId::from(local_order_id))
+        .and_then(|order| order.level_queue)
+        .and_then(crate::simulator::LevelQueuePosition::ahead)
+}
+
+#[test]
+fn level_venues_enabled_are_hellotrade_and_binance() {
+    assert!(OrderBookExchangeSimulator::simulates(&InstrumentId::from(
+        HELLOTRADE
+    )));
+    assert!(!OrderBookExchangeSimulator::simulates(&InstrumentId::from(
+        "COINBASE.BTCUSD"
+    )));
+    assert!(OrderBookExchangeSimulator::simulates(&InstrumentId::from(
+        "BINANCE.BTCUSDT"
+    )));
+    assert!(OrderBookExchangeSimulator::simulates(&InstrumentId::from(
+        "BINANCE.BTCUSDTP"
+    )));
+}
+
+/// An order joins behind the level, moves up as the level is canceled and
+/// traded, and fills once a trade gets past what is ahead of it.
+#[test]
+fn hellotrade_order_queues_behind_its_level() {
+    let mut simulator = hellotrade_simulator();
+    hellotrade_image(&mut simulator, 1, &[(100.0, 5.0)], &[(101.0, 1.0)]);
+    simulator
+        .submit_order(2, GenericOrder::new("bid", Side::Buy, 100.0, 1.0))
+        .unwrap();
+    simulator.advance_to(2);
+    assert_eq!(ahead(&simulator, "bid"), Some(5.0));
+
+    // Nothing has joined behind us: the whole cancel was ahead.
+    hellotrade_image(&mut simulator, 3, &[(100.0, 4.0)], &[(101.0, 1.0)]);
+    assert_eq!(ahead(&simulator, "bid"), Some(4.0));
+
+    // 2 joins behind us, then 3 is canceled: (4/6)^2 of it was ahead.
+    hellotrade_image(&mut simulator, 4, &[(100.0, 6.0)], &[(101.0, 1.0)]);
+    hellotrade_image(&mut simulator, 5, &[(100.0, 3.0)], &[(101.0, 1.0)]);
+    let expected = 4.0 - 3.0 * 4.0 / 9.0;
+    assert!((ahead(&simulator, "bid").unwrap() - expected).abs() < 1e-9);
+
+    // A trade the size of the queue ahead does not reach us; the image that
+    // follows it is not a cancel.
+    hellotrade_trade(&mut simulator, 6, Side::Sell, 100.0, 2.0);
+    hellotrade_image(&mut simulator, 6, &[(100.0, 1.0)], &[(101.0, 1.0)]);
+    assert!((ahead(&simulator, "bid").unwrap() - (expected - 2.0)).abs() < 1e-9);
+    assert!(filled_quantities(&simulator.poll_events()).is_empty());
+
+    hellotrade_trade(&mut simulator, 7, Side::Sell, 100.0, 1.0);
+    let fills = filled_quantities(&simulator.poll_events());
+    assert_eq!(fills.len(), 1);
+    assert!((fills[0].1 - (1.0 - (expected - 2.0))).abs() < 1e-9);
+}
+
+/// A taker printing at a worse price would have met our better one first,
+/// but only for the size it traded.
+#[test]
+fn hellotrade_trade_through_fills_up_to_the_trade_quantity() {
+    let mut simulator = hellotrade_simulator();
+    hellotrade_image(&mut simulator, 1, &[(99.0, 5.0)], &[(101.0, 5.0)]);
+    simulator
+        .submit_order(2, GenericOrder::new("ask-1", Side::Sell, 100.5, 0.001))
+        .unwrap();
+    simulator
+        .submit_order(2, GenericOrder::new("ask-2", Side::Sell, 100.0, 0.001))
+        .unwrap();
+    simulator.advance_to(2);
+    simulator.poll_events();
+
+    hellotrade_trade(&mut simulator, 3, Side::Buy, 101.0, 0.00000001);
+    assert_eq!(
+        filled_quantities(&simulator.poll_events()),
+        vec![("ask-2".to_owned(), 0.00000001)]
+    );
+
+    hellotrade_trade(&mut simulator, 4, Side::Buy, 101.0, 0.0015);
+    let fills = filled_quantities(&simulator.poll_events());
+    assert_eq!(fills[0].0, "ask-2");
+    assert!((fills[0].1 - 0.00099999).abs() < 1e-12);
+    assert_eq!(fills[1].0, "ask-1");
+    assert!((fills[1].1 - 0.00050001).abs() < 1e-12);
+}
+
+/// A taker that printed through our prices took what rested on them on the
+/// way, whether or not it had the quantity left to fill our order there.
+#[test]
+fn hellotrade_trade_through_clears_the_quantity_ahead() {
+    let mut simulator = hellotrade_simulator();
+    hellotrade_image(
+        &mut simulator,
+        1,
+        &[(100.0, 5.0), (99.0, 4.0), (98.0, 1.0)],
+        &[(101.0, 1.0)],
+    );
+    simulator
+        .submit_order(2, GenericOrder::new("top", Side::Buy, 100.0, 10.0))
+        .unwrap();
+    simulator
+        .submit_order(2, GenericOrder::new("next", Side::Buy, 99.0, 10.0))
+        .unwrap();
+    simulator.advance_to(2);
+    simulator.poll_events();
+    assert_eq!(ahead(&simulator, "top"), Some(5.0));
+    assert_eq!(ahead(&simulator, "next"), Some(4.0));
+
+    // The print at 98.5 only has the quantity to fill the better order.
+    hellotrade_trade(&mut simulator, 3, Side::Sell, 98.5, 1.0);
+    assert_eq!(
+        filled_quantities(&simulator.poll_events()),
+        vec![("top".to_owned(), 1.0)]
+    );
+    assert_eq!(ahead(&simulator, "top"), Some(0.0));
+    assert_eq!(ahead(&simulator, "next"), Some(0.0));
+
+    // The next image's quantity joined behind us, so the trade that takes it
+    // reaches our order.
+    hellotrade_image(
+        &mut simulator,
+        4,
+        &[(100.0, 2.0), (99.0, 4.0), (98.0, 1.0)],
+        &[(101.0, 1.0)],
+    );
+    assert_eq!(ahead(&simulator, "top"), Some(0.0));
+    hellotrade_trade(&mut simulator, 5, Side::Sell, 100.0, 2.0);
+    assert_eq!(
+        filled_quantities(&simulator.poll_events()),
+        vec![("top".to_owned(), 2.0)]
+    );
+}
+
+/// An order at a better price than any level is at the front; one beyond
+/// the deepest level shown waits to see its level before it has a place.
+#[test]
+fn hellotrade_order_places_by_what_the_image_shows() {
+    let mut simulator = hellotrade_simulator();
+    hellotrade_image(
+        &mut simulator,
+        1,
+        &[(100.0, 5.0), (99.0, 5.0)],
+        &[(101.0, 1.0)],
+    );
+    simulator
+        .submit_order(2, GenericOrder::new("front", Side::Buy, 100.5, 1.0))
+        .unwrap();
+    simulator
+        .submit_order(2, GenericOrder::new("deep", Side::Buy, 98.0, 1.0))
+        .unwrap();
+    simulator.advance_to(2);
+    assert_eq!(ahead(&simulator, "front"), Some(0.0));
+    assert_eq!(ahead(&simulator, "deep"), None);
+
+    hellotrade_image(
+        &mut simulator,
+        3,
+        &[(100.0, 5.0), (98.0, 7.0)],
+        &[(101.0, 1.0)],
+    );
+    assert_eq!(ahead(&simulator, "deep"), Some(7.0));
+    // Others joining our level go behind us.
+    hellotrade_image(
+        &mut simulator,
+        4,
+        &[(100.5, 3.0), (98.0, 7.0)],
+        &[(101.0, 1.0)],
+    );
+    assert_eq!(ahead(&simulator, "front"), Some(0.0));
+    // A level emptied inside the image puts an order at the front.
+    hellotrade_image(
+        &mut simulator,
+        5,
+        &[(100.5, 3.0), (97.0, 1.0)],
+        &[(101.0, 1.0)],
+    );
+    assert_eq!(ahead(&simulator, "deep"), Some(0.0));
+}
+
+#[test]
+fn hellotrade_post_only_and_crossing_orders_use_the_levels() {
+    let mut simulator = hellotrade_simulator();
+    hellotrade_image(
+        &mut simulator,
+        1,
+        &[(99.0, 1.0)],
+        &[(101.0, 0.5), (102.0, 2.0)],
+    );
+    simulator
+        .submit(SubmitOrderRequest {
+            post_only: true,
+            price: 101.0,
+            ..submit_request("post-only", HELLOTRADE, Side::Buy)
+        })
+        .unwrap();
+    simulator
+        .submit(SubmitOrderRequest {
+            price: 102.0,
+            ..submit_request("taker", HELLOTRADE, Side::Buy)
+        })
+        .unwrap();
+    simulator.advance_to(1);
+    let events = simulator.poll_events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        OrderEvent::Rejected { internal_order_id, reason, .. }
+            if internal_order_id.as_str() == "post-only"
+                && reason == RejectReason::PostOnlyWouldCrossRestingLiquidity.id()
+    )));
+    let fills = events
+        .iter()
+        .filter_map(|event| match event {
+            OrderEvent::Filled {
+                price, quantity, ..
+            } => Some((*price, *quantity)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(fills, vec![(101.0, 0.5), (102.0, 0.5)]);
+
+    // What we took stays taken while the image still shows it.
+    hellotrade_image(
+        &mut simulator,
+        2,
+        &[(99.0, 1.0)],
+        &[(101.0, 0.5), (102.0, 2.0)],
+    );
+    simulator
+        .submit(SubmitOrderRequest {
+            timestamp: 2,
+            post_only: true,
+            price: 101.0,
+            ..submit_request("post-only-2", HELLOTRADE, Side::Buy)
+        })
+        .unwrap();
+    simulator.advance_to(2);
+    assert!(simulator.poll_events().iter().any(|event| matches!(
+        event,
+        OrderEvent::Rejected { reason, .. }
+            if reason == RejectReason::PostOnlyWouldCrossSimulatedLiquidity.id()
+    )));
+}
+
+/// Binance has printed trades with a zero price and size. One taken at face
+/// value would clear every level priced better, which is all of one side.
+#[test]
+fn a_level_trade_with_no_price_or_quantity_leaves_the_book_alone() {
+    let mut simulator = hellotrade_simulator();
+    hellotrade_image(&mut simulator, 1, &[(100.0, 5.0)], &[(101.0, 1.0)]);
+    simulator
+        .submit_order(2, GenericOrder::new("bid", Side::Buy, 100.0, 1.0))
+        .unwrap();
+    simulator.advance_to(2);
+    simulator.poll_events();
+
+    hellotrade_trade(&mut simulator, 3, Side::Sell, 0.0, 0.0);
+    assert_eq!(ahead(&simulator, "bid"), Some(5.0));
+    assert!(filled_quantities(&simulator.poll_events()).is_empty());
+
+    // The bids it would have cleared still reject a post-only sell.
+    simulator
+        .submit(SubmitOrderRequest {
+            timestamp: 3,
+            post_only: true,
+            price: 100.0,
+            ..submit_request("post-only", HELLOTRADE, Side::Sell)
+        })
+        .unwrap();
+    simulator.advance_to(3);
+    assert!(simulator.poll_events().iter().any(|event| matches!(
+        event,
+        OrderEvent::Rejected { reason, .. }
+            if reason == RejectReason::PostOnlyWouldCrossRestingLiquidity.id()
+    )));
+}
+
+#[test]
+fn level_cancel_ahead_exponent_must_be_positive_and_finite() {
+    for exponent in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(
+            OrderBookExchangeSimulatorConfig::new(0, 0)
+                .with_level_cancel_ahead_exponent(exponent)
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("level_cancel_ahead_exponent")
+        );
+    }
+    assert!(
+        OrderBookExchangeSimulatorConfig::new(0, 0)
+            .with_level_cancel_ahead_exponent(1.0)
+            .validate()
+            .is_ok()
+    );
+}
