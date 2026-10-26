@@ -618,8 +618,13 @@ impl OrderBookExchangeSimulator {
             self.fill_level_trade(update.timestamp, resting_side, update.price, update.size);
             return;
         }
-        self.fill_trade_through_orders(update.timestamp, resting_side, update.price);
-        self.fill_front_orders(update.timestamp, resting_side, update.price, update.size);
+        let remaining = self.fill_trade_through_orders(
+            update.timestamp,
+            resting_side,
+            update.price,
+            update.size,
+        );
+        self.fill_front_orders(update.timestamp, resting_side, update.price, remaining);
     }
 
     fn on_trade_order_update(&mut self, update: &MarketDataUpdate) -> bool {
@@ -668,12 +673,18 @@ impl OrderBookExchangeSimulator {
     ) {
         self.advance_to(trade_update.timestamp);
         let resting_side = opposite_side(trade_update.side);
-        self.fill_trade_through_orders(trade_update.timestamp, resting_side, trade_update.price);
+        let simulated_quantity = self.fill_trade_through_orders(
+            trade_update.timestamp,
+            resting_side,
+            trade_update.price,
+            trade_update.size,
+        );
         self.fill_queue_at_trade_price(
             trade_update.timestamp,
             resting_side,
             trade_update.price,
             trade_update.size,
+            simulated_quantity,
             traded_order_id,
         );
         self.apply_trade_order_source_update(order_update);
@@ -859,36 +870,65 @@ impl OrderBookExchangeSimulator {
         }
     }
 
+    /// A trade priced through orders of ours fills them best price first, up
+    /// to the trade's quantity: the taker would have met our better price
+    /// before the one it printed at, but only for the size it traded. Returns
+    /// what is left of the trade for orders of ours at the price it printed
+    /// at, so one print cannot fill more of ours than it traded.
     fn fill_trade_through_orders(
         &mut self,
         timestamp: Timestamp,
         resting_side: Side,
         trade_price: f64,
-    ) {
-        let mut candidates = self
-            .live_orders
-            .iter()
-            .filter_map(|(local_order_id, order)| {
-                (order.side == resting_side
-                    && trade_price_crosses_order(order.side, trade_price, order.price))
-                .then_some((order.sequence, local_order_id.clone(), order.price))
-            })
-            .collect::<Vec<_>>();
-        candidates.sort_by_key(|(sequence, _, _)| *sequence);
-        for (_, local_order_id, order_price) in candidates {
-            let remaining_size = self
-                .live_orders
-                .get(&local_order_id)
-                .map(|order| order.remaining_size)
-                .unwrap_or(0.0);
-            self.fill_simulated_order(
+        trade_quantity: f64,
+    ) -> f64 {
+        let mut remaining = trade_quantity;
+        for (key, local_order_id) in self.orders_traded_through(resting_side, trade_price) {
+            if remaining <= QTY_EPSILON {
+                break;
+            }
+            remaining -= self.fill_simulated_order(
                 timestamp,
                 &local_order_id,
-                order_price,
-                remaining_size,
+                key.price(),
+                remaining,
                 FillLiquidity::Passive,
             );
         }
+        remaining
+    }
+
+    /// Our orders on `resting_side` that a trade at `trade_price` printed
+    /// through, best price first and in sequence order within a price.
+    fn orders_traded_through(
+        &self,
+        resting_side: Side,
+        trade_price: f64,
+    ) -> Vec<(LevelKey, InternalOrderId)> {
+        let mut crossed = self
+            .live_orders
+            .iter()
+            .filter(|(_, order)| {
+                order.side == resting_side
+                    && trade_price_crosses_order(order.side, trade_price, order.price)
+            })
+            .map(|(local_order_id, order)| {
+                (
+                    LevelKey::new(order.side, order.price),
+                    order.sequence,
+                    local_order_id.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        // Keys ascend with price on both sides: bids go in reverse, best first.
+        crossed.sort_by(|left, right| match resting_side {
+            Side::Buy => right.0.cmp(&left.0).then(left.1.cmp(&right.1)),
+            Side::Sell => left.0.cmp(&right.0).then(left.1.cmp(&right.1)),
+        });
+        crossed
+            .into_iter()
+            .map(|(key, _, local_order_id)| (key, local_order_id))
+            .collect()
     }
 
     fn fill_front_orders(
@@ -929,12 +969,20 @@ impl OrderBookExchangeSimulator {
         }
     }
 
+    /// Walks the level's queue for a trade of `quantity`. Fills of ours are
+    /// capped at `simulated_quantity`, what the trade did not spend through a
+    /// better price of ours, so one print cannot fill more of ours than it
+    /// traded. The walk itself still starts from the whole `quantity`, so
+    /// what the trade spent through a better price takes nothing from the
+    /// real orders here; a simulated order ahead of one still eats the trade
+    /// before it, as it always has.
     fn fill_queue_at_trade_price(
         &mut self,
         timestamp: Timestamp,
         resting_side: Side,
         price: f64,
         quantity: f64,
+        simulated_quantity: f64,
         target_order_id: Option<&OrderId>,
     ) {
         if quantity <= QTY_EPSILON {
@@ -943,6 +991,7 @@ impl OrderBookExchangeSimulator {
         let key = LevelKey::new(resting_side, price);
         let entries = self.level_queue_entries(key);
         let mut remaining_trade_size = quantity;
+        let mut remaining_simulated_size = simulated_quantity;
         for entry in entries {
             if remaining_trade_size <= QTY_EPSILON {
                 break;
@@ -953,10 +1002,11 @@ impl OrderBookExchangeSimulator {
                         timestamp,
                         &local_order_id,
                         price,
-                        remaining_trade_size,
+                        remaining_trade_size.min(remaining_simulated_size),
                         FillLiquidity::Passive,
                     );
                     remaining_trade_size -= fill_quantity;
+                    remaining_simulated_size -= fill_quantity;
                 }
                 QueueEntry::Real(order_id) => {
                     if target_order_id.is_none()
