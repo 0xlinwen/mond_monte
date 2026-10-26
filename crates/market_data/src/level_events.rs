@@ -64,9 +64,42 @@ pub(crate) enum LevelPayload<T> {
     },
 }
 
+/// Whether a trade printed anything. A trade with no price or size says
+/// nothing about the market, and a signal that took its price for a real one
+/// would be wrong; the live stream and replay both drop one on every venue
+/// here, so trade signals never see it. Binance's USD-M trade stream sends
+/// such a trade as `X: NA`, which recordings from before 2026-10-26 hold
+/// without a trade type to recognise it by, and Lighter sends deleveraging
+/// records at a zero price.
+pub(crate) fn is_print(price: f64, size: f64) -> bool {
+    price > 0.0 && size > 0.0
+}
+
+/// Binance's `tradeType` for a trade that printed on the order book.
+///
+/// Binance's USD-M trade stream sends a type (`X`): `MARKET` is an
+/// order-book trade, while `NA`, `INSURANCE_FUND` and `ADL` are not. Binance
+/// spot sends no type, and all of its trades are order-book trades. Lighter
+/// archives a `tradeType` of its own with no such meaning, so replay reads a
+/// venue's trade type only where `LevelArchive::book_trade_type` names the
+/// value to expect.
+pub(crate) const BOOK_TRADE_TYPE: &str = "MARKET";
+
+/// Whether a Binance trade type is an order-book trade. `None`, which spot
+/// sends, is one: see [`BOOK_TRADE_TYPE`].
+pub(crate) fn is_book_trade_type(trade_type: Option<&str>) -> bool {
+    trade_type.is_none_or(|kind| kind == BOOK_TRADE_TYPE)
+}
+
 /// A venue's trade fields beyond side, price, size and trade id.
 pub(crate) trait TradeExtra {
     fn avro_fields(self) -> Vec<(String, Value)>;
+
+    /// Whether the trade printed on the order book. Only a venue that sends
+    /// trades which are not order-book trades overrides this.
+    fn is_book_trade(&self) -> bool {
+        true
+    }
 }
 
 impl TradeExtra for () {
@@ -118,9 +151,7 @@ impl<T: TradeExtra> LevelPayload<T> {
             }
         }
     }
-}
 
-impl<T> LevelPayload<T> {
     /// The live stream carries the venue's levels as sent, without a before
     /// quantity or level index, and replay builds the same updates
     /// (`LevelEvent::into_updates`).
@@ -140,6 +171,11 @@ impl<T> LevelPayload<T> {
                     level: None,
                 })
                 .collect(),
+            // The recorder archives these and still numbers them, so the
+            // envelope goes out with no updates rather than leaving a hole.
+            Self::Trade {
+                price, size, extra, ..
+            } if !is_print(price, size) || !extra.is_book_trade() => Vec::new(),
             Self::Trade {
                 side,
                 price,
@@ -226,6 +262,54 @@ mod tests {
         assert_eq!(
             live_trade_side(trade(Side::Buy).live_updates(maker)),
             LiveSide::Sell
+        );
+    }
+
+    /// The `()` extra stands for a venue that sends no trade type of its
+    /// own, so this is the rule as Lighter's deleveraging records meet it.
+    #[test]
+    fn live_trade_with_no_price_or_size_publishes_nothing() {
+        let payload = LevelPayload::Trade {
+            side: Side::Buy,
+            price: 0.0,
+            size: 0.0,
+            trade_id: "1".to_string(),
+            extra: (),
+        };
+        assert!(
+            payload
+                .live_updates(ArchivedTradeSide::Aggressor)
+                .is_empty()
+        );
+    }
+
+    /// A venue whose trades are not all order-book trades, as Binance's
+    /// USD-M stream is.
+    struct NotABookTrade;
+
+    impl TradeExtra for NotABookTrade {
+        fn avro_fields(self) -> Vec<(String, Value)> {
+            Vec::new()
+        }
+
+        fn is_book_trade(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn live_trade_that_did_not_print_on_the_book_publishes_nothing() {
+        let payload = LevelPayload::Trade {
+            side: Side::Buy,
+            price: 100.0,
+            size: 2.0,
+            trade_id: "1".to_string(),
+            extra: NotABookTrade,
+        };
+        assert!(
+            payload
+                .live_updates(ArchivedTradeSide::Aggressor)
+                .is_empty()
         );
     }
 
