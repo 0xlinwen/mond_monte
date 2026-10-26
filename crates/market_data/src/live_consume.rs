@@ -18,6 +18,14 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// How long the rest of a message may take once its `MSG` line has been read.
+/// The idle timeout only bounds waiting for a message to start, so a payload
+/// split across slow reads must not fail halfway through. The default is short
+/// because a caller that polls between messages, such as the live bot loop,
+/// cannot do its other work until the payload lands; a client on a slow link
+/// raises it with `set_payload_read_timeout`.
+const DEFAULT_PAYLOAD_READ_TIMEOUT: Duration = Duration::from_secs(2);
+
 #[derive(Clone, Debug)]
 pub struct ParsedEnvelope {
     pub meta: EnvelopeMeta,
@@ -40,6 +48,7 @@ pub struct EnvelopeMeta {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NatsMessage {
+    pub subscription_id: u64,
     pub subject: String,
     pub reply: Option<String>,
     pub payload: Vec<u8>,
@@ -48,6 +57,8 @@ pub struct NatsMessage {
 pub struct NatsClient {
     reader: BufReader<TcpStream>,
     writer: TcpStream,
+    pending_line: String,
+    payload_read_timeout: Duration,
 }
 
 impl NatsClient {
@@ -63,6 +74,8 @@ impl NatsClient {
         let mut client = Self {
             reader: BufReader::new(stream),
             writer,
+            pending_line: String::new(),
+            payload_read_timeout: DEFAULT_PAYLOAD_READ_TIMEOUT,
         };
         client.read_info_line()?;
         client.write_line(&format!(
@@ -77,6 +90,29 @@ impl NatsClient {
         Ok(client)
     }
 
+    /// Add or remove a subscription without interrupting other instruments.
+    pub fn subscribe(&mut self, subject: &str, sid: u64) -> Result<()> {
+        anyhow::ensure!(
+            !subject.is_empty() && !subject.chars().any(char::is_whitespace),
+            "invalid NATS subject"
+        );
+        self.write_line(&format!("SUB {subject} {sid}"))?;
+        self.flush()
+    }
+
+    pub fn unsubscribe(&mut self, sid: u64) -> Result<()> {
+        self.write_line(&format!("UNSUB {sid}"))?;
+        self.flush()
+    }
+
+    /// Raise the bound on a payload that arrives in pieces, for a client
+    /// reading over a slow link. A caller that polls between messages waits
+    /// this long before a connection that stalls mid-message is an error, so
+    /// leave it alone unless the link needs it.
+    pub fn set_payload_read_timeout(&mut self, timeout: Duration) {
+        self.payload_read_timeout = timeout;
+    }
+
     pub fn next_message(&mut self) -> Result<NatsMessage> {
         self.next_message_inner(false)
             .map(|message| message.expect("blocking NATS read cannot idle-timeout"))
@@ -89,8 +125,7 @@ impl NatsClient {
 
     fn next_message_inner(&mut self, allow_idle_timeout: bool) -> Result<Option<NatsMessage>> {
         loop {
-            let mut line = String::new();
-            let bytes = match self.reader.read_line(&mut line) {
+            let bytes = match self.reader.read_line(&mut self.pending_line) {
                 Ok(bytes) => bytes,
                 Err(error) if allow_idle_timeout && is_timeout_error(&error) => return Ok(None),
                 Err(error) => return Err(error).context("failed to read NATS protocol line"),
@@ -98,6 +133,7 @@ impl NatsClient {
             if bytes == 0 {
                 bail!("NATS connection closed");
             }
+            let line = std::mem::take(&mut self.pending_line);
             let line = line.trim_end_matches(['\r', '\n']);
             if line == "PING" {
                 self.write_line("PONG")?;
@@ -106,6 +142,9 @@ impl NatsClient {
             }
             if line == "PONG" || line == "+OK" || line.starts_with("INFO ") {
                 continue;
+            }
+            if allow_idle_timeout && line.starts_with("MSG ") {
+                self.set_read_timeout(Some(self.payload_read_timeout))?;
             }
             if let Some(message) = self.read_message(line)? {
                 return Ok(Some(message));
@@ -201,6 +240,7 @@ impl NatsClient {
             bail!("invalid NATS payload terminator");
         }
         Ok(Some(NatsMessage {
+            subscription_id: parts[2].parse().context("invalid NATS subscription ID")?,
             subject,
             reply,
             payload,
