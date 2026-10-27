@@ -17,5 +17,7 @@ algo-mm-feed.workspace = true
 algo-mm-market-data.workspace = true
 algo-mm-signals.workspace = true
 anyhow.workspace = true
+flate2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+zstd.workspace = true

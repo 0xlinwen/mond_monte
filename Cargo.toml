@@ -49,6 +49,7 @@ apache-avro = { version = "0.18", features = ["zstandard"] }
 chrono = { version = "0.4", features = ["clock", "serde"] }
 databento = { version = "0.61", default-features = false, features = ["live"] }
 dotenvy = "0.15"
+flate2 = "1"
 futures-util = "0.3"
 hex = "0.4"
 k256 = "0.13"
@@ -63,3 +64,4 @@ sha3 = "0.10"
 tikv-jemallocator = "0.6"
 tokio = { version = "1", features = ["net"] }
 tokio-tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }
+zstd = "0.13"

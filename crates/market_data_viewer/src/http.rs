@@ -3,6 +3,8 @@ use crate::control::send_strategy_control;
 use crate::state::{SharedState, sse_event};
 use crate::ui::{INDEX_HTML, index_html_from_source, with_read_only_tag};
 use anyhow::{Context, Result, bail};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -12,10 +14,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
-const SSE_UPDATE_INTERVAL: Duration = Duration::from_millis(50);
+/// Every snapshot carries the full state, so a client that is sent one per
+/// interval still sees the latest books. 5 Hz keeps a ladder readable while
+/// bounding the bytes sent over a slow tunnel.
+const SSE_UPDATE_INTERVAL: Duration = Duration::from_millis(200);
 /// A client that cannot take a write for this long is dropped. It reconnects
 /// and starts from a fresh snapshot.
 const SSE_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// zstd compresses each event against everything sent in this window, 2^23 =
+/// 8 MB, the most a browser decodes for HTTP (RFC 9659). Unlike gzip's 32 KB,
+/// it still reaches the previous snapshot when one grows past 32 KB.
+const ZSTD_WINDOW_LOG: u32 = 23;
+const ZSTD_LEVEL: i32 = 3;
 
 pub(crate) fn serve_http(config: ViewerConfig, shared: SharedState) -> Result<()> {
     let listener = TcpListener::bind(&config.bind_addr)
@@ -166,7 +176,7 @@ pub(crate) fn handle_http_client(
             let raw = query_param(&request.query, "instruments").unwrap_or_default();
             let instruments = ladder_instruments(&raw);
             let _interest = shared.open_ladders(instruments);
-            send_sse(stream, shared, &cors_headers)
+            send_sse(stream, shared, &cors_headers, request.stream_encoding)
         }
         "/healthz" => send_response(&mut stream, "200 OK", "text/plain; charset=utf-8", b"ok\n"),
         _ => send_response(
@@ -184,6 +194,7 @@ struct HttpRequest {
     query: String,
     host: Option<String>,
     origin: Option<String>,
+    stream_encoding: StreamEncoding,
     body: Vec<u8>,
 }
 
@@ -206,6 +217,7 @@ impl HttpRequest {
         let (path, query) = (path.to_owned(), query.to_owned());
         let mut host = None;
         let mut origin = None;
+        let mut stream_encoding = StreamEncoding::Identity;
         let mut content_length = 0_usize;
         loop {
             let mut line = String::new();
@@ -220,6 +232,8 @@ impl HttpRequest {
                     host = Some(value.trim().to_owned());
                 } else if name.eq_ignore_ascii_case("origin") {
                     origin = Some(value.trim().to_owned());
+                } else if name.eq_ignore_ascii_case("accept-encoding") {
+                    stream_encoding = StreamEncoding::negotiate(value);
                 } else if name.eq_ignore_ascii_case("content-length") {
                     content_length = value
                         .trim()
@@ -244,9 +258,56 @@ impl HttpRequest {
             query,
             host,
             origin,
+            stream_encoding,
             body,
         })
     }
+}
+
+/// How `/events` is compressed: zstd where the browser takes it, as Chrome
+/// does, gzip otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StreamEncoding {
+    Zstd,
+    Gzip,
+    Identity,
+}
+
+impl StreamEncoding {
+    /// The best encoding an `Accept-Encoding` value allows.
+    pub(crate) fn negotiate(accept_encoding: &str) -> Self {
+        if accepts_encoding(accept_encoding, "zstd") {
+            Self::Zstd
+        } else if accepts_encoding(accept_encoding, "gzip") {
+            Self::Gzip
+        } else {
+            Self::Identity
+        }
+    }
+
+    fn header(self) -> &'static str {
+        match self {
+            Self::Zstd => "Content-Encoding: zstd\r\n",
+            Self::Gzip => "Content-Encoding: gzip\r\n",
+            Self::Identity => "",
+        }
+    }
+}
+
+/// Whether an `Accept-Encoding` value allows `coding`: listed, and not with `q=0`.
+fn accepts_encoding(value: &str, coding: &str) -> bool {
+    value.split(',').any(|entry| {
+        let mut params = entry.split(';').map(str::trim);
+        params
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case(coding))
+            && !params.any(|param| {
+                param
+                    .strip_prefix("q=")
+                    .and_then(|q| q.parse::<f64>().ok())
+                    .is_some_and(|q| q == 0.0)
+            })
+    })
 }
 
 fn send_response(
@@ -379,26 +440,47 @@ impl Drop for ShutdownOnDrop {
     }
 }
 
-fn send_sse(mut stream: TcpStream, shared: SharedState, cors_headers: &str) -> Result<()> {
+fn send_sse(
+    mut stream: TcpStream,
+    shared: SharedState,
+    cors_headers: &str,
+    encoding: StreamEncoding,
+) -> Result<()> {
     stream
         .set_nodelay(true)
         .context("failed to disable SSE TCP delay")?;
     stream
         .set_write_timeout(Some(SSE_WRITE_TIMEOUT))
         .context("failed to set SSE write timeout")?;
+    // Consecutive snapshots differ in a few fields, so one compressed stream
+    // over the connection sends each in a small fraction of its size, and a
+    // slow tunnel does not queue seconds of them. Each flush ends a block, so
+    // an event still reaches the browser whole and at once.
+    let content_encoding = encoding.header();
     write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n{cors_headers}\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\n{content_encoding}Vary: Accept-Encoding\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n{cors_headers}\r\n",
     )
     .context("failed to write SSE headers")?;
+    let socket = stream.try_clone().context("failed to clone SSE stream")?;
+    let mut body: Box<dyn Write> = match encoding {
+        StreamEncoding::Zstd => {
+            let mut encoder = zstd::stream::write::Encoder::new(socket, ZSTD_LEVEL)
+                .context("failed to start zstd stream")?;
+            encoder
+                .window_log(ZSTD_WINDOW_LOG)
+                .context("failed to set zstd window")?;
+            Box::new(encoder)
+        }
+        StreamEncoding::Gzip => Box::new(GzEncoder::new(socket, Compression::default())),
+        StreamEncoding::Identity => Box::new(socket),
+    };
     let rx = shared.subscribe();
     // Read before the snapshot so a change in between is sent again, not missed.
     let mut seen = shared.version();
-    stream
-        .write_all(sse_event("snapshot", &shared.snapshot()).as_bytes())
+    body.write_all(sse_event("snapshot", &shared.snapshot()).as_bytes())
         .context("failed to write initial SSE snapshot")?;
-    stream
-        .flush()
+    body.flush()
         .context("failed to flush initial SSE snapshot")?;
 
     // EventSource never sends after its request, so the read side ending means
@@ -422,15 +504,13 @@ fn send_sse(mut stream: TcpStream, shared: SharedState, cors_headers: &str) -> R
     while !closed.load(Ordering::Relaxed) {
         match rx.recv_timeout(next_snapshot.saturating_duration_since(Instant::now())) {
             Ok(event) => {
-                stream
-                    .write_all(event.as_bytes())
+                body.write_all(event.as_bytes())
                     .context("failed to write SSE event")?;
                 while let Ok(event) = rx.try_recv() {
-                    stream
-                        .write_all(event.as_bytes())
+                    body.write_all(event.as_bytes())
                         .context("failed to write SSE event")?;
                 }
-                stream.flush().context("failed to flush SSE event")?;
+                body.flush().context("failed to flush SSE event")?;
                 last_keepalive = Instant::now();
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -441,20 +521,18 @@ fn send_sse(mut stream: TcpStream, shared: SharedState, cors_headers: &str) -> R
         if now >= next_snapshot {
             next_snapshot = now + SSE_UPDATE_INTERVAL;
             if let Some((version, event)) = shared.snapshot_event_since(seen) {
-                stream
-                    .write_all(event.as_bytes())
+                body.write_all(event.as_bytes())
                     .context("failed to write SSE event")?;
-                stream.flush().context("failed to flush SSE event")?;
+                body.flush().context("failed to flush SSE event")?;
                 seen = version;
                 last_keepalive = Instant::now();
                 continue;
             }
         }
         if last_keepalive.elapsed() >= SSE_KEEPALIVE_INTERVAL {
-            stream
-                .write_all(b": keepalive\n\n")
+            body.write_all(b": keepalive\n\n")
                 .context("failed to write SSE keepalive")?;
-            stream.flush().context("failed to flush SSE keepalive")?;
+            body.flush().context("failed to flush SSE keepalive")?;
             last_keepalive = Instant::now();
         }
     }
