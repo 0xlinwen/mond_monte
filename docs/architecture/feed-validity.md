@@ -57,12 +57,14 @@ Every feed starts invalid. A book built from a few deltas lacks whatever was
 already resting when the consumer connected, which is the depth nearest the
 touch, so it is too thin and usually too wide.
 
-A feed becomes valid, once, in one of two ways:
+A feed becomes valid in one of two ways. It is not a latch: an empty snapshot
+unseeds it again, as below.
 
 - **A snapshot.** It replaces the book outright, however deep the
   subscription reaches: Databento's is the best bid and ask alone. This is a
-  venue snapshot (Binance, Hyperliquid, Databento, and HelloTrade send every
-  book update as one), or a
+  venue snapshot (Hyperliquid, Databento, and HelloTrade send every book
+  update as one; Binance's recorder publishes its REST snapshot, and an image
+  of its book every minute), or a
   recorder's book
   snapshot for an order-by-order venue (Kuru, KURU2, Perpl, Drake, Crystal).
   Those recorders publish one at startup, when a market joins, and every
@@ -70,11 +72,24 @@ A feed becomes valid, once, in one of two ways:
   live runtime ignores a recorder's later book snapshots. Venue snapshots are
   always applied.
 - **`LEVEL_UPDATES_TO_SEED` (30) level updates**, for venues that send a
-  snapshot only on subscribe (Coinbase, Bybit, OKX, Lighter). A level update
+  snapshot only on subscribe (Coinbase, Bybit, OKX, Lighter), and only those.
+  A venue that sends whole books of its own has one coming within the minute,
+  so its feed waits rather than pricing against the levels that happen to have
+  moved since the consumer connected; Binance's diff-depth stream sends level
+  updates and book images both, and seeds only from the images
+  (`SourceExchange::feed_waits_for_a_snapshot`). A level update
   names an absolute quantity at a price, so enough of them fill in the book
   around the touch. This measures activity, not completeness: a quiet market
   takes longer and arrives with less depth. Order updates from an
   order-by-order venue never count; those feeds wait for a book snapshot.
+
+A snapshot carrying no levels on either side is the exception: it says the
+recorder has lost the book rather than that the book is empty, so it leaves
+the feed unseeded, and the next snapshot with levels seeds it again. The
+Binance diff-depth recorder sends one when a diff goes missing, and sends
+nothing further for that market until a REST snapshot bridges the diffs it is
+buffering, so the feed stays invalid for exactly as long as the book is
+unknown. A one-sided book is still a book, and seeds.
 
 Replay holds a strategy the same way, seeding from the newest archived book
 snapshot at or before the start. A run whose feed never seeds fails rather

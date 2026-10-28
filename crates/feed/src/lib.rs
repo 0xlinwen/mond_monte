@@ -299,6 +299,10 @@ pub struct Feed {
     subscriptions: FeedSubscriptions,
     valid: bool,
     level_updates: u32,
+    /// Whether `LEVEL_UPDATES_TO_SEED` level updates may seed this feed. False
+    /// for a venue that has a whole book coming on its own, which waits for it
+    /// instead: see `SourceExchange::feed_waits_for_a_snapshot`.
+    level_updates_seed: bool,
     /// `None` keeps every level, which is what an order feed always does:
     /// its levels carry the venue order ids the simulator queues against.
     max_book_depth_bps: Option<f64>,
@@ -314,8 +318,21 @@ impl Feed {
             subscriptions: FeedSubscriptions::default(),
             valid: false,
             level_updates: 0,
+            level_updates_seed: true,
             max_book_depth_bps: None,
         }
+    }
+
+    /// Whether level updates may seed this feed, which a venue publishing its
+    /// own book snapshots sets false. Carried across a snapshot, which rebuilds
+    /// the feed.
+    pub fn with_level_updates_seed(mut self, level_updates_seed: bool) -> Self {
+        self.level_updates_seed = level_updates_seed;
+        self
+    }
+
+    pub fn level_updates_seed(&self) -> bool {
+        self.level_updates_seed
     }
 
     /// How far from the midpoint this feed keeps levels. `None` keeps every
@@ -334,20 +351,28 @@ impl Feed {
     }
 
     /// A feed holding a whole book, which is what a snapshot carries, so the
-    /// result is valid.
+    /// result is valid. A snapshot with no levels on either side carries no
+    /// book at all: a recorder sends one to say the book is unknown, as the
+    /// Binance diff-depth recorder does while it buffers after a lost diff,
+    /// so it leaves the feed unseeded rather than valid with no prices. A
+    /// one-sided book is still a book, and seeds.
     pub fn from_levels(
         instrument: impl Into<InstrumentId>,
         buy_levels: impl Into<Vec<FeedBookLevel>>,
         sell_levels: impl Into<Vec<FeedBookLevel>>,
     ) -> Self {
+        let buy_levels = buy_levels.into();
+        let sell_levels = sell_levels.into();
+        let valid = !buy_levels.is_empty() || !sell_levels.is_empty();
         Self {
             instrument: instrument.into(),
             buy_book: BuyBook::new(buy_levels),
             sell_book: SellBook::new(sell_levels),
             blockchain_attrs: None,
             subscriptions: FeedSubscriptions::default(),
-            valid: true,
+            valid,
             level_updates: 0,
+            level_updates_seed: true,
             max_book_depth_bps: None,
         }
     }
@@ -474,7 +499,7 @@ impl Feed {
 
     fn apply_book_update_untrimmed(&mut self, update: &BookUpdate) {
         self.level_updates = self.level_updates.saturating_add(1);
-        if self.level_updates >= LEVEL_UPDATES_TO_SEED {
+        if self.level_updates_seed && self.level_updates >= LEVEL_UPDATES_TO_SEED {
             self.valid = true;
         }
         match update.side {
@@ -758,6 +783,13 @@ impl Feed {
     /// of them fills in the book around the touch, where they land. That is a
     /// measure of activity rather than of completeness: a quiet market takes
     /// longer to get there and arrives with less depth.
+    ///
+    /// That second way is off for a venue whose recorder sends whole books of
+    /// its own, which since the Binance diff-depth stream includes a venue
+    /// that also sends level updates. Thirty of those describe only what moved
+    /// in the last tenth of a second, and a book snapshot is at most a minute
+    /// away, so the feed waits for it: see
+    /// `SourceExchange::feed_waits_for_a_snapshot`.
     ///
     /// An order-keyed feed is not covered, because its updates are keyed by
     /// order rather than by level and go through `apply_order_book_update`.
@@ -1924,6 +1956,49 @@ mod tests {
             "KURU.MONUSDC",
             vec![FeedBookLevel::aggregate(100.0, 5.0)],
             Vec::new(),
+        );
+        assert!(seeded.is_valid());
+    }
+
+    /// A recorder that has lost its place sends an empty book to say so. It
+    /// carries no prices, so it unseeds the feed rather than leaving it valid
+    /// with nothing to price against, and the next real snapshot seeds again.
+    #[test]
+    fn an_empty_snapshot_leaves_a_feed_unseeded() {
+        let levels = || vec![FeedBookLevel::aggregate(100.0, 5.0)];
+        let feed = Feed::from_levels("BINANCE.BTCUSDTP", levels(), levels());
+        assert!(feed.is_valid());
+
+        let outage = Feed::from_levels("BINANCE.BTCUSDTP", Vec::new(), Vec::new());
+        assert!(!outage.is_valid());
+        assert!(!outage.has_book_data());
+
+        let resynced = Feed::from_levels("BINANCE.BTCUSDTP", levels(), levels());
+        assert!(resynced.is_valid());
+    }
+
+    /// A venue sending book images of its own has one coming, so its level
+    /// updates never seed: thirty of them hold only what moved since the
+    /// consumer connected, and the image is at most a minute away.
+    #[test]
+    fn level_updates_do_not_seed_a_feed_that_gets_its_own_snapshots() {
+        let mut feed = Feed::new("BINANCE.BTCUSDTP").with_level_updates_seed(false);
+        for index in 0..LEVEL_UPDATES_TO_SEED * 2 {
+            feed.apply_book_update(&BookUpdate::new(
+                index as u64,
+                Side::Buy,
+                100.0 - index as f64 * 0.01,
+                0.0,
+                1.0,
+            ));
+        }
+        assert!(feed.has_book_data());
+        assert!(!feed.is_valid(), "level updates must not seed this feed");
+
+        let seeded = Feed::from_levels(
+            "BINANCE.BTCUSDTP",
+            vec![FeedBookLevel::aggregate(100.0, 5.0)],
+            vec![FeedBookLevel::aggregate(101.0, 5.0)],
         );
         assert!(seeded.is_valid());
     }
