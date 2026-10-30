@@ -520,7 +520,13 @@ impl<V: LiveVenue> LiveRuntime<V> {
         packet_receive_ts: u64,
     ) -> Result<Vec<StrategyEngineCycle>, CliError> {
         let mut cycles = Vec::new();
-        let now = now_timestamp_ns();
+        // Everything this envelope sets off runs on the one time this process
+        // received it, never steps back. See `set_receive_now_ns`.
+        let now = self
+            .runner
+            .engine
+            .market_data
+            .set_receive_now_ns(packet_receive_ts);
         if let Some(hold) =
             self.feed_sequences
                 .observe(&mut self.runner.engine.market_data, &envelope.meta, now)
@@ -544,6 +550,7 @@ impl<V: LiveVenue> LiveRuntime<V> {
         };
         cycles.extend(self.on_market_data_packet(
             packet,
+            now,
             action_lifecycle_from_envelope(&envelope.meta, packet_receive_ts),
             Some(&envelope.meta),
         )?);
@@ -553,11 +560,18 @@ impl<V: LiveVenue> LiveRuntime<V> {
     fn on_market_data_packet(
         &mut self,
         packet: MarketDataPacket,
+        received_ns: u64,
         action_lifecycle_timestamps: ActionLifecycleTimestamps,
         envelope: Option<&EnvelopeMeta>,
     ) -> Result<Vec<StrategyEngineCycle>, CliError> {
         let mut cycles = Vec::new();
-        let now = now_timestamp_ns();
+        // The packet's `now_ns`, its clocks, cycles, feed checks and logs all
+        // read this one time, not the recorder's clock the packet carries.
+        let now = self
+            .runner
+            .engine
+            .market_data
+            .set_receive_now_ns(received_ns);
         // Marked before the packet is applied, so data the strategy cannot
         // trust never prices an order, and recovering releases the hold in the
         // same cycle.
@@ -588,7 +602,7 @@ impl<V: LiveVenue> LiveRuntime<V> {
                 order_event_cycles: Vec::new(),
             };
             self.event_loop
-                .process_live_packet(packet, &mut handler)
+                .process_live_packet(packet, now, &mut handler)
                 .map_err(|error| CliError::Live(format!("{error:?}")))?;
             let order_event_cycles = handler.order_event_cycles;
             cycles.extend(handler.cycles);
