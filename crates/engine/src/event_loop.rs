@@ -1,7 +1,6 @@
 use crate::MarketDataPacket;
 use algo_mm_config::SignalConfig;
-use algo_mm_core::{SignalId, Timestamp};
-use serde_json::Value as JsonValue;
+use algo_mm_core::Timestamp;
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
@@ -22,7 +21,9 @@ pub struct TimerClockConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClockTick {
     pub timestamp_ns: Timestamp,
-    pub time_clock: bool,
+    /// The `TimeClock` intervals that fire on this tick, ascending. Clocks
+    /// whose grids meet fire together: at 600 ms, both 200 ms and 300 ms.
+    pub time_clock_intervals_ns: Vec<Timestamp>,
     pub timer_tokens: Vec<usize>,
 }
 
@@ -32,16 +33,15 @@ pub struct EventLoopRunSummary {
     pub packets_in_window: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum EventLoopConfigError {
     InvalidRange {
         start_ns: Timestamp,
         end_ns: Timestamp,
     },
-    InvalidTimeClock {
-        signal: Option<SignalId>,
-        message: String,
-    },
+    /// A `TimeClock` config whose `interval_seconds` the signal itself would
+    /// reject, with that error.
+    InvalidTimeClock(algo_mm_signals::BuildError),
     InvalidTimerClock {
         token: usize,
         interval_ns: Timestamp,
@@ -57,13 +57,7 @@ impl fmt::Display for EventLoopConfigError {
                     "event loop start_ns {start_ns} must be less than end_ns {end_ns}"
                 )
             }
-            Self::InvalidTimeClock { signal, message } => {
-                if let Some(signal) = signal {
-                    write!(f, "{signal} TimeClock interval_seconds {message}")
-                } else {
-                    write!(f, "TimeClock interval_seconds {message}")
-                }
-            }
+            Self::InvalidTimeClock(error) => write!(f, "invalid TimeClock: {error}"),
             Self::InvalidTimerClock { token, interval_ns } => {
                 write!(
                     f,
@@ -149,7 +143,12 @@ impl EventLoopClockConfig {
 
 impl ClockTick {
     pub fn is_empty(&self) -> bool {
-        !self.time_clock && self.timer_tokens.is_empty()
+        !self.has_time_clock() && self.timer_tokens.is_empty()
+    }
+
+    /// Whether any `TimeClock` fires on this tick.
+    pub fn has_time_clock(&self) -> bool {
+        !self.time_clock_intervals_ns.is_empty()
     }
 }
 
@@ -225,9 +224,9 @@ impl VenueEventLoop {
         Ok(summary)
     }
 
-    /// Clocks run on `received_ns`, the time this process received the
-    /// packet, rather than on the packet's own timestamp, so they tick on the
-    /// same clock as the live engine's `now_ns`.
+    /// Applies a live packet, received at `received_ns`. The first one starts
+    /// the clocks. It fires none: live clocks fire on the wall clock through
+    /// `process_live_clock`, once no packet is waiting.
     pub fn process_live_packet<H>(
         &mut self,
         packet: MarketDataPacket,
@@ -237,18 +236,48 @@ impl VenueEventLoop {
     where
         H: EventLoopHandler,
     {
-        let timestamp = received_ns;
-        self.ensure_live_started(timestamp);
-        if timestamp >= self.end_ns {
+        self.ensure_live_started(received_ns);
+        if received_ns >= self.end_ns {
             return Ok(EventLoopRunSummary::default());
         }
 
         let mut summary = EventLoopRunSummary::default();
-        self.emit_clocks_before(timestamp, false, handler)?;
-        summary.record_packet(timestamp, self.start_ns);
+        summary.record_packet(received_ns, self.start_ns);
         handler.on_market_data_packet(packet)?;
-        self.emit_clocks_before(timestamp, true, handler)?;
         Ok(summary)
+    }
+
+    /// When the next live clock tick is scheduled, or `None` before the first
+    /// packet has started the clocks.
+    pub fn next_live_clock_ns(&self) -> Option<Timestamp> {
+        if self.live_start_pending {
+            return None;
+        }
+        self.next_clock_timestamp_before(self.end_ns, false)
+    }
+
+    /// Fires the earliest live clock tick scheduled at or before `now_ns`, if
+    /// any, and says whether it did. One tick per call, so the caller can take
+    /// any packet that arrived in the meantime before the next.
+    pub fn process_live_clock<H>(
+        &mut self,
+        now_ns: Timestamp,
+        handler: &mut H,
+    ) -> Result<bool, H::Error>
+    where
+        H: EventLoopHandler,
+    {
+        if self.live_start_pending {
+            return Ok(false);
+        }
+        let Some(timestamp_ns) = self.next_clock_timestamp_before(now_ns, true) else {
+            return Ok(false);
+        };
+        let tick = self.advance_clocks_at(timestamp_ns);
+        if !tick.is_empty() {
+            handler.on_clock_tick(tick)?;
+        }
+        Ok(true)
     }
 
     pub fn emit_clocks_before<H>(
@@ -298,21 +327,21 @@ impl VenueEventLoop {
     }
 
     fn advance_clocks_at(&mut self, timestamp_ns: Timestamp) -> ClockTick {
-        let mut time_clock = false;
+        let mut time_clock_intervals_ns = Vec::new();
         let mut timer_tokens = Vec::new();
         for clock in &mut self.clocks {
             if clock.next_timestamp_ns != timestamp_ns {
                 continue;
             }
             match clock.kind {
-                ScheduledClockKind::TimeClock => time_clock = true,
+                ScheduledClockKind::TimeClock => time_clock_intervals_ns.push(clock.interval_ns),
                 ScheduledClockKind::Timer(token) => timer_tokens.push(token),
             }
             clock.next_timestamp_ns = clock.next_timestamp_ns.saturating_add(clock.interval_ns);
         }
         ClockTick {
             timestamp_ns,
-            time_clock,
+            time_clock_intervals_ns,
             timer_tokens,
         }
     }
@@ -357,28 +386,7 @@ pub fn first_clock_tick_after(start_ns: Timestamp, interval_ns: Timestamp) -> Ti
 }
 
 fn time_clock_interval_ns(signal: &SignalConfig) -> Result<Timestamp, EventLoopConfigError> {
-    let interval_seconds = signal
-        .params
-        .get("interval_seconds")
-        .and_then(JsonValue::as_f64)
-        .ok_or_else(|| EventLoopConfigError::InvalidTimeClock {
-            signal: signal.id.clone(),
-            message: "must be a positive number".to_owned(),
-        })?;
-    if !interval_seconds.is_finite() || interval_seconds <= 0.0 {
-        return Err(EventLoopConfigError::InvalidTimeClock {
-            signal: signal.id.clone(),
-            message: "must be positive and finite".to_owned(),
-        });
-    }
-    let interval_ns = (interval_seconds * 1_000_000_000.0).round();
-    if !interval_ns.is_finite() || interval_ns < 1.0 || interval_ns > Timestamp::MAX as f64 {
-        return Err(EventLoopConfigError::InvalidTimeClock {
-            signal: signal.id.clone(),
-            message: "must map to a positive timestamp interval".to_owned(),
-        });
-    }
-    Ok(interval_ns as Timestamp)
+    algo_mm_signals::time_clock_interval_ns(signal).map_err(EventLoopConfigError::InvalidTimeClock)
 }
 
 #[cfg(test)]
@@ -386,7 +394,7 @@ mod tests {
     use super::*;
     use crate::{MarketDataPacket, MarketDataUpdate};
     use algo_mm_config::SignalConfig;
-    use algo_mm_core::Side;
+    use algo_mm_core::{Side, SignalId};
     use algo_mm_feed::TradeUpdate;
     use serde_json::{Map, Value};
 
@@ -401,7 +409,9 @@ mod tests {
         fn on_clock_tick(&mut self, tick: ClockTick) -> Result<(), Self::Error> {
             self.events.push(format!(
                 "clock:{}:{}:{:?}",
-                tick.timestamp_ns, tick.time_clock, tick.timer_tokens
+                tick.timestamp_ns,
+                tick.has_time_clock(),
+                tick.timer_tokens
             ));
             Ok(())
         }
@@ -446,29 +456,40 @@ mod tests {
         );
     }
 
-    /// Live clocks start and tick on when this process received each packet,
-    /// whatever timestamp the packet itself carries.
+    /// Live packets fire no clocks. The first starts them on the grid after
+    /// its receive time, and each `process_live_clock` call fires the
+    /// earliest tick due by then, one at a time.
     #[test]
-    fn live_clocks_run_on_receive_time() {
+    fn live_clocks_fire_on_the_wall_clock_one_tick_at_a_time() {
         let config = EventLoopClockConfig::default()
             .with_timer_clock(7, 1_000, None)
             .unwrap();
         let mut event_loop = VenueEventLoop::live(config);
         let mut handler = RecordingHandler::default();
 
+        assert_eq!(event_loop.next_live_clock_ns(), None);
+        assert!(!event_loop.process_live_clock(5_000, &mut handler).unwrap());
+
         event_loop
             .process_live_packet(trade_packet(50_000), 1_500, &mut handler)
             .unwrap();
+        assert_eq!(event_loop.next_live_clock_ns(), Some(2_000));
+        assert!(!event_loop.process_live_clock(1_999, &mut handler).unwrap());
+
         event_loop
-            .process_live_packet(trade_packet(10_000), 3_000, &mut handler)
+            .process_live_packet(trade_packet(10_000), 3_500, &mut handler)
             .unwrap();
+        assert!(event_loop.process_live_clock(3_500, &mut handler).unwrap());
+        assert!(event_loop.process_live_clock(3_500, &mut handler).unwrap());
+        assert!(!event_loop.process_live_clock(3_500, &mut handler).unwrap());
+        assert_eq!(event_loop.next_live_clock_ns(), Some(4_000));
 
         assert_eq!(
             handler.events,
             vec![
                 "packet:50000",
-                "clock:2000:false:[7]",
                 "packet:10000",
+                "clock:2000:false:[7]",
                 "clock:3000:false:[7]",
             ]
         );
@@ -485,6 +506,51 @@ mod tests {
         let config = EventLoopClockConfig::from_signal_configs(&signals).unwrap();
 
         assert_eq!(config.time_clock_intervals(), &[100_000_000, 1_000_000_000]);
+    }
+
+    /// Clocks of 200 ms and 300 ms tick on the union of their grids, and
+    /// each tick names only the intervals that fire on it, both at 600 ms.
+    #[test]
+    fn a_tick_names_the_time_clock_intervals_that_fire_on_it() {
+        let config = EventLoopClockConfig::from_signal_configs(&[
+            time_clock_signal("TimeClock:200ms", 0.2),
+            time_clock_signal("TimeClock:300ms", 0.3),
+        ])
+        .unwrap();
+        let mut event_loop = VenueEventLoop::new(0, 1_300_000_000, config).unwrap();
+        let mut ticks = Vec::new();
+        struct Ticks<'a>(&'a mut Vec<(Timestamp, Vec<Timestamp>)>);
+        impl EventLoopHandler for Ticks<'_> {
+            type Error = std::convert::Infallible;
+            fn on_clock_tick(&mut self, tick: ClockTick) -> Result<(), Self::Error> {
+                self.0
+                    .push((tick.timestamp_ns, tick.time_clock_intervals_ns));
+                Ok(())
+            }
+            fn on_market_data_packet(&mut self, _: MarketDataPacket) -> Result<(), Self::Error> {
+                Ok(())
+            }
+        }
+
+        event_loop
+            .run_replay(Vec::new(), &mut Ticks(&mut ticks))
+            .unwrap();
+
+        const A: Timestamp = 200_000_000;
+        const B: Timestamp = 300_000_000;
+        assert_eq!(
+            ticks,
+            vec![
+                (200_000_000, vec![A]),
+                (300_000_000, vec![B]),
+                (400_000_000, vec![A]),
+                (600_000_000, vec![A, B]),
+                (800_000_000, vec![A]),
+                (900_000_000, vec![B]),
+                (1_000_000_000, vec![A]),
+                (1_200_000_000, vec![A, B]),
+            ]
+        );
     }
 
     fn trade_packet(timestamp_ns: Timestamp) -> MarketDataPacket {

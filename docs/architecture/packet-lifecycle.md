@@ -46,7 +46,8 @@ Signal sampling, strategy simulation, and live trading.
 
 Historical runs call `VenueEventLoop::run_replay` with packets produced by
 `HistoricalReplayRun`. Live runtime calls `VenueEventLoop::process_live_packet`
-with one normalized live packet at a time.
+with one normalized live packet at a time, and `process_live_clock` when a
+tick is due on the wall clock and no packet is waiting.
 
 The loop owns clock scheduling, not domain behavior:
 
@@ -59,10 +60,31 @@ The loop owns clock scheduling, not domain behavior:
 5. After those packets, it emits clock events at exactly `t`.
 
 Replay groups consecutive packets at the same timestamp before that timestamp's clock event.
-Live processing receives one packet per call.
-It emits clocks through that packet's timestamp after processing the packet.
-It cannot wait for a later live packet with the same timestamp.
+Live processing receives one packet per call and emits no clocks with it.
+Clocks fire on the wall clock instead, one tick per call, only once no packet
+is waiting, so a tick that comes due while packets queue fires after them.
 Both paths complete a packet before a clock event observes its state.
+
+### Clock Ticks
+
+Each distinct `TimeClock` interval is one clock on an absolute grid, so ticks
+come on the union of the grids, and clocks whose grids meet share one tick. A
+tick names the intervals that fire on it, and only the `TimeClock`s with one
+of those intervals are called and pulse. With a 200 ms and a 300 ms
+`TimeClock`:
+
+| Tick (s) | 0.2 | 0.3 | 0.4 | 0.6 | 0.8 | 0.9 | 1.0 | 1.2 |
+|---|---|---|---|---|---|---|---|---|
+| 200 ms `TimeClock` pulses | ✓ | | ✓ | ✓ | ✓ | | ✓ | ✓ |
+| 300 ms `TimeClock` pulses | | ✓ | | ✓ | | ✓ | | ✓ |
+| Strategy time-clock cycle (PnL mark, feed checks) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+Every tick runs the strategy's time-clock cycle, whichever clock fired: it
+marks PnL and checks feeds, but Actors re-price only when their valuation
+Signal changed on that tick. A clock no valuation depends on costs that
+bookkeeping on each tick, not quotes or orders. A valuation that depends on
+`Now`, which advances on every tick, re-prices on every tick. Ticks before a
+simulation's start time only warm up Signals and run no strategy cycle.
 
 ## Packet Boundary
 
@@ -201,8 +223,9 @@ Signal sampling spec includes `TimeClock` signals, the same event-loop tick also
 advances those clocks on their configured absolute intervals. A synthetic
 time-clock packet runs in this order:
 
-1. `MarketDataEngine::on_time_clock` sets matching `TimeClock` signals to
-   `1.0` and propagates normal Signal dependencies.
+1. `MarketDataEngine::on_time_clock` sets the `TimeClock` signals whose
+   interval fires on this tick to `1.0` and propagates normal Signal
+   dependencies (see [Clock Ticks](#clock-ticks)).
 2. `MarketDataEngine::on_before_end_of_packet` runs pre-reset packet-tail
    Signals, so `Accumulator(input_signal=TimeClock, snap_signal=TimeClock)`
    can count the tick.

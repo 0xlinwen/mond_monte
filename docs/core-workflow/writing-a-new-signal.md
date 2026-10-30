@@ -177,10 +177,12 @@ drives part of the computational graph. In that case, still include it in
 callback.
 
 `TimeClock` is a source Signal built specifically for this pattern. It emits
-`1.0` when a runtime time-clock event lands on its interval grid, then resets to
+`1.0` on each tick of the runtime clock with its interval, then resets to
 `0.0` during time-clock cleanup. Downstream Signals can depend on that output as
 their clock, so the clock update drives the next part of the graph. See
-[`crates/signals/src/signals/time_clock.rs`](../../crates/signals/src/signals/time_clock.rs).
+[`crates/signals/src/signals/time_clock.rs`](../../crates/signals/src/signals/time_clock.rs),
+and [Clock Ticks](../architecture/packet-lifecycle.md#clock-ticks) for how
+ticks of several intervals interleave and what each tick does in the strategy.
 
 `EMA` shows the downstream side of the same pattern. It depends on:
 

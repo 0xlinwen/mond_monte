@@ -250,9 +250,15 @@ where
             runner: &mut self.runner,
             cycles: Vec::new(),
         };
+        // No wall-clock loop drives this runtime, so its clocks run on packet
+        // time: the ticks due before the packet, then those due with it.
         let timestamp = packet.timestamp();
         self.event_loop
+            .emit_clocks_before(timestamp, false, &mut handler)?;
+        self.event_loop
             .process_live_packet(packet, timestamp, &mut handler)?;
+        self.event_loop
+            .emit_clocks_before(timestamp, true, &mut handler)?;
         Ok(handler.cycles)
     }
 }
@@ -270,9 +276,11 @@ where
     type Error = KuruRuntimeError<S::Error>;
 
     fn on_clock_tick(&mut self, tick: ClockTick) -> Result<(), Self::Error> {
-        if tick.time_clock {
-            self.cycles
-                .push(self.runner.on_time_clock(tick.timestamp_ns)?);
+        if tick.has_time_clock() {
+            self.cycles.push(
+                self.runner
+                    .on_time_clock(tick.timestamp_ns, &tick.time_clock_intervals_ns)?,
+            );
         }
         Ok(())
     }
