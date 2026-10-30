@@ -164,18 +164,25 @@ reference instrument for the same underlying asset. For example, to trade
 MON, but their quote currencies and venue price differences still need to be
 handled by the valuation.
 
-> Fit a valuation for a strategy that trades KURU.MONUSDC. Use COINBASE.MONUSD
-> as the prediction target and the recorded markets as candidate inputs. Use
-> Rust signal sampling on prod to replay the data and produce the sample table.
-> Fit in Python locally and save the valuation as JSON. Choose explicit training
-> dates and separate out-of-sample dates. Run a strategy simulation of
-> KURU.MONUSDC on the held-out dates with a reasonable quoting configuration: quote size, edge, inventory
-> limits and latency. Include a separate estimate for fees and gas costs.
-> The simulator records zero fees. Report PnL, fills, inventory, and drawdown, and
-> compare with a simple midpoint valuation.
+> Fit a valuation for a strategy that trades KURU.MONUSDC.
+>
+> - Choose reasonable training, validation, and test date splits.
+> - Use COINBASE.MONUSD as the prediction target.
+> - Build reasonable signal sets from these reference instruments:
+>   BYBIT.MONUSDT, OKX.MONUSDT, BINANCE.MONUSDTP, and OKX.MONUSDTP.
+> - Sample on trades in all of the reference instruments.
+> - Use time lookaheads of 1s, 2s, 4s, and 8s, and BBO quantity-change
+>   lookaheads of 16, 32, and 64 changes.
+> - Fit with NNLS.
+> - Run a strategy simulation of KURU.MONUSDC on the test dates with a
+>   reasonable quoting configuration: start from a 4 bps baseline edge and
+>   choose reasonable values for the other parameters.
+> - Report PnL, fills, inventory, and drawdown, and compare against a simple
+>   midpoint valuation.
 
-Keep the out-of-sample dates out of fitting and parameter selection. Collect
-more data if the available hours do not cover separate training and test dates.
+Use the validation dates for model and parameter selection, and keep the test
+dates out of both. Collect more data if the available hours do not cover
+separate training, validation, and test dates.
 A few hours lets you test the workflow; it does not establish model quality.
 
 See [Fitting a Model](core-workflow/fitting-a-model.md) and
@@ -199,6 +206,26 @@ venue. See [Running Live Strategies](operations/live-strategies.md) and
 [Tracking Production Strategies](operations/strategy-repo.md) for keeping each
 prod strategy's configs and history in a team repo.
 
+## 10. Watch the strategy in LiveViewer
+
+LiveViewer shows live order-book ladders from the recorders and each running
+strategy's status, quotes, and logs. It also has the operator controls. Use it
+to check the shadow run before you enable live execution.
+
+> Enable the LiveViewer service on prod in the deployment config, install it,
+> and confirm its health check passes.
+
+It binds to `127.0.0.1:8787` on prod. Do not expose that port publicly.
+Forward it from your local machine:
+
+```sh
+ssh -N -L 8787:127.0.0.1:8787 prod
+```
+
+Open [http://127.0.0.1:8787](http://127.0.0.1:8787). Add ladders for
+`KURU.MONUSDC` and `COINBASE.MONUSD`, and find your strategy in the strategy
+table. See [LiveViewer](core-workflow/live-viewer.md).
+
 ## What runs where
 
 | Component | Usual location | Job |
@@ -209,6 +236,7 @@ prod strategy's configs and history in a team repo.
 | Postgres | Managed database | Store the segment index and computed hourly market stats. |
 | Dashboard | Local machine or Vercel | Read Postgres to show coverage and statistics. |
 | Rust production strategy | Prod | Load JSON, subscribe to live feeds, and submit orders. |
+| LiveViewer | Prod, opened through an SSH tunnel | Show live ladders and strategy status, and send operator controls. |
 
 The sample table can return to your local machine without copying the full
 market-data archive. Production uses the exported signal configuration; it does
