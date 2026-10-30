@@ -145,7 +145,7 @@ beside the ladders.
   `?strategies=collapsed` keeps it collapsed.
 - One row per strategy that has published `strategy_status`: telemetry
   freshness, PnL, position per instrument, fair value, open orders, submits,
-  cancels, a mode control, and a **Risk** toggle.
+  cancels, markouts, a mode control, and a **Risk** toggle.
 - A strategy publishing fresh telemetry shows as Online; one that stops stays
   listed as Stale, then Offline.
 
@@ -159,6 +159,28 @@ beside the ladders.
 - The sort is kept in the `sort` URL parameter, for example `?sort=-pnl` for
   PnL descending. The actor table under **Risk** sorts the same way, but its
   order is not kept in the URL.
+
+### Markouts
+
+**MO 1s** through **MO 16s** are the strategy's markouts at 1, 2, 4, 8, and
+16 seconds since the bot started: each fill marked to its instrument's
+`pnl_mark_signal` that long after the bot applied it, as
+`signed quantity × (mark − fill price)`, summed in the quote currency. Fees are
+not included. A fill counts toward a horizon only once that much time has
+passed, so a fill 3 seconds old is in **MO 1s** and **MO 2s** but not yet in
+**MO 4s**. A timer clock scores them every 100 ms, which the live loop fires on
+the wall clock and only when no packet is waiting, so a packet never pays for
+scoring and a quiet feed does not hold it up. A fill is marked to the value in
+effect at the first tick at or after its horizon, so a mark is at most one tick
+late. While the mark is invalid the fill waits, but only for a quarter of its
+horizon; past that the fill goes uncounted at that horizon rather than being
+marked at whatever the price is when the mark comes back, which would put the
+whole outage's drift in a column that is meant to show a second or two of it.
+A column is therefore short of fills after an outage rather than wrong about
+them, and since a longer horizon waits longer, a fill can reach **MO 16s**
+without reaching **MO 1s**. Fills queue per instrument, so an instrument whose
+mark is invalid only ever costs its own fills; the others go on marking. The
+bot rounds each total to two decimals before publishing it.
 
 ### Risk and balances
 
