@@ -5,37 +5,56 @@ description: Design, fit, and evaluate a fair-value predictor in algo-trading, c
 
 # Building a fair value
 
-Building a fair value means assembling signals that provide information about what will happen in the market, sampling them over a historical period alongside the current market state and near-future outcomes, and fitting a forward predictor from a subset of those signals. Linear regression is a simple starting point; other statistical methods can be used when appropriate.
+Assemble signals carrying information about future market behaviour, sample them over history alongside current state and near-future outcomes, and fit a forward predictor from a subset.
 
-Treat the choices below as part of the model. Explain the rationale for them, preserve the user's specified choices, and record enough configuration to reproduce the experiment.
+The choices below are part of the model. Explain them, preserve the user's choices, and record enough to reproduce the experiment.
+
+Each section ends with a **Start with** line: a default to beat, not an answer. Depart from it whenever the market or the hypothesis says to, and say why.
 
 ## Choose the signal set
 
-Choose indicators with a plausible relationship to future market behavior. Candidates include book imbalance and depth, trade activity and trade-price averages, and prices or relative-price signals from related markets. Vary parameters such as depth, size, and smoothing length where they represent useful differences in information.
+- Pick indicators with a plausible link to future behaviour: book imbalance and depth, trade activity and trade-price averages, prices from related markets.
+- Vary depth, size, and smoothing length where they represent real differences in information.
+- Distinguish the candidate set sampled for research from the subset the predictor uses.
+- Inspect coverage, missing values, variation, and redundancy before fitting. Keep the context needed to interpret failures.
+- The builders below are starting points, not a menu. Let the hypothesis drive the search.
 
-Distinguish the candidate set sampled for research from the subset ultimately used by the predictor. Inspect coverage, missing values, variation, and redundancy before fitting. Keep the market context needed to interpret the signals and their failures.
+Family builders in `algo_trading.signal_families`:
 
-The signal ideas and builders listed here are only a tiny fraction of reasonable possibilities. Treat them as starting points, not an exhaustive menu or a restriction to existing families. Let the market hypothesis guide the search, including other existing signals, combinations and transformations, or new indicators when justified.
+- `book.get_midpoint_signal` — market midpoints.
+- `book.get_pfn_signals` / `get_pfs_signals` — price at a notional size / base quantity.
+- `book.get_pfrq_signals` — resting quantity across levels and depth limits.
+- `trade_price.get_event_weighted_ema_trade_price_signals` — event-clocked, quantity-weighted trade-price average.
+- `trade_price.get_volume_clocked_ema_trade_price_signals` — the same on a volume clock.
+- `relative_price.get_relative_price_signals_static_ratio` — reference at a fixed ratio.
+- `relative_price.get_relative_price_signals_auto_ratio` — ratio adjusted to the observed reference trend.
 
-Examples of available family builders in `algo_trading.signal_families` include:
+**Start with:** the target's own midpoint, `PriceForNotional` at three notionals spanning the size you would trade, and trade-price EMAs at 5/20/100, plus relative-price features for each external reference. Around 50 candidates is comfortable for NNLS.
 
-- `book.get_midpoint_signal` for market midpoints; `get_pfn_signals` for prices at specified notional sizes; `get_pfs_signals` for specified base quantities; and `get_pfrq_signals` for resting-quantity features across levels and depth limits.
-- `trade_price.get_event_weighted_ema_trade_price_signals` for event-clocked, quantity-weighted trade-price averages, or `get_volume_clocked_ema_trade_price_signals` for smoothing on a volume clock.
-- `relative_price.get_relative_price_signals_static_ratio` for a specified reference ratio, or `get_relative_price_signals_auto_ratio` for a ratio adjusted using the observed reference trend.
+## Handle the basis between markets
+
+- A reference usually sits at a persistent offset to the target: a different quote currency (USDT vs USD/USDC), or structure (a perp against spot, carrying funding). Price-level features inherit it.
+- **Zero-centering does not remove it.** Subtracting the target midpoint leaves a near-constant term far larger than the signal: a few bps of basis is whole dollars on ETH, a 1s move is cents.
+- A zero-intercept fit has no other way to represent it, so it assigns weight. The fit looks sound in sample and biases every out-of-sample prediction by however far the basis has drifted.
+- **Prefer constructions where the basis cancels.** The relative-price families enter a reference only as its deviation from its own EMA, so a constant offset drops out. Default to them for any reference not quoted in the target's unit, and any perp against spot.
+- **Prefer the static form where the ratio is known.** `get_relative_price_signals_static_ratio` applies a fixed multiplier, `ratio=1` by default. That is correct whenever the reference carries the same risk one-for-one — a BTC perp against BTC spot, or the same asset on another venue — where a $1 move should map to $1.
+- **Reach for the auto form only when the ratio is genuinely unknown or moves.** `get_relative_price_signals_auto_ratio` estimates it from the observed trend, which adds noise to every observation. That cost is only worth paying when the static assumption would not have held.
+- Converting with a stablecoin market is not a substitute: it leaves funding basis untouched and ties the fit to that market's recording history, often far shorter.
+- Symptom: good out-of-sample correlation but negative R² against a no-change baseline, with a large constant mean error.
+- Check first: a feature whose centered mean shifts between splits is carrying a basis, not information.
+
+**Start with:** `get_relative_price_signals_static_ratio` at `ratio=1`, reference sizes {$10k, $50k}, EMA lengths {2, 20, 100}. Add the auto form only if the ratio is not 1 by construction.
 
 ## Choose when to sample—and when to use the model
 
-Sampling determines which situations the fitter learns to predict. Sampling every moment can give excessive weight to quiet periods where the signals contain little predictive information and the near-future market does not change. A narrower sample, such as trades or best-price changes, deliberately gives greater weight to potentially informative events.
-
-Choose samplers based on when the candidate signals should have predictive power. Then decide how the fitted model will be used outside those moments:
-
-- Evaluate the model and send order updates only at the sampled event types.
-- Use a separate model for other moments.
-- Apply the same model more broadly and test whether it generalizes.
-
-Distinguish holding the last valuation between events from recomputing it on new inputs. Neither is automatically justified by a fit on selected events. Evaluate predictions on the intended usage population and use simulation to assess the resulting order-update policy. If the policy remains undecided, compare the alternatives explicitly.
-
-Available samplers from `algo_trading.signal_sampling` are:
+- **Sample where information has just arrived and the market is in flux.** That is when a fair value has to be right, and what the fitter should be learning. Sampling uniformly over-weights quiet periods where little is predictable and the near future barely moves.
+- **Large trades are usually the best such moment.** A big print is information arriving, and it forces the market to reprice. `TradeSampler(instrument, min_quantity=...)` selects them; set the threshold from the market's own size distribution rather than a fixed number. Best-price changes are the next most useful.
+- Choose samplers by when the signals should have predictive power, then decide how the model is used outside those moments:
+  - evaluate and send order updates only at the sampled event types;
+  - use a separate model elsewhere;
+  - apply the same model more broadly and test whether it generalises.
+- Holding the last valuation between events differs from recomputing on new inputs; a fit on selected events justifies neither automatically.
+- Evaluate on the intended usage population; simulate to assess the order-update policy. If undecided, compare alternatives explicitly.
 
 | Sampler | When to use it |
 | --- | --- |
@@ -45,15 +64,15 @@ Available samplers from `algo_trading.signal_sampling` are:
 | `EOPSignalSampler(input_signal, threshold, mode)` | Packet-end observations. `"absolute"` checks `abs(input) >= threshold`. `"relative"` first samples a valid input, then checks the absolute difference from the last sampled value. Relative mode does not compute a percentage. |
 | `ImpulseSampler(input_signal)` | Observations during update processing when the input emits a value or validity notification, particularly for impulse-style signals. |
 
-`BookSampler` and `TradeSampler` default to one sample per matching packet at packet end. Set `intra_packet=True` when individual matching updates are the intended observation points. This timing choice changes the state visible to the model. Combine samplers across event types or instruments when the hypothesis calls for it.
+- `BookSampler` and `TradeSampler` sample once per matching packet at packet end. `intra_packet=True` samples individual updates instead, changing the state the model sees.
+- Combine samplers across event types or instruments when the hypothesis calls for it.
+
+**Start with:** `TradeSampler(instrument, min_quantity=...)` on every reference instrument, the threshold near the market's upper-quartile trade size.
 
 ## Choose lookaheads
 
-Choose a horizon long enough for the information arriving at a sampled event to be reflected in the market, but short enough to avoid adding excessive noise from unrelated subsequent events.
-
-Decide whether elapsed time or an event clock better matches the hypothesis. A constant-time lookahead measures what happens after a fixed duration. An event-clock lookahead measures what happens after a defined number of relevant events; define which events and which market advance that clock.
-
-Available lookaheads from `algo_trading.signal_sampling` are:
+- Long enough for information at a sampled event to reach the market; short enough to avoid noise from unrelated later events.
+- Decide whether elapsed time or an event clock matches the hypothesis. For an event clock, define which events and which market advance it.
 
 | Lookahead | Future observation point |
 | --- | --- |
@@ -64,68 +83,89 @@ Available lookaheads from `algo_trading.signal_sampling` are:
 | `VolumeLookahead(signal, instrument, volume)` | Once cumulative future trade volume reaches the threshold. |
 | `SignalLookahead(observation_signal, clock_signal, threshold_signal)` | Once a custom clock reaches its value at sampling plus the threshold captured at sampling. Use a clock that advances monotonically. |
 
-For instrument-based clocks, the instrument advancing the clock can differ from the instrument underlying the observed signal. BBO lookaheads read the feed, so a trade that cleans the book and moves the BBO counts as a BBO change.
+- The instrument advancing a clock can differ from the one underlying the observed signal.
+- BBO lookaheads read the feed, so a trade that cleans the book and moves the BBO counts.
+- Several horizons show how information propagates; choosing among them is model selection.
+- Exclude unfulfilled labels per horizon, not from every fit.
 
-Several horizons can help explore how information propagates. Treat choosing among them as model selection. Exclude unfulfilled future labels separately for each horizon rather than discarding otherwise usable observations from every fit.
+**Start with:** 1s, 2s, 4s, 8s plus BBO quantity changes of 16, 32, 64. Expect the shortest to score best and keep the shortest that still does.
 
 ## Choose the target market and price
 
-Choose the instrument whose future value should be predicted. It need not be the instrument being traded: a lagging venue may be a poor target for learning where price discovery occurs. Consider a leading or more informative market, and explain how its prediction will translate into a valuation for the traded instrument, including price units and any persistent basis.
-
-Choose midpoint or another central price measure based on what the model is intended to predict. Define both the future target and the current baseline explicitly. For a price-change model:
+- Choose the instrument whose future value is predicted. It need not be the traded one: a lagging venue is a poor place to learn where price discovery happens.
+- Consider a leading or more informative market, and explain how its prediction translates into a valuation for the traded instrument, including price units and any persistent basis.
+- Choose midpoint or another central measure based on what the model should predict. Define the future target and the current baseline explicitly:
 
 `target = future target price - current baseline`
 
 `fair value = current baseline + predicted change`
 
+**Start with:** the most liquid venue for the asset, and `SpreadFilteredMidpointFitSignal` on it as the baseline.
+
 ## Check historical coverage and data quality
 
-Choose explicit training and evaluation periods and verify coverage for every required instrument. Run signal sampling where those data are available. Sample current market context alongside features and future outcomes; keep future observations exclusively in labels.
+- Choose explicit training and evaluation periods; verify coverage for every required instrument.
+- **Verify each window has segments for every instrument before sampling.** A window landing in a recording gap produces an empty table, not an error.
+- **Size windows against sampling output before committing.** A busy market at a low trade threshold can produce gigabytes per day, making a long contiguous window impractical. Several shorter windows spread across the range usually buy more regime diversity per byte anyway.
+- Sample current market context alongside features and future outcomes. Keep future observations exclusively in labels.
+- Measure invalid-value fractions per candidate and set an explicit exclusion threshold — say, drop features above 5% missing, then rows missing any retained input. The threshold is an experiment choice.
+- Confirm the baseline stays usable. Report excluded features and sample counts before and after.
+- Filtering changes the population learnt from; check whether it removes particular periods or event types disproportionately.
+- Inspect feature statistics and target distributions for constant inputs, unusual values, and unexpected concentrations of zero changes.
+- Count usable labels separately per horizon. Investigate unexplained gaps before interpreting fit quality.
 
-Measure invalid-value fractions for each candidate signal and choose an explicit exclusion threshold. For example, exclude features with more than 5% missing values, then remove rows missing any retained input. Treat the threshold as an experiment choice. Confirm that the baseline remains usable, and report excluded features and sample counts before and after filtering. Missing-data filtering changes the population the model learns from; inspect whether it disproportionately removes particular periods or event types.
-
-Inspect feature statistics and target distributions for constant inputs, unusual values, and unexpected concentrations of zero changes. Count usable labels separately for each horizon. Investigate unexplained data gaps or distributions before interpreting fit quality.
+**Start with:** half-day windows spread across the recorded range — say four train, one validation, two test — after sampling one day to measure its output size.
 
 ## Choose the fitting method and constraints
 
-Start with a method whose assumptions fit the signal set and whose output can be represented at runtime. Linear regression is convenient, but is not required.
+- Start with a method whose assumptions fit the signal set and whose output can be represented at runtime.
+- Non-negative least squares (NNLS) suits features with a justified positive relationship to future returns.
+- For price-valued signals, subtract midpoint or another central signal so inputs are deviations around zero, making both directions compatible with non-negative coefficients. This means removing the baseline price, not the sample mean; directional indicators need their own treatment.
+- Centering does not create positive correlation. Orient features so the positive relationship is justified before imposing the constraint.
+- Non-negative coefficients curb overfitting by stopping large opposing weights on correlated signals, which nearly cancel and let the model chase noise. Unhelpful features still get zero weight.
+- Inspect retained observations, weights, residuals, and training diagnostics. Confirm transformations and coefficient scaling are reproduced exactly at runtime.
 
-Non-negative least squares (NNLS) is useful when features have a justified positive relationship to future returns. For price-valued signals, subtract midpoint or another appropriate central signal so inputs express deviations around zero. This makes positive and negative directional information compatible with non-negative coefficients. Here, zero-centering means removing the baseline price, not subtracting the sample mean; indicators already expressed as directional deviations need their own appropriate treatment.
-
-Centering does not itself create positive correlation. Choose and orient the features so the positive relationship is justified before imposing the constraint.
-
-Non-negative coefficients can reduce overfitting by preventing the fitter from assigning large positive and negative weights to highly correlated signals. Those opposing contributions can nearly cancel, allowing the model to fit small differences and noise that may not generalize. The constraint incorporates prior knowledge of direction while still allowing unhelpful features to receive zero weight.
-
-Inspect retained observations, feature weights, residuals, and training diagnostics. Confirm that feature transformations and coefficient scaling are reproduced exactly in the runtime predictor.
+**Start with:** zero-intercept NNLS on baseline-centered, standard-deviation-scaled features, via `fit_target_horizons`.
 
 ## Decide how to choose the best fit
 
-Before comparing candidates, define what “best” means for the intended use. Prediction error, directional behavior, stability across periods, and simulated trading results answer different questions. If choosing by trading results, account for costs, drawdown, and the intended order-update policy.
+- Define "best" before comparing: prediction error, directional behaviour, stability, and simulated trading answer different questions.
+- **Score a fair value against "price does not move", not against the sample mean.** The alternative a quoter actually has is the current baseline, so use `1 - SSE / sum(y^2)`. Mean-relative R² removes a drift term the model never had to predict and flatters it; the two diverge exactly when the target has a non-zero mean.
+- If choosing by trading results, account for costs, drawdown, and the order-update policy.
+- Separate training, selection validation, and a final chronological holdout. Keep future labels from crossing split boundaries.
+- Repeatedly choosing signals, samplers, horizons or algorithms on an evaluation period makes it part of selection — no longer an untouched test.
+- Record the trials; compare on consistent data and execution assumptions.
+- Report the selection criterion and held-out results, including weaknesses. Prefer a stable, understandable fit when a complex one has no convincing advantage.
 
-Separate training, validation used to select candidates, and a final chronological holdout. Keep future labels from crossing split boundaries. Repeatedly choosing signals, samplers, horizons, or algorithms on an evaluation period makes that period part of model selection; it is no longer an untouched final test.
-
-Record the trials and compare candidates on consistent data and execution assumptions. Report both the selection criterion and final held-out results, including weaknesses. Prefer a stable, understandable fit when a more complex alternative has no convincing advantage.
+**Start with:** R² against no-change on the held-out split, shortest horizon first, and confirm the mean error is near zero before believing any of it.
 
 ## Reconstruct an executable valuation
 
-Convert the selected fit into a runtime predictor that preserves the training feature definitions, baseline subtractions, coefficient units, and any intercept. Retain the mappings between sample table columns and source signals so reconstruction does not depend on column names alone.
+- Convert the fit into a runtime predictor preserving feature definitions, baseline subtractions, coefficient units, and any intercept.
+- Retain the mapping from sample-table columns to source signals, so reconstruction does not rely on column names.
+- For a supported linear fit: `fitted_delta_signal` for the predicted change, then add the baseline with `LinearCombination`. Merge duplicate terms by summing weights; drop zero-weight terms. A zero predicted change must leave the baseline intact.
+- For other methods, use a compatible runtime representation rather than forcing a linear combination.
+- Check reconstructed predictions agree with the fitted model on representative valid observations.
+- Save with `save_signal`, recording training period, horizon, signal and sampler configuration, transformations, and fit-selection information in the metadata.
 
-For a supported linear fit, use `fitted_delta_signal` to reconstruct the predicted change, then add the baseline with `LinearCombination`. Merge duplicate signal terms by summing their weights and remove zero-weight terms. A zero predicted change should leave the baseline valuation intact. For other fitting methods, use a compatible runtime representation rather than forcing the model into a linear combination.
-
-Inspect the expanded signal expression and check that reconstructed predictions agree with the fitted model on representative valid observations. Save the valuation with `save_signal` where supported. Record the training period, selected horizon, signal and sampler configuration, transformations, and fit-selection information in the artifact metadata or accompanying experiment configuration.
+**Start with:** `fitted_delta_signal` plus `LinearCombination` over the baseline, saved with `save_signal` and the windows, horizon and feature configuration in its metadata.
 
 ## Optionally evaluate a trading strategy
 
-When trading evaluation is requested or is the model-selection criterion, attach the valuation to the intended actors and run `StrategySimulation` on a later period. Configure order size, edge, inventory limits, drawdown controls, tick size, and order-update policy explicitly. Verify that the simulator supports the chosen behavior and that data cover all inferred instruments.
+- When trading evaluation is requested or is the selection criterion, attach the valuation to the intended actors and run `StrategySimulation` on a later period.
+- Configure order size, edge, inventory limits, drawdown controls, tick size and order-update policy explicitly. Check the simulator supports it and data cover all inferred instruments.
+- Use a separate market-based PnL mark (`pnl_mark_signal`), such as `SpreadFilteredMidpointFitSignal` on the traded instrument.
+- Inspect the summary and action/response outputs to see how predictions become orders.
+- Strategy settings affect results; hold them consistent when comparing predictors unless they are part of the experiment.
 
-Use a separate market-based PnL mark signal (the strategy's `pnl_mark_signal`), such as `SpreadFilteredMidpointFitSignal` on the traded instrument. Inspect the summary and action/response outputs to understand how predictions translate into orders and outcomes. Strategy settings affect these results; record them and hold them consistent when comparing predictors unless they are an explicit part of the experiment.
+**Start with:** one out-of-sample day in no split, a small sweep of the quoting edge, and a check that inventory stays inside its limits.
 
 ## Implement and deliver
 
-Use the repository's existing components where they match the experiment:
-
 - `algo_trading.signal_families` for candidate signals; retain mappings to `Signal` and `FitSignal` objects.
-- `SignalSamplingSpec` with the chosen samplers and lookaheads from `algo_trading.signal_sampling` for historical signal sampling.
+- `SignalSamplingSpec` with the chosen samplers and lookaheads from `algo_trading.signal_sampling`.
 - `read_labeled_sample_table`, target-building helpers, and `build_regression_features` from `algo_trading.fitting` for preparation. `fit_target_horizons` provides zero-intercept NNLS with standard-deviation scaling and raw-unit coefficients.
+- Deliver the predictor artifact, reproducible configuration, rationale for the modelling decisions, and fit and evaluation results.
+- Follow repository signal sampling and simulation test requirements when introducing signals or changing signal, parser, actor, or strategy logic.
 
-Deliver the predictor artifact, reproducible configuration, rationale for the modeling decisions, and fit and evaluation results. Follow repository signal sampling and simulation test requirements when introducing signals or changing signal, parser, actor, or strategy logic.
+**Start with:** the valuation artifact, the spec-building and fit scripts, and the window list, so the fit regenerates from the repository alone.
