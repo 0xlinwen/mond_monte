@@ -894,9 +894,8 @@ fn two_keys_keep_two_intents_in_flight() {
     assert!(gap < std::time::Duration::from_millis(500), "{gap:?}");
 }
 
-/// Relay's wrapper logs a failed intent inside a successful transaction, as
-/// it did for `0x944f2a0a…` on 2026-11-11 (a sell with too little
-/// WETH free).
+/// Relay's wrapper logs a failed intent inside a successful transaction,
+/// for example a sell with too little of the base token free.
 fn relayed_failure_log(error: &[u8]) -> KuruTransactionLog {
     let mut data = Vec::new();
     push_word_u128(&mut data, 0x20);
@@ -952,10 +951,34 @@ fn a_relayed_intent_that_failed_rejects_every_leg_with_its_error() {
     assert_eq!(context.free_slots(), 61);
 }
 
-/// A failure the wrapper logged beside our market's records was some other
-/// bundled operation's: ours ran, and is read as usual.
+/// The wrapper's log for an intent that succeeded.
+fn relayed_success_log() -> KuruTransactionLog {
+    KuruTransactionLog {
+        address: "0xd32edf6642d917dbbe7b8bf8e5d6f5df6a9fff58".to_owned(),
+        topic0: receipt::RELAYED_INTENT_SUCCEEDED_TOPIC0.to_owned(),
+        data: Vec::new(),
+        log_index: Some("0x1".to_owned()),
+    }
+}
+
+fn resting_buy_log(order_id: u64) -> KuruTransactionLog {
+    book_log(&[Book {
+        user: ACCOUNT,
+        slot: 0,
+        live: true,
+        is_buy: true,
+        outcome: 2,
+        price: 2_060_000,
+        size: 1000 * MON,
+        order_id,
+        op: 0,
+    }])
+}
+
+/// A receipt carries one intent, so a failure the wrapper logged is ours
+/// whatever else the receipt holds.
 #[test]
-fn a_relayed_failure_beside_our_records_is_not_ours() {
+fn a_relayed_failure_is_ours_even_beside_market_records() {
     let context = context(&[]);
     let params = params(&context);
     let request = packed_transaction(
@@ -969,22 +992,89 @@ fn a_relayed_failure_beside_our_records_is_not_ours() {
     .unwrap();
     let logs = vec![
         relayed_failure_log(&function_selector("InsufficientBalance()")),
-        book_log(&[Book {
-            user: ACCOUNT,
-            slot: 0,
-            live: true,
-            is_buy: true,
-            outcome: 2,
-            price: 2_060_000,
-            size: 1000 * MON,
-            order_id: 300,
-            op: 0,
-        }]),
+        resting_buy_log(300),
     ];
     let events = events_from_receipt(&request.pending, &receipt(true, logs), &params, &context);
     assert!(matches!(
         &events[..],
+        [KuruOrderEvent::Rejected { reason, .. }]
+            if reason.as_str() == "intent failed: InsufficientBalance()"
+    ));
+}
+
+/// The intent the wrapper ran successfully is read as usual.
+#[test]
+fn a_relayed_intent_that_succeeded_is_read_as_usual() {
+    let context = context(&[]);
+    let params = params(&context);
+    let request = packed_transaction(
+        &params,
+        &context,
+        &[],
+        &[limit("rests", Side::Buy, 0.0206, 1000.0)],
+        &mut Vec::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let receipt = receipt(true, vec![resting_buy_log(300), relayed_success_log()]);
+    assert!(receipt::bundled_intents(&receipt).is_none());
+    let events = events_from_receipt(&request.pending, &receipt, &params, &context);
+    assert!(matches!(
+        &events[..],
         [KuruOrderEvent::Accepted { venue_order_id, .. }] if venue_order_id.as_str() == "300"
+    ));
+}
+
+/// Two intents in one receipt share op indexes, so their records cannot be
+/// told apart: that is fatal, whatever the intents' outcomes.
+#[test]
+fn a_receipt_with_two_relayed_intents_is_fatal() {
+    let failed = || relayed_failure_log(&function_selector("InsufficientBalance()"));
+    for logs in [
+        vec![
+            resting_buy_log(300),
+            relayed_success_log(),
+            resting_buy_log(301),
+            relayed_success_log(),
+        ],
+        vec![resting_buy_log(300), relayed_success_log(), failed()],
+        vec![failed(), failed()],
+    ] {
+        let error = receipt::bundled_intents(&receipt(true, logs)).expect("fatal");
+        assert!(
+            error.message().contains("ran 2 Relay intents"),
+            "{}",
+            error.message()
+        );
+    }
+}
+
+/// A length word near `usize::MAX` is undecodable, not a panic.
+#[test]
+fn a_relayed_failure_with_an_absurd_length_is_undecodable() {
+    let context = context(&[]);
+    let params = params(&context);
+    let request = packed_transaction(
+        &params,
+        &context,
+        &[],
+        &[limit("rests", Side::Buy, 0.0206, 1000.0)],
+        &mut Vec::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let mut log = relayed_failure_log(&[]);
+    log.data[32..64].fill(0xff);
+    let events = events_from_receipt(
+        &request.pending,
+        &receipt(true, vec![log]),
+        &params,
+        &context,
+    );
+    assert!(matches!(
+        &events[..],
+        [KuruOrderEvent::Rejected { reason, .. }]
+            if reason.as_str() == "intent failed: undecodable failure"
     ));
 }
 
@@ -1005,4 +1095,163 @@ fn a_relayed_stale_authorization_epoch_is_fatal() {
     let logs = vec![relayed_failure_log(&[0x09, 0xc0, 0x4c, 0x5a])];
     let events = events_from_receipt(&request.pending, &receipt(true, logs), &params, &context);
     assert!(revert::stale_authorization(&events, "0xfeed").is_some());
+}
+
+/// A placement whose Relay reply was lost may rest on the book with nothing
+/// tracking it. The shutdown sweep waits until its intent has expired, then
+/// cancels it from what the chain says the account rests.
+#[test]
+fn the_shutdown_sweep_cancels_an_order_whose_relay_reply_was_lost() {
+    use super::relay::tests::{broadcast, mock_relay};
+    use crate::mock_rpc::mock_rpc;
+    use serde_json::json;
+
+    fn slot_reads(occupied: Option<(u8, u64)>) -> Vec<(&'static str, serde_json::Value)> {
+        (0..slots::MAX_SLOTS)
+            .map(|slot| {
+                let order_id = occupied
+                    .filter(|(occupied, _)| *occupied == slot)
+                    .map_or(0, |(_, order_id)| order_id);
+                ("eth_call", json!({"result": format!("0x{order_id:064x}")}))
+            })
+            .collect()
+    }
+
+    // A 502 that is not Relay's JSON: the request may have been broadcast.
+    let (relay_url, relay_server) = mock_relay(vec![
+        ("/relay", 502, json!(null)),
+        broadcast(&format!("0x{}", "b1".repeat(32))),
+    ]);
+    let mut rpc = slot_reads(Some((0, 900)));
+    rpc.push(("eth_getTransactionReceipt", empty_receipt()));
+    rpc.push((
+        "eth_getBlockByNumber",
+        json!({"result": {"timestamp": "0x1"}}),
+    ));
+    rpc.extend(slot_reads(None));
+    let (rpc_url, rpc_server) = mock_rpc(rpc);
+    let context = context(&[]);
+    let config = KuruRpcTransactionClientConfig::new(rpc_url, format!("{:064x}", 1))
+        .with_chain_id(143)
+        .with_fees(100, 2);
+    let mut tx_client = KuruRpcTransactionClient::try_new(config).unwrap();
+    tx_client.kuru2_relays =
+        vec![Kuru2Relay::for_test_key(relay_url, 1, 3, 0, true).with_deadline(Duration::ZERO)];
+    let mut client = KuruAsyncExecutionClient::new(tx_client, params(&context));
+
+    client
+        .submit_limit(limit("lost", Side::Buy, 0.0206, 1000.0))
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let fatal = loop {
+        if let Err(error) = client.check_health() {
+            break error;
+        }
+        assert!(std::time::Instant::now() < deadline, "no fatal");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(
+        fatal.message().contains("HTTP_ERROR"),
+        "{}",
+        fatal.message()
+    );
+
+    assert_eq!(client.sweep_after_shutdown().unwrap(), Some(1));
+    // Swept once; a second shutdown path finds nothing to do.
+    assert_eq!(client.sweep_after_shutdown().unwrap(), None);
+    rpc_server.join().unwrap();
+    let received = relay_server.join().unwrap();
+    // The sweep cancels slot 0, which the lost placement took...
+    assert_eq!(
+        received[1].body["payload"]["packedOps"],
+        format!("0x{}", hex::encode(packed_op(0, 0, 0, 0)))
+    );
+    // ...once the lost intent's deadline (the second it was signed in) and
+    // the block-time margin have passed.
+    assert!(
+        received[1].at - received[0].at >= Duration::from_secs(1),
+        "{:?}",
+        received[1].at - received[0].at
+    );
+}
+
+/// Once the sweep has closed the gate, a send worker signs nothing more.
+#[test]
+fn a_closed_signing_gate_stops_a_relay_before_it_signs() {
+    let mut relays = vec![Kuru2Relay::for_test_key(
+        "http://127.0.0.1:1".into(),
+        1,
+        3,
+        0,
+        true,
+    )];
+    let tx_client = KuruRpcTransactionClient::try_new(
+        KuruRpcTransactionClientConfig::new("http://127.0.0.1:1", format!("{:064x}", 1))
+            .with_chain_id(143)
+            .with_fees(100, 2),
+    )
+    .unwrap();
+    let sweep = Kuru2Sweep::new(tx_client, &mut relays).unwrap();
+    let context = context(&[]);
+    // Nothing was signed, so the sweep does not wait. It fails on the
+    // unreachable RPC, but only after closing the gate.
+    assert!(sweep.run(&params(&context)).is_err());
+    let error = relays[0]
+        .submit(&WalletIntent::Replace { ops: vec![[0; 32]] }, [1; 32])
+        .unwrap_err();
+    assert_eq!(error.code, "SIGNING_CLOSED");
+}
+
+/// A startup or shutdown cancel that Relay's wrapper caught lands in a
+/// successful transaction. The call fails with the wrapper's reason rather
+/// than reading on as if the cancel had run.
+#[test]
+fn a_relayed_startup_cancel_the_wrapper_caught_fails_with_its_reason() {
+    use super::relay::tests::{broadcast, mock_relay};
+    use crate::mock_rpc::mock_rpc;
+    use serde_json::json;
+
+    let tx_hash = format!("0x{}", "c1".repeat(32));
+    let (relay_url, relay_server) = mock_relay(vec![broadcast(&tx_hash)]);
+    let failure = relayed_failure_log(&function_selector("StaleAuthorizationEpoch()"));
+    let (rpc_url, rpc_server) = mock_rpc(vec![
+        (
+            "eth_getTransactionReceipt",
+            json!({"result": {
+                "transactionHash": tx_hash,
+                "status": "0x1",
+                "blockNumber": "0x10",
+                "logs": [{
+                    "address": failure.address,
+                    "topics": [failure.topic0],
+                    "data": format!("0x{}", hex::encode(&failure.data)),
+                    "logIndex": "0x0",
+                }],
+            }}),
+        ),
+        (
+            "eth_getBlockByNumber",
+            json!({"result": {"timestamp": "0x1"}}),
+        ),
+    ]);
+    let config = KuruRpcTransactionClientConfig::new(rpc_url, format!("{:064x}", 1))
+        .with_chain_id(143)
+        .with_fees(100, 2);
+    let mut client = KuruRpcTransactionClient::try_new(config).unwrap();
+    client.kuru2_relays = vec![Kuru2Relay::for_test_key(relay_url, 1, 3, 0, true)];
+
+    let error = client
+        .relay_startup_call(
+            &WalletIntent::Replace { ops: vec![[0; 32]] },
+            [1; 32],
+            "shutdown cancel",
+        )
+        .unwrap_err();
+
+    assert_eq!(
+        error.message(),
+        format!("shutdown cancel {tx_hash}: intent failed: StaleAuthorizationEpoch()")
+    );
+    rpc_server.join().unwrap();
+    relay_server.join().unwrap();
 }

@@ -14,6 +14,7 @@ see [Kuru2 Live](../../../../../docs/operations/live-strategies.md#kuru2-live).
 - [Order Slots](#order-slots)
 - [Reading Receipts](#reading-receipts)
 - [Failures](#failures)
+- [Shutdown Sweep](#shutdown-sweep)
 - [Configuration](#configuration)
 - [Code Map](#code-map)
 
@@ -65,10 +66,9 @@ see [Kuru2 Live](../../../../../docs/operations/live-strategies.md#kuru2-live).
   one lands first, every earlier one still in flight fails with
   `NonceTooLow()`.
 - **Relay does not keep a wallet's order.** It spreads one wallet's
-  transactions over many sponsor accounts. In the first live run
-  (2026-11-11, about 70 s) one key's 67 transactions came from 7
-  sponsors, and 10 failed with `NonceTooLow()`.
-- Most of those failures were silent: Relay wraps many intents in a
+  transactions over many sponsor accounts, so a key's intents can land
+  out of order and fail with `NonceTooLow()`.
+- Such failures can be silent: Relay wraps many intents in a
   contract whose outer transaction succeeds while logging that the intent
   failed ([Reading Receipts](#reading-receipts)).
 - **Fix: one intent in flight per trading key.** A key's worker submits, then
@@ -156,16 +156,24 @@ Each key has its own nonce sequence, so N keys allow N calls in flight.
 - A reverted transaction changed nothing: every leg is rejected, with a
   decoded reason where tracing finds one (including the trading wallet's
   `NonceTooLow`, `DeadlineExpired`, and `StaleAuthorizationEpoch`).
-- **An intent Relay's wrapper caught.** Relay often sends an intent inside a
-  wrapper contract whose transaction succeeds even when the intent fails.
-  The wrapper then logs a failure event (topic `0xbe877e9f…`) carrying the
-  revert data. When a successful receipt has that event and no record from
-  our market, the intent did nothing: every leg is rejected with
-  `intent failed: <error>`, decoded like a revert (for example
-  `intent failed: InsufficientBalance()` when the account lacks the funds an
-  order reserves). An intent that runs always leaves a market record, so a
-  failure logged beside one belongs to another bundled operation and is
-  ignored.
+- **One intent per receipt.** Relay sends an intent either straight to the
+  trading key's wallet or inside a wrapper contract that logs one outcome
+  event per intent it runs (success `0x17f45ae9…`, failure `0xbe877e9f…`).
+  The wrapper takes a list of intents, but every wrapped transaction seen
+  so far carried exactly one. Records are told apart by op index
+  alone, which two intents in one transaction (even two of our own keys')
+  would share, so a receipt with more than one wrapper outcome event is
+  fatal and produces no events rather than a guess. The fatal reads
+  `ran N Relay intents`; seeing it means Relay has started batching, and
+  every such receipt will stop the strategy until receipts are attributed
+  some other way.
+- **An intent Relay's wrapper caught.** The wrapper's transaction succeeds
+  even when the intent fails, logging the failure event with the revert
+  data. Since the receipt carries only our intent, that failure is ours:
+  every leg is rejected with `intent failed: <error>`, decoded like a revert
+  (for example `intent failed: InsufficientBalance()` when the account lacks
+  the funds an order reserves). A failed intent's market records were rolled
+  back with it.
 - `transaction succeeded without a result for this order` remains for a
   successful receipt with no record for one op and no wrapper failure; it
   should not occur.
@@ -177,10 +185,36 @@ Each key has its own nonce sequence, so N keys allow N calls in flight.
 | Relay refuses with `RATE_LIMITED` or another retryable code | Resends the same signed intent under a new request ID, up to 3 times, within its deadline |
 | Relay says the token is invalid | Logs in again once and resends |
 | Relay cannot tell whether it broadcast (`BROADCAST_RESULT_UNKNOWN`) | Polls the candidate transaction |
-| Any other refusal | Fatal for the strategy; the worker keeps running so shutdown cancels still go out |
+| Any other refusal, or no reply (timeout, dropped connection, non-JSON error) | Fatal for the strategy; the worker keeps running so shutdown cancels still go out, and the [shutdown sweep](#shutdown-sweep) cancels the order if Relay did broadcast it |
 | No receipt within 30 s | Fatal; the key's worker moves on |
+| A receipt with more than one wrapper outcome event | Fatal; no events from it |
 | `StaleAuthorizationEpoch`, reverted or caught by Relay's wrapper | Fatal with a restart message |
 | Any other intent failure caught by Relay's wrapper | Every leg rejected with `intent failed: <error>` |
+
+## Shutdown Sweep
+
+- A refusal without a reply is ambiguous: Relay may already have broadcast the
+  intent, so its order can rest with nothing tracking it, and the strategy's
+  shutdown cancels never name it.
+- Resending is no fix. Relay does not deduplicate intents (`clientOrderId` is
+  not an idempotency key), so a resend can broadcast a second transaction.
+  Whichever lands second fails with `NonceTooLow`, and if that is the one
+  being polled, an order that rests reads as rejected.
+- So graceful shutdown ends with a sweep, after the strategy's own cancels
+  (and even if they failed):
+  1. Close the signing gate every key's worker signs through. A call still
+     queued is dropped unsigned.
+  2. Wait until the latest deadline any key signed, plus 2 s for block
+     time, has passed. After that, no intent of this run can still land.
+  3. Cancel every occupied slot with the first key and read the slots again,
+     as startup does (up to three rounds). Logs read `resting at shutdown`.
+     A cancel Relay's wrapper caught fails the sweep (and startup) with its
+     reason, such as `shutdown cancel 0x…: intent failed: <error>`.
+- The wait is at most `KURU_RELAY_DEADLINE_SECS` (10 s) past the last
+  signature, and usually less, since the shutdown cancels take time too.
+- A process killed without a graceful shutdown skips the sweep; the next
+  startup's cancels are the backstop, as before.
+- Direct order entry has no sweep.
 
 ## Configuration
 
@@ -209,6 +243,7 @@ In `secrets.env`:
 | `intent.rs` | EIP-712 intents and their Relay payloads |
 | `relay.rs` | Relay REST client and login |
 | `relay_send.rs` | One worker per trading key, one intent in flight each |
+| `shutdown.rs` | The signing gate and the shutdown sweep |
 | `wallet.rs` | Deployments, delegation and AccountCore checks |
 | `startup.rs` | Market reads, key setup, startup cancels |
 | `onboard.rs` | `kuru2_onboard` |

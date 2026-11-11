@@ -11,10 +11,14 @@
 //! is safe across keys is in `RELAY.md`.
 //!
 //! As with a direct send, a refusal is fatal but does not stop the worker,
-//! so graceful-shutdown cancels still go out.
+//! so graceful-shutdown cancels still go out. A refusal without a reply may
+//! still have been broadcast; the shutdown sweep ([`super::shutdown`]) cancels
+//! whatever that left resting.
 
 use super::intent::{IntentHeader, WalletIntent};
+use super::receipt::relayed_intent_failure;
 use super::relay::{RelayClient, RelayError, Submitted, base_url, now_ms};
+use super::shutdown::{SIGNING_CLOSED, SigningGate};
 use super::wallet::{AccountCoreReader, Delegation, Deployment};
 use super::*;
 use crate::evm::abi::encode_call;
@@ -34,6 +38,7 @@ const MAX_RETRY_WAIT: Duration = Duration::from_secs(2);
 const IDLE_CHECK: Duration = Duration::from_secs(5);
 
 /// The trading EOA's Relay session and intent state for one KURU2 market.
+#[derive(Clone)]
 pub(crate) struct Kuru2Relay {
     client: RelayClient,
     chain_id: u64,
@@ -46,6 +51,8 @@ pub(crate) struct Kuru2Relay {
     /// The last intent nonce used; the next is greater.
     last_nonce: u64,
     deadline: Duration,
+    /// Admits each intent before it is signed; closed for the shutdown sweep.
+    gate: SigningGate,
 }
 
 impl Kuru2Relay {
@@ -106,7 +113,22 @@ impl Kuru2Relay {
             auth_nonce,
             last_nonce: u64::try_from(last_nonce).unwrap_or(u64::MAX),
             deadline,
+            gate: SigningGate::default(),
         })
+    }
+
+    /// Sign only what `gate` admits, so every key a run uses stops together.
+    pub(super) fn use_gate(&mut self, gate: SigningGate) {
+        self.gate = gate;
+    }
+
+    /// This key's session for the shutdown sweep, on a gate of its own, with
+    /// nonces after `after_nonce`, the last the send workers signed.
+    pub(super) fn for_sweep(&self, after_nonce: u64) -> Self {
+        let mut relay = self.clone();
+        relay.gate = SigningGate::default();
+        relay.last_nonce = relay.last_nonce.max(after_nonce);
+        relay
     }
 
     pub(crate) fn wallet(&self) -> String {
@@ -136,6 +158,16 @@ impl Kuru2Relay {
             deadline: (now_ms() / 1000) + self.deadline.as_secs(),
             client_order_id,
         };
+        if !self.gate.admit(header.nonce, header.deadline) {
+            return Err(RelayError {
+                code: SIGNING_CLOSED.to_owned(),
+                message: "the shutdown sweep has stopped signing".to_owned(),
+                http_status: None,
+                retryable: false,
+                retry_after: None,
+                candidate_tx_hash: None,
+            });
+        }
         let payload = intent.signed_payload(self.client.signer(), self.chain_id, &header)?;
         let mut renewed = false;
         let mut retries = 0;
@@ -249,6 +281,14 @@ fn run_worker(
         };
         let submitted = match result {
             Ok(submitted) => submitted,
+            // Shutting down: the call was never signed, so nothing went out.
+            Err(error) if error.code == SIGNING_CLOSED => {
+                eprintln!(
+                    "KURU2 Relay: not sending {} after the shutdown sweep began",
+                    request.request.internal_order_id
+                );
+                continue;
+            }
             Err(error) => {
                 let _ = fatal_tx.send(KuruClientError::new(format!(
                     "{error} (for {})",
@@ -279,7 +319,8 @@ fn run_worker(
 }
 
 impl KuruRpcTransactionClient {
-    /// Submit one startup intent through Relay and wait for its receipt.
+    /// Submit one startup or shutdown intent through Relay and wait for its
+    /// receipt. An intent Relay's wrapper caught is an error, with its reason.
     pub(super) fn relay_startup_call(
         &mut self,
         intent: &WalletIntent,
@@ -299,10 +340,16 @@ impl KuruRpcTransactionClient {
         let deadline = Instant::now() + STARTUP_RECEIPT_WAIT;
         loop {
             if let Some(receipt) = receipts.transaction_receipt(&tx_hash, now_timestamp_ns())? {
-                return if receipt.success {
-                    Ok(())
-                } else {
-                    Err(KuruClientError::new(format!("{label} {tx_hash} reverted")))
+                if !receipt.success {
+                    return Err(KuruClientError::new(format!("{label} {tx_hash} reverted")));
+                }
+                // Relay's wrapper catches a failed intent inside a successful
+                // transaction; name the failure rather than read on.
+                return match relayed_intent_failure(&receipt) {
+                    Some(reason) => {
+                        Err(KuruClientError::new(format!("{label} {tx_hash}: {reason}")))
+                    }
+                    None => Ok(()),
                 };
             }
             if Instant::now() >= deadline {
@@ -347,7 +394,17 @@ impl Kuru2Relay {
             auth_nonce,
             last_nonce,
             deadline: DEFAULT_DEADLINE,
+            gate: SigningGate::default(),
         }
+    }
+}
+
+#[cfg(test)]
+impl Kuru2Relay {
+    /// Intents valid for `deadline` rather than the default.
+    pub(crate) fn with_deadline(mut self, deadline: Duration) -> Self {
+        self.deadline = deadline;
+        self
     }
 }
 
