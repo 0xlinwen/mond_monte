@@ -6,6 +6,10 @@ use super::*;
 type KuruLiveClient = GuardedKuruExecutionClient<KuruAsyncExecutionClient>;
 pub(super) type KuruLiveVenue = KuruLiveSafetyVenue<KuruLiveClient>;
 
+/// The reason a suppressed cancel of an order just filled is rejected with,
+/// the same one a receipt gives a cancel of an emptied slot.
+const KURU_ALREADY_FILLED_REASON: &str = "order already filled";
+
 /// Kuru sends are confirmed within a block or two, so a short grace is enough.
 const KURU_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
@@ -21,10 +25,11 @@ pub(super) fn kuru_live_runtime(
     })
 }
 
-/// Build the KURU2 runtime: Kuru's runtime, sending KURU2 calls. Startup
-/// reads the market's scales, resolves and checks the trading account, and,
-/// once every check has passed, cancels the orders the account already rests
-/// in the market.
+/// Build the KURU2 runtime: Kuru's runtime, sending KURU2 calls through Kuru
+/// Relay unless the venue's `order_entry` is `direct`. Startup reads the market's scales,
+/// resolves and checks the trading account, logs in to Relay, and, once every
+/// check has passed, cancels the orders the account already rests in the
+/// market.
 pub(super) fn kuru2_live_runtime(
     config: &RuntimeConfig,
     sink: RuntimePostTradeSink,
@@ -32,6 +37,21 @@ pub(super) fn kuru2_live_runtime(
 ) -> Result<LiveRuntime<KuruLiveVenue>, CliError> {
     let account_id = kuru2_account_id(&config.venue)?;
     let tick_size = config.venue.tick_size();
+    let order_entry = Kuru2OrderEntry::from_config(
+        config
+            .venue
+            .as_kuru2()
+            .and_then(|venue| venue.params.get("order_entry"))
+            .and_then(|value| value.as_str()),
+    )?;
+    // A Relay trading key owns no account, so the config names the owner's.
+    if order_entry == Kuru2OrderEntry::Relay && account_id.is_none() {
+        return Err(CliError::Live(
+            "venue.account_id is required for KURU2 through Kuru Relay: set it to the owner's \
+             account, which kuru2_onboard prints"
+                .into(),
+        ));
+    }
     kuru_protocol_live_runtime(config, sink, prod_strategy_id, |tx_client, market| {
         let params = fetch_kuru2_params(
             tx_client,
@@ -40,6 +60,19 @@ pub(super) fn kuru2_live_runtime(
             Kuru2Gas::from_env()?,
         )?;
         check_kuru2_tick_size(&params, tick_size)?;
+        // Other keys may trade the same account, so claim it as well as the
+        // signer: two strategies on one account would net into one balance.
+        if let KuruProtocol::V2(context) = &params.protocol {
+            algo_mm_runtime::wallet_lock::claim_account(&format!(
+                "kuru2-{}-account-{}",
+                tx_client.chain_id(),
+                context.account_id
+            ))?;
+        }
+        // Each extra trading key is a wallet like the signer: lock it too.
+        for wallet in connect_kuru2_order_entry(tx_client, &params, order_entry)? {
+            algo_mm_runtime::wallet_lock::claim(&wallet)?;
+        }
         cancel_kuru2_resting_at_startup(tx_client, &params)?;
         Ok(params)
     })
@@ -125,6 +158,10 @@ pub(super) struct KuruLiveSafetyVenue<C> {
     pub(super) inner: KuruExecutionVenue<C>,
     pub(super) live_venue_order_ids: BTreeSet<VenueOrderId>,
     client_venue_order_ids: BTreeMap<InternalOrderId, VenueOrderId>,
+    /// Orders the current market data packet's trades took off the book.
+    /// Their fills reach the strategy one at a time after the packet is
+    /// applied here, so it can still cancel one before its own fill arrives.
+    filled_by_packet: BTreeSet<VenueOrderId>,
     pending_events: VecDeque<TimedOrderEvent>,
     pending_action_lifecycle_timestamps: VecDeque<TimedActionLifecycle>,
 }
@@ -135,6 +172,7 @@ impl<C> KuruLiveSafetyVenue<C> {
             inner,
             live_venue_order_ids: BTreeSet::new(),
             client_venue_order_ids: BTreeMap::new(),
+            filled_by_packet: BTreeSet::new(),
             pending_events: VecDeque::new(),
             pending_action_lifecycle_timestamps: VecDeque::new(),
         }
@@ -145,6 +183,7 @@ impl<C> KuruLiveSafetyVenue<C> {
         C: KuruExecutionClient,
     {
         let mut gone = Vec::new();
+        self.filled_by_packet.clear();
         for update in packet.updates() {
             if update.instrument() != &self.inner.market().instrument {
                 continue;
@@ -155,6 +194,12 @@ impl<C> KuruLiveSafetyVenue<C> {
                     self.live_venue_order_ids.insert(venue_order_id);
                 } else {
                     self.live_venue_order_ids.remove(&venue_order_id);
+                    if matches!(
+                        update.payload,
+                        algo_mm_engine::MarketDataUpdatePayload::TradeOrder(_)
+                    ) {
+                        self.filled_by_packet.insert(venue_order_id.clone());
+                    }
                     gone.push(venue_order_id);
                 }
             }
@@ -194,8 +239,12 @@ impl<C> KuruLiveSafetyVenue<C> {
         }
     }
 
-    /// Expire, rather than send, a cancel for an order absent from the local
-    /// order book; on chain it would revert.
+    /// Answer, rather than send, a cancel for an order absent from the local
+    /// order book; on chain it would revert. An order a trade in this packet
+    /// took off the book gets "already filled": its fill is still on its way
+    /// to the strategy, and a cancel reject is valid before or after it,
+    /// where an expiry after the fill is not. Any other absent order was
+    /// removed some other way and will not fill, so it expires.
     fn suppress_absent_cancel(&mut self, request: &CancelOrderRequest) -> bool {
         let Some(venue_order_id) = request.venue_order_id.as_ref() else {
             return false;
@@ -209,12 +258,22 @@ impl<C> KuruLiveSafetyVenue<C> {
         );
         self.forget_client_order(&request.internal_order_id);
         let internal_order_id = request.internal_order_id.clone();
-        self.pending_events
-            .push_back(TimedOrderEvent::untimed(OrderEvent::Expired {
+        let event = if self.filled_by_packet.contains(venue_order_id) {
+            OrderEvent::CancelRejected {
+                timestamp: request.timestamp,
+                internal_order_id: internal_order_id.clone(),
+                reason: KURU_ALREADY_FILLED_REASON.to_owned(),
+                transaction_hash: None,
+            }
+        } else {
+            OrderEvent::Expired {
                 timestamp: request.timestamp,
                 internal_order_id: internal_order_id.clone(),
                 transaction_hash: None,
-            }));
+            }
+        };
+        self.pending_events
+            .push_back(TimedOrderEvent::untimed(event));
         self.pending_action_lifecycle_timestamps
             .push_back(TimedActionLifecycle::new(
                 internal_order_id,

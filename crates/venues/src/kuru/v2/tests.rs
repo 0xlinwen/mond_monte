@@ -111,7 +111,7 @@ fn packed_ops_and_calls_match_the_sdk_encoding() {
 }
 
 #[test]
-fn a_batch_cancels_first_then_places_into_free_slots_and_prices_gas_per_op() {
+fn a_batch_replaces_in_place_then_places_into_free_slots_and_prices_gas_per_leg() {
     let context = context(&[(0, 100)]);
     let mut local = Vec::new();
     let request = packed_transaction(
@@ -143,24 +143,70 @@ fn a_batch_cancels_first_then_places_into_free_slots_and_prices_gas_per_op() {
     assert_eq!(
         legs,
         vec![
+            // One op cancels order 100 and rests "b" in its slot.
             Kuru2Leg::Cancel {
                 slot: 0,
                 operation_index: 0,
                 order_id: 100
             },
-            // Slot 0 is busy until the cancel settles.
+            Kuru2Leg::Place {
+                slot: 0,
+                operation_index: 0
+            },
             Kuru2Leg::Place {
                 slot: 1,
                 operation_index: 1
             },
+        ]
+    );
+    let Some((WalletIntent::Replace { ops }, _)) = &request.kuru2_intent else {
+        panic!("a packed intent");
+    };
+    assert_eq!(ops.len(), 2);
+    // Gas is priced per leg: the replace op does two legs' work.
+    assert_eq!(request.request.gas_limit, Some(420_000 + 3 * 100_000));
+    assert_eq!(context.free_slots(), 60);
+}
+
+/// More cancels than placements: the spare cancels go first, as cancel-only
+/// ops, then the replaces.
+#[test]
+fn spare_cancels_go_before_in_place_replaces() {
+    let context = context(&[(0, 100), (1, 101)]);
+    let request = packed_transaction(
+        &params(&context),
+        &context,
+        &[cancel("c0", 100), cancel("c1", 101)],
+        &[limit("b", Side::Buy, 0.0206, 1000.0)],
+        &mut Vec::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let legs: Vec<Kuru2Leg> = request
+        .pending
+        .batch
+        .iter()
+        .map(|leg| leg.kuru2.unwrap())
+        .collect();
+    assert_eq!(
+        legs,
+        vec![
+            Kuru2Leg::Cancel {
+                slot: 1,
+                operation_index: 0,
+                order_id: 101
+            },
+            Kuru2Leg::Cancel {
+                slot: 0,
+                operation_index: 1,
+                order_id: 100
+            },
             Kuru2Leg::Place {
-                slot: 2,
-                operation_index: 2
+                slot: 0,
+                operation_index: 1
             },
         ]
     );
-    assert_eq!(request.request.gas_limit, Some(420_000 + 3 * 100_000));
-    assert_eq!(context.free_slots(), 59);
 }
 
 #[test]
@@ -384,6 +430,10 @@ fn receipt(success: bool, logs: Vec<KuruTransactionLog>) -> KuruTransactionRecei
     }
 }
 
+/// Records as Kuru's indexing reference describes them: an in-place replace
+/// removes the old order with an untagged delete and tags the new order's
+/// live record; an ALO that would cross into an empty slot is a tagged
+/// sentinel.
 #[test]
 fn receipt_outcomes_map_to_each_leg_by_operation_index() {
     let context = context(&[(0, 100)]);
@@ -407,7 +457,7 @@ fn receipt_outcomes_map_to_each_leg_by_operation_index() {
             slot: 0,
             live: false,
             is_buy: true,
-            outcome: 7,
+            outcome: 0,
             price: 2_050_000,
             size: 1000 * MON,
             order_id: 100,
@@ -415,25 +465,25 @@ fn receipt_outcomes_map_to_each_leg_by_operation_index() {
         },
         Book {
             user: ACCOUNT,
-            slot: 1,
+            slot: 0,
             live: true,
             is_buy: true,
             outcome: 2,
             price: 2_060_000,
             size: 1000 * MON,
             order_id: 300,
-            op: 1,
+            op: 0,
         },
         Book {
             user: 0,
-            slot: 2,
+            slot: 1,
             live: false,
             is_buy: false,
             outcome: 6,
             price: 0,
             size: 0,
             order_id: 0,
-            op: 2,
+            op: 1,
         },
     ])];
     let events = events_from_receipt(&request.pending, &receipt(true, logs), &params, &context);
@@ -449,9 +499,84 @@ fn receipt_outcomes_map_to_each_leg_by_operation_index() {
             && x.as_str() == "crosses"
             && reason == POST_ONLY_CROSS_REASON
     ));
-    // Slot 0 (cancelled) and 2 (never placed) are free again; 1 holds 300.
-    assert_eq!(context.slots().order_in(1), Some(300));
+    // Slot 0 now holds 300; slot 1 was never used.
+    assert_eq!(context.slots().order_in(0), Some(300));
     assert_eq!(context.free_slots(), 61);
+}
+
+/// An in-place ALO that would cross still removes the old order: the delete
+/// carries the op's POST_ONLY_NOT_PLACED tag. The cancel succeeded, the
+/// placement did not, and the slot is free.
+#[test]
+fn an_in_place_post_only_that_would_cross_still_cancels_the_old_order() {
+    let context = context(&[(0, 100)]);
+    let params = params(&context);
+    let request = packed_transaction(
+        &params,
+        &context,
+        &[cancel("cancel", 100)],
+        &[limit("crosses", Side::Buy, 0.0206, 1000.0)],
+        &mut Vec::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let logs = vec![book_log(&[Book {
+        user: ACCOUNT,
+        slot: 0,
+        live: false,
+        is_buy: true,
+        outcome: 6,
+        price: 2_050_000,
+        size: 1000 * MON,
+        order_id: 100,
+        op: 0,
+    }])];
+    let events = events_from_receipt(&request.pending, &receipt(true, logs), &params, &context);
+    assert!(matches!(
+        &events[..],
+        [
+            KuruOrderEvent::CancelAccepted { .. },
+            KuruOrderEvent::Rejected { reason, .. },
+        ] if reason == POST_ONLY_CROSS_REASON
+    ));
+    assert_eq!(context.free_slots(), 62);
+}
+
+/// The old order filled before the replace landed: no delete names it, so
+/// the cancel is answered as already filled while the new order rests.
+#[test]
+fn an_in_place_replace_of_a_filled_order_rests_the_new_one() {
+    let context = context(&[(0, 100)]);
+    let params = params(&context);
+    let request = packed_transaction(
+        &params,
+        &context,
+        &[cancel("cancel", 100)],
+        &[limit("rests", Side::Buy, 0.0206, 1000.0)],
+        &mut Vec::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let logs = vec![book_log(&[Book {
+        user: ACCOUNT,
+        slot: 0,
+        live: true,
+        is_buy: true,
+        outcome: 2,
+        price: 2_060_000,
+        size: 1000 * MON,
+        order_id: 300,
+        op: 0,
+    }])];
+    let events = events_from_receipt(&request.pending, &receipt(true, logs), &params, &context);
+    assert!(matches!(
+        &events[..],
+        [
+            KuruOrderEvent::CancelRejected { reason, .. },
+            KuruOrderEvent::Accepted { venue_order_id, .. },
+        ] if reason == NOT_LIVE_REASON && venue_order_id.as_str() == "300"
+    ));
+    assert_eq!(context.slots().order_in(0), Some(300));
 }
 
 #[test]
@@ -586,7 +711,298 @@ fn a_reverted_batch_rolls_back_every_leg_and_frees_its_new_slots() {
             KuruOrderEvent::Rejected { reason: submit_reason, .. },
         ] if cancel_reason == CANCEL_BATCH_ROLLBACK_REASON && submit_reason == revert::REVERTED_REASON
     ));
-    // The order still rests in slot 0; slot 1 was never used.
+    // The order still rests in slot 0, and its two legs released it.
     assert_eq!(context.slots().order_in(0), Some(100));
     assert_eq!(context.free_slots(), 61);
+    assert_eq!(context.slots().reserve_for_cancel(100), Some(0));
+}
+
+/// Through Kuru Relay, a quote goes out as an intent the trading EOA signs,
+/// costs the strategy no gas, and is answered from the receipt of the
+/// transaction Relay broadcast, read just as a direct send's is.
+#[test]
+fn a_relayed_quote_is_a_signed_intent_answered_from_its_receipt() {
+    use super::relay::tests::{broadcast, login_script, mock_relay};
+    use crate::evm::hex::hex_data;
+    use crate::mock_rpc::mock_rpc;
+    use serde_json::json;
+
+    let tx_hash = format!("0x{}", "fe".repeat(32));
+    let mut script = login_script("2099-01-01T00:00:00Z");
+    script.push(broadcast(&tx_hash));
+    let (relay_url, relay_server) = mock_relay(script);
+    let log = book_log(&[Book {
+        user: ACCOUNT,
+        slot: 0,
+        live: true,
+        is_buy: true,
+        outcome: 2,
+        price: 2_060_000,
+        size: 1000 * MON,
+        order_id: 300,
+        op: 0,
+    }]);
+    let (rpc_url, rpc_server) = mock_rpc(vec![
+        (
+            "eth_getTransactionReceipt",
+            json!({"result": {
+                "transactionHash": tx_hash,
+                "status": "0x1",
+                "blockNumber": "0x10",
+                "effectiveGasPrice": "0x64",
+                "logs": [{
+                    "address": MARKET,
+                    "topics": [log.topic0],
+                    "data": hex_data(&log.data),
+                    "logIndex": "0x1",
+                }],
+            }}),
+        ),
+        (
+            "eth_getBlockByNumber",
+            json!({"result": {"timestamp": "0x1"}}),
+        ),
+    ]);
+    let context = context(&[]);
+    let config = KuruRpcTransactionClientConfig::new(rpc_url, format!("{:064x}", 1))
+        .with_chain_id(143)
+        .with_fees(100, 2);
+    let mut tx_client = KuruRpcTransactionClient::try_new(config).unwrap();
+    tx_client.kuru2_relays = vec![Kuru2Relay::for_test(relay_url, 3, 0)];
+    let mut client = KuruAsyncExecutionClient::new(tx_client, params(&context));
+
+    client
+        .submit_limit(limit("rests", Side::Buy, 0.0206, 1000.0))
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut events = Vec::new();
+    while events.is_empty() {
+        client.check_health().unwrap();
+        events.extend(client.poll_events());
+        assert!(std::time::Instant::now() < deadline, "no answer");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    assert!(matches!(
+        &events[..],
+        [KuruOrderEvent::Accepted { internal_order_id, venue_order_id, .. }]
+            if internal_order_id.as_str() == "rests" && venue_order_id.as_str() == "300"
+    ));
+    assert_eq!(client.gas_spent().wei(), 0);
+    rpc_server.join().unwrap();
+    let send = &relay_server.join().unwrap()[2].body;
+    assert_eq!(send["method"], "wallet.execute_replace_by_slot_packed");
+    let size = raw_size(&params(&context), 1000.0).unwrap();
+    let op = packed_op(0, PACKED_FLAG_BUY | PACKED_FLAG_ALO, 2_060_000, size);
+    assert_eq!(send["payload"]["packedOps"], hex_data(op));
+    assert_eq!(send["payload"]["header"]["market"], MARKET);
+    assert_eq!(
+        send["payload"]["header"]["clientOrderId"],
+        hex_data(client_order_id_word(&[&InternalOrderId::from("rests")]))
+    );
+}
+
+/// Two quotes sent through Kuru Relay by `relays`, with the receipt poller
+/// answering `rpc` (receipts with no logs: each quote is rejected as having
+/// no result). Returns when Relay has had both sends and both are answered,
+/// with the time between the two sends.
+fn two_relayed_quotes(
+    relays: impl FnOnce(String) -> Vec<Kuru2Relay>,
+    rpc: Vec<(&'static str, serde_json::Value)>,
+) -> std::time::Duration {
+    use super::relay::tests::{broadcast, mock_relay};
+    use crate::mock_rpc::mock_rpc;
+
+    let (relay_url, relay_server) = mock_relay(vec![
+        broadcast(&format!("0x{}", "a1".repeat(32))),
+        broadcast(&format!("0x{}", "a2".repeat(32))),
+    ]);
+    let (rpc_url, rpc_server) = mock_rpc(rpc);
+    let context = context(&[]);
+    let config = KuruRpcTransactionClientConfig::new(rpc_url, format!("{:064x}", 1))
+        .with_chain_id(143)
+        .with_fees(100, 2);
+    let mut tx_client = KuruRpcTransactionClient::try_new(config).unwrap();
+    tx_client.kuru2_relays = relays(relay_url);
+    let mut client = KuruAsyncExecutionClient::new(tx_client, params(&context));
+
+    client
+        .submit_limit(limit("first", Side::Buy, 0.0206, 1000.0))
+        .unwrap();
+    client
+        .submit_limit(limit("second", Side::Buy, 0.0205, 1000.0))
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut events = Vec::new();
+    while events.len() < 2 {
+        client.check_health().unwrap();
+        events.extend(client.poll_events());
+        assert!(std::time::Instant::now() < deadline, "no answer");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    rpc_server.join().unwrap();
+    let received = relay_server.join().unwrap();
+    received[1].at - received[0].at
+}
+
+fn empty_receipt() -> serde_json::Value {
+    serde_json::json!({"result": {"transactionHash": "0xa1", "status": "0x1", "blockNumber": "0x10", "logs": []}})
+}
+
+fn receipt_script(pending_polls: usize) -> Vec<(&'static str, serde_json::Value)> {
+    let mut script = vec![
+        (
+            "eth_getTransactionReceipt",
+            serde_json::json!({"result": null})
+        );
+        pending_polls
+    ];
+    for _ in 0..2 {
+        script.push(("eth_getTransactionReceipt", empty_receipt()));
+        script.push((
+            "eth_getBlockByNumber",
+            serde_json::json!({"result": {"timestamp": "0x1"}}),
+        ));
+    }
+    script
+}
+
+/// One key: its second intent waits for the first one's receipt, so the two
+/// cannot land out of nonce order. Four empty polls, 50 ms apart, come first.
+#[test]
+fn one_key_keeps_one_intent_in_flight() {
+    let gap = two_relayed_quotes(
+        |url| vec![Kuru2Relay::for_test_key(url, 1, 3, 0, true)],
+        receipt_script(4),
+    );
+    assert!(gap >= std::time::Duration::from_millis(150), "{gap:?}");
+}
+
+/// Two keys: the second quote goes out on the other key at once, while the
+/// first is still unconfirmed for a second or so.
+#[test]
+fn two_keys_keep_two_intents_in_flight() {
+    let gap = two_relayed_quotes(
+        |url| {
+            vec![
+                Kuru2Relay::for_test_key(url.clone(), 1, 3, 0, true),
+                Kuru2Relay::for_test_key(url, 2, 3, 0, true),
+            ]
+        },
+        receipt_script(40),
+    );
+    assert!(gap < std::time::Duration::from_millis(500), "{gap:?}");
+}
+
+/// Relay's wrapper logs a failed intent inside a successful transaction, as
+/// it did for `0x944f2a0a…` on 2026-11-11 (a sell with too little
+/// WETH free).
+fn relayed_failure_log(error: &[u8]) -> KuruTransactionLog {
+    let mut data = Vec::new();
+    push_word_u128(&mut data, 0x20);
+    push_word_u128(&mut data, error.len() as u128);
+    data.extend_from_slice(error);
+    data.resize(64 + error.len().div_ceil(32) * 32, 0);
+    KuruTransactionLog {
+        address: "0xd32edf6642d917dbbe7b8bf8e5d6f5df6a9fff58".to_owned(),
+        topic0: receipt::RELAYED_INTENT_FAILED_TOPIC0.to_owned(),
+        data,
+        log_index: Some("0x0".to_owned()),
+    }
+}
+
+#[test]
+fn a_relayed_intent_that_failed_rejects_every_leg_with_its_error() {
+    let context = context(&[(0, 100)]);
+    let params = params(&context);
+    let request = packed_transaction(
+        &params,
+        &context,
+        &[cancel("cancel", 100)],
+        &[
+            limit("replaces", Side::Sell, 0.0207, 1000.0),
+            limit("new", Side::Sell, 0.0208, 1000.0),
+        ],
+        &mut Vec::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let logs = vec![relayed_failure_log(&function_selector(
+        "InsufficientBalance()",
+    ))];
+    let events = events_from_receipt(&request.pending, &receipt(true, logs), &params, &context);
+    let reasons: Vec<(&str, &str)> = events
+        .iter()
+        .map(|event| match event {
+            KuruOrderEvent::CancelRejected { reason, .. } => ("cancel", reason.as_str()),
+            KuruOrderEvent::Rejected { reason, .. } => ("submit", reason.as_str()),
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            ("cancel", "intent failed: InsufficientBalance()"),
+            ("submit", "intent failed: InsufficientBalance()"),
+            ("submit", "intent failed: InsufficientBalance()"),
+        ]
+    );
+    // Nothing happened: order 100 still rests, and the new slots are free.
+    assert_eq!(context.slots().order_in(0), Some(100));
+    assert_eq!(context.free_slots(), 61);
+}
+
+/// A failure the wrapper logged beside our market's records was some other
+/// bundled operation's: ours ran, and is read as usual.
+#[test]
+fn a_relayed_failure_beside_our_records_is_not_ours() {
+    let context = context(&[]);
+    let params = params(&context);
+    let request = packed_transaction(
+        &params,
+        &context,
+        &[],
+        &[limit("rests", Side::Buy, 0.0206, 1000.0)],
+        &mut Vec::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let logs = vec![
+        relayed_failure_log(&function_selector("InsufficientBalance()")),
+        book_log(&[Book {
+            user: ACCOUNT,
+            slot: 0,
+            live: true,
+            is_buy: true,
+            outcome: 2,
+            price: 2_060_000,
+            size: 1000 * MON,
+            order_id: 300,
+            op: 0,
+        }]),
+    ];
+    let events = events_from_receipt(&request.pending, &receipt(true, logs), &params, &context);
+    assert!(matches!(
+        &events[..],
+        [KuruOrderEvent::Accepted { venue_order_id, .. }] if venue_order_id.as_str() == "300"
+    ));
+}
+
+/// A stale epoch Relay's wrapper caught is still the restart fatal.
+#[test]
+fn a_relayed_stale_authorization_epoch_is_fatal() {
+    let context = context(&[]);
+    let params = params(&context);
+    let request = packed_transaction(
+        &params,
+        &context,
+        &[],
+        &[limit("stale", Side::Buy, 0.0206, 1000.0)],
+        &mut Vec::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let logs = vec![relayed_failure_log(&[0x09, 0xc0, 0x4c, 0x5a])];
+    let events = events_from_receipt(&request.pending, &receipt(true, logs), &params, &context);
+    assert!(revert::stale_authorization(&events, "0xfeed").is_some());
 }

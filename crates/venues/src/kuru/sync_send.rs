@@ -138,6 +138,8 @@ impl KuruSendOutcomes {
                 pending: request.pending,
                 action_timing,
                 gas_limit,
+                // Direct sends are ordered by the account nonce; nobody waits.
+                settled: SettleSignal::default(),
             })
             .is_err()
         {
@@ -230,6 +232,7 @@ mod tests {
                 gas_limit: None,
             },
             pending: PendingKuruTransaction::submit_limit(InternalOrderId::from("c1"), Side::Buy),
+            kuru2_intent: None,
         }
     }
 

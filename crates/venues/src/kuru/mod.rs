@@ -1106,6 +1106,9 @@ const KURU_RECEIPT_POLL_TIMEOUT: Duration = Duration::from_secs(30);
 struct PendingKuruTransactionRequest {
     request: KuruTransactionRequest,
     pending: PendingKuruTransaction,
+    /// A KURU2 call as a trading-wallet intent and its `clientOrderId`, for
+    /// sending through Kuru Relay instead of as `request`'s calldata.
+    kuru2_intent: Option<(v2::WalletIntent, [u8; 32])>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1114,6 +1117,7 @@ struct SubmittedKuruTransaction {
     pending: PendingKuruTransaction,
     action_timing: ActionLifecycleTimestamps,
     gas_limit: u64,
+    settled: SettleSignal,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1124,7 +1128,44 @@ struct PendingSubmittedKuruTransaction {
     /// When to stop polling and report the transaction as unconfirmed.
     poll_deadline: Instant,
     gas_limit: u64,
+    settled: SettleSignal,
 }
+
+impl PendingSubmittedKuruTransaction {
+    fn new(submitted: SubmittedKuruTransaction) -> Self {
+        Self {
+            pending: submitted.pending,
+            action_timing: submitted.action_timing,
+            action_timing_sent: false,
+            poll_deadline: Instant::now() + KURU_RECEIPT_POLL_TIMEOUT,
+            gas_limit: submitted.gas_limit,
+            settled: submitted.settled,
+        }
+    }
+}
+
+/// Told when the receipt poller is done with a transaction: its receipt was
+/// read, or it gave up. A KURU2 Relay worker waits on it before its key sends
+/// again, since that key's next intent must not land first.
+#[derive(Clone, Debug, Default)]
+struct SettleSignal(Option<mpsc::Sender<()>>);
+
+impl SettleSignal {
+    fn notify(&self) {
+        if let Some(sender) = &self.0 {
+            let _ = sender.send(());
+        }
+    }
+}
+
+/// Not compared: which waiter is told does not change what was sent.
+impl PartialEq for SettleSignal {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for SettleSignal {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum KuruAsyncSendCommand {
@@ -1161,15 +1202,21 @@ impl KuruAsyncExecutionClient {
         let (fatal_tx, fatal_rx) = mpsc::channel();
         let receipt_params = params.clone();
 
-        let send_handle = sync_send::spawn(
-            transaction_client,
-            params.clone(),
-            command_rx,
-            submitted_tx,
-            event_tx.clone(),
-            action_timing_tx.clone(),
-            fatal_tx.clone(),
-        );
+        let mut transaction_client = transaction_client;
+        let relays = std::mem::take(&mut transaction_client.kuru2_relays);
+        let send_handle = if relays.is_empty() {
+            sync_send::spawn(
+                transaction_client,
+                params.clone(),
+                command_rx,
+                submitted_tx,
+                event_tx.clone(),
+                action_timing_tx.clone(),
+                fatal_tx.clone(),
+            )
+        } else {
+            v2::spawn_relay_sender(relays, command_rx, submitted_tx, fatal_tx.clone())
+        };
         // Polls receipts for sends that got no answer.
         let receipt_handle = thread::Builder::new()
             .name("kuru-receipt-poll".to_owned())
@@ -1321,6 +1368,7 @@ impl KuruExecutionClient for KuruAsyncExecutionClient {
                 gas_limit: None,
             },
             pending,
+            kuru2_intent: None,
         })
         .map_err(Into::into)
     }
@@ -1408,14 +1456,8 @@ fn run_kuru_receipt_worker(
                 Ok(submitted) => {
                     pending_hashes.push_back(submitted.tx_hash.clone());
                     pending_by_hash.insert(
-                        submitted.tx_hash,
-                        PendingSubmittedKuruTransaction {
-                            pending: submitted.pending,
-                            action_timing: submitted.action_timing,
-                            action_timing_sent: false,
-                            poll_deadline: Instant::now() + KURU_RECEIPT_POLL_TIMEOUT,
-                            gas_limit: submitted.gas_limit,
-                        },
+                        submitted.tx_hash.clone(),
+                        PendingSubmittedKuruTransaction::new(submitted),
                     );
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -1464,6 +1506,9 @@ fn run_kuru_receipt_worker(
                             &receipt,
                             &client.rpc,
                         );
+                        if let Some(error) = revert::stale_authorization(&events, &tx_hash) {
+                            let _ = fatal_tx.send(error);
+                        }
                         for event in events {
                             if event_tx
                                 .send(TimedKuruOrderEvent::new(event, timing))
@@ -1472,6 +1517,7 @@ fn run_kuru_receipt_worker(
                                 return;
                             }
                         }
+                        pending.settled.notify();
                     }
                 }
                 Ok(None) => retry_or_expire(
@@ -1516,7 +1562,10 @@ fn retry_or_expire(
     }
     let internal_order_id = pending_by_hash
         .remove(&tx_hash)
-        .map(|pending| pending.pending.internal_order_id.to_string())
+        .map(|pending| {
+            pending.settled.notify();
+            pending.pending.internal_order_id.to_string()
+        })
         .unwrap_or_else(|| "unknown order".to_owned());
     let detail = error.map_or_else(|| "no receipt".to_owned(), |error| error.to_string());
     let _ = fatal_tx.send(KuruClientError::new(format!(
@@ -1536,14 +1585,8 @@ fn drain_submitted_kuru_transactions(
             Ok(submitted) => {
                 pending_hashes.push_back(submitted.tx_hash.clone());
                 pending_by_hash.insert(
-                    submitted.tx_hash,
-                    PendingSubmittedKuruTransaction {
-                        pending: submitted.pending,
-                        action_timing: submitted.action_timing,
-                        action_timing_sent: false,
-                        poll_deadline: Instant::now() + KURU_RECEIPT_POLL_TIMEOUT,
-                        gas_limit: submitted.gas_limit,
-                    },
+                    submitted.tx_hash.clone(),
+                    PendingSubmittedKuruTransaction::new(submitted),
                 );
             }
             Err(mpsc::TryRecvError::Empty) => return,
@@ -1578,6 +1621,7 @@ fn limit_order_transaction(
             gas_limit: None,
         },
         pending: PendingKuruTransaction::submit_limit(request.internal_order_id, request.side),
+        kuru2_intent: None,
     })
 }
 
@@ -1631,6 +1675,7 @@ fn ioc_order_transaction(
             gas_limit: None,
         },
         pending: PendingKuruTransaction::submit_ioc(request.internal_order_id, request.side),
+        kuru2_intent: None,
     })
 }
 
@@ -1650,6 +1695,7 @@ fn cancel_transaction(
             gas_limit: None,
         },
         pending: PendingKuruTransaction::cancel(request.internal_order_id),
+        kuru2_intent: None,
     })
 }
 
@@ -1740,6 +1786,9 @@ pub struct KuruRpcTransactionClient {
     /// from it, rather than from a node's pending count, which can lag a
     /// transaction just sent (see `evm::nonce`).
     startup_next_nonce: Option<u64>,
+    /// One per trading key when KURU2 orders go through Kuru Relay; the live
+    /// client then submits intents instead of sending transactions.
+    kuru2_relays: Vec<v2::Kuru2Relay>,
 }
 
 impl KuruRpcTransactionClient {
@@ -1760,6 +1809,7 @@ impl KuruRpcTransactionClient {
             poll_limit: config.poll_limit.max(1),
             gas_spent: GasSpent::default(),
             startup_next_nonce: None,
+            kuru2_relays: Vec::new(),
         })
     }
 
@@ -2923,6 +2973,7 @@ mod tests {
             action_timing_sent: false,
             poll_deadline: deadline,
             gas_limit: 0,
+            settled: SettleSignal::default(),
         }
     }
 
