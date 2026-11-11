@@ -303,6 +303,46 @@ class MarketDataCatalogTests(unittest.TestCase):
                     ("kuru2", "incremental", "0x065c9d28e428a0db40191a54d33d5b7c71a9c394"), index
                 )
 
+    def test_kraken_partitions_resolve_by_pair_directory(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kraken = root / "kraken-market-data.json"
+            kraken.write_text(
+                json.dumps(
+                    {
+                        "markets": [
+                            {
+                                "pair": "USDC/USD",
+                                "symbol": "USDCUSD",
+                                "price_precision": 4,
+                                "qty_precision": 8,
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            index = MarketConfigIndex.from_paths([*self._write_configs(root), kraken])
+            key, stream = classify_partition(("kraken", "events", "USDC-USD"), index)
+            self.assertEqual((key.exchange, key.instrument, stream), ("KRAKEN", "USDCUSD", "events"))
+            with self.assertRaises(UnresolvedMarketError):
+                classify_partition(("kraken", "events", "USDT-USD"), index)
+
+    def test_checked_in_kraken_config_resolves_every_pair(self) -> None:
+        config = Path("crates/market_data/config/kraken-market-data.json")
+        index = MarketConfigIndex.from_paths([config])
+        # Kraken's websocket v2 spells Bitcoin BTC, so the archive does too.
+        for market_dir, symbol in (
+            ("USDC-USD", "USDCUSD"),
+            ("BTC-USD", "BTCUSD"),
+            ("ETH-USD", "ETHUSD"),
+        ):
+            with self.subTest(market_dir=market_dir):
+                key, _ = classify_partition(("kraken", "events", market_dir), index)
+                self.assertEqual((key.exchange, key.instrument), ("KRAKEN", symbol))
+        with self.assertRaises(UnresolvedMarketError):
+            classify_partition(("kraken", "events", "XBT-USD"), index)
+
     @staticmethod
     def _write_avro(path: Path, body: bytes) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -9,8 +9,8 @@ The simulator is deterministic for a fixed market-data input, simulator config,
 strategy config, and software version.
 
 It simulates order-by-order venues (Kuru, KURU2, Perpl, Drake and Crystal) and
-level venues (Binance, Bybit, Coinbase, HelloTrade, Hyperliquid, Lighter and
-OKX). Queue position is what a simulated order's fills turn on. An
+level venues (Binance, Bybit, Coinbase, HelloTrade, Hyperliquid, Kraken,
+Lighter and OKX). Queue position is what a simulated order's fills turn on. An
 order-by-order venue names the resting orders to queue behind; on a level venue
 the simulator estimates the quantity ahead from the levels instead (see
 [Level Venues](#level-venues)). Strategy simulation rejects a simulator on any
@@ -158,10 +158,11 @@ show a trade first is handled below.
 
 A venue sends its levels one of two ways. Binance, HelloTrade and Hyperliquid
 send an image of every level they show on each book message. Bybit, Coinbase,
-Lighter and OKX send changes: the new quantity of each level that moved, after
-the whole book once on subscribe. On those, a level keeps the quantity its last change
-gave it, and a level a change leaves resting removes the levels on the other
-side that it crosses, as the strategy's feed does
+Kraken, Lighter and OKX send changes: the new quantity of each level that
+moved, after the whole book once on subscribe (Bybit and Kraken send an image
+of it every minute as well). On those, a level keeps the quantity its last
+change gave it, and a level a change leaves resting removes the levels on the
+other side that it crosses, as the strategy's feed does
 (`Feed::apply_multi_level_book_update_uncrossed`).
 
 An order of ours keeps two numbers: the real quantity ahead of it, and the
@@ -236,7 +237,7 @@ of ours joins behind what is left, and a post-only order is not rejected
 against liquidity a trade already took. On a venue that sends changes, a trade
 no change shows within a second was one the book had already shown, and the
 level stands as last shown. Changes follow their trades within 150 ms on Bybit,
-OKX and Lighter, and 600 ms on Coinbase.
+OKX and Lighter, 4 ms on Kraken, and 600 ms on Coinbase.
 
 ### Books That Lead Their Trades
 
@@ -308,6 +309,17 @@ recording the simulation fixtures cut from.
   sent five-level images instead; the simulator reads those as images.
 - Lighter. It sends changes after its trades: 2,589 of 2,592 matched BTC
   trades came first, their changes within 143 ms.
+- Kraken, spot. It sends changes after its trades, on every pair it records:
+  of 439 matched trades across USDC/USD, BTC/USD and ETH/USD, none came after
+  the change that showed it and none hit an already-empty level. Changes
+  followed within 3.4 ms on USDC/USD, 22.2 ms on BTC/USD and 6.0 ms on
+  ETH/USD, 0.2 ms or less at the median. Kraken has no MON market, so those
+  are from USDC/USD on 2026-11-11 from 05:29 UTC and BTC/USD and ETH/USD the
+  same day from 13:06
+  ([Kraken](../market_data/handling-leading-trades.md#kraken)). BTC/USD and
+  ETH/USD rest at the subscribed 1,000 levels a side, so the recorder drops
+  the level that fell out of depth on about a third of its book messages and
+  archives a removal for it; a replayed book matches the one it verified.
 - Coinbase. It sends changes, and its book leads: 436 of 598 matched BTC-USD
   trades came after the change that showed them, by 14 ms at the median and
   under 90 ms for 99 in 100; 29% and 40% in 70 seconds of BTC-USD and ETH-USD
