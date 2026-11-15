@@ -842,7 +842,7 @@ fn build_actor_slot(
     let instrument = required_instrument(config, index)?;
     let global_projector_ref =
         optional_actor_global_projector_ref(config, index, global_projectors)?;
-    let params = actor_params(config, actor_id, instrument.clone(), index)?;
+    let params = actor_params(config, &actor_type, actor_id, instrument.clone(), index)?;
     let tick_size = options.tick_size_for(&instrument)?;
 
     let actor: Box<dyn Actor> = match actor_type.as_str() {
@@ -881,30 +881,60 @@ fn build_actor_slot(
 
 fn actor_params(
     config: &ActorConfig,
+    actor_type: &str,
     actor_id: ActorId,
     instrument: InstrumentId,
     index: usize,
 ) -> Result<algo_mm_actors::ActorParams, StrategyBuildError> {
     let owner = actor_owner(config, index);
+    let quantity = required_numeric_param(&config.params, &owner, "quantity")?;
+    if !(quantity > 0.0) {
+        // Iterations divide by it.
+        return Err(StrategyBuildError::InvalidField {
+            owner,
+            field: "quantity",
+            message: "must be positive".to_owned(),
+        });
+    }
     let mut params = algo_mm_actors::ActorParams::new(
         actor_id,
         instrument,
-        required_numeric_param(&config.params, &owner, "quantity")?,
-        required_numeric_param(&config.params, &owner, "max_position")?,
+        quantity,
+        iteration_limits(
+            &config.params,
+            &owner,
+            actor_type,
+            [
+                "iterations_widen",
+                "iterations_max",
+                "prop_skew_entry_widen",
+            ],
+        )?,
         required_numeric_param(&config.params, &owner, "baseline_edge_bps")?,
         required_numeric_param(&config.params, &owner, "prop_skew_entry")?,
         required_numeric_param(&config.params, &owner, "prop_skew_exit")?,
     );
     if config.params.contains_key("global_position_projector") {
         params = params.with_global_skew(
-            required_numeric_param(&config.params, &owner, "max_global_position")?,
+            iteration_limits(
+                &config.params,
+                &owner,
+                actor_type,
+                [
+                    "global_iterations_widen",
+                    "global_iterations_max",
+                    "prop_skew_global_entry_widen",
+                ],
+            )?,
             required_numeric_param(&config.params, &owner, "prop_skew_global_entry")?,
             required_numeric_param(&config.params, &owner, "prop_skew_global_exit")?,
         );
     } else if [
-        "max_global_position",
+        "global_iterations_widen",
+        "global_iterations_max",
         "prop_skew_global_entry",
         "prop_skew_global_exit",
+        "prop_skew_global_entry_widen",
         "global_position_projector_output_index",
     ]
     .iter()
@@ -917,6 +947,47 @@ fn actor_params(
         });
     }
     Ok(params)
+}
+
+/// A Quoter's `[iterations_widen, iterations_max, entry widen]` limits; an Aggressor
+/// reads only `iterations_max`. Checked here too, since a config can be built
+/// without validation: `iterations_max >= iterations_widen > 0`, widen non-negative
+/// and 0 when absent (no widening at `iterations_widen`).
+fn iteration_limits(
+    params: &Map<String, Value>,
+    owner: &str,
+    actor_type: &str,
+    [iterations_widen, iterations_max, widen]: [&'static str; 3],
+) -> Result<algo_mm_actors::IterationLimits, StrategyBuildError> {
+    let invalid = |field: &'static str, message: &str| StrategyBuildError::InvalidField {
+        owner: owner.to_owned(),
+        field,
+        message: message.to_owned(),
+    };
+    let limit = required_numeric_param(params, owner, iterations_max)?;
+    if !(limit > 0.0) {
+        return Err(invalid(iterations_max, "must be positive"));
+    }
+    if actor_type != "Quoter" {
+        return Ok(algo_mm_actors::IterationLimits::aggressor(limit));
+    }
+    let full_at = required_numeric_param(params, owner, iterations_widen)?;
+    let extra = optional_numeric_param(params, owner, widen, 0.0)?;
+    if !(full_at > 0.0) {
+        return Err(invalid(iterations_widen, "must be positive"));
+    }
+    if limit < full_at {
+        return Err(invalid(
+            iterations_max,
+            &format!("must be at least {iterations_widen}"),
+        ));
+    }
+    if !(extra >= 0.0) {
+        return Err(invalid(widen, "must be non-negative"));
+    }
+    Ok(algo_mm_actors::IterationLimits::quoter(
+        full_at, limit, extra,
+    ))
 }
 
 fn actor_owner(config: &ActorConfig, index: usize) -> String {

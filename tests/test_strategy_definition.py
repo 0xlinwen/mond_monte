@@ -20,7 +20,8 @@ class StrategyDefinitionTests(unittest.TestCase):
             valuation=fair_value,
             instrument=instr,
             quantity=1000,
-            max_position=100_000,
+            iterations_widen=100,
+            iterations_max=100,
             baseline_edge_bps=2,
             prop_skew_entry=0.5,
             prop_skew_exit=0.25,
@@ -30,7 +31,7 @@ class StrategyDefinitionTests(unittest.TestCase):
             valuation=fair_value,
             instrument=instr,
             quantity=1000,
-            max_position=100_000,
+            iterations_max=100,
             baseline_edge_bps=1,
             prop_skew_entry=0.3,
             prop_skew_exit=0.15,
@@ -52,7 +53,8 @@ class StrategyDefinitionTests(unittest.TestCase):
                         "valuation": fair_value.id,
                         "instrument": instr,
                         "quantity": 1000,
-                        "max_position": 100_000,
+                        "iterations_widen": 100,
+                        "iterations_max": 100,
                         "baseline_edge_bps": 2,
                         "prop_skew_entry": 0.5,
                         "prop_skew_exit": 0.25,
@@ -65,7 +67,7 @@ class StrategyDefinitionTests(unittest.TestCase):
                         "valuation": fair_value.id,
                         "instrument": instr,
                         "quantity": 1000,
-                        "max_position": 100_000,
+                        "iterations_max": 100,
                         "baseline_edge_bps": 1,
                         "prop_skew_entry": 0.3,
                         "prop_skew_exit": 0.15,
@@ -111,7 +113,8 @@ class StrategyDefinitionTests(unittest.TestCase):
             valuation=fair_value,
             instrument="KURU.MONUSDC",
             quantity=1000,
-            max_position=100_000,
+            iterations_widen=100,
+            iterations_max=100,
             baseline_edge_bps=2,
             prop_skew_entry=0.5,
             prop_skew_exit=0.25,
@@ -121,7 +124,8 @@ class StrategyDefinitionTests(unittest.TestCase):
             valuation=fair_value,
             instrument="KURU.MONUSDC",
             quantity=1000,
-            max_position=100_000,
+            iterations_widen=100,
+            iterations_max=100,
             baseline_edge_bps=2,
             prop_skew_entry=0.5,
             prop_skew_exit=0.25,
@@ -139,7 +143,8 @@ class StrategyDefinitionTests(unittest.TestCase):
             valuation=fair_value,
             instrument="KURU.MONUSDC",
             quantity=1000,
-            max_position=100_000,
+            iterations_widen=100,
+            iterations_max=100,
             baseline_edge_bps=2,
             prop_skew_entry=0.5,
             prop_skew_exit=0.25,
@@ -149,7 +154,8 @@ class StrategyDefinitionTests(unittest.TestCase):
             valuation=fair_value,
             instrument="KURU.MONUSDC",
             quantity=1000,
-            max_position=100_000,
+            iterations_widen=100,
+            iterations_max=100,
             baseline_edge_bps=2,
             prop_skew_entry=0.5,
             prop_skew_exit=0.25,
@@ -166,7 +172,8 @@ class StrategyDefinitionTests(unittest.TestCase):
             "valuation": Midpoint("COINBASE.MONUSD"),
             "instrument": "KURU.MONUSDC",
             "quantity": 1000,
-            "max_position": 100_000,
+            "iterations_widen": 100,
+            "iterations_max": 100,
             "baseline_edge_bps": 2,
             "prop_skew_entry": 0.5,
             "prop_skew_exit": 0.25,
@@ -198,7 +205,8 @@ class StrategyDefinitionTests(unittest.TestCase):
             valuation=valuation,
             instrument="KURU.MONUSDC",
             quantity=1000,
-            max_position=100_000,
+            iterations_widen=100,
+            iterations_max=100,
             baseline_edge_bps=2,
             prop_skew_entry=0.5,
             prop_skew_exit=0.25,
@@ -230,7 +238,8 @@ class StrategyDefinitionTests(unittest.TestCase):
             valuation=valuation,
             instrument="KURU.MONUSDC",
             quantity=1000,
-            max_position=100_000,
+            iterations_widen=100,
+            iterations_max=100,
             baseline_edge_bps=2,
             prop_skew_entry=0.5,
             prop_skew_exit=0.25,
@@ -240,7 +249,8 @@ class StrategyDefinitionTests(unittest.TestCase):
             valuation=valuation,
             instrument="KURU.MONUSDC",
             quantity=1000,
-            max_position=100_000,
+            iterations_widen=100,
+            iterations_max=100,
             baseline_edge_bps=2,
             prop_skew_entry=0.5,
             prop_skew_exit=0.25,
@@ -250,7 +260,8 @@ class StrategyDefinitionTests(unittest.TestCase):
             valuation=valuation,
             instrument="KURU.MONUSDC",
             quantity=2000,
-            max_position=100_000,
+            iterations_widen=50,
+            iterations_max=50,
             baseline_edge_bps=2,
             prop_skew_entry=0.5,
             prop_skew_exit=0.25,
@@ -260,7 +271,8 @@ class StrategyDefinitionTests(unittest.TestCase):
             valuation=valuation,
             instrument="KURU.MONUSDC",
             quantity=1000,
-            max_position=100_000,
+            iterations_widen=100,
+            iterations_max=100,
             baseline_edge_bps=2,
             prop_skew_entry=0.5,
             prop_skew_exit=0.25,
@@ -287,12 +299,14 @@ class StrategyDefinitionTests(unittest.TestCase):
             valuation=valuation,
             instrument="KURU.MONUSDC",
             quantity=1000,
-            max_position=100_000,
+            iterations_widen=100,
+            iterations_max=100,
             baseline_edge_bps=2,
             prop_skew_entry=0.5,
             prop_skew_exit=0.25,
             prop_maintain=0.3,
-            max_global_position=10_000,
+            global_iterations_widen=10,
+            global_iterations_max=10,
             prop_skew_global_entry=1,
             prop_skew_global_exit=0.5,
             global_position_projector=projector,
@@ -327,18 +341,94 @@ class StrategyDefinitionTests(unittest.TestCase):
             {"KURU.MONUSDC": 1000, "EXCH.BIGMONUSD": -9},
         )
 
+    def test_iteration_limits_are_checked_and_serialized(self) -> None:
+        projector = LinearProjector(["KURU.MONUSDC", "EXCH.BIGMONUSD"], [1, 100])
+        base = {
+            "valuation": Midpoint("COINBASE.MONUSD"),
+            "instrument": "KURU.MONUSDC",
+            "quantity": 1000,
+            "iterations_widen": 2,
+            "iterations_max": 4,
+            "baseline_edge_bps": 2,
+            "prop_skew_entry": 0.5,
+            "prop_skew_exit": 0.25,
+            "prop_maintain": 0.3,
+        }
+        global_params = {
+            "global_iterations_widen": 1,
+            "global_iterations_max": 3,
+            "prop_skew_global_entry": 0.2,
+            "prop_skew_global_exit": 0.1,
+            "global_position_projector": projector,
+        }
+
+        quoter = Quoter(**base, **global_params).to_json()
+        # Widens default to 0 and are written only when set.
+        self.assertNotIn("prop_skew_entry_widen", quoter)
+        self.assertNotIn("prop_skew_global_entry_widen", quoter)
+        self.assertEqual(
+            (quoter["global_iterations_widen"], quoter["global_iterations_max"]), (1, 3)
+        )
+        widened = Quoter(
+            **base,
+            **global_params,
+            prop_skew_entry_widen=0.5,
+            prop_skew_global_entry_widen=0.25,
+        ).to_json()
+        self.assertEqual(widened["prop_skew_entry_widen"], 0.5)
+        self.assertEqual(widened["prop_skew_global_entry_widen"], 0.25)
+        self.assertNotIn("global_iterations_widen", Quoter(**base).to_json())
+        # Equal thresholds are allowed: the old max_position behavior.
+        Quoter(**{**base, "iterations_widen": 4})
+
+        for changes, message in [
+            ({"iterations_max": 1}, "^iterations_max must be at least iterations_widen"),
+            ({"iterations_widen": 0}, "^iterations_widen must be positive"),
+            ({"prop_skew_entry_widen": -0.1}, "^prop_skew_entry_widen must be"),
+            ({"quantity": 0}, "^quantity must be positive"),
+            (
+                {**global_params, "global_iterations_max": 0.5},
+                "^global_iterations_max must be at least global_iterations_widen",
+            ),
+            (
+                {**global_params, "prop_skew_global_entry_widen": -0.1},
+                "^prop_skew_global_entry_widen must be",
+            ),
+            (
+                {**global_params, "global_iterations_widen": None},
+                "requires global_iterations_widen",
+            ),
+        ]:
+            with self.subTest(changes=changes):
+                with self.assertRaisesRegex(ValueError, message):
+                    Quoter(**{**base, **changes})
+
+        aggressor = {
+            key: value
+            for key, value in base.items()
+            if key not in ("iterations_widen", "prop_maintain")
+        }
+        self.assertEqual(Aggressor(**aggressor).to_json()["iterations_max"], 4)
+        self.assertNotIn("iterations_widen", Aggressor(**aggressor).to_json())
+        with self.assertRaises(TypeError):
+            Aggressor(**aggressor, iterations_widen=2)
+        with self.assertRaisesRegex(ValueError, "^iterations_max must be positive"):
+            Aggressor(**{**aggressor, "iterations_max": 0})
+
     def test_actor_global_position_params_require_projector(self) -> None:
         with self.assertRaisesRegex(ValueError, "global_position_projector"):
             Quoter(
                 valuation=Midpoint("OKX.MONUSDT"),
                 instrument="KURU.MONUSDC",
                 quantity=1000,
-                max_position=100_000,
+                iterations_widen=100,
+                iterations_max=100,
                 baseline_edge_bps=2,
                 prop_skew_entry=0.5,
                 prop_skew_exit=0.25,
                 prop_maintain=0.3,
-                max_global_position=10_000,
+                global_iterations_widen=10,
+                global_iterations_max=10,
             )
 
     def test_strategy_signals_are_derived_from_actor_dependencies(self) -> None:
@@ -347,7 +437,8 @@ class StrategyDefinitionTests(unittest.TestCase):
             valuation=midpoint,
             instrument="KURU.MONUSDC",
             quantity=1000,
-            max_position=100_000,
+            iterations_widen=100,
+            iterations_max=100,
             baseline_edge_bps=2,
             prop_skew_entry=0.5,
             prop_skew_exit=0.25,
@@ -380,7 +471,8 @@ class StrategyDefinitionTests(unittest.TestCase):
             valuation=actor_valuation,
             instrument="KURU.MONUSDC",
             quantity=1000,
-            max_position=100_000,
+            iterations_widen=100,
+            iterations_max=100,
             baseline_edge_bps=2,
             prop_skew_entry=0.5,
             prop_skew_exit=0.25,
@@ -414,7 +506,8 @@ class StrategyDefinitionTests(unittest.TestCase):
             valuation=actor_valuation,
             instrument="KURU.MONUSDC",
             quantity=1000,
-            max_position=100_000,
+            iterations_widen=100,
+            iterations_max=100,
             baseline_edge_bps=2,
             prop_skew_entry=0.5,
             prop_skew_exit=0.25,
@@ -456,7 +549,8 @@ class StrategyDefinitionTests(unittest.TestCase):
             valuation=midpoint,
             instrument="KURU.MONUSDC",
             quantity=1000,
-            max_position=100_000,
+            iterations_widen=100,
+            iterations_max=100,
             baseline_edge_bps=2,
             prop_skew_entry=0.5,
             prop_skew_exit=0.25,
