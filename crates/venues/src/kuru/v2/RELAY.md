@@ -14,6 +14,7 @@ see [Kuru2 Live](../../../../../docs/operations/live-strategies.md#kuru2-live).
 - [Order Slots](#order-slots)
 - [Reading Receipts](#reading-receipts)
 - [Failures](#failures)
+- [Lost Replies](#lost-replies)
 - [Shutdown Sweep](#shutdown-sweep)
 - [Configuration](#configuration)
 - [Code Map](#code-map)
@@ -186,17 +187,50 @@ Each key has its own nonce sequence, so N keys allow N calls in flight.
 | The connection to Relay could not be set up (`CONNECT`: TCP or TLS failed, so Relay saw nothing) | Resends the same signed intent under a new request ID after 100 ms, up to 3 times, within its deadline |
 | Relay says the token is invalid | Logs in again once and resends |
 | Relay cannot tell whether it broadcast (`BROADCAST_RESULT_UNKNOWN`) | Polls the candidate transaction |
-| Any other refusal, or no reply after the request may have been sent (`TRANSPORT`: timeout, dropped connection, unreadable reply; or a non-JSON error) | Fatal for the strategy; the worker keeps running so shutdown cancels still go out, and the [shutdown sweep](#shutdown-sweep) cancels the order if Relay did broadcast it |
+| No reply after the request may have been sent (`TRANSPORT`: timeout, dropped connection, unreadable reply; or a non-JSON error, `HTTP_ERROR`) | The key's worker waits out the intent's deadline and reads from the chain whether it ran ([Lost Replies](#lost-replies)): if so, the call is answered from that transaction's receipt; if not, every leg is rejected. Fatal only if the chain cannot tell |
+| Any other refusal | Fatal for the strategy; the worker keeps running so shutdown cancels still go out |
 | No receipt within 30 s | Fatal; the key's worker moves on |
 | A receipt with more than one wrapper outcome event | Fatal; no events from it |
 | `StaleAuthorizationEpoch`, reverted or caught by Relay's wrapper | Fatal with a restart message |
 | Any other intent failure caught by Relay's wrapper | Every leg rejected with `intent failed: <error>` |
 
+## Lost Replies
+
+- A send with no reply from Relay once the request may have reached it is
+  ambiguous: Relay may have broadcast the intent. Resending could land it
+  twice (see below), so the key's worker settles it from the chain instead
+  (`lost_intent.rs`).
+- It waits until the intent's deadline plus 2 s for block time has passed on
+  this host's clock. The other keys keep sending.
+- That clock is not proof. A node behind the chain may not yet have the block
+  the intent landed in, and would read as if it never ran. So the worker
+  then reads the node's `finalized` block until one is stamped strictly
+  after the deadline (up to 10 s more), and pins every read below to that
+  block. It holds every block the intent could have landed in, and a
+  load-balanced node that lacks it errors rather than answering from an
+  older view.
+- It reads the trading wallet's `lastSeenOrderNonce` at that block:
+  - Below the intent's nonce: it never ran. Every leg is rejected with
+    `Relay reply lost; the intent expired without running`, and its slots
+    settle as before. An intent that ran and failed rolls its nonce back with
+    it, so it reads the same, which is right: it changed nothing.
+  - Otherwise: the wallet logs each intent it runs, with
+    `(market, clientOrderId, nonce)` as data (topic `0xb297136c…`, read from
+    mainnet receipts). The worker finds the log with the intent's nonce and
+    `clientOrderId` in the 300 blocks up to that block and polls that
+    transaction's receipt, which answers the call as usual.
+- If none of that settles it (no finalized block past the deadline within
+  10 s, a used nonce with no such log, or a failed read), it is fatal, as
+  before, and the [shutdown sweep](#shutdown-sweep) cleans up.
+- The key sends nothing else meanwhile, so its next intent cannot land
+  first. That is usually about 12 s. On a lagging or slow node it can reach
+  about 22 s plus the reads, each capped at 5 s.
+
 ## Shutdown Sweep
 
-- A refusal without a reply is ambiguous: Relay may already have broadcast the
-  intent, so its order can rest with nothing tracking it, and the strategy's
-  shutdown cancels never name it.
+- A refusal without a reply that the chain could not settle is ambiguous:
+  Relay may already have broadcast the intent, so its order can rest with
+  nothing tracking it, and the strategy's shutdown cancels never name it.
 - Resending is no fix. Relay does not deduplicate intents (`clientOrderId` is
   not an idempotency key), so a resend can broadcast a second transaction.
   Whichever lands second fails with `NonceTooLow`, and if that is the one
@@ -244,6 +278,7 @@ In `secrets.env`:
 | `intent.rs` | EIP-712 intents and their Relay payloads |
 | `relay.rs` | Relay REST client and login |
 | `relay_send.rs` | One worker per trading key, one intent in flight each |
+| `lost_intent.rs` | Settles an intent whose Relay reply was lost from the chain |
 | `shutdown.rs` | The signing gate and the shutdown sweep |
 | `wallet.rs` | Deployments, delegation and AccountCore checks |
 | `startup.rs` | Market reads, key setup, startup cancels |
