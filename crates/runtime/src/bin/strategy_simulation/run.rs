@@ -29,7 +29,9 @@ use algo_mm_simulator::{
     DEFAULT_LEVEL_CANCEL_AHEAD_EXPONENT, MultiInstrumentOrderBookExchangeSimulator,
     OrderBookExchangeSimulatorConfig,
 };
-use algo_mm_strategy::{RuntimeBuildOptions, StrategyEngine, StrategyRunner};
+use algo_mm_strategy::{
+    RuntimeBuildOptions, StrategyEngine, StrategyRunner, cancel_identifier_for_instrument,
+};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
@@ -563,6 +565,14 @@ fn runtime_options(spec: &SimulationSpec) -> RuntimeBuildOptions {
     let mut options = RuntimeBuildOptions::new(spec.default_tick_size);
     for (instrument, tick_size) in &spec.tick_sizes {
         options = options.with_tick_size(instrument.clone(), *tick_size);
+    }
+    // Cancel each simulated instrument the way its live venue does: Kuru,
+    // KURU2 and Perpl only by the venue order ID an ack carries.
+    for simulator in &spec.simulators {
+        options = options.with_cancel_identifier_for_instrument(
+            simulator.instrument.clone(),
+            cancel_identifier_for_instrument(&simulator.instrument),
+        );
     }
     options
 }
