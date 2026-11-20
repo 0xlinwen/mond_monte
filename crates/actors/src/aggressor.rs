@@ -31,6 +31,13 @@ impl Actor for Aggressor {
         };
 
         let edges = skewed_edges(&self.params, ctx.instrument_position, ctx.global_position);
+        // An IOC the venue has not answered can still fill. Entering stops at
+        // iterations_max_with_inflights of the position plus that side's
+        // in-flight quantity (local and global), and a reduce-only size counts
+        // it in full, so a burst of IOCs sent before the first fill arrives
+        // cannot carry the position past the limit, or past flat.
+        let buy_in_flight = ctx.in_flight_ioc.buy;
+        let sell_in_flight = -ctx.in_flight_ioc.sell;
         let buy_limit = fair_value * (1.0 - edges.buy_edge_bps / 10_000.0);
         let sell_limit = fair_value * (1.0 + edges.sell_edge_bps / 10_000.0);
         let mut intents = Vec::new();
@@ -41,6 +48,7 @@ impl Actor for Aggressor {
             ctx.mode,
             ctx.instrument_position,
             ctx.global_position,
+            buy_in_flight,
         ) && let Some((price, quantity)) =
             executable_buy(&ctx.book.asks, buy_limit, self.params.quantity)
         {
@@ -49,7 +57,12 @@ impl Actor for Aggressor {
                 instrument: self.params.instrument.clone(),
                 side: Side::Buy,
                 limit_price: price,
-                quantity: clipped_quantity(Side::Buy, quantity, ctx.mode, ctx.instrument_position),
+                quantity: clipped_quantity(
+                    Side::Buy,
+                    quantity,
+                    ctx.mode,
+                    ctx.instrument_position + buy_in_flight,
+                ),
             });
         }
 
@@ -59,6 +72,7 @@ impl Actor for Aggressor {
             ctx.mode,
             ctx.instrument_position,
             ctx.global_position,
+            sell_in_flight,
         ) && let Some((price, quantity)) =
             executable_sell(&ctx.book.bids, sell_limit, self.params.quantity)
         {
@@ -67,10 +81,14 @@ impl Actor for Aggressor {
                 instrument: self.params.instrument.clone(),
                 side: Side::Sell,
                 limit_price: price,
-                quantity: clipped_quantity(Side::Sell, quantity, ctx.mode, ctx.instrument_position),
+                quantity: clipped_quantity(
+                    Side::Sell,
+                    quantity,
+                    ctx.mode,
+                    ctx.instrument_position + sell_in_flight,
+                ),
             });
         }
-
         intents
             .into_iter()
             .filter(|intent| match intent {
