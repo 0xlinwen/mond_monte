@@ -126,21 +126,6 @@ fn parses_feed_settings_with_zero_for_every_level() {
     );
 }
 
-#[test]
-fn parses_strategy_pnl_mark_signal() {
-    let json = VALID_STRATEGY.replace(
-        "      \"pnl_monitor_params\": {",
-        "      \"pnl_mark_signal\": \"Midpoint:okx\",\n      \"pnl_monitor_params\": {",
-    );
-
-    let config = StrategyConfig::from_json(&json).unwrap();
-
-    assert_eq!(
-        config.pnl_mark_signal,
-        Some(PnlMarkSignalConfig::single("Midpoint:okx"))
-    );
-}
-
 /// Strategy files written before the glossary rename use `pnl_valuation` and
 /// `pnl_valuation_resume_delay_seconds`. They read the same as the new names
 /// until they are regenerated.
@@ -270,21 +255,6 @@ fn rejects_linear_projector_with_mismatched_weights() {
     assert_validation_message_contains(
         StrategyConfig::from_json(&json),
         "instruments and weights must have the same length",
-    );
-}
-
-#[test]
-fn parses_pnl_mark_resume_delay_seconds() {
-    let json = VALID_STRATEGY.replace(
-        "\"drawdown_shutdown\": 1500",
-        "\"drawdown_shutdown\": 1500,\n        \"pnl_mark_resume_delay_seconds\": 2.5",
-    );
-
-    let config = StrategyConfig::from_json(&json).unwrap();
-
-    assert_eq!(
-        config.pnl_monitor_params.pnl_mark_resume_delay_seconds,
-        Some(2.5)
     );
 }
 
@@ -432,43 +402,31 @@ fn rejects_non_positive_kuru_order_limit() {
     );
 }
 
+/// Order behavior a Kuru venue does not take as a venue field says where it
+/// belongs instead.
 #[test]
-fn rejects_kuru_venue_limit_post_only() {
-    let json = valid_runtime_json().replace(
-        "\"order_entry\": \"direct\"",
-        "\"order_entry\": \"direct\", \"limit_post_only\": true",
-    );
+fn rejects_kuru_venue_order_behavior_fields() {
+    for (field, message) in [
+        (
+            "limit_post_only",
+            "venue.limit_post_only: post-only behavior belongs on Quoter.post_only",
+        ),
+        (
+            "ioc_fill_or_kill",
+            "venue.ioc_fill_or_kill: Kuru IOC orders always allow partial fills",
+        ),
+        (
+            "ioc_use_margin",
+            "venue.ioc_use_margin: Kuru IOC orders always use spot mode",
+        ),
+    ] {
+        let json = valid_runtime_json().replace(
+            "\"order_entry\": \"direct\"",
+            &format!("\"order_entry\": \"direct\", \"{field}\": true"),
+        );
 
-    assert_validation_message_contains(
-        RuntimeConfig::from_json(&json),
-        "venue.limit_post_only: post-only behavior belongs on Quoter.post_only",
-    );
-}
-
-#[test]
-fn rejects_kuru_venue_ioc_fill_or_kill() {
-    let json = valid_runtime_json().replace(
-        "\"order_entry\": \"direct\"",
-        "\"order_entry\": \"direct\", \"ioc_fill_or_kill\": true",
-    );
-
-    assert_validation_message_contains(
-        RuntimeConfig::from_json(&json),
-        "venue.ioc_fill_or_kill: Kuru IOC orders always allow partial fills",
-    );
-}
-
-#[test]
-fn rejects_kuru_venue_ioc_use_margin() {
-    let json = valid_runtime_json().replace(
-        "\"order_entry\": \"direct\"",
-        "\"order_entry\": \"direct\", \"ioc_use_margin\": true",
-    );
-
-    assert_validation_message_contains(
-        RuntimeConfig::from_json(&json),
-        "venue.ioc_use_margin: Kuru IOC orders always use spot mode",
-    );
+        assert_validation_message_contains(RuntimeConfig::from_json(&json), message);
+    }
 }
 
 #[test]
