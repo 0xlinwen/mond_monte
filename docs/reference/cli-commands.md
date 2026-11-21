@@ -383,7 +383,7 @@ PYTHONPATH=src python3 scripts/market_data/hourly_market_stats_db.py upsert \
   --csv target/market-stats/kuru_monusdc_2026-06-20.csv
 ```
 
-See [Market Stats](../core-workflow/market-stats.md).
+See [Market Stats](../operations/market-stats.md).
 
 ## Deployment
 
@@ -409,7 +409,7 @@ EIP-7702 delegation, in one Relay request). The env file holds `RPC_URL`,
 `KURU2_OWNER_PRIVATE_KEY`, and `STRATEGY_PRIVATE_KEY`; run it where the owner
 key lives, not on the trading host. Without `--submit` it only checks and
 prints the plan. See
-[Kuru2 Live](../operations/live-strategies.md#kuru2-live):
+[Kuru2 Live](../operations/live-venues.md#kuru2-live):
 
 ```sh
 cargo run -q -p algo-mm-runtime --bin kuru2_onboard -- \
@@ -422,5 +422,5 @@ cargo run -q -p algo-mm-runtime --bin kuru2_onboard -- \
 - [SignalSampling](../core-workflow/signal-sampling.md)
 - [Signal Viewer](../core-workflow/signal-viewer.md)
 - [Build A Strategy](../core-workflow/build-a-strategy.md)
-- [Market Stats](../core-workflow/market-stats.md)
+- [Market Stats](../operations/market-stats.md)
 - [Data Backfill](../operations/data-backfill.md)

@@ -39,6 +39,8 @@ How the system works, layer by layer from market data up to orders.
 - **Market data**
   - [Market Data](concepts/market-data.md): what each venue sends and the
     corrections applied to a book.
+  - [Recording](architecture/recording.md): how recorders write segments and
+    the live stream, and the contract every recorder keeps.
   - [Market Data Feeds](architecture/market-data-feeds.md): how a feed is
     seeded, maintained, and recovered.
   - [Feed Validity](architecture/feed-validity.md): every way a feed becomes
@@ -47,6 +49,10 @@ How the system works, layer by layer from market data up to orders.
     updates, and the per-venue mapping.
   - [Timestamps](concepts/timestamps.md): which clock a packet runs on, in
     replay and live.
+  - [Market Data Correctness](architecture/market-data-correctness.md): the
+    invariants every venue parser and recorder must hold.
+  - [Handling Leading Trades](concepts/leading-trades.md): trades that arrive
+    before the book update that removes their liquidity.
 - **Engine**
   - [Packet Lifecycle](architecture/packet-lifecycle.md): exact callback order
     within a packet and clock event.
@@ -64,6 +70,8 @@ How the system works, layer by layer from market data up to orders.
     modifies, and rejects.
   - [Execution And Simulator Semantics](concepts/execution-and-simulator-semantics.md):
     how the simulator answers orders and models latency.
+  - [Simulator Fill Model](concepts/simulator-fill-model.md): queue position,
+    passive fills, and the level-venue queue estimate.
 
 ## How-To
 
@@ -76,6 +84,8 @@ How the system works, layer by layer from market data up to orders.
   [Fit a Model](core-workflow/fitting-a-model.md),
   [Build a Strategy and Simulate](core-workflow/build-a-strategy.md),
   [Conduct Post-Trade Analysis](core-workflow/post-trade-analysis.md)
+- Tests:
+  [Run, Regenerate, and Review Fixtures](core-workflow/testing.md)
 - Tools:
   [Use LiveViewer](core-workflow/live-viewer.md),
   [Run Feed Replay](core-workflow/feed-replay.md),
@@ -90,25 +100,33 @@ How the system works, layer by layer from market data up to orders.
     and [risk and shutdown](architecture/prod-strategy-architecture.md#risk-and-shutdown-behavior).
   - [Live Deployment Design](architecture/live-deployment-design.md): services,
     the live stream, and its envelope.
-  - [ADR 0001: Market Data Metadata Catalog](architecture/decisions/0001-market-data-metadata-catalog.md)
+  - [Kuru Relay Order Entry](architecture/kuru-relay.md): how KURU2 orders
+    are signed and sent through Kuru Relay.
+  - [Segment Index](architecture/segment-index.md): how finalized segments
+    are registered, uploaded, and exported.
 - Running it:
   - [Deployment](operations/deployment.md)
   - [Running Live Strategies](operations/live-strategies.md)
+  - [Live Venues](operations/live-venues.md): per-venue setup, funding,
+    and startup checks.
   - [Tracking Production Strategies](operations/strategy-repo.md)
 - Market data operations:
+  - [Live Recording Setup](operations/recorder-setup.md): recorder
+    environment, per-venue settings, supervision, and repair.
   - [Data Dashboard](operations/dashboard.md)
-  - [Market Data Correctness](core-workflow/market-data-correctness.md)
-  - [Market Stats](core-workflow/market-stats.md)
+  - [Market Stats](operations/market-stats.md)
   - [Data Backfill](operations/data-backfill.md)
-  - [Market Sidecar Migration](operations/market-sidecar-migration.md): the
-    one-time move off checked-in market configs.
 
 ## Reference
 
 - [Glossary](glossary.md)
 - [CLI Commands](reference/cli-commands.md)
 - [Config Schema](reference/config-schema.md)
+- [Signal Types](reference/signal-types.md): every Signal type's parameters
+  and behavior.
 - [Instruments](reference/instruments.md)
 - [Instrument Metadata](reference/instrument-metadata.md)
+- [Market Data Storage And Replay Spec](reference/market-data-spec.md): wire
+  formats, segment schemas, and the on-chain recording engine.
 - [Binance Streams](reference/binance-streams.md): every field on the Binance
   streams and which the recorder keeps.

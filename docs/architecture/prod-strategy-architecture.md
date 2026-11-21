@@ -113,7 +113,7 @@ Book seeding for order-by-order feeds:
 | Status publisher | Serialize and publish telemetry; append the strategy log file. | Each queued message: a status at most every 250 ms unless forced, and a log batch per runtime step. While disconnected, each message tries one reconnect; on failure the message is dropped and the thread pauses 500 ms. |
 | Control listener | Forward operator commands to the main thread. | Each command. On a dropped connection, retries every 1 s until reconnected. |
 | Kuru signer | Kuru, and KURU2 with `order_entry` `direct`: assign nonces and sign. | Each order request. |
-| KURU2 Relay workers (`kuru2-relay-<n>`) | KURU2 through Kuru Relay, one per trading key: take the next call from a shared queue, sign it as that key's intent, submit it, hand the `BROADCAST` hash to the receipt poller, and wait for its receipt before taking another (see [RELAY.md](../../crates/venues/src/kuru/v2/RELAY.md)). | Each order request; while idle, checks every 5 s and renews the Relay token 2 min before expiry. |
+| KURU2 Relay workers (`kuru2-relay-<n>`) | KURU2 through Kuru Relay, one per trading key: take the next call from a shared queue, sign it as that key's intent, submit it, hand the `BROADCAST` hash to the receipt poller, and wait for its receipt before taking another (see [Kuru Relay order entry](kuru-relay.md)). | Each order request; while idle, checks every 5 s and renews the Relay token 2 min before expiry. |
 | Send workers | On-chain venues: send transactions concurrently and decode synchronous receipts. | One per transaction, alive at most 22 s (send, one resend, slack). At most 256 at once; a refusal at that ceiling is a fatal execution error. |
 | Receipt poller | Kuru and KURU2: resolve sends that returned no receipt, and every Relay broadcast. | Every 50 ms while a send is unresolved; gives up after 30 s. |
 | Order-entry worker (`<venue>-oe`) | Crystal, Perpl, HelloTrade: run the venue's order-entry client, so the main thread only enqueues requests and drains events. Crystal and Perpl sign here and poll the chain for this account's order events. Market data does not pass through it. | Each request. Crystal and Perpl also poll every 250 ms, at once after a send, and every 25 ms while behind. HelloTrade reads its websocket and heartbeats every 10 s. |
@@ -195,7 +195,7 @@ KURU2 runs on and takes its component names from; Kuru itself is retired and
 nothing trades it. Crystal and Perpl send and allocate nonces the same way,
 through the shared `evm::sync_send`, but sign on their order-entry thread
 (`evm::transport` and `evm::live`). For how each venue differs, see
-[Venues](../operations/live-strategies.md#venues).
+[Live Venues](../operations/live-venues.md).
 
 ### Sending
 
@@ -249,7 +249,7 @@ through the shared `evm::sync_send`, but sign on their order-entry thread
 - Gas limits are fixed per action (overridable by environment); a
   `batchUpdate` sizes its own limit from its number of cancels and submits.
   Per-venue values are in the
-  [venue table](../operations/live-strategies.md#venues).
+  [venue table](../operations/live-venues.md#comparison).
 - There is no per-action gas estimate: this avoids an RPC round trip per order
   and gives a predictable bound for submission.
 - The strategy config selects post-only behavior and the price-change mode;

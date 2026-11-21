@@ -4,6 +4,53 @@ How to generate, install, and operate the production services (recorders,
 spool ingestion, upload, stats, LiveViewer). For how the pieces fit together,
 see [Live Deployment Design](../architecture/live-deployment-design.md).
 
+## Minimal Deployment
+
+What a single prod host needs to record, fit, and trade. Everything is driven
+by two git-ignored configs under `deploy/`:
+
+- `production-services.json`, copied from `production-services.json.example`:
+  paths, the recorders and the instruments each one records, and which
+  optional jobs to generate. See [Generate Services](#generate-services).
+- `production-host.json`, copied from `production-host.json.example`: how to
+  reach the host (SSH target, repo URL, Rust toolchain).
+
+`scripts/deployment/hosts.py` prints the plan for a host; `--execute` runs it.
+It installs build packages, Rust, and NATS, checks out and builds the repo,
+generates the services bundle, installs the env file only if it does not exist
+yet, and enables the timers and recorder units:
+
+```sh
+PYTHONPATH=src python3 scripts/deployment/hosts.py \
+  --host-config deploy/production-host.json \
+  --services-config deploy/production-services.json
+```
+
+| Piece | Needed for | Installed by the helper |
+| --- | --- | --- |
+| `/etc/algo-mm/algo-mm.env` | Everything | A template, if missing; fill in its values |
+| Recorders (`algo-mm-recorder-<name>.service`) | Recording | Yes, one per entry under `recorders` |
+| `algo-mm-spool-ingest.timer` | Coverage in the segment index and on the Data Dashboard | Yes; set `MARKET_DATA_SEGMENTS_DATABASE_URL`, or each run skips |
+| NATS server on `127.0.0.1:4222` | The live stream: strategy processes and LiveViewer | Yes, Ubuntu's `nats-server` package |
+| Strategy process (`algo_mm_bot`) | Trading | No; see [Running Live Strategies](live-strategies.md) |
+| `algo-mm-catalog-upload.timer`, `algo-mm-manifest-export.timer` | Object-storage copies and historical fetch | Always enabled; they fail without a real `rclone_remote` |
+| `algo-mm-hourly-market-stats.timer` | Hourly statistics on the Data Dashboard | When `market_stats_job.enabled` |
+| `algo-mm-live-viewer.service` | LiveViewer | When `viewer_service.enabled` |
+
+- The minimum to record is the env file, the recorders, and spool ingestion.
+  The Data Dashboard shows locally finalized segments, so coverage does not
+  wait for uploads.
+- Recording does not need NATS: recorders publish the live stream best-effort,
+  logging failed connects, and keep writing segments without it. Trading and
+  LiveViewer do.
+- The helper writes `/etc/nats-server.conf` (`127.0.0.1:4222` and an 8 MB
+  `max_payload`, as production runs, instead of the 1 MB default) only while
+  the file is still the package's stock config. A re-run never restarts a
+  running NATS server, and a config you have edited is left alone.
+- Without object storage, research replays on this host. Disable the upload
+  and manifest-export timers rather than leave them failing:
+  `systemctl disable --now algo-mm-catalog-upload.timer algo-mm-manifest-export.timer`.
+
 ## Generate Services
 
 Service scaffolding is generated from a JSON config. Copy
@@ -44,7 +91,7 @@ Each recorder entry lists the instruments that unit records under
   [Market definitions](../architecture/market-definitions.md).
 - Kuru, KURU2, and Crystal list `{"market_address": "0x..."}`, and Perpl and
   Drake `{"market_id": 10}`; see
-  [On-chain venues](../../crates/market_data/RECORDER_SETUP.md#on-chain-venues).
+  [On-chain venues](recorder-setup.md#on-chain-venues).
   A new Drake market still needs a commit, since the chain does not name its
   asset. Since these IDs say nothing to a reader, give each entry a
   `"comment"` naming its market, as the example config does; recorders ignore
@@ -64,19 +111,19 @@ Each recorder entry lists the instruments that unit records under
 
   `validate` checks only the shape of these entries; the recorder refuses to
   start on a coin the venue does not list. See
-  [Hyperliquid](../../crates/market_data/RECORDER_SETUP.md#hyperliquid).
+  [Hyperliquid](recorder-setup.md#hyperliquid).
 - Binance, Bybit, and OKX list their own IDs the same way: Binance
   `{"category": "spot" | "perp", "symbol": "BTCUSDT"}`, Bybit
   `{"category": "spot" | "linear", "symbol": "BTCUSDT"}`, and OKX
   `{"inst_id": "BTC-USDT-SWAP"}`. See
-  [RECORDER_SETUP](../../crates/market_data/RECORDER_SETUP.md#binance).
+  [Recorder Setup](recorder-setup.md#binance).
 - Coinbase, Kraken, Lighter, Databento, and HelloTrade do the same with their
   own native IDs: `{"product_id": "MON-USD"}`, `{"pair": "BTC/USD"}`,
   `{"market_index": 91}`, `{"raw_symbol": "SPY"}` (Databento, within
   `DATABENTO_DATASET`), and `{"native_id": "BTC"}` (HelloTrade, the name its
   strategy venue block uses). See each
   venue's section in
-  [RECORDER_SETUP.md](../../crates/market_data/RECORDER_SETUP.md#venue-configs).
+  [Recorder Setup](recorder-setup.md#venues).
 - A one-category unit (`BINANCE_CATEGORY`, `BYBIT_CATEGORY`, `OKX_CATEGORY`)
   lists only instruments of its category; `validate` rejects an entry of the
   other one, and so does the recorder.
@@ -97,7 +144,7 @@ The generated bundle can include:
 - the catalog/upload timer.
 - the daily manifest export timer.
 - the hourly market stats timer; see
-  [Market Stats](../core-workflow/market-stats.md#deployment).
+  [Market Stats](market-stats.md#deployment).
 - the LiveViewer service.
 - an environment-file template.
 - install instructions.
@@ -216,8 +263,8 @@ recorder's `instruments` and backfill the range it covers.
 - A segment's market comes from the `market_definition` its header carries,
   else from its market directory's sidecar (`legacy-market.json`), written
   for segments recorded before their venue wrote definitions; see
-  [Market Sidecar Migration](market-sidecar-migration.md). No checked-in
-  config is read.
+  [Older segments: sidecars](../architecture/market-definitions.md#older-segments-sidecars).
+  No checked-in config is read.
 - The importer never falls back to raw addresses, numeric IDs, or directory
   names as symbols, for any venue.
 - Spool ingestion logs the unresolved market directory and event path,

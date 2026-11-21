@@ -19,7 +19,7 @@ sampling is the same signal a live actor reads.
   subscribe to updates (level changes, trades), others compose signals.
 - Compose existing signals first: [Use the Signal Library](core-workflow/signal-library.md),
   [Signals](concepts/signals.md), and the Rust reference
-  [SIGNALS.md](../crates/signals/SIGNALS.md). Add a new Rust signal only when
+  [Signal Types](reference/signal-types.md). Add a new Rust signal only when
   needed: [Writing A New Signal](core-workflow/writing-a-new-signal.md).
 
 ## 3. Sample At Informative Moments
@@ -72,7 +72,7 @@ sampling is the same signal a live actor reads.
 
 - [Post-Trade Analysis](core-workflow/post-trade-analysis.md): action and fill
   context from simulation and live runs.
-- [Market Stats](core-workflow/market-stats.md): hourly volume, spreads, and
+- [Market Stats](operations/market-stats.md): hourly volume, spreads, and
   update counts.
 - [Profiling](core-workflow/profiling.md): where Engine and signal time goes.
 - [CLI Commands](reference/cli-commands.md): commands for each step.
