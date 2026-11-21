@@ -153,24 +153,24 @@ class StrategySimulationTests(unittest.TestCase):
                 "states_csv": "/tmp/states.csv",
             },
         )
-        self.assertEqual(payload["instruments"], ["KURU.MONUSDC", "COINBASE.MONUSD"])
+        self.assertEqual(payload["instruments"], ["KURU1.MONUSDC", "COINBASE.MONUSD"])
         self.assertEqual(
             payload["simulator"],
             {
-                "instrument": "KURU.MONUSDC",
+                "instrument": "KURU1.MONUSDC",
                 "submit_latency_to_md_ms": 0,
                 "cancel_latency_to_md_ms": 0,
                 "fill_delta_vs_md_ms": 0,
             },
         )
-        self.assertEqual(payload["tick_sizes"], {"KURU.MONUSDC": 0.000001})
+        self.assertEqual(payload["tick_sizes"], {"KURU1.MONUSDC": 0.000001})
         self.assertNotIn("pnl_mark_signal", payload)
         self.assertEqual(
             simulation.strategy.to_dict()["pnl_mark_signal"],
             "Midpoint:28a51140ae0ab274",
         )
         self.assertEqual(
-            SimulatorConfig("KURU.MONUSDC", modify_latency_to_md_ms=125).to_dict()[
+            SimulatorConfig("KURU1.MONUSDC", modify_latency_to_md_ms=125).to_dict()[
                 "modify_latency_to_md_ms"
             ],
             125,
@@ -190,15 +190,15 @@ class StrategySimulationTests(unittest.TestCase):
         simulation = self._simulation(output)
         self.assertNotIn("starting_positions", simulation.to_dict())
 
-        started = replace(simulation, starting_positions={"KURU.MONUSDC": 3000})
-        self.assertEqual(started.to_dict()["starting_positions"], {"KURU.MONUSDC": 3000})
+        started = replace(simulation, starting_positions={"KURU1.MONUSDC": 3000})
+        self.assertEqual(started.to_dict()["starting_positions"], {"KURU1.MONUSDC": 3000})
         self.assertNotIn("starting_positions", started.strategy.to_dict())
         self.assertNotIn("starting_position", started.strategy.to_dict())
         self.assertEqual(
             SimulationCase(
-                "long", started.strategy, output, starting_positions={"KURU.MONUSDC": 1}
+                "long", started.strategy, output, starting_positions={"KURU1.MONUSDC": 1}
             ).to_dict()["starting_positions"],
-            {"KURU.MONUSDC": 1},
+            {"KURU1.MONUSDC": 1},
         )
         self.assertNotIn(
             "starting_positions",
@@ -228,15 +228,15 @@ class StrategySimulationTests(unittest.TestCase):
                         "long",
                         flat.strategy,
                         output("long"),
-                        starting_positions={"KURU.MONUSDC": 3000},
+                        starting_positions={"KURU1.MONUSDC": 3000},
                     ),
                 ],
                 market_data_root=self.FIXTURES / "market_data",
                 start_ns=self.START_NS,
                 end_ns=self.END_NS,
-                simulator=SimulatorConfig("KURU.MONUSDC"),
-                instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
-                tick_sizes={"KURU.MONUSDC": 0.000001},
+                simulator=SimulatorConfig("KURU1.MONUSDC"),
+                instruments=["KURU1.MONUSDC", "COINBASE.MONUSD"],
+                tick_sizes={"KURU1.MONUSDC": 0.000001},
                 config_json=root / "simulation.json",
             )
 
@@ -261,12 +261,12 @@ class StrategySimulationTests(unittest.TestCase):
                 "buy", {side for side, position in long_submits if position >= 3000}
             )
             self.assertLess(min(position for _, position in long_submits), 3000)
-            stats = result.summary["strategies"]["long"]["instr_stats"]["KURU.MONUSDC"]
+            stats = result.summary["strategies"]["long"]["instr_stats"]["KURU1.MONUSDC"]
             self.assertLess(stats["min_position"], 3000)
 
     def test_kuru_perpl_global_position_simulation_serializes(self) -> None:
         valuation = Midpoint("COINBASE.MONUSD")
-        projector = LinearProjector(["KURU.MONUSDC", "PERPL.MONAUSDP"], [1, 1])
+        projector = LinearProjector(["KURU1.MONUSDC", "PERPL.MONAUSDP"], [1, 1])
         common_params = {
             "valuation": valuation,
             "quantity": 1000,
@@ -285,7 +285,7 @@ class StrategySimulationTests(unittest.TestCase):
         strategy = Strategy(
             actors=[
                 Quoter(
-                    instrument="KURU.MONUSDC",
+                    instrument="KURU1.MONUSDC",
                     baseline_edge_bps=3,
                     **common_params,
                 ),
@@ -312,11 +312,11 @@ class StrategySimulationTests(unittest.TestCase):
                 responses_csv=Path("/tmp/responses.csv"),
             ),
             simulator=[
-                SimulatorConfig("KURU.MONUSDC"),
+                SimulatorConfig("KURU1.MONUSDC"),
                 SimulatorConfig("PERPL.MONAUSDP"),
             ],
-            instruments=["COINBASE.MONUSD", "KURU.MONUSDC", "PERPL.MONAUSDP"],
-            tick_sizes={"KURU.MONUSDC": 0.000001, "PERPL.MONAUSDP": 0.000001},
+            instruments=["COINBASE.MONUSD", "KURU1.MONUSDC", "PERPL.MONAUSDP"],
+            tick_sizes={"KURU1.MONUSDC": 0.000001, "PERPL.MONAUSDP": 0.000001},
         )
 
         payload = simulation.to_dict()
@@ -327,7 +327,7 @@ class StrategySimulationTests(unittest.TestCase):
             payload["simulators"],
             [
                 {
-                    "instrument": "KURU.MONUSDC",
+                    "instrument": "KURU1.MONUSDC",
                     "submit_latency_to_md_ms": 0,
                     "cancel_latency_to_md_ms": 0,
                     "fill_delta_vs_md_ms": 0,
@@ -346,7 +346,7 @@ class StrategySimulationTests(unittest.TestCase):
                 {
                     "id": projector.id,
                     "type": "LinearProjector",
-                    "instruments": ["KURU.MONUSDC", "PERPL.MONAUSDP"],
+                    "instruments": ["KURU1.MONUSDC", "PERPL.MONAUSDP"],
                     "weights": [1, 1],
                 }
             ],
@@ -376,11 +376,11 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertEqual(expected_config["end_ns"], 1_782_694_860_000_000_000)
         self.assertEqual(
             [simulator["instrument"] for simulator in expected_config["simulators"]],
-            ["KURU.MONUSDC", "PERPL.MONAUSDP"],
+            ["KURU1.MONUSDC", "PERPL.MONAUSDP"],
         )
         self.assertEqual(
             expected_strategy["global_position_projectors"][0]["instruments"],
-            ["KURU.MONUSDC", "PERPL.MONAUSDP"],
+            ["KURU1.MONUSDC", "PERPL.MONAUSDP"],
         )
         self.assertEqual(
             expected_strategy["global_position_projectors"][0]["weights"],
@@ -455,14 +455,14 @@ class StrategySimulationTests(unittest.TestCase):
                     instrument: stats["ending_position"]
                     for instrument, stats in expected_result["instr_stats"].items()
                 },
-                {"KURU.MONUSDC": -24000.0, "PERPL.MONAUSDP": 14000.0},
+                {"KURU1.MONUSDC": -24000.0, "PERPL.MONAUSDP": 14000.0},
             )
             self.assertEqual(
                 {
                     instrument: stats["ending_mark_price"]
                     for instrument, stats in expected_result["instr_stats"].items()
                 },
-                {"KURU.MONUSDC": 0.018755, "PERPL.MONAUSDP": 0.018755},
+                {"KURU1.MONUSDC": 0.018755, "PERPL.MONAUSDP": 0.018755},
             )
             self.assertAlmostEqual(expected_result["pnl"], 1.5959999999999184)
             self.assert_matches_fixture(tmp_path, expected_dir, "actions.csv")
@@ -473,7 +473,7 @@ class StrategySimulationTests(unittest.TestCase):
                 action_rows = list(csv.DictReader(handle))
             self.assertEqual(
                 {row["instrument"] for row in action_rows},
-                {"KURU.MONUSDC", "PERPL.MONAUSDP"},
+                {"KURU1.MONUSDC", "PERPL.MONAUSDP"},
             )
             self.assertEqual(
                 {row["actor_type"] for row in action_rows},
@@ -486,7 +486,7 @@ class StrategySimulationTests(unittest.TestCase):
                 for row in response_rows
                 if row["response_type"] == "fill"
             }
-            self.assertEqual(fill_instruments, {"KURU.MONUSDC", "PERPL.MONAUSDP"})
+            self.assertEqual(fill_instruments, {"KURU1.MONUSDC", "PERPL.MONAUSDP"})
 
     def test_kuru_perpl_post_only_simulation_has_no_aggressive_volume(self) -> None:
         cargo = shutil.which("cargo")
@@ -503,7 +503,7 @@ class StrategySimulationTests(unittest.TestCase):
         self.assertEqual(expected_config["end_ns"], 1_782_695_697_083_282_205)
         self.assertEqual(
             [actor["instrument"] for actor in expected_strategy["actors"]],
-            ["KURU.MONUSDC", "PERPL.MONAUSDP"],
+            ["KURU1.MONUSDC", "PERPL.MONAUSDP"],
         )
         self.assertEqual(
             [actor["post_only"] for actor in expected_strategy["actors"]],
@@ -560,21 +560,21 @@ class StrategySimulationTests(unittest.TestCase):
                     instrument: stats["aggr_volume"]
                     for instrument, stats in expected_result["instr_stats"].items()
                 },
-                {"KURU.MONUSDC": 0.0, "PERPL.MONAUSDP": 0.0},
+                {"KURU1.MONUSDC": 0.0, "PERPL.MONAUSDP": 0.0},
             )
             self.assertEqual(
                 {
                     instrument: stats["num_submit_rejects"]
                     for instrument, stats in expected_result["instr_stats"].items()
                 },
-                {"KURU.MONUSDC": 3, "PERPL.MONAUSDP": 1},
+                {"KURU1.MONUSDC": 3, "PERPL.MONAUSDP": 1},
             )
             self.assertEqual(
                 {
                     instrument: stats["num_cancel_rejects"]
                     for instrument, stats in expected_result["instr_stats"].items()
                 },
-                {"KURU.MONUSDC": 0, "PERPL.MONAUSDP": 0},
+                {"KURU1.MONUSDC": 0, "PERPL.MONAUSDP": 0},
             )
             self.assert_matches_fixture(tmp_path, expected_dir, "actions.csv")
             self.assert_matches_fixture(tmp_path, expected_dir, "responses.csv")
@@ -623,7 +623,7 @@ class StrategySimulationTests(unittest.TestCase):
                 expected_dir, json.dumps(result.summary)
             )
             self.assert_summary_pnl_identity(result.summary)
-            stats = result.summary["instr_stats"]["KURU.MONUSDC"]
+            stats = result.summary["instr_stats"]["KURU1.MONUSDC"]
             self.assertEqual(stats["num_submit_attempts"], 206)
             self.assertEqual(stats["num_cancel_successes"], 181)
             self.assertEqual(stats["num_fills"], 27)
@@ -667,7 +667,7 @@ class StrategySimulationTests(unittest.TestCase):
             )
             self.assertEqual(accepted["internal_order_id"], "1")
             self.assertEqual(accepted["actor_type"], "Quoter")
-            self.assertEqual(accepted["instrument"], "KURU.MONUSDC")
+            self.assertEqual(accepted["instrument"], "KURU1.MONUSDC")
             self.assertEqual(accepted["side"], "buy")
             self.assertTrue(accepted["price"])
             self.assertTrue(accepted["quantity"])
@@ -709,7 +709,7 @@ class StrategySimulationTests(unittest.TestCase):
                 expected_dir, json.dumps(result.summary)
             )
             self.assert_summary_pnl_identity(result.summary)
-            stats = result.summary["instr_stats"]["KURU.MONUSDC"]
+            stats = result.summary["instr_stats"]["KURU1.MONUSDC"]
             # A modify is a submit attempt and a cancel attempt: 17 plain
             # submits and 7 plain cancels alongside 174 modifies.
             self.assertEqual(stats["num_submit_attempts"], 191)
@@ -936,12 +936,12 @@ class StrategySimulationTests(unittest.TestCase):
                 start_ns=self.START_NS,
                 end_ns=self.END_NS,
                 simulator=SimulatorConfig(
-                    "KURU.MONUSDC",
+                    "KURU1.MONUSDC",
                     submit_latency_to_md_ms=400,
                     cancel_latency_to_md_ms=400,
                 ),
-                instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
-                tick_sizes={"KURU.MONUSDC": 0.000001},
+                instruments=["KURU1.MONUSDC", "COINBASE.MONUSD"],
+                tick_sizes={"KURU1.MONUSDC": 0.000001},
                 config_json=root / "simulation.json",
             ).run(self.REPO_ROOT, cargo=cargo)
 
@@ -1014,12 +1014,12 @@ class StrategySimulationTests(unittest.TestCase):
                 start_ns=self.START_NS,
                 end_ns=self.END_NS,
                 simulator=SimulatorConfig(
-                    "KURU.MONUSDC",
+                    "KURU1.MONUSDC",
                     submit_latency_to_md_ms=400,
                     cancel_latency_to_md_ms=400,
                 ),
-                instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
-                tick_sizes={"KURU.MONUSDC": 0.000001},
+                instruments=["KURU1.MONUSDC", "COINBASE.MONUSD"],
+                tick_sizes={"KURU1.MONUSDC": 0.000001},
                 config_json=root / "simulation.json",
             )
 
@@ -1070,7 +1070,7 @@ class StrategySimulationTests(unittest.TestCase):
             result = self._aggressor_simulation(
                 output, iterations_max_with_inflights=1e9
             ).run(self.REPO_ROOT, cargo=cargo)
-            stats = result.summary["instr_stats"]["KURU.MONUSDC"]
+            stats = result.summary["instr_stats"]["KURU1.MONUSDC"]
             self.assertEqual(stats["num_submit_attempts"], 40)
             self.assertEqual(stats["num_fills"], 34)
             self.assertEqual(stats["ending_position"], -10_000.0)
@@ -1099,7 +1099,7 @@ class StrategySimulationTests(unittest.TestCase):
                 expected_dir, json.dumps(result.summary)
             )
             self.assert_summary_pnl_identity(result.summary)
-            stats = result.summary["instr_stats"]["KURU.MONUSDC"]
+            stats = result.summary["instr_stats"]["KURU1.MONUSDC"]
             self.assertEqual(stats["num_submit_attempts"], 43)
             self.assertEqual(stats["num_cancel_successes"], 0)
             self.assertEqual(stats["num_fills"], 36)
@@ -1302,7 +1302,7 @@ class StrategySimulationTests(unittest.TestCase):
 
             expected_result = self.load_result_fixture(expected_dir, completed.stdout)
             self.assert_summary_pnl_identity(expected_result)
-            stats = expected_result["instr_stats"]["KURU.MONUSDC"]
+            stats = expected_result["instr_stats"]["KURU1.MONUSDC"]
             self.assertEqual(stats["num_submit_attempts"], 641)
             self.assertEqual(stats["num_cancel_successes"], 623)
             self.assertEqual(stats["num_fills"], 28)
@@ -1414,25 +1414,25 @@ class StrategySimulationTests(unittest.TestCase):
             for strategy_summary in expected_summary["strategies"].values():
                 self.assert_summary_pnl_identity(strategy_summary)
             self.assertEqual(
-                expected_summary["strategies"]["edge_3"]["instr_stats"]["KURU.MONUSDC"][
+                expected_summary["strategies"]["edge_3"]["instr_stats"]["KURU1.MONUSDC"][
                     "num_submit_attempts"
                 ],
                 113,
             )
             self.assertEqual(
                 expected_summary["strategies"]["edge_3_prop_improve_0_2"]["instr_stats"][
-                    "KURU.MONUSDC"
+                    "KURU1.MONUSDC"
                 ]["num_submit_attempts"],
                 96,
             )
             self.assertEqual(
                 expected_summary["strategies"]["edge_3_submit_then_cancel"]["instr_stats"][
-                    "KURU.MONUSDC"
+                    "KURU1.MONUSDC"
                 ]["num_submit_attempts"],
                 113,
             )
             self.assertEqual(
-                expected_summary["strategies"]["edge_5"]["instr_stats"]["KURU.MONUSDC"][
+                expected_summary["strategies"]["edge_5"]["instr_stats"]["KURU1.MONUSDC"][
                     "num_submit_attempts"
                 ],
                 160,
@@ -2092,7 +2092,7 @@ class StrategySimulationTests(unittest.TestCase):
         valuation = Midpoint("COINBASE.MONUSD")
         quoter = Quoter(
             valuation=valuation,
-            instrument="KURU.MONUSDC",
+            instrument="KURU1.MONUSDC",
             quantity=1000,
             iterations_widen=3,
             iterations_max=3,
@@ -2119,13 +2119,13 @@ class StrategySimulationTests(unittest.TestCase):
             end_ns=self.END_NS,
             output=output,
             simulator=SimulatorConfig(
-                "KURU.MONUSDC",
+                "KURU1.MONUSDC",
                 submit_latency_to_md_ms=submit_latency_to_md_ms,
                 cancel_latency_to_md_ms=cancel_latency_to_md_ms,
                 fill_delta_vs_md_ms=fill_delta_vs_md_ms,
             ),
-            instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
-            tick_sizes={"KURU.MONUSDC": 0.000001},
+            instruments=["KURU1.MONUSDC", "COINBASE.MONUSD"],
+            tick_sizes={"KURU1.MONUSDC": 0.000001},
         )
 
     def _modify_simulation(self, output: SimulationOutput) -> StrategySimulation:
@@ -2139,7 +2139,7 @@ class StrategySimulationTests(unittest.TestCase):
         valuation = Midpoint("COINBASE.MONUSD")
         quoter = Quoter(
             valuation=valuation,
-            instrument="KURU.MONUSDC",
+            instrument="KURU1.MONUSDC",
             quantity=1000,
             iterations_widen=3,
             iterations_max=3,
@@ -2167,13 +2167,13 @@ class StrategySimulationTests(unittest.TestCase):
             end_ns=self.END_NS,
             output=output,
             simulator=SimulatorConfig(
-                "KURU.MONUSDC",
+                "KURU1.MONUSDC",
                 submit_latency_to_md_ms=400,
                 cancel_latency_to_md_ms=400,
                 modify_latency_to_md_ms=800,
             ),
-            instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
-            tick_sizes={"KURU.MONUSDC": 0.000001},
+            instruments=["KURU1.MONUSDC", "COINBASE.MONUSD"],
+            tick_sizes={"KURU1.MONUSDC": 0.000001},
         )
 
     def _levels_simulation(self, output: SimulationOutput) -> StrategySimulation:
@@ -2186,7 +2186,7 @@ class StrategySimulationTests(unittest.TestCase):
         valuation = Midpoint("COINBASE.MONUSD")
         common_params = {
             "valuation": valuation,
-            "instrument": "KURU.MONUSDC",
+            "instrument": "KURU1.MONUSDC",
             "quantity": 1000,
             "iterations_widen": 20,
             "iterations_max": 20,
@@ -2220,12 +2220,12 @@ class StrategySimulationTests(unittest.TestCase):
             end_ns=self.END_NS,
             output=output,
             simulator=SimulatorConfig(
-                "KURU.MONUSDC",
+                "KURU1.MONUSDC",
                 submit_latency_to_md_ms=400,
                 cancel_latency_to_md_ms=400,
             ),
-            instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
-            tick_sizes={"KURU.MONUSDC": 0.000001},
+            instruments=["KURU1.MONUSDC", "COINBASE.MONUSD"],
+            tick_sizes={"KURU1.MONUSDC": 0.000001},
         )
 
     def _perpl_simulation(self, output: SimulationOutput) -> StrategySimulation:
@@ -2275,7 +2275,7 @@ class StrategySimulationTests(unittest.TestCase):
         valuation = Midpoint("COINBASE.MONUSD")
         aggressor = Aggressor(
             valuation=valuation,
-            instrument="KURU.MONUSDC",
+            instrument="KURU1.MONUSDC",
             quantity=1000,
             iterations_max=10,
             baseline_edge_bps=0,
@@ -2300,12 +2300,12 @@ class StrategySimulationTests(unittest.TestCase):
             end_ns=self.END_NS,
             output=output,
             simulator=SimulatorConfig(
-                "KURU.MONUSDC",
+                "KURU1.MONUSDC",
                 submit_latency_to_md_ms=400,
                 cancel_latency_to_md_ms=400,
             ),
-            instruments=["KURU.MONUSDC", "COINBASE.MONUSD"],
-            tick_sizes={"KURU.MONUSDC": 0.000001},
+            instruments=["KURU1.MONUSDC", "COINBASE.MONUSD"],
+            tick_sizes={"KURU1.MONUSDC": 0.000001},
         )
 
 
