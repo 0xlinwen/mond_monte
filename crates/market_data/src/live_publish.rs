@@ -4,36 +4,25 @@ use serde::Serialize;
 use serde_json::{Value as JsonValue, json};
 use std::{
     env,
-    io::{BufRead, BufReader, Write},
-    net::TcpStream,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
-    },
-    thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    io::Write,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-const DEFAULT_NATS_QUEUE_CAPACITY: usize = 8192;
+const DEFAULT_NATS_BACKLOG_BYTES: usize = 8 << 20;
 const DEFAULT_CHANNEL: &str = "default";
-/// How often the publisher answers the server's pings, busy or idle. The
-/// server pings at most every two minutes and gives up after two unanswered.
-const ANSWER_SERVER_INTERVAL: Duration = Duration::from_secs(1);
 
+/// Publishes live envelopes to NATS from the caller's own thread.
+///
+/// Each envelope is written straight to the socket without blocking, so the
+/// live stream never waits on a hand-off to another thread. What the socket
+/// will not take at once waits in a backlog bounded in bytes; an envelope
+/// that would overflow it, or that comes while NATS is disconnected, is
+/// dropped. A connection thread connects and reconnects, answers the
+/// server's pings, and retries the backlog while the publisher is idle.
 #[derive(Clone)]
 pub struct BestEffortNatsPublisher {
-    inner: Option<Arc<PublisherInner>>,
-}
-
-struct PublisherInner {
-    sender: SyncSender<PublishMessage>,
-    dropped_messages: AtomicU64,
-}
-
-struct PublishMessage {
-    subject: String,
-    payload: Vec<u8>,
+    inner: Option<Arc<nats::NatsPublisher>>,
 }
 
 impl BestEffortNatsPublisher {
@@ -48,27 +37,17 @@ impl BestEffortNatsPublisher {
                 return Self::disabled();
             }
         };
-        let queue_capacity = env::var("MARKET_DATA_NATS_QUEUE_CAPACITY")
+        let backlog_limit = env::var("MARKET_DATA_NATS_BACKLOG_BYTES")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .filter(|value| *value > 0)
-            .unwrap_or(DEFAULT_NATS_QUEUE_CAPACITY);
-        let (sender, receiver) = mpsc::sync_channel(queue_capacity);
-        let client_name = format!("algo-mm-{name}");
-        let thread_name = format!("live-nats-{name}");
-        match thread::Builder::new().name(thread_name).spawn(move || {
-            publisher_loop(addr, client_name, receiver);
-        }) {
-            Ok(_) => Self {
-                inner: Some(Arc::new(PublisherInner {
-                    sender,
-                    dropped_messages: AtomicU64::new(0),
-                })),
-            },
-            Err(error) => {
-                eprintln!("live market-data NATS disabled: failed to spawn publisher: {error}");
-                Self::disabled()
-            }
+            .unwrap_or(DEFAULT_NATS_BACKLOG_BYTES);
+        Self::connect(addr, name, backlog_limit)
+    }
+
+    fn connect(addr: String, name: &str, backlog_limit: usize) -> Self {
+        Self {
+            inner: nats::NatsPublisher::connect(addr, name, backlog_limit),
         }
     }
 
@@ -81,22 +60,14 @@ impl BestEffortNatsPublisher {
             return;
         };
         let subject = market_data_subject(&meta.exchange, &meta.instrument, &meta.channel);
-        let payload = match serde_json::to_vec(&wire_envelope(meta, updates)) {
-            Ok(payload) => payload,
+        let body = match EnvelopeBody::encode(meta, updates) {
+            Ok(body) => body,
             Err(error) => {
                 eprintln!("failed to serialize live market-data envelope: {error}");
                 return;
             }
         };
-        match inner.sender.try_send(PublishMessage { subject, payload }) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
-                let dropped = inner.dropped_messages.fetch_add(1, Ordering::Relaxed) + 1;
-                if dropped == 1 || dropped.is_power_of_two() {
-                    eprintln!("dropped {dropped} live market-data NATS messages");
-                }
-            }
-        }
+        inner.publish(&subject, &body);
     }
 }
 
@@ -279,91 +250,10 @@ pub fn nats_addr_from_url(value: &str) -> Result<String, String> {
     Ok(without_path.to_string())
 }
 
-fn publisher_loop(addr: String, client_name: String, receiver: Receiver<PublishMessage>) {
-    let mut reconnect_delay = Duration::from_millis(250);
-    loop {
-        match NatsPublishClient::connect(&addr, &client_name) {
-            Ok(mut client) => {
-                reconnect_delay = Duration::from_millis(250);
-                let mut answered_at = Instant::now();
-                loop {
-                    match receiver.recv_timeout(ANSWER_SERVER_INTERVAL) {
-                        Ok(message) => {
-                            if let Err(error) = client.publish(&message.subject, &message.payload) {
-                                eprintln!("live market-data NATS publish failed: {error}");
-                                break;
-                            }
-                        }
-                        Err(RecvTimeoutError::Timeout) => {}
-                        Err(RecvTimeoutError::Disconnected) => return,
-                    }
-                    if answered_at.elapsed() >= ANSWER_SERVER_INTERVAL {
-                        answered_at = Instant::now();
-                        if let Err(error) = client.answer_server() {
-                            eprintln!("live market-data NATS connection failed: {error}");
-                            break;
-                        }
-                    }
-                }
-            }
-            Err(error) => {
-                eprintln!("live market-data NATS connect failed: {error}");
-                thread::sleep(reconnect_delay);
-                reconnect_delay = (reconnect_delay * 2).min(Duration::from_secs(10));
-            }
-        }
-    }
-}
-
-struct NatsPublishClient {
-    reader: BufReader<TcpStream>,
-    writer: TcpStream,
-}
-
-impl NatsPublishClient {
-    fn connect(addr: &str, client_name: &str) -> std::io::Result<Self> {
-        let stream = TcpStream::connect(addr)?;
-        stream.set_nodelay(true)?;
-        let writer = stream.try_clone()?;
-        let mut client = Self {
-            reader: BufReader::new(stream),
-            writer,
-        };
-        client.read_info_line()?;
-        client.write_line(&format!(
-            r#"CONNECT {{"verbose":false,"pedantic":false,"name":"{client_name}"}}"#
-        ))?;
-        client.write_line("PING")?;
-        client.writer.flush()?;
-        Ok(client)
-    }
-
-    fn read_info_line(&mut self) -> std::io::Result<()> {
-        let mut line = String::new();
-        self.reader.read_line(&mut line)?;
-        Ok(())
-    }
-
-    /// Answer the server's pings; see [`crate::live_consume::answer_server`].
-    fn answer_server(&mut self) -> std::io::Result<()> {
-        crate::live_consume::answer_server(&mut self.reader, &mut self.writer)
-    }
-
-    fn publish(&mut self, subject: &str, payload: &[u8]) -> std::io::Result<()> {
-        write!(self.writer, "PUB {subject} {}\r\n", payload.len())?;
-        self.writer.write_all(payload)?;
-        self.writer.write_all(b"\r\n")?;
-        Ok(())
-    }
-
-    fn write_line(&mut self, line: &str) -> std::io::Result<()> {
-        self.writer.write_all(line.as_bytes())?;
-        self.writer.write_all(b"\r\n")
-    }
-}
-
-/// An envelope as it goes on the wire. It serializes straight to bytes:
-/// through `serde_json::Value`, a `MarketDataUpdate` costs ten times as much.
+/// An envelope as it goes on the wire, less its `published_ts_ns`, which
+/// [`EnvelopeBody`] appends as the envelope is written to the socket. It
+/// serializes straight to bytes: through `serde_json::Value`, a
+/// `MarketDataUpdate` costs ten times as much.
 #[derive(Serialize)]
 struct WireEnvelope {
     schema_version: u32,
@@ -378,7 +268,6 @@ struct WireEnvelope {
     event_ts_ns: u64,
     received_ts_ns: u64,
     normalized_ts_ns: u64,
-    published_ts_ns: u64,
     source: JsonValue,
     updates: Vec<WireUpdate>,
 }
@@ -394,13 +283,64 @@ enum WireUpdate {
     Json(JsonValue),
 }
 
+/// A serialized envelope still open for its last field, `published_ts_ns`.
+///
+/// `published_ts_ns` is when the envelope went to the socket, so the
+/// received-to-published span a consumer reads covers everything the
+/// recorder did with the message, serialization included. The envelope is
+/// serialized without it and the closing brace is held back; writing the
+/// frame appends `,"published_ts_ns":<now>}`. Consumers parse fields by name,
+/// so where it falls in the object does not matter.
+struct EnvelopeBody(Vec<u8>);
+
+impl EnvelopeBody {
+    fn encode(
+        meta: LiveEnvelopeMeta,
+        updates: Vec<LiveMarketDataUpdate>,
+    ) -> serde_json::Result<Self> {
+        let mut bytes = serde_json::to_vec(&wire_envelope(meta, updates))?;
+        let closing = bytes.pop();
+        debug_assert_eq!(closing, Some(b'}'));
+        Ok(Self(bytes))
+    }
+
+    /// Append the whole `PUB` frame for this envelope to `out`, stamped
+    /// `published_ts_ns`.
+    fn write_frame(&self, subject: &str, published_ts_ns: u64, out: &mut Vec<u8>) {
+        let digits = if published_ts_ns == 0 {
+            1
+        } else {
+            published_ts_ns.ilog10() as usize + 1
+        };
+        let length = self.0.len() + PUBLISHED_KEY.len() + digits + 1;
+        // Writing to a `Vec` cannot fail.
+        let _ = write!(out, "PUB {subject} {length}\r\n");
+        out.extend_from_slice(&self.0);
+        out.extend_from_slice(PUBLISHED_KEY);
+        let _ = write!(out, "{published_ts_ns}}}\r\n");
+    }
+
+    /// The envelope's payload, stamped `published_ts_ns`.
+    #[cfg(test)]
+    fn stamped(&self, published_ts_ns: u64) -> Vec<u8> {
+        let mut frame = Vec::new();
+        self.write_frame("s", published_ts_ns, &mut frame);
+        let start = frame.windows(2).position(|w| w == b"\r\n").unwrap() + 2;
+        frame[start..frame.len() - 2].to_vec()
+    }
+}
+
+const PUBLISHED_KEY: &[u8] = b",\"published_ts_ns\":";
+
 /// An envelope's bytes exactly as `publish_envelope` sends them.
 #[cfg(test)]
 pub(crate) fn encode_envelope(
     meta: LiveEnvelopeMeta,
     updates: Vec<LiveMarketDataUpdate>,
 ) -> Vec<u8> {
-    serde_json::to_vec(&wire_envelope(meta, updates)).unwrap()
+    EnvelopeBody::encode(meta, updates)
+        .unwrap()
+        .stamped(now_unix_nanos())
 }
 
 fn wire_envelope(meta: LiveEnvelopeMeta, updates: Vec<LiveMarketDataUpdate>) -> WireEnvelope {
@@ -422,7 +362,6 @@ fn wire_envelope(meta: LiveEnvelopeMeta, updates: Vec<LiveMarketDataUpdate>) -> 
         event_ts_ns: meta.event_ts_ns,
         received_ts_ns: meta.received_ts_ns,
         normalized_ts_ns: meta.normalized_ts_ns,
-        published_ts_ns: now_unix_nanos(),
         source: JsonValue::Object(source),
         updates: updates.into_iter().map(wire_update).collect(),
     }
@@ -430,7 +369,7 @@ fn wire_envelope(meta: LiveEnvelopeMeta, updates: Vec<LiveMarketDataUpdate>) -> 
 
 #[cfg(test)]
 fn market_data_envelope(meta: LiveEnvelopeMeta, updates: Vec<LiveMarketDataUpdate>) -> JsonValue {
-    serde_json::to_value(wire_envelope(meta, updates)).unwrap()
+    serde_json::from_slice(&encode_envelope(meta, updates)).unwrap()
 }
 
 fn wire_update(update: LiveMarketDataUpdate) -> WireUpdate {
@@ -609,6 +548,36 @@ mod tests {
         assert_eq!(envelope["updates"][0]["type"], json!("BookDelta"));
         assert_eq!(envelope["updates"][0]["qty_after"], json!(4.56));
         assert_eq!(envelope["updates"][1]["quantity"], json!(3.0));
+    }
+
+    /// `published_ts_ns` is stamped as the frame is written, after the rest
+    /// of the envelope is serialized, and the `PUB` length counts it.
+    #[test]
+    fn the_frame_carries_the_publish_stamp_it_was_written_with() {
+        let body = EnvelopeBody::encode(
+            LiveEnvelopeMeta::new("okx", "BTCUSDT", 3, "session-1", 11, 12),
+            vec![LiveMarketDataUpdate::Status {
+                message: "hi".to_string(),
+            }],
+        )
+        .unwrap();
+        for stamp in [0, 7, 1_795_000_000_123_456_789] {
+            let mut frame = Vec::new();
+            body.write_frame("md.okx.btcusdt.default", stamp, &mut frame);
+            let text = String::from_utf8(frame).unwrap();
+            let (header, rest) = text.split_once("\r\n").unwrap();
+            let length: usize = header.rsplit(' ').next().unwrap().parse().unwrap();
+            assert_eq!(header, format!("PUB md.okx.btcusdt.default {length}"));
+            assert_eq!(&rest[length..], "\r\n");
+            let envelope: JsonValue = serde_json::from_str(&rest[..length]).unwrap();
+            assert_eq!(envelope["published_ts_ns"], json!(stamp));
+            assert_eq!(envelope["received_ts_ns"], json!(12));
+            assert_eq!(envelope["updates"][0]["message"], json!("hi"));
+            let parsed = parse_market_data_envelope(&rest.as_bytes()[..length])
+                .unwrap()
+                .unwrap();
+            assert_eq!(parsed.meta.published_ts_ns, Some(stamp));
+        }
     }
 
     /// A recorder with nothing to normalize still publishes, so the
@@ -1311,83 +1280,4 @@ mod tests {
 #[path = "live_priority_tests.rs"]
 mod priority_tests;
 
-#[cfg(test)]
-mod server_ping_tests {
-    use super::*;
-    use std::io::Read;
-    use std::net::TcpListener;
-
-    /// Read lines from the publisher until one satisfies `done`, failing the
-    /// test if none does within a few seconds.
-    fn read_until(reader: &mut BufReader<TcpStream>, done: impl Fn(&str) -> bool) -> String {
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let read = reader
-                .read_line(&mut line)
-                .expect("publisher answers in time");
-            assert!(read > 0, "publisher closed the connection");
-            if done(line.trim_end()) {
-                return line.trim_end().to_string();
-            }
-        }
-    }
-
-    /// The NATS server pings every client and closes one that leaves two
-    /// pings unanswered. The publisher only ever writes, so it must answer
-    /// them itself, idle or busy: one that did not was closed about every two
-    /// hours in production, losing the envelopes written as it closed.
-    #[test]
-    fn the_publisher_answers_server_pings_idle_and_busy() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        let (sender, receiver) = mpsc::sync_channel(16);
-        thread::spawn(move || publisher_loop(addr, "test".to_string(), receiver));
-
-        let (stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut writer = stream.try_clone().unwrap();
-        let mut reader = BufReader::new(stream);
-        writer.write_all(b"INFO {}\r\n").unwrap();
-        read_until(&mut reader, |line| line.starts_with("CONNECT "));
-        read_until(&mut reader, |line| line == "PING");
-        writer.write_all(b"PONG\r\n").unwrap();
-
-        // Idle: nothing to publish.
-        writer.write_all(b"PING\r\n").unwrap();
-        read_until(&mut reader, |line| line == "PONG");
-
-        // Busy: a ping arriving while envelopes stream out is answered too.
-        let publish = |n: usize| {
-            sender
-                .send(PublishMessage {
-                    subject: "md.test".to_string(),
-                    payload: format!("{n}").into_bytes(),
-                })
-                .unwrap()
-        };
-        publish(0);
-        writer.write_all(b"PING\r\n").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut n = 1;
-        let mut answered = false;
-        while !answered && Instant::now() < deadline {
-            publish(n);
-            n += 1;
-            thread::sleep(Duration::from_millis(20));
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line.trim_end() == "PONG" {
-                answered = true;
-            } else if line.starts_with("PUB ") {
-                let length: usize = line.trim_end().rsplit(' ').next().unwrap().parse().unwrap();
-                let mut payload = vec![0; length + 2];
-                reader.read_exact(&mut payload).unwrap();
-            }
-        }
-        assert!(answered, "a ping while publishing went unanswered");
-        drop(sender);
-    }
-}
+mod nats;
