@@ -1,10 +1,16 @@
 //! Read-only funding information for strategy telemetry. No signing or sends.
 //! Contract layouts follow the venue SDKs; amounts stay decimal strings.
+use crate::crystal::definition::get_market;
 use crate::evm::{
     EvmError,
     abi::{Word, address_word, encode_call, uint_word},
-    hex::{hex_data, parse_address},
+    hex::{address_hex, parse_address},
+    market_definition::{self, NATIVE_DECIMALS, NATIVE_SYMBOL, decode_string},
     rpc::JsonRpc,
+};
+use crate::perpl::definition::{
+    EXCHANGE_INFO_COLLATERAL_DECIMALS, EXCHANGE_INFO_COLLATERAL_TOKEN, GET_EXCHANGE_INFO,
+    GET_PERPETUAL_INFO, decode_perpetual_info,
 };
 use num_bigint::{BigInt, BigUint, Sign};
 use serde::{Deserialize, Serialize};
@@ -110,11 +116,11 @@ impl BalanceReader {
             } => {
                 let params = self.call(
                     router,
-                    "getMarket(address)",
+                    get_market::SIGNATURE,
                     &[address_word(&parse_address(market)?)],
                 )?;
                 let mut balances = Vec::new();
-                for index in [1, 0] {
+                for index in [get_market::BASE_TOKEN, get_market::QUOTE_TOKEN] {
                     let token = word_address(&params, index)?;
                     let raw = if *deposited {
                         self.call(
@@ -140,9 +146,9 @@ impl BalanceReader {
             } => {
                 let account = self.call(exchange, "getAccountByAddr(address)", &[owner])?;
                 let account_id: Word = word(&account, 0)?.try_into().unwrap();
-                let info = self.call(exchange, "getExchangeInfo()", &[])?;
-                let token = word_address(&info, 4)?;
-                let decimals = small_uint(word(&info, 3)?)?;
+                let info = self.call(exchange, GET_EXCHANGE_INFO, &[])?;
+                let token = word_address(&info, EXCHANGE_INFO_COLLATERAL_TOKEN)?;
+                let decimals = small_uint(word(&info, EXCHANGE_INFO_COLLATERAL_DECIMALS)?)?;
                 let mut collateral = BigUint::from_bytes_be(word(&account, 1)?);
                 let mut position = None;
                 // AccountInfo carries the position bitmap in four static ABI words.
@@ -159,14 +165,14 @@ impl BalanceReader {
                 }
                 let params = self.call(
                     exchange,
-                    "getPerpetualInfo(uint256)",
+                    GET_PERPETUAL_INFO,
                     &[uint_word((*market_id).into())],
                 )?;
-                let tuple = small_uint(word(&params, 0)?)? as usize;
-                let fields = params
-                    .get(tuple..)
-                    .ok_or_else(|| EvmError::new("Invalid perpetual parameters"))?;
-                let lot_decimals = small_uint(word(fields, 3)?)?;
+                let lot_decimals = decode_perpetual_info(&params)
+                    .map_err(|error| {
+                        EvmError::new(format!("Invalid perpetual parameters: {error}"))
+                    })?
+                    .lot_decimals;
                 let (size, negative) = match position {
                     Some(data) => (
                         BigUint::from_bytes_be(word(&data, 6)?),
@@ -175,9 +181,7 @@ impl BalanceReader {
                     None => (BigUint::from(0u8), false),
                 };
                 let amount = decimal_amount(size, lot_decimals)?;
-                let base = instrument
-                    .split_once('.')
-                    .map_or(instrument.as_str(), |(_, s)| s)
+                let base = crate::market_rest::instrument_symbol(instrument)
                     .split("AUSDP")
                     .next()
                     .unwrap_or(instrument.as_str())
@@ -210,7 +214,7 @@ impl BalanceReader {
             return Ok(None);
         };
         let wei = rpc.hex_u128("eth_getBalance", serde_json::json!([self.owner, "latest"]))?;
-        decimal_amount(BigUint::from(wei), 18).map(Some)
+        decimal_amount(BigUint::from(wei), NATIVE_DECIMALS).map(Some)
     }
 
     fn call(&self, contract: &str, signature: &str, args: &[Word]) -> Result<Vec<u8>> {
@@ -224,30 +228,17 @@ impl BalanceReader {
     }
     fn symbol(&self, token: &str) -> Result<String> {
         if parse_address(token)? == [0; 20] {
-            return Ok("MON".into());
+            return Ok(NATIVE_SYMBOL.into());
         }
-        let bytes = self.call(token, "symbol()", &[])?;
-        let text = if bytes.len() == 32 {
-            bytes.as_slice()
-        } else {
-            let offset = small_uint(word(&bytes, 0)?)? as usize;
-            let length_word = bytes
-                .get(offset..offset + 32)
-                .ok_or_else(|| EvmError::new("Invalid token symbol"))?;
-            let length = small_uint(length_word)? as usize;
-            bytes
-                .get(offset + 32..offset + 32 + length)
-                .ok_or_else(|| EvmError::new("Invalid token symbol"))?
-        };
-        String::from_utf8(text.iter().copied().take_while(|b| *b != 0).collect())
-            .map_err(|_| EvmError::new("Invalid token symbol"))
+        decode_string(&self.call(token, "symbol()", &[])?)
+            .map_err(|error| EvmError::new(format!("Invalid token symbol: {error}")))
     }
     fn token_balance(&self, token: &str, raw: &[u8], kind: &str) -> Result<WalletBalance> {
         self.token_amount(token, BigUint::from_bytes_be(word(raw, 0)?), kind)
     }
     fn token_amount(&self, token: &str, raw: BigUint, kind: &str) -> Result<WalletBalance> {
         let decimals = if parse_address(token)? == [0; 20] {
-            18
+            NATIVE_DECIMALS
         } else {
             small_uint(word(&self.call(token, "decimals()", &[])?, 0)?)?
         };
@@ -265,7 +256,9 @@ fn word(bytes: &[u8], index: usize) -> Result<&[u8]> {
         .ok_or_else(|| EvmError::new("Balance response ABI mismatch"))
 }
 fn word_address(bytes: &[u8], index: usize) -> Result<String> {
-    Ok(hex_data(&word(bytes, index)?[12..]))
+    market_definition::word_address(bytes, index, "address")
+        .map(|address| address_hex(&address))
+        .map_err(|error| EvmError::new(format!("Balance response {error}")))
 }
 fn small_uint(word: &[u8]) -> Result<u32> {
     if word.len() != 32 || word[..28].iter().any(|b| *b != 0) {
@@ -368,6 +361,7 @@ fn hello_balances(response: &Value, native_id: &str) -> Result<Vec<WalletBalance
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::evm::hex::hex_data;
     use serde_json::json;
 
     #[test]

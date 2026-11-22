@@ -96,9 +96,7 @@ pub struct MarketDefinition {
 impl MarketDefinition {
     /// The part of the instrument ID after the dot.
     pub fn instrument_symbol(&self) -> &str {
-        self.instrument
-            .split_once('.')
-            .map_or(self.instrument.as_str(), |(_, symbol)| symbol)
+        crate::market_rest::instrument_symbol(&self.instrument)
     }
 
     /// What one unit of a recorded size is in the base: the contract value
@@ -155,17 +153,12 @@ pub fn resolve(
     markets: &[MarketId],
     listed: &BTreeMap<MarketKind, Vec<Instrument>>,
 ) -> Result<Vec<MarketDefinition>, String> {
-    let mut names = BTreeMap::new();
+    let mut names = crate::market_rest::DistinctNames::new("OKX instruments");
     markets
         .iter()
         .map(|market| {
             let definition = resolve_one(&market.inst_id, listed)?;
-            if let Some(other) = names.insert(definition.instrument.clone(), &market.inst_id) {
-                return Err(format!(
-                    "OKX instruments {other} and {} would both be {}",
-                    market.inst_id, definition.instrument
-                ));
-            }
+            names.insert(&definition.instrument, &market.inst_id)?;
             Ok(definition)
         })
         .collect()

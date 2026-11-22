@@ -8,7 +8,6 @@
 //! already recorded is named by it, which a test pins.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 /// The instrument ID prefix.
 pub const VENUE: &str = "COINBASE";
@@ -42,9 +41,7 @@ pub struct MarketDefinition {
 impl MarketDefinition {
     /// The part of the instrument ID after the first dot: `MONUSD`.
     pub fn symbol(&self) -> &str {
-        self.instrument
-            .split_once('.')
-            .map_or(self.instrument.as_str(), |(_, symbol)| symbol)
+        crate::market_rest::instrument_symbol(&self.instrument)
     }
 }
 
@@ -64,7 +61,7 @@ pub fn resolve(
     product_ids: &[String],
     products: &[Product],
 ) -> Result<Vec<MarketDefinition>, String> {
-    let mut names = BTreeMap::new();
+    let mut names = crate::market_rest::DistinctNames::new("Coinbase products");
     product_ids
         .iter()
         .map(|product_id| {
@@ -78,11 +75,7 @@ pub fn resolve(
                 symbol_part(&product.quote_currency)?
             );
             let instrument = format!("{VENUE}.{symbol}");
-            if let Some(other) = names.insert(instrument.clone(), product_id.clone()) {
-                return Err(format!(
-                    "Coinbase products {other} and {product_id} would both be {instrument}"
-                ));
-            }
+            names.insert(&instrument, product_id)?;
             Ok(MarketDefinition {
                 schema_version: DEFINITION_SCHEMA_VERSION,
                 instrument,

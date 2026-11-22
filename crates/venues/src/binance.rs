@@ -14,7 +14,6 @@
 
 use crate::market_rest::{get_json, is_symbol};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 /// The instrument ID prefix.
 pub const VENUE: &str = "BINANCE";
@@ -73,9 +72,7 @@ pub struct MarketDefinition {
 impl MarketDefinition {
     /// The part of the instrument ID after the dot.
     pub fn instrument_symbol(&self) -> &str {
-        self.instrument
-            .split_once('.')
-            .map_or(self.instrument.as_str(), |(_, symbol)| symbol)
+        crate::market_rest::instrument_symbol(&self.instrument)
     }
 }
 
@@ -134,7 +131,7 @@ pub fn resolve(
     spot: &ExchangeInfo,
     perp: &ExchangeInfo,
 ) -> Result<Vec<MarketDefinition>, String> {
-    let mut names = BTreeMap::new();
+    let mut names = crate::market_rest::DistinctNames::new("Binance markets");
     markets
         .iter()
         .map(|market| {
@@ -168,11 +165,7 @@ pub fn resolve(
                     ));
                 }
             }
-            if let Some(other) = names.insert(instrument.clone(), market.clone()) {
-                return Err(format!(
-                    "Binance markets {other:?} and {market:?} would both be {instrument}"
-                ));
-            }
+            names.insert(&instrument, format!("{market:?}"))?;
             Ok(MarketDefinition {
                 schema_version: DEFINITION_SCHEMA_VERSION,
                 instrument,

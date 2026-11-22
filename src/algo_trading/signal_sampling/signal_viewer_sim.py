@@ -6,7 +6,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
 import os
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -24,6 +23,8 @@ from algo_trading.signal_sampling.signal_viewer import (
 )
 from algo_trading.fitting import load_signal
 from algo_trading.signals import Signal
+from algo_trading._hashing import canonical_json_digest, file_sha256
+from algo_trading.signal_sampling.historical_dispatch import format_timestamp_ns
 
 JsonObject = dict[str, Any]
 DEFAULT_HOST = "127.0.0.1"
@@ -440,9 +441,7 @@ def simulation_trace_cache_path(
         "reference_book_depth": request.reference_book_depth,
         "traded_book_depth": request.traded_book_depth,
     }
-    digest = hashlib.sha256(
-        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()[:16]
+    digest = canonical_json_digest(payload, 16)
     return root / f"{request.run_dir.name}-{digest}.trace.json"
 
 
@@ -826,7 +825,7 @@ def _simulation_event_row(
 ) -> JsonObject:
     event: JsonObject = {
         "timestamp_ns": timestamp_ns,
-        "timestamp_iso": _timestamp_ns_to_iso(timestamp_ns),
+        "timestamp_iso": format_timestamp_ns(timestamp_ns),
     }
     for field in fields:
         event[field] = row.get(field, "")
@@ -948,12 +947,6 @@ def _timestamp_to_ns(value: int | str) -> int:
     seconds = delta.days * 86_400 + delta.seconds
     fraction_ns = int((fraction or "").ljust(9, "0"))
     return seconds * NS_PER_SECOND + fraction_ns
-
-
-def _timestamp_ns_to_iso(timestamp_ns: int) -> str:
-    seconds, nanos = divmod(timestamp_ns, NS_PER_SECOND)
-    parsed = datetime.fromtimestamp(seconds, timezone.utc)
-    return f"{parsed:%Y-%m-%dT%H:%M:%S}.{nanos:09d}Z"
 
 
 def _viewer_instruments(
@@ -1121,11 +1114,7 @@ def _csv_values(values: Sequence[str] | None) -> list[str] | None:
 def _file_hash(path: Path | None) -> str | None:
     if path is None or not path.is_file():
         return None
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return file_sha256(path)
 
 
 def _binary_path_summary(value: Path | str | Sequence[Path | str] | None) -> str | list[str] | None:

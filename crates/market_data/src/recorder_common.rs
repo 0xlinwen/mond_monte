@@ -10,7 +10,7 @@ use apache_avro::{Codec, ZstandardSettings, types::Value};
 use chrono::Utc;
 use serde::de::{self, Deserialize, Deserializer, SeqAccess, Visitor};
 use serde_json::{Value as JsonValue, value::RawValue};
-use std::{borrow::Cow, collections::HashSet, env, fmt, time::Duration};
+use std::{borrow::Cow, collections::HashSet, env, fmt, path::PathBuf, time::Duration};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 /// SIGINT or SIGTERM, the ways a recorder is asked to stop: systemd stops
@@ -79,6 +79,65 @@ pub(crate) fn validate_market_address(venue: &str, address: &str) -> Result<()> 
 /// The first of `keys` that is set.
 pub fn env_var_any(keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| env::var(key).ok())
+}
+
+/// `MARKET_DATA_ROOT` (or `DATA_DIR`), defaulting to `data`.
+pub(crate) fn market_data_root_env() -> PathBuf {
+    env_var_any(&["MARKET_DATA_ROOT", "DATA_DIR"])
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("data"))
+}
+
+/// `RUN_SECONDS` (or `CAPTURE_SECONDS`): how long to record; unset means
+/// until stopped.
+pub(crate) fn run_seconds_env() -> Result<Option<Duration>> {
+    env::var("RUN_SECONDS")
+        .or_else(|_| env::var("CAPTURE_SECONDS"))
+        .ok()
+        .map(|value| {
+            let secs: u64 = value.parse().context("invalid RUN_SECONDS")?;
+            Ok(Duration::from_secs(secs))
+        })
+        .transpose()
+}
+
+/// `INITIAL_LOOKBACK_SECONDS`, defaulting to 5 seconds.
+pub(crate) fn initial_lookback_env() -> Result<Duration> {
+    Ok(env::var("INITIAL_LOOKBACK_SECONDS")
+        .ok()
+        .map(|value| {
+            let secs: u64 = value.parse().context("invalid INITIAL_LOOKBACK_SECONDS")?;
+            Ok::<Duration, anyhow::Error>(Duration::from_secs(secs))
+        })
+        .transpose()?
+        .unwrap_or_else(|| Duration::from_secs(5)))
+}
+
+/// The client a recorder resolves its market definitions with. `what` names
+/// it in the error, for example "the OKX REST client".
+pub(crate) fn rest_client(what: &str) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .with_context(|| format!("failed to build {what}"))
+}
+
+/// Environment variable `name` parsed as a `T`; unset means `None`.
+pub(crate) fn parse_env<T>(name: &str) -> Result<Option<T>>
+where
+    T: std::str::FromStr,
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    env::var(name)
+        .ok()
+        .map(|value| value.parse())
+        .transpose()
+        .with_context(|| format!("invalid {name}"))
+}
+
+/// A venue symbol without separators, upper-cased: `mon-usdt` is `MONUSDT`.
+pub(crate) fn normalize_symbol(value: &str) -> String {
+    value.replace(['/', '-', '_'], "").to_ascii_uppercase()
 }
 
 /// `AVRO_CODEC`, resolved once at startup and turned into a [`Codec`] per file.

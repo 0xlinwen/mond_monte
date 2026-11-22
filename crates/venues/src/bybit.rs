@@ -75,9 +75,7 @@ pub struct MarketDefinition {
 impl MarketDefinition {
     /// The part of the instrument ID after the dot.
     pub fn instrument_symbol(&self) -> &str {
-        self.instrument
-            .split_once('.')
-            .map_or(self.instrument.as_str(), |(_, symbol)| symbol)
+        crate::market_rest::instrument_symbol(&self.instrument)
     }
 }
 
@@ -153,7 +151,7 @@ pub fn resolve(
     markets: &[MarketId],
     listed: &BTreeMap<Category, Vec<InstrumentInfo>>,
 ) -> Result<Vec<MarketDefinition>, String> {
-    let mut names = BTreeMap::new();
+    let mut names = crate::market_rest::DistinctNames::new("Bybit markets");
     markets
         .iter()
         .map(|market| {
@@ -189,11 +187,7 @@ pub fn resolve(
                 }
             }
             .ok_or_else(|| format!("Bybit {} has no size step", market.symbol))?;
-            if let Some(other) = names.insert(instrument.clone(), market.clone()) {
-                return Err(format!(
-                    "Bybit markets {other:?} and {market:?} would both be {instrument}"
-                ));
-            }
+            names.insert(&instrument, format!("{market:?}"))?;
             Ok(MarketDefinition {
                 schema_version: DEFINITION_SCHEMA_VERSION,
                 instrument,

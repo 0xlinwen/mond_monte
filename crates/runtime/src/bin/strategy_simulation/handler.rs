@@ -5,11 +5,11 @@ use crate::profile::{SimulationHandlerProfile, profile_start, record_profile_cou
 use crate::records::{SimulationStateRecord, record_latest_metrics_and_state};
 use algo_mm_core::{BookEvent, InstrumentId, SignalId, Timestamp};
 use algo_mm_engine::{
-    ClockTick, EventLoopHandler, MarketDataEngine, MarketDataEngineCycle, MarketDataPacket,
+    ClockTick, EventLoopHandler, MarketDataEngine, MarketDataPacket, flatten_signal_notifications,
 };
 use algo_mm_execution::{ExecutionVenue, OrderEvent, OrderRequest};
 use algo_mm_post_trade::ActionTriggerType;
-use algo_mm_signals::{SignalNotification, SignalSnapshot};
+use algo_mm_signals::SignalSnapshot;
 use algo_mm_simulator::MultiInstrumentOrderBookExchangeSimulator;
 use algo_mm_strategy::{
     StrategyEngineCycle, StrategyEngineOrderEventCycle, StrategyMetrics, StrategyRunner,
@@ -184,6 +184,46 @@ impl SimulationReplayHandler {
     }
 }
 
+impl SimulationReplayHandler {
+    /// Runs the strategy step of a time-clock tick, shared by lookahead and
+    /// event-loop replay; callers wrap it with their venue steps.
+    fn run_strategy_time_clock(&mut self, tick: &ClockTick) -> Result<()> {
+        #[cfg(feature = "profiling")]
+        let strategy_start = profile_start(self.profile.enabled());
+        let cycle = self
+            .runner
+            .on_time_clock_with_start_time(
+                tick.timestamp_ns,
+                &tick.time_clock_intervals_ns,
+                self.start_ns,
+            )
+            .map_err(|error| anyhow!("failed to process time clock: {error:?}"))?;
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.strategy_time_clock, strategy_start);
+        self.record_strategy_cycle(tick.timestamp_ns, &cycle);
+        Ok(())
+    }
+
+    /// Runs the strategy step of a market-data packet, shared by lookahead
+    /// and event-loop replay; callers wrap it with their venue steps.
+    fn run_strategy_market_data(
+        &mut self,
+        packet: MarketDataPacket,
+        timestamp: Timestamp,
+    ) -> Result<()> {
+        #[cfg(feature = "profiling")]
+        let strategy_start = profile_start(self.profile.enabled());
+        let cycle = self
+            .runner
+            .on_market_data_packet_with_start_time(packet, self.start_ns)
+            .map_err(|error| anyhow!("failed to process strategy packet: {error:?}"))?;
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.strategy_market_data, strategy_start);
+        self.record_strategy_cycle(timestamp, &cycle);
+        Ok(())
+    }
+}
+
 impl LookaheadReplayHandler for SimulationReplayHandler {
     fn on_simulator_market_data_packet(
         &mut self,
@@ -241,19 +281,7 @@ impl LookaheadReplayHandler for SimulationReplayHandler {
         }
         #[cfg(feature = "profiling")]
         let tick_start = profile_start(self.profile.enabled());
-        #[cfg(feature = "profiling")]
-        let strategy_start = profile_start(self.profile.enabled());
-        let cycle = self
-            .runner
-            .on_time_clock_with_start_time(
-                tick.timestamp_ns,
-                &tick.time_clock_intervals_ns,
-                self.start_ns,
-            )
-            .map_err(|error| anyhow!("failed to process time clock: {error:?}"))?;
-        #[cfg(feature = "profiling")]
-        record_profile_counter(&mut self.profile.strategy_time_clock, strategy_start);
-        self.record_strategy_cycle(tick.timestamp_ns, &cycle);
+        self.run_strategy_time_clock(&tick)?;
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.time_clock_ticks, tick_start);
         Ok(())
@@ -267,15 +295,7 @@ impl LookaheadReplayHandler for SimulationReplayHandler {
             self.packets_in_window += 1;
         }
 
-        #[cfg(feature = "profiling")]
-        let strategy_start = profile_start(self.profile.enabled());
-        let cycle = self
-            .runner
-            .on_market_data_packet_with_start_time(packet, self.start_ns)
-            .map_err(|error| anyhow!("failed to process strategy packet: {error:?}"))?;
-        #[cfg(feature = "profiling")]
-        record_profile_counter(&mut self.profile.strategy_market_data, strategy_start);
-        self.record_strategy_cycle(timestamp, &cycle);
+        self.run_strategy_market_data(packet, timestamp)?;
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.market_data_packets, packet_start);
         Ok(())
@@ -318,19 +338,7 @@ impl EventLoopHandler for SimulationReplayHandler {
         record_profile_counter(&mut self.profile.venue_advance, advance_start);
         self.poll_venue_and_record("before time clock", tick.timestamp_ns)?;
 
-        #[cfg(feature = "profiling")]
-        let strategy_start = profile_start(self.profile.enabled());
-        let cycle = self
-            .runner
-            .on_time_clock_with_start_time(
-                tick.timestamp_ns,
-                &tick.time_clock_intervals_ns,
-                self.start_ns,
-            )
-            .map_err(|error| anyhow!("failed to process time clock: {error:?}"))?;
-        #[cfg(feature = "profiling")]
-        record_profile_counter(&mut self.profile.strategy_time_clock, strategy_start);
-        self.record_strategy_cycle(tick.timestamp_ns, &cycle);
+        self.run_strategy_time_clock(&tick)?;
 
         #[cfg(feature = "profiling")]
         let advance_start = profile_start(self.profile.enabled());
@@ -357,15 +365,7 @@ impl EventLoopHandler for SimulationReplayHandler {
         record_profile_counter(&mut self.profile.venue_on_market_data, venue_start);
         self.poll_venue_and_record("before packet", timestamp)?;
 
-        #[cfg(feature = "profiling")]
-        let strategy_start = profile_start(self.profile.enabled());
-        let cycle = self
-            .runner
-            .on_market_data_packet_with_start_time(packet, self.start_ns)
-            .map_err(|error| anyhow!("failed to process strategy packet: {error:?}"))?;
-        #[cfg(feature = "profiling")]
-        record_profile_counter(&mut self.profile.strategy_market_data, strategy_start);
-        self.record_strategy_cycle(timestamp, &cycle);
+        self.run_strategy_market_data(packet, timestamp)?;
 
         #[cfg(feature = "profiling")]
         let advance_start = profile_start(self.profile.enabled());
@@ -717,6 +717,149 @@ impl MultiSimulationReplayHandler {
     }
 }
 
+impl MultiSimulationReplayHandler {
+    /// Runs the strategy step of a time-clock tick, shared by lookahead and
+    /// event-loop replay; callers wrap it with their venue steps.
+    fn run_strategy_time_clock(&mut self, tick: &ClockTick) -> Result<()> {
+        #[cfg(feature = "profiling")]
+        let strategy_start = profile_start(self.profile.enabled());
+        let signal_notifications = self
+            .market_data
+            .on_time_clock(tick.timestamp_ns, &tick.time_clock_intervals_ns);
+        let fair_values = self.snapshots();
+        let books = self.books();
+        let mut cycles = Vec::with_capacity(self.cases.len());
+        for case in &mut self.cases {
+            let cycle = case
+                .runner
+                .on_shared_time_clock_cycle(
+                    tick.timestamp_ns,
+                    self.start_ns,
+                    &signal_notifications,
+                    &fair_values,
+                    &books,
+                    &self.market_data,
+                )
+                .map_err(|error| {
+                    anyhow!(
+                        "failed to process time clock for strategy case {}: {error:?}",
+                        case.name
+                    )
+                })?;
+            cycles.push(cycle);
+        }
+
+        let tail_notifications = self.market_data.on_before_end_of_packet();
+        if tail_notifications.is_empty() {
+            #[cfg(feature = "profiling")]
+            {
+                self.profile.empty_signal_tails += 1;
+            }
+            self.record_strategy_cycles(tick.timestamp_ns, &cycles, &fair_values);
+        } else {
+            let tail_fair_values = self.snapshots();
+            let tail_books = self.books();
+            for (case, cycle) in self.cases.iter_mut().zip(cycles.iter_mut()) {
+                case.runner
+                    .on_shared_signal_tail(
+                        tick.timestamp_ns,
+                        self.start_ns,
+                        cycle,
+                        &tail_notifications,
+                        ActionTriggerType::TimeClock,
+                        &tail_fair_values,
+                        &tail_books,
+                        &self.market_data,
+                    )
+                    .map_err(|error| {
+                        anyhow!(
+                            "failed to process time clock tail for strategy case {}: {error:?}",
+                            case.name
+                        )
+                    })?;
+            }
+            self.record_strategy_cycles(tick.timestamp_ns, &cycles, &tail_fair_values);
+        }
+
+        self.market_data.on_time_clock_cleanup();
+        self.market_data.on_after_packet();
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.strategy_time_clock, strategy_start);
+        Ok(())
+    }
+
+    /// Runs the strategy step of a market-data packet, shared by lookahead
+    /// and event-loop replay; callers wrap it with their venue steps.
+    fn run_strategy_market_data(
+        &mut self,
+        packet: MarketDataPacket,
+        timestamp: Timestamp,
+    ) -> Result<()> {
+        #[cfg(feature = "profiling")]
+        let strategy_start = profile_start(self.profile.enabled());
+        let signal_notifications = flatten_signal_notifications(self.market_data.on_packet(packet));
+        let fair_values = self.snapshots();
+        let books = self.books();
+        let mut cycles = Vec::with_capacity(self.cases.len());
+        for case in &mut self.cases {
+            let cycle = case
+                .runner
+                .on_shared_market_data_cycle(
+                    timestamp,
+                    self.start_ns,
+                    &signal_notifications,
+                    &fair_values,
+                    &books,
+                    &self.market_data,
+                )
+                .map_err(|error| {
+                    anyhow!(
+                        "failed to process strategy packet for strategy case {}: {error:?}",
+                        case.name
+                    )
+                })?;
+            cycles.push(cycle);
+        }
+
+        let tail_notifications = self.market_data.on_before_end_of_packet();
+        if tail_notifications.is_empty() {
+            #[cfg(feature = "profiling")]
+            {
+                self.profile.empty_signal_tails += 1;
+            }
+            self.record_strategy_cycles(timestamp, &cycles, &fair_values);
+        } else {
+            let tail_fair_values = self.snapshots();
+            let tail_books = self.books();
+            for (case, cycle) in self.cases.iter_mut().zip(cycles.iter_mut()) {
+                case.runner
+                    .on_shared_signal_tail(
+                        timestamp,
+                        self.start_ns,
+                        cycle,
+                        &tail_notifications,
+                        ActionTriggerType::EndOfPacket,
+                        &tail_fair_values,
+                        &tail_books,
+                        &self.market_data,
+                    )
+                    .map_err(|error| {
+                        anyhow!(
+                            "failed to process packet tail for strategy case {}: {error:?}",
+                            case.name
+                        )
+                    })?;
+            }
+            self.record_strategy_cycles(timestamp, &cycles, &tail_fair_values);
+        }
+
+        self.market_data.on_after_packet();
+        #[cfg(feature = "profiling")]
+        record_profile_counter(&mut self.profile.strategy_market_data, strategy_start);
+        Ok(())
+    }
+}
+
 impl LookaheadReplayHandler for MultiSimulationReplayHandler {
     fn next_deadline_ns(&self) -> Option<Timestamp> {
         self.next_case_deadline_ns()
@@ -797,70 +940,7 @@ impl LookaheadReplayHandler for MultiSimulationReplayHandler {
 
         #[cfg(feature = "profiling")]
         let tick_start = profile_start(self.profile.enabled());
-        #[cfg(feature = "profiling")]
-        let strategy_start = profile_start(self.profile.enabled());
-        let signal_notifications = self
-            .market_data
-            .on_time_clock(tick.timestamp_ns, &tick.time_clock_intervals_ns);
-        let fair_values = self.snapshots();
-        let books = self.books();
-        let mut cycles = Vec::with_capacity(self.cases.len());
-        for case in &mut self.cases {
-            let cycle = case
-                .runner
-                .on_shared_time_clock_cycle(
-                    tick.timestamp_ns,
-                    self.start_ns,
-                    &signal_notifications,
-                    &fair_values,
-                    &books,
-                    &self.market_data,
-                )
-                .map_err(|error| {
-                    anyhow!(
-                        "failed to process time clock for strategy case {}: {error:?}",
-                        case.name
-                    )
-                })?;
-            cycles.push(cycle);
-        }
-
-        let tail_notifications = self.market_data.on_before_end_of_packet();
-        if tail_notifications.is_empty() {
-            #[cfg(feature = "profiling")]
-            {
-                self.profile.empty_signal_tails += 1;
-            }
-            self.record_strategy_cycles(tick.timestamp_ns, &cycles, &fair_values);
-        } else {
-            let tail_fair_values = self.snapshots();
-            let tail_books = self.books();
-            for (case, cycle) in self.cases.iter_mut().zip(cycles.iter_mut()) {
-                case.runner
-                    .on_shared_signal_tail(
-                        tick.timestamp_ns,
-                        self.start_ns,
-                        cycle,
-                        &tail_notifications,
-                        ActionTriggerType::TimeClock,
-                        &tail_fair_values,
-                        &tail_books,
-                        &self.market_data,
-                    )
-                    .map_err(|error| {
-                        anyhow!(
-                            "failed to process time clock tail for strategy case {}: {error:?}",
-                            case.name
-                        )
-                    })?;
-            }
-            self.record_strategy_cycles(tick.timestamp_ns, &cycles, &tail_fair_values);
-        }
-
-        self.market_data.on_time_clock_cleanup();
-        self.market_data.on_after_packet();
-        #[cfg(feature = "profiling")]
-        record_profile_counter(&mut self.profile.strategy_time_clock, strategy_start);
+        self.run_strategy_time_clock(&tick)?;
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.time_clock_ticks, tick_start);
         Ok(())
@@ -874,67 +954,7 @@ impl LookaheadReplayHandler for MultiSimulationReplayHandler {
             self.packets_in_window += 1;
         }
 
-        #[cfg(feature = "profiling")]
-        let strategy_start = profile_start(self.profile.enabled());
-        let signal_notifications = flatten_signal_notifications(self.market_data.on_packet(packet));
-        let fair_values = self.snapshots();
-        let books = self.books();
-        let mut cycles = Vec::with_capacity(self.cases.len());
-        for case in &mut self.cases {
-            let cycle = case
-                .runner
-                .on_shared_market_data_cycle(
-                    timestamp,
-                    self.start_ns,
-                    &signal_notifications,
-                    &fair_values,
-                    &books,
-                    &self.market_data,
-                )
-                .map_err(|error| {
-                    anyhow!(
-                        "failed to process strategy packet for strategy case {}: {error:?}",
-                        case.name
-                    )
-                })?;
-            cycles.push(cycle);
-        }
-
-        let tail_notifications = self.market_data.on_before_end_of_packet();
-        if tail_notifications.is_empty() {
-            #[cfg(feature = "profiling")]
-            {
-                self.profile.empty_signal_tails += 1;
-            }
-            self.record_strategy_cycles(timestamp, &cycles, &fair_values);
-        } else {
-            let tail_fair_values = self.snapshots();
-            let tail_books = self.books();
-            for (case, cycle) in self.cases.iter_mut().zip(cycles.iter_mut()) {
-                case.runner
-                    .on_shared_signal_tail(
-                        timestamp,
-                        self.start_ns,
-                        cycle,
-                        &tail_notifications,
-                        ActionTriggerType::EndOfPacket,
-                        &tail_fair_values,
-                        &tail_books,
-                        &self.market_data,
-                    )
-                    .map_err(|error| {
-                        anyhow!(
-                            "failed to process packet tail for strategy case {}: {error:?}",
-                            case.name
-                        )
-                    })?;
-            }
-            self.record_strategy_cycles(timestamp, &cycles, &tail_fair_values);
-        }
-
-        self.market_data.on_after_packet();
-        #[cfg(feature = "profiling")]
-        record_profile_counter(&mut self.profile.strategy_market_data, strategy_start);
+        self.run_strategy_market_data(packet, timestamp)?;
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.market_data_packets, packet_start);
         Ok(())
@@ -976,70 +996,7 @@ impl EventLoopHandler for MultiSimulationReplayHandler {
         record_profile_counter(&mut self.profile.venue_advance, advance_start);
         self.poll_all_venues("before time clock", tick.timestamp_ns)?;
 
-        #[cfg(feature = "profiling")]
-        let strategy_start = profile_start(self.profile.enabled());
-        let signal_notifications = self
-            .market_data
-            .on_time_clock(tick.timestamp_ns, &tick.time_clock_intervals_ns);
-        let fair_values = self.snapshots();
-        let books = self.books();
-        let mut cycles = Vec::with_capacity(self.cases.len());
-        for case in &mut self.cases {
-            let cycle = case
-                .runner
-                .on_shared_time_clock_cycle(
-                    tick.timestamp_ns,
-                    self.start_ns,
-                    &signal_notifications,
-                    &fair_values,
-                    &books,
-                    &self.market_data,
-                )
-                .map_err(|error| {
-                    anyhow!(
-                        "failed to process time clock for strategy case {}: {error:?}",
-                        case.name
-                    )
-                })?;
-            cycles.push(cycle);
-        }
-
-        let tail_notifications = self.market_data.on_before_end_of_packet();
-        if tail_notifications.is_empty() {
-            #[cfg(feature = "profiling")]
-            {
-                self.profile.empty_signal_tails += 1;
-            }
-            self.record_strategy_cycles(tick.timestamp_ns, &cycles, &fair_values);
-        } else {
-            let tail_fair_values = self.snapshots();
-            let tail_books = self.books();
-            for (case, cycle) in self.cases.iter_mut().zip(cycles.iter_mut()) {
-                case.runner
-                    .on_shared_signal_tail(
-                        tick.timestamp_ns,
-                        self.start_ns,
-                        cycle,
-                        &tail_notifications,
-                        ActionTriggerType::TimeClock,
-                        &tail_fair_values,
-                        &tail_books,
-                        &self.market_data,
-                    )
-                    .map_err(|error| {
-                        anyhow!(
-                            "failed to process time clock tail for strategy case {}: {error:?}",
-                            case.name
-                        )
-                    })?;
-            }
-            self.record_strategy_cycles(tick.timestamp_ns, &cycles, &tail_fair_values);
-        }
-
-        self.market_data.on_time_clock_cleanup();
-        self.market_data.on_after_packet();
-        #[cfg(feature = "profiling")]
-        record_profile_counter(&mut self.profile.strategy_time_clock, strategy_start);
+        self.run_strategy_time_clock(&tick)?;
         #[cfg(feature = "profiling")]
         let advance_start = profile_start(self.profile.enabled());
         for case in &mut self.cases {
@@ -1070,67 +1027,7 @@ impl EventLoopHandler for MultiSimulationReplayHandler {
         record_profile_counter(&mut self.profile.venue_on_market_data, venue_start);
         self.poll_all_venues("before packet", timestamp)?;
 
-        #[cfg(feature = "profiling")]
-        let strategy_start = profile_start(self.profile.enabled());
-        let signal_notifications = flatten_signal_notifications(self.market_data.on_packet(packet));
-        let fair_values = self.snapshots();
-        let books = self.books();
-        let mut cycles = Vec::with_capacity(self.cases.len());
-        for case in &mut self.cases {
-            let cycle = case
-                .runner
-                .on_shared_market_data_cycle(
-                    timestamp,
-                    self.start_ns,
-                    &signal_notifications,
-                    &fair_values,
-                    &books,
-                    &self.market_data,
-                )
-                .map_err(|error| {
-                    anyhow!(
-                        "failed to process strategy packet for strategy case {}: {error:?}",
-                        case.name
-                    )
-                })?;
-            cycles.push(cycle);
-        }
-
-        let tail_notifications = self.market_data.on_before_end_of_packet();
-        if tail_notifications.is_empty() {
-            #[cfg(feature = "profiling")]
-            {
-                self.profile.empty_signal_tails += 1;
-            }
-            self.record_strategy_cycles(timestamp, &cycles, &fair_values);
-        } else {
-            let tail_fair_values = self.snapshots();
-            let tail_books = self.books();
-            for (case, cycle) in self.cases.iter_mut().zip(cycles.iter_mut()) {
-                case.runner
-                    .on_shared_signal_tail(
-                        timestamp,
-                        self.start_ns,
-                        cycle,
-                        &tail_notifications,
-                        ActionTriggerType::EndOfPacket,
-                        &tail_fair_values,
-                        &tail_books,
-                        &self.market_data,
-                    )
-                    .map_err(|error| {
-                        anyhow!(
-                            "failed to process packet tail for strategy case {}: {error:?}",
-                            case.name
-                        )
-                    })?;
-            }
-            self.record_strategy_cycles(timestamp, &cycles, &tail_fair_values);
-        }
-
-        self.market_data.on_after_packet();
-        #[cfg(feature = "profiling")]
-        record_profile_counter(&mut self.profile.strategy_market_data, strategy_start);
+        self.run_strategy_market_data(packet, timestamp)?;
         #[cfg(feature = "profiling")]
         let advance_start = profile_start(self.profile.enabled());
         for case in &mut self.cases {
@@ -1148,35 +1045,6 @@ impl EventLoopHandler for MultiSimulationReplayHandler {
 /// Whether a strategy's deadline has come due by `timestamp`.
 fn deadline_due(deadline_ns: Option<Timestamp>, timestamp: Timestamp) -> bool {
     deadline_ns.is_some_and(|deadline_ns| deadline_ns <= timestamp)
-}
-
-fn flatten_signal_notifications(cycles: Vec<MarketDataEngineCycle>) -> Vec<SignalNotification> {
-    let mut cycles = cycles.into_iter();
-    let Some(first_cycle) = cycles.next() else {
-        return Vec::new();
-    };
-    let mut notifications = cycle_signal_notifications(first_cycle);
-    for cycle in cycles {
-        notifications.extend(cycle_signal_notifications(cycle));
-    }
-    notifications
-}
-
-fn cycle_signal_notifications(cycle: MarketDataEngineCycle) -> Vec<SignalNotification> {
-    match cycle {
-        MarketDataEngineCycle::Book {
-            signal_notifications,
-            ..
-        }
-        | MarketDataEngineCycle::MultiLevelBook {
-            signal_notifications,
-            ..
-        }
-        | MarketDataEngineCycle::Trade {
-            signal_notifications,
-            ..
-        } => signal_notifications,
-    }
 }
 
 fn count_order_requests(

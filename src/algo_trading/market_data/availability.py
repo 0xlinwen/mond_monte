@@ -6,12 +6,13 @@ import json
 import posixpath
 from pathlib import Path
 import shlex
-import subprocess
 import tarfile
 from typing import Any, Sequence
 
 from algo_trading.signal_sampling.cloud_prefetch import partitions_for_range
 from algo_trading.market_data.sync import ObjectStore
+from algo_trading._subprocess import run_labelled
+from algo_trading._config import read_json as _read_json
 
 JsonObject = dict[str, Any]
 
@@ -214,7 +215,7 @@ def copy_remote_manifests_to_local_catalog(
         remote_dir,
         remote_archive_path,
     )
-    _run_checked(
+    run_labelled(
         _remote_scp_from_argv(remote_config, remote_archive_path, local_archive_path),
         label="copy availability manifests",
     )
@@ -250,7 +251,7 @@ def _refresh_remote_catalog_manifests(
             ">/dev/null 2>&1 || true"
         )
     if commands:
-        _run_checked(
+        run_labelled(
             _remote_ssh_argv(remote_config, " && ".join(commands)),
             label="refresh availability manifests",
         )
@@ -284,7 +285,7 @@ def _create_remote_manifest_archive(
         f"{shlex.quote(remote_archive_path)} "
         f"{shlex.quote(rel_paths_json)}"
     )
-    _run_checked(
+    run_labelled(
         _remote_ssh_argv(remote_config, command),
         label="archive availability manifests",
     )
@@ -308,19 +309,6 @@ def _remote_scp_from_argv(
         argv.extend(["-P", str(remote_config.ssh_port)])
     argv.extend([f"{remote_config.ssh_target}:{remote_path}", str(local_path)])
     return argv
-
-
-def _run_checked(argv: list[str], *, label: str) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(argv, text=True, capture_output=True, check=False)
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"{label} failed\n"
-            f"returncode: {result.returncode}\n"
-            f"command: {shlex.join(argv)}\n"
-            f"stdout:\n{result.stdout}\n"
-            f"stderr:\n{result.stderr}"
-        )
-    return result
 
 
 def _extract_manifest_archive(archive_path: Path, destination: Path) -> None:
@@ -403,11 +391,6 @@ def _intersect_intervals(
         else:
             right_index += 1
     return tuple(intersections)
-
-
-def _read_json(path: Path) -> JsonObject:
-    with path.open(encoding="utf-8") as handle:
-        return json.load(handle)
 
 
 __all__ = [

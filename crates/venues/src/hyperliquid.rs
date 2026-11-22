@@ -68,9 +68,7 @@ impl MarketDefinition {
     /// The part of the instrument ID after the first dot, dex included:
     /// `XYZ.TSLAUSDCP`.
     pub fn symbol(&self) -> &str {
-        self.instrument
-            .split_once('.')
-            .map_or(self.instrument.as_str(), |(_, symbol)| symbol)
+        crate::market_rest::instrument_symbol(&self.instrument)
     }
 }
 
@@ -137,7 +135,7 @@ pub fn resolve(
     spot: &SpotMeta,
     perps: &BTreeMap<String, PerpMeta>,
 ) -> Result<Vec<MarketDefinition>, String> {
-    let mut names = BTreeMap::new();
+    let mut names = crate::market_rest::DistinctNames::new("Hyperliquid coins");
     coins
         .iter()
         .map(|coin| {
@@ -146,12 +144,7 @@ pub fn resolve(
             } else {
                 resolve_perp(coin, spot, perps)?
             };
-            if let Some(other) = names.insert(definition.instrument.clone(), coin.clone()) {
-                return Err(format!(
-                    "Hyperliquid coins {other} and {coin} would both be {}",
-                    definition.instrument
-                ));
-            }
+            names.insert(&definition.instrument, coin)?;
             Ok(definition)
         })
         .collect()
@@ -213,17 +206,7 @@ fn resolve_spot(coin: &str, spot: &SpotMeta) -> Result<MarketDefinition, String>
 }
 
 fn symbol_part(value: &str) -> Result<String, String> {
-    let part: String = value
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|ch| ch.to_ascii_uppercase())
-        .collect();
-    if part.is_empty() {
-        return Err(format!(
-            "Hyperliquid name {value:?} has no letters or digits"
-        ));
-    }
-    Ok(part)
+    crate::market_rest::symbol_part("Hyperliquid", value)
 }
 
 /// Look `coins` up on the info API at `info_url` and resolve them.

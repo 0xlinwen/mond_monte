@@ -12,6 +12,11 @@ use algo_mm_signals::{
 };
 #[cfg(feature = "profiling")]
 use algo_mm_signals::{SignalEventPhaseProfile, SignalGraphProfile, TimedCounter};
+#[cfg(feature = "profiling")]
+use algo_mm_signals::{
+    format_profile_duration as format_duration, format_profile_ns as format_ns,
+    write_indented_profile_counter_line, write_profile_counter_line as write_counter_line,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(feature = "profiling")]
@@ -69,6 +74,23 @@ impl MarketDataEngineCycle {
         }
     }
 
+    pub fn into_signal_notifications(self) -> Vec<SignalNotification> {
+        match self {
+            Self::Book {
+                signal_notifications,
+                ..
+            }
+            | Self::MultiLevelBook {
+                signal_notifications,
+                ..
+            }
+            | Self::Trade {
+                signal_notifications,
+                ..
+            } => signal_notifications,
+        }
+    }
+
     pub fn signal_notifications(&self) -> &[SignalNotification] {
         match self {
             Self::Book {
@@ -85,6 +107,19 @@ impl MarketDataEngineCycle {
             } => signal_notifications,
         }
     }
+}
+
+/// Concatenates the signal notifications of a packet's cycles, in cycle order.
+pub fn flatten_signal_notifications(cycles: Vec<MarketDataEngineCycle>) -> Vec<SignalNotification> {
+    let mut cycles = cycles.into_iter();
+    let Some(first_cycle) = cycles.next() else {
+        return Vec::new();
+    };
+    let mut notifications = first_cycle.into_signal_notifications();
+    for cycle in cycles {
+        notifications.extend(cycle.into_signal_notifications());
+    }
+    notifications
 }
 
 #[cfg(feature = "profiling")]
@@ -219,20 +254,33 @@ impl MarketDataEngineProfile {
                     format_average(total, count),
                 )
                 .expect("write to string");
-                write_signal_counter_line(&mut output, "feed_callbacks", &profile.feed_callbacks);
-                write_signal_counter_line(&mut output, "signal_updates", &profile.signal_updates);
-                write_signal_counter_line(
+                write_indented_profile_counter_line(
                     &mut output,
+                    4,
+                    "feed_callbacks",
+                    &profile.feed_callbacks,
+                );
+                write_indented_profile_counter_line(
+                    &mut output,
+                    4,
+                    "signal_updates",
+                    &profile.signal_updates,
+                );
+                write_indented_profile_counter_line(
+                    &mut output,
+                    4,
                     "signal_valid_updates",
                     &profile.signal_valid_updates,
                 );
-                write_signal_counter_line(
+                write_indented_profile_counter_line(
                     &mut output,
+                    4,
                     "after_packet_callbacks",
                     &profile.after_packet_callbacks,
                 );
-                write_signal_counter_line(
+                write_indented_profile_counter_line(
                     &mut output,
+                    4,
                     "after_packet_signal_changes",
                     &profile.after_packet_signal_changes,
                 );
@@ -240,21 +288,6 @@ impl MarketDataEngineProfile {
         }
         output
     }
-}
-
-#[cfg(feature = "profiling")]
-fn write_counter_line(output: &mut String, label: &str, counter: &TimedCounter) {
-    writeln!(
-        output,
-        "  {label}: count={} total={} avg={}",
-        counter.count,
-        format_duration(counter.total),
-        counter
-            .average_ns()
-            .map(format_ns)
-            .unwrap_or_else(|| "n/a".to_owned())
-    )
-    .expect("write to string");
 }
 
 #[cfg(feature = "profiling")]
@@ -331,42 +364,11 @@ fn write_event_phase_profile(output: &mut String, label: &str, profile: &SignalE
 }
 
 #[cfg(feature = "profiling")]
-fn write_signal_counter_line(output: &mut String, label: &str, counter: &TimedCounter) {
-    writeln!(
-        output,
-        "    {label}: count={} total={} avg={}",
-        counter.count,
-        format_duration(counter.total),
-        counter
-            .average_ns()
-            .map(format_ns)
-            .unwrap_or_else(|| "n/a".to_owned())
-    )
-    .expect("write to string");
-}
-
-#[cfg(feature = "profiling")]
-fn format_duration(duration: Duration) -> String {
-    format!("{:.3}ms", duration.as_secs_f64() * 1_000.0)
-}
-
-#[cfg(feature = "profiling")]
 fn format_average(total: Duration, count: u64) -> String {
     if count == 0 {
         "n/a".to_owned()
     } else {
         format_ns(total.as_nanos() / u128::from(count))
-    }
-}
-
-#[cfg(feature = "profiling")]
-fn format_ns(ns: u128) -> String {
-    if ns >= 1_000_000 {
-        format!("{:.3}ms", ns as f64 / 1_000_000.0)
-    } else if ns >= 1_000 {
-        format!("{:.3}us", ns as f64 / 1_000.0)
-    } else {
-        format!("{ns}ns")
     }
 }
 

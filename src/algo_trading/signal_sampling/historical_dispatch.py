@@ -12,6 +12,7 @@ import sys
 from typing import Any
 
 from algo_trading.market_data.venue_names import canonical_instrument_id, persisted_venue
+from algo_trading._config import optional_str as _optional_str
 
 JsonObject = dict[str, Any]
 NS_PER_SECOND = 1_000_000_000
@@ -298,6 +299,13 @@ def parse_timestamp_ns(value: str | int | float | None) -> int:
     return timestamp_ns
 
 
+def format_timestamp_ns(timestamp_ns: int) -> str:
+    """RFC 3339 UTC text with nanoseconds, e.g. `2026-06-01T00:00:00.000000001Z`."""
+    seconds, nanoseconds = divmod(timestamp_ns, NS_PER_SECOND)
+    timestamp = datetime.fromtimestamp(seconds, tz=UTC)
+    return f"{timestamp:%Y-%m-%dT%H:%M:%S}.{nanoseconds:09d}Z"
+
+
 def split_by_utc_day(start_ns: int, end_ns: int) -> list[tuple[int, int]]:
     if start_ns >= end_ns:
         raise ValueError("start_ns must be before end_ns")
@@ -468,12 +476,6 @@ def _optional_path(value: Any, *, base_dir: Path) -> Path | None:
     if not path.is_absolute():
         path = base_dir / path
     return path
-
-
-def _optional_str(value: Any) -> str | None:
-    if value is None:
-        return None
-    return str(value)
 
 
 def _partition_from_value(value: Any) -> PartitionKey:
