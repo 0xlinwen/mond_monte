@@ -8,8 +8,9 @@ use algo_mm_core::Side;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use apache_avro::{Codec, ZstandardSettings, types::Value};
 use chrono::Utc;
-use serde_json::Value as JsonValue;
-use std::{collections::HashSet, env, time::Duration};
+use serde::de::{self, Deserialize, Deserializer, SeqAccess, Visitor};
+use serde_json::{Value as JsonValue, value::RawValue};
+use std::{borrow::Cow, collections::HashSet, env, fmt, time::Duration};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 /// SIGINT or SIGTERM, the ways a recorder is asked to stop: systemd stops
@@ -238,9 +239,167 @@ pub(crate) fn side_avro_enum(side: Side) -> Value {
     }
 }
 
+/// A JSON string borrowed from the message when it has no escapes, as a
+/// venue's prices, sizes, and topics never do. Deserializing a message
+/// straight from its text into these, rather than through a
+/// `serde_json::Value` into `String`s, spares two allocations per book level.
+#[derive(Clone)]
+pub(crate) struct WsStr<'a>(pub Cow<'a, str>);
+
+impl std::ops::Deref for WsStr<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de: 'a, 'a> Deserialize<'de> for WsStr<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct WsStrVisitor;
+
+        impl<'de> Visitor<'de> for WsStrVisitor {
+            type Value = WsStr<'de>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a string")
+            }
+
+            fn visit_borrowed_str<E: de::Error>(self, value: &'de str) -> Result<Self::Value, E> {
+                Ok(WsStr(Cow::Borrowed(value)))
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(WsStr(Cow::Owned(value.to_owned())))
+            }
+
+            fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+                Ok(WsStr(Cow::Owned(value)))
+            }
+        }
+
+        deserializer.deserialize_str(WsStrVisitor)
+    }
+}
+
+/// A book level sent as an array of strings, `[price, size, ...]`, read
+/// without allocating: the first two entries are kept, borrowed, and the
+/// rest are checked to be strings and skipped, so it accepts exactly what
+/// `Vec<String>` does.
+pub(crate) struct WsLevel<'a> {
+    pub price: Option<WsStr<'a>>,
+    pub size: Option<WsStr<'a>>,
+}
+
+impl<'de: 'a, 'a> Deserialize<'de> for WsLevel<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct WsLevelVisitor;
+
+        impl<'de> Visitor<'de> for WsLevelVisitor {
+            type Value = WsLevel<'de>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("an array of strings")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let price = seq.next_element()?;
+                let size = if price.is_some() {
+                    seq.next_element()?
+                } else {
+                    None
+                };
+                if size.is_some() {
+                    while seq.next_element::<WsStr<'de>>()?.is_some() {}
+                }
+                Ok(WsLevel { price, size })
+            }
+        }
+
+        deserializer.deserialize_seq(WsLevelVisitor)
+    }
+}
+
+/// A field's raw JSON, `Some` whenever the key is present, `null` included,
+/// as `serde_json::Value::get` reports it. Use with `#[serde(default, borrow,
+/// deserialize_with = "raw_field")]` to route a message on a few fields
+/// without building it.
+pub(crate) fn raw_field<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<&'de RawValue>, D::Error> {
+    <&RawValue>::deserialize(deserializer).map(Some)
+}
+
+/// A raw field as `Value::as_str` reads it: the string, or `None` for any
+/// other JSON value.
+pub(crate) fn raw_str(value: &RawValue) -> Option<Cow<'_, str>> {
+    serde_json::from_str::<&str>(value.get())
+        .map(Cow::Borrowed)
+        .or_else(|_| serde_json::from_str::<String>(value.get()).map(Cow::Owned))
+        .ok()
+}
+
+/// A raw field as `Value::as_bool` reads it.
+pub(crate) fn raw_bool(value: &RawValue) -> Option<bool> {
+    serde_json::from_str(value.get()).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `WsLevel` accepts exactly the levels `Vec<String>` does, keeping the
+    /// first two entries.
+    #[test]
+    fn a_ws_level_reads_what_a_vec_of_strings_reads() {
+        for json in [
+            r#"["1.5","2","0","3"]"#,
+            r#"["1.5","2"]"#,
+            r#"["1.5"]"#,
+            r#"[]"#,
+            r#"["1.5","2",3]"#,
+            r#"["1.5",2]"#,
+            r#"[1.5,"2"]"#,
+            r#"["1\u002e5","2"]"#,
+            r#""1.5""#,
+            r#"{"price":"1.5"}"#,
+        ] {
+            let expected = serde_json::from_str::<Vec<String>>(json).ok();
+            let actual = serde_json::from_str::<WsLevel>(json).ok().map(|level| {
+                [level.price, level.size]
+                    .into_iter()
+                    .flatten()
+                    .map(|entry| entry.0.into_owned())
+                    .collect::<Vec<_>>()
+            });
+            let expected = expected.map(|entries| entries.into_iter().take(2).collect());
+            assert_eq!(actual, expected, "{json}");
+        }
+    }
+
+    /// A raw field is present when its key is, `null` included, as
+    /// `Value::get` reports it.
+    #[test]
+    fn a_raw_field_is_present_whenever_its_key_is() {
+        #[derive(serde::Deserialize)]
+        struct Route<'a> {
+            #[serde(default, borrow, deserialize_with = "raw_field")]
+            op: Option<&'a RawValue>,
+        }
+        for json in [r#"{"op":null}"#, r#"{"op":"x"}"#, r#"{"op":1}"#, r#"{}"#] {
+            let route: Route = serde_json::from_str(json).unwrap();
+            let value: JsonValue = serde_json::from_str(json).unwrap();
+            assert_eq!(route.op.is_some(), value.get("op").is_some(), "{json}");
+            assert_eq!(
+                route.op.and_then(raw_str).map(|s| s.into_owned()),
+                value
+                    .get("op")
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_string),
+                "{json}"
+            );
+        }
+    }
 
     /// Every image lands on a minute boundary, whatever time it is taken at,
     /// so the recorders that write them agree on when one is due.
@@ -263,10 +422,13 @@ mod tests {
     async fn a_stop_signal_reaches_the_recorder_loop_instead_of_killing_it() {
         let mut shutdown = ShutdownSignal::new().expect("signal handlers");
         for signal in ["-INT", "-TERM"] {
-            let status = std::process::Command::new("kill")
-                .args([signal, &std::process::id().to_string()])
-                .status()
-                .expect("kill");
+            let status = {
+                let _guard = crate::test_env::spawning();
+                std::process::Command::new("kill")
+                    .args([signal, &std::process::id().to_string()])
+                    .status()
+                    .expect("kill")
+            };
             assert!(status.success());
             tokio::time::timeout(Duration::from_secs(5), shutdown.recv())
                 .await

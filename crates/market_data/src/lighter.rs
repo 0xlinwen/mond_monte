@@ -1,11 +1,13 @@
 use crate::background_avro_writer::BackgroundAvroWriter;
 use crate::config_refresh::{recv_refresh, spawn_config_watcher};
 use crate::level_events::{ArchivedTradeSide, Level, LevelChange, LevelPayload, TradeExtra};
-use crate::live_publish::{BestEffortNatsPublisher, LiveEnvelopeMeta, new_publisher_session_id};
+use crate::live_publish::{
+    BestEffortNatsPublisher, LiveEnvelopeFields, LiveEnvelopeHeader, new_publisher_session_id,
+};
 use crate::recorded_instruments::{RECORDED_INSTRUMENTS_ENV, load_recorded};
 use crate::recorder_common::{
-    AvroCodecChoice, ShutdownSignal, env_var_any, now_timestamp_ns, optional_long_value,
-    parse_decimal_f64, parse_segment_duration_env, timestamp_ms_to_ns,
+    AvroCodecChoice, ShutdownSignal, WsStr, env_var_any, now_timestamp_ns, optional_long_value,
+    parse_decimal_f64, parse_segment_duration_env, raw_field, raw_str, timestamp_ms_to_ns,
 };
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
 use algo_mm_core::Side;
@@ -15,7 +17,9 @@ use apache_avro::{Codec, Schema, types::Value};
 use dotenvy::dotenv;
 use futures_util::{Sink, SinkExt, StreamExt};
 use serde::Deserialize;
-use serde_json::{Value as JsonValue, json};
+#[cfg(test)]
+use serde_json::Value as JsonValue;
+use serde_json::{json, value::RawValue};
 use std::{collections::HashMap, env, path::PathBuf};
 use tokio::time::{Duration, Instant, interval, sleep_until};
 use tokio_tungstenite::{
@@ -69,7 +73,12 @@ impl App {
                     MarketRuntime {
                         config: market.clone(),
                         publisher: publisher.clone(),
-                        publisher_session_id: publisher_session_id.clone(),
+                        live_header: LiveEnvelopeHeader::for_market(
+                            "LIGHTER",
+                            &market.market_type.instrument_symbol(&market.symbol),
+                            Some(market.market_type.as_str()),
+                            &publisher_session_id,
+                        ),
                         writer: new_background(
                             schema,
                             config.avro_codec.codec(),
@@ -255,7 +264,12 @@ impl App {
             MarketRuntime {
                 config: market.clone(),
                 publisher: self.publisher.clone(),
-                publisher_session_id: self.publisher_session_id.clone(),
+                live_header: LiveEnvelopeHeader::for_market(
+                    "LIGHTER",
+                    &market.market_type.instrument_symbol(&market.symbol),
+                    Some(market.market_type.as_str()),
+                    &self.publisher_session_id,
+                ),
                 writer: new_background(
                     self.schema,
                     config.avro_codec.codec(),
@@ -286,23 +300,25 @@ impl App {
     }
 
     fn handle_text(&mut self, text: &str, received_timestamp_ns: i64) -> Result<()> {
-        let message: JsonValue =
+        // Route on the channel read without building the message, then
+        // decode the message straight from its text.
+        let route: WsRoute =
             serde_json::from_str(text).with_context(|| format!("bad Lighter message {text}"))?;
-        let Some(channel) = message.get("channel").and_then(JsonValue::as_str) else {
+        let Some(channel) = route.channel.and_then(raw_str) else {
             return Ok(());
         };
         if channel.starts_with("order_book:") {
-            self.handle_order_book(message, received_timestamp_ns)
+            self.handle_order_book(text, received_timestamp_ns)
         } else if channel.starts_with("trade:") {
-            self.handle_trades(message, received_timestamp_ns)
+            self.handle_trades(text, received_timestamp_ns)
         } else {
             Ok(())
         }
     }
 
-    fn handle_order_book(&mut self, message: JsonValue, received_timestamp_ns: i64) -> Result<()> {
-        let message: WsOrderBookMessage = serde_json::from_value(message)
-            .context("failed to decode Lighter order_book message")?;
+    fn handle_order_book(&mut self, text: &str, received_timestamp_ns: i64) -> Result<()> {
+        let message: WsOrderBookMessage =
+            serde_json::from_str(text).context("failed to decode Lighter order_book message")?;
         let market_index = parse_channel_market_index(&message.channel, "order_book")?;
         let Some(market) = self.markets_by_index.get_mut(&market_index) else {
             return Ok(());
@@ -353,9 +369,9 @@ impl App {
         })
     }
 
-    fn handle_trades(&mut self, message: JsonValue, received_timestamp_ns: i64) -> Result<()> {
+    fn handle_trades(&mut self, text: &str, received_timestamp_ns: i64) -> Result<()> {
         let message: WsTradeMessage =
-            serde_json::from_value(message).context("failed to decode Lighter trade message")?;
+            serde_json::from_str(text).context("failed to decode Lighter trade message")?;
         let market_index = parse_channel_market_index(&message.channel, "trade")?;
         let Some(market) = self.markets_by_index.get_mut(&market_index) else {
             return Ok(());
@@ -400,7 +416,7 @@ impl App {
 struct MarketRuntime {
     config: MarketConfig,
     publisher: BestEffortNatsPublisher,
-    publisher_session_id: String,
+    live_header: LiveEnvelopeHeader,
     writer: BackgroundAvroWriter,
     sequence_number: i64,
     book_initialized: bool,
@@ -421,18 +437,14 @@ impl MarketRuntime {
     }
 
     fn publish_live_event(&self, event: LighterEvent, sequence_number: i64) {
-        let meta = LiveEnvelopeMeta::new(
-            "LIGHTER",
-            event.market_type.instrument_symbol(&event.symbol),
+        let fields = LiveEnvelopeFields::new(
             sequence_number,
-            &self.publisher_session_id,
             event.timestamp_ns,
             event.received_timestamp_ns,
         )
-        .with_market_type(event.market_type.as_str())
         .with_source_sequence(event.source_sequence);
         let updates = event.payload.live_updates(ArchivedTradeSide::Aggressor);
-        self.publisher.publish_envelope(meta, updates);
+        self.publisher.publish(&self.live_header, fields, &updates);
     }
 }
 
@@ -648,14 +660,22 @@ impl TradeExtra for LighterTradeExtra {
     }
 }
 
+/// The field a message is routed on, `Some` when present.
 #[derive(Deserialize)]
-struct WsOrderBookMessage {
+struct WsRoute<'a> {
+    #[serde(default, borrow, deserialize_with = "raw_field")]
+    channel: Option<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+struct WsOrderBookMessage<'a> {
     channel: String,
     #[serde(default)]
     last_updated_at: Option<i64>,
     #[serde(default)]
     offset: Option<i64>,
-    order_book: WsOrderBook,
+    #[serde(borrow)]
+    order_book: WsOrderBook<'a>,
     #[serde(default)]
     timestamp: Option<i64>,
     #[serde(rename = "type", default)]
@@ -663,11 +683,11 @@ struct WsOrderBookMessage {
 }
 
 #[derive(Deserialize)]
-struct WsOrderBook {
-    #[serde(default)]
-    asks: Vec<WsLevel>,
-    #[serde(default)]
-    bids: Vec<WsLevel>,
+struct WsOrderBook<'a> {
+    #[serde(default, borrow)]
+    asks: Vec<WsLevel<'a>>,
+    #[serde(default, borrow)]
+    bids: Vec<WsLevel<'a>>,
     #[serde(default)]
     offset: Option<i64>,
     #[serde(default)]
@@ -679,9 +699,11 @@ struct WsOrderBook {
 }
 
 #[derive(Deserialize)]
-struct WsLevel {
-    price: String,
-    size: String,
+struct WsLevel<'a> {
+    #[serde(borrow)]
+    price: WsStr<'a>,
+    #[serde(borrow)]
+    size: WsStr<'a>,
 }
 
 #[derive(Deserialize)]
@@ -754,7 +776,7 @@ fn new_background(
     )
 }
 
-fn levels_from_ws(values: Vec<WsLevel>, field: &str) -> Result<Vec<Level>> {
+fn levels_from_ws(values: Vec<WsLevel<'_>>, field: &str) -> Result<Vec<Level>> {
     values
         .into_iter()
         .map(|level| {
@@ -766,7 +788,10 @@ fn levels_from_ws(values: Vec<WsLevel>, field: &str) -> Result<Vec<Level>> {
         .collect()
 }
 
-fn level_changes_from_ws(bids: Vec<WsLevel>, asks: Vec<WsLevel>) -> Result<Vec<LevelChange>> {
+fn level_changes_from_ws(
+    bids: Vec<WsLevel<'_>>,
+    asks: Vec<WsLevel<'_>>,
+) -> Result<Vec<LevelChange>> {
     let mut changes = Vec::with_capacity(bids.len() + asks.len());
     for level in bids {
         changes.push(LevelChange {
