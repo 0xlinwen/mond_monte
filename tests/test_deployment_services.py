@@ -66,6 +66,29 @@ class DeploymentServicesTests(unittest.TestCase):
             self.assertNotIn("MARKET_DATA_CONFIG", unit)
             self.assertIn("Environment=MARKET_DATA_SEGMENT_SPOOL=/data/algo-mm-segment-spool", unit)
             self.assertIn("Environment=RUN_SECONDS=60", unit)
+            # Recorders are on the market-data path with strategies and NATS;
+            # background jobs yield.
+            self.assertIn("\nCPUWeight=1000\n", unit)
+            for background in (
+                "algo-mm-spool-ingest.service",
+                "algo-mm-catalog-upload.service",
+                "algo-mm-manifest-export.service",
+            ):
+                self.assertIn(
+                    "\nCPUWeight=20\n",
+                    (root / "systemd" / background).read_text(encoding="utf-8"),
+                    background,
+                )
+            # Strategy units are written by hand, so a prefix drop-in weights
+            # every one of them; NATS and SSH sessions get their own.
+            for dropin, contents in (
+                ("algo-mm-strategy-.service.d", "[Service]\nCPUWeight=1000\n"),
+                ("nats-server.service.d", "[Service]\nCPUWeight=1000\n"),
+                ("user.slice.d", "[Slice]\nCPUWeight=20\n"),
+            ):
+                path = root / "systemd" / dropin / "cpu-weight.conf"
+                self.assertIn(path, written)
+                self.assertEqual(path.read_text(encoding="utf-8"), contents)
 
             upload_script = (root / "bin" / "algo-mm-catalog-upload.sh").read_text(
                 encoding="utf-8"
@@ -857,7 +880,7 @@ class DeploymentServicesTests(unittest.TestCase):
     def test_viewer_unit_matches_the_unit_running_in_production(self) -> None:
         """The generated unit is meant to replace a hand-installed one, so
         adopting it must not change how the viewer runs, apart from the
-        memory limit added on top."""
+        memory limit and CPU weight added on top."""
         config = DeploymentConfig.from_dict(
             {
                 "repo_path": "/srv/algo-mm",
@@ -890,6 +913,7 @@ KillSignal=SIGINT
 TimeoutStopSec=30
 LimitNOFILE=1048576
 MemoryMax=2G
+CPUWeight=20
 
 [Install]
 WantedBy=multi-user.target
@@ -964,3 +988,76 @@ WantedBy=multi-user.target
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SegmentCompactionDeploymentTests(unittest.TestCase):
+    RECORDER = {
+        "name": "coinbase",
+        "binary": "coinbase_recorder",
+        "instruments": [{"product_id": "MON-USD"}],
+    }
+
+    def config(self, compaction: dict | None, recorder: dict | None = None) -> DeploymentConfig:
+        data = {"repo_path": "/srv/algo-mm", "recorders": [recorder or self.RECORDER]}
+        if compaction is not None:
+            data["segment_compaction"] = compaction
+        return DeploymentConfig.from_dict(data)
+
+    def test_without_compaction_recorders_announce_to_the_segment_spool(self) -> None:
+        config = self.config(None)
+        unit = recorder_unit(config, config.recorders[0])
+        self.assertIn("Environment=MARKET_DATA_SEGMENT_SPOOL=/data/algo-mm-segment-spool", unit)
+        self.assertNotIn("AVRO_ZSTD_LEVEL", unit)
+        with TemporaryDirectory() as tmp:
+            generate_deployment(config, tmp)
+            self.assertFalse((Path(tmp) / "systemd" / "algo-mm-segment-compactor.service").exists())
+
+    def test_with_compaction_recorders_write_fast_and_the_compactor_archives(self) -> None:
+        config = self.config({"enabled": True})
+        unit = recorder_unit(config, config.recorders[0])
+        # Recorders hand segments to the compactor, at a cheap level.
+        self.assertIn("Environment=MARKET_DATA_SEGMENT_SPOOL=/data/algo-mm-compaction-spool", unit)
+        self.assertIn("Environment=AVRO_ZSTD_LEVEL=3", unit)
+        self.assertNotIn("/data/algo-mm-segment-spool", unit)
+        with TemporaryDirectory() as tmp:
+            written = generate_deployment(config, tmp)
+            path = Path(tmp) / "systemd" / "algo-mm-segment-compactor.service"
+            self.assertIn(path, written)
+            compactor = path.read_text(encoding="utf-8")
+        for line in (
+            "Environment=MARKET_DATA_COMPACTION_SPOOL=/data/algo-mm-compaction-spool",
+            "Environment=MARKET_DATA_SEGMENT_SPOOL=/data/algo-mm-segment-spool",
+            "Environment=MARKET_DATA_ROOT=/data/market_data",
+            "Environment=ARCHIVE_ZSTD_LEVEL=9",
+            "Environment=COMPACTION_WORKERS=2",
+            "ExecStart=/srv/algo-mm/target/release/segment_compactor",
+            "Restart=always",
+            "Nice=19",
+            "CPUWeight=20",
+            "IOSchedulingClass=idle",
+        ):
+            self.assertIn(f"\n{line}\n", compactor)
+        self.assertEqual(validate_deployment(config, repo_root=Path(__file__).resolve().parents[1]), [])
+
+    def test_compaction_rejects_settings_it_owns_or_cannot_honor(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        recorder = dict(self.RECORDER, extra_env={"AVRO_ZSTD_LEVEL": "19"})
+        errors = validate_deployment(self.config({"enabled": True}, recorder), repo_root=repo_root)
+        self.assertTrue(any("sets AVRO_ZSTD_LEVEL" in error for error in errors), errors)
+        # Without compaction a recorder keeps its own level.
+        self.assertEqual(
+            validate_deployment(self.config(None, recorder), repo_root=repo_root), []
+        )
+        errors = validate_deployment(
+            self.config(
+                {
+                    "enabled": True,
+                    "archive_zstd_level": 23,
+                    "workers": 0,
+                    "spool_root": "/data/algo-mm-segment-spool",
+                }
+            ),
+            repo_root=repo_root,
+        )
+        for expected in ("archive_zstd_level", "workers", "must differ"):
+            self.assertTrue(any(expected in error for error in errors), (expected, errors))

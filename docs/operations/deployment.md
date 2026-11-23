@@ -32,7 +32,9 @@ How the pieces fit together:
 - [Shadow Live](#shadow-live)
 - [Generated Bundle](#generated-bundle)
   - [LiveViewer](#liveviewer)
+  - [CPU weights](#cpu-weights)
   - [Segment ingestion and uploads](#segment-ingestion-and-uploads)
+  - [Segment compaction](#segment-compaction)
   - [Recorder diagnostics](#recorder-diagnostics)
   - [Missing segment files](#missing-segment-files)
   - [Unresolved markets](#unresolved-markets)
@@ -256,6 +258,47 @@ Set `viewer_service.enabled` to generate `algo-mm-live-viewer.service`.
 
 For flags and usage, see [LiveViewer](../core-workflow/live-viewer/README.md).
 
+### CPU weights
+
+Strategies share the host with the recorders. When something wants every core
+at once, such as every recorder closing its 15-minute segment together, or a
+release build, whatever waits for a core delays the market data a strategy
+acts on: tens of milliseconds at segment boundaries, and more during a build.
+`CPUWeight` decides who runs first then, and costs nothing while CPUs are
+free. There are two tiers: the market-data path, then everything else.
+
+| Who | `CPUWeight` | Set by |
+|---|---|---|
+| Strategies (`algo-mm-strategy-*`) | 1000 | drop-in `algo-mm-strategy-.service.d/cpu-weight.conf` |
+| `nats-server` | 1000 | drop-in `nats-server.service.d/cpu-weight.conf` |
+| Recorders | 1000 | the recorder units |
+| Segment compactor, viewer, spool ingestion, uploads, manifests, market stats | 20 | their units |
+| `user.slice` (SSH sessions, so builds) | 20 | drop-in `user.slice.d/cpu-weight.conf` |
+
+- **Recorders, NATS, and strategies are equal** because data reaches a
+  strategy from a recorder through NATS: a strategy ahead of the recorder it
+  reads would only wait for its data sooner.
+- **Recorders' compression stays out of the way without a lower weight.**
+  Inside each recorder, its compression threads run at nice 10, below the
+  thread that reads and publishes. With
+  [segment compaction](#segment-compaction) on, recorders write at a fast
+  level and the archive level is the compactor's, at weight 20. Without it,
+  recorders compressing at a high level when every segment closes compete
+  with strategies on equal terms for those seconds.
+- **`user.slice` needs its own weight.** Weights compare siblings only, and an
+  SSH session's processes are in `user.slice`, beside `system.slice`: without
+  it a build gets half the host whatever the units are weighted.
+- **Strategy units are written by hand**, so theirs comes from a prefix
+  drop-in, which applies to every unit whose name starts `algo-mm-strategy-`
+  (systemd 246 or later).
+- The host install step writes the drop-ins with the units and reloads
+  systemd. Check a running unit's weight in its cgroup:
+
+  ```sh
+  cat /sys/fs/cgroup/system.slice/algo-mm-strategy-<id>.service/cpu.weight
+  cat /sys/fs/cgroup/user.slice/cpu.weight
+  ```
+
 ### Segment ingestion and uploads
 
 - `algo-mm-spool-ingest.timer` registers finalized segments in the segment
@@ -289,6 +332,49 @@ sudo systemctl start algo-mm-spool-ingest.service
   include newly ingested rows; later upload runs pick them up.
 - The daily object-store manifest export is separate and normally exports
   only yesterday, so new PostgreSQL rows do not immediately update manifests.
+
+### Segment compaction
+
+Recorders compressing at a high zstd level all do it at once, when every
+segment closes on the same boundary, and that burst competes with the live
+stream for CPU. Compaction moves the archive level out of the recorders:
+
+```json
+"segment_compaction": {"enabled": true}
+```
+
+- **Recorders write at `recording_zstd_level`** (default 3) and announce
+  finalized segments to `spool_root` (default `/data/algo-mm-compaction-spool`).
+  The generator sets both on every recorder unit, so a recorder's `extra_env`
+  may not set `AVRO_ZSTD_LEVEL` or `MARKET_DATA_SEGMENT_SPOOL`.
+- **`algo-mm-segment-compactor.service`** recompresses each segment to
+  `archive_zstd_level` (default 9), `workers` at a time (default 2), then
+  forwards its event, unchanged, to `segment_spool_root` for ingestion. It
+  runs at `Nice=19`, `CPUWeight=20`, and idle I/O priority.
+- **Rows are untouched:** each Avro block is decompressed and compressed
+  again, and the header keeps its schema and metadata, plus
+  `archive_zstd_level`. A segment already at that level is forwarded
+  without being rewritten.
+- **A segment that will not read** stays in the compaction spool and is
+  retried every pass, with an error in the journal; the rest go on.
+- **Level 9 keeps up with room to spare; 19 is tighter.** On the busiest
+  15-minute window measured (118 segments, 402 MB at level 3), two workers
+  took 57 seconds and 99 CPU seconds to reach level 9 (370 MB), and 405
+  seconds and 702 CPU seconds to reach 19 (325 MB). Ingestion and upload
+  wait for it, so a window's segments are registered that much later.
+- **The install step starts the compactor before it restarts recorders**
+  into its spool.
+- **Turning it off** points recorders back at the segment spool. Let the
+  compactor empty its spool first (`ls /data/algo-mm-compaction-spool`), or
+  forward what is left by hand: events there are never ingested.
+
+Check it on the host:
+
+```sh
+systemctl status algo-mm-segment-compactor.service
+journalctl -u algo-mm-segment-compactor.service -n 50 --no-pager
+ls /data/algo-mm-compaction-spool | wc -l
+```
 
 ### Recorder diagnostics
 

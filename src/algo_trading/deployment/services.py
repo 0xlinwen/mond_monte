@@ -26,6 +26,14 @@ from .market_stats_job import (
     with_market_stats_job_mode,
     write_market_stats_job,
 )
+from .cpu_weights import (
+    BACKGROUND_CPU_WEIGHT,
+    RECORDER_CPU_WEIGHT,
+    cpu_weight_line,
+    write_cpu_weight_dropins,
+)
+from . import segment_compaction
+from .segment_compaction import SegmentCompaction
 from .spool_ingest import generate_spool_ingest
 from algo_trading._config import optional_str as _optional_str
 
@@ -108,6 +116,7 @@ class DeploymentConfig:
     recorders: tuple[RecorderService, ...] = ()
     market_stats_job: MarketStatsJob = MarketStatsJob()
     viewer_service: ViewerService = ViewerService()
+    segment_compaction: SegmentCompaction = SegmentCompaction()
 
     @classmethod
     def from_file(cls, path: str | Path) -> "DeploymentConfig":
@@ -158,6 +167,7 @@ class DeploymentConfig:
                 for item in data.get("recorders", [])
             ),
             market_stats_job=market_stats_job_from_dict(data.get("market_stats_job")),
+            segment_compaction=SegmentCompaction.from_dict(data.get("segment_compaction")),
             viewer_service=_viewer_service_from_dict(data.get("viewer_service")),
         )
 
@@ -218,6 +228,9 @@ def generate_deployment(config: DeploymentConfig, output_dir: str | Path) -> lis
         )
     )
 
+    written.extend(write_cpu_weight_dropins(systemd_dir))
+    written.extend(segment_compaction.write_compactor_unit(config, systemd_dir))
+
     if config.viewer_service.enabled:
         viewer_path = systemd_dir / config.viewer_service.unit_name
         viewer_path.write_text(viewer_unit(config), encoding="utf-8")
@@ -249,6 +262,7 @@ def validate_deployment(
     if config.rclone_config_path is not None and not Path(config.rclone_config_path).is_absolute():
         errors.append("rclone_config_path must be absolute when set")
     errors.extend(market_stats_job_errors(config))
+    errors.extend(segment_compaction.errors(config))
 
     if config.viewer_service.enabled:
         viewer = config.viewer_service
@@ -319,7 +333,7 @@ def recorder_unit(config: DeploymentConfig, service: RecorderService) -> str:
         f"WorkingDirectory={config.repo_path}",
         f"EnvironmentFile={config.env_file}",
         f"Environment=MARKET_DATA_ROOT={config.market_data_root}",
-        f"Environment=MARKET_DATA_SEGMENT_SPOOL={config.segment_spool_root}",
+        *segment_compaction.recorder_env(config),
         f"Environment=MARKET_DATA_DIAGNOSTIC_SPOOL={config.diagnostic_spool_root}",
         f"Environment=AVRO_CODEC={config.avro_codec}",
     ]
@@ -337,6 +351,7 @@ def recorder_unit(config: DeploymentConfig, service: RecorderService) -> str:
             "KillSignal=SIGINT",
             "TimeoutStopSec=60",
             "LimitNOFILE=1048576",
+            cpu_weight_line(RECORDER_CPU_WEIGHT),
             "",
             "[Install]",
             "WantedBy=multi-user.target",
@@ -387,6 +402,7 @@ def viewer_unit(config: DeploymentConfig) -> str:
             # restarted on its own rather than pushing the host into a global
             # OOM that could kill a recorder.
             f"MemoryMax={VIEWER_MEMORY_MAX}",
+            cpu_weight_line(BACKGROUND_CPU_WEIGHT),
             "",
             "[Install]",
             "WantedBy=multi-user.target",
@@ -455,6 +471,7 @@ def catalog_upload_unit(config: DeploymentConfig) -> str:
             f"EnvironmentFile={config.env_file}",
             f"ExecStart=/opt/algo-mm/bin/algo-mm-catalog-upload.sh",
             "TimeoutStartSec=6h",
+            cpu_weight_line(BACKGROUND_CPU_WEIGHT),
             "",
         ]
     )
@@ -515,6 +532,7 @@ def manifest_export_unit(config: DeploymentConfig) -> str:
             f"EnvironmentFile={config.env_file}",
             "ExecStart=/opt/algo-mm/bin/algo-mm-manifest-export.sh",
             "TimeoutStartSec=6h",
+            cpu_weight_line(BACKGROUND_CPU_WEIGHT),
             "",
         ]
     )

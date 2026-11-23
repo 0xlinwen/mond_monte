@@ -158,6 +158,21 @@ class DeploymentHostsTests(unittest.TestCase):
             "install -m 0755 /tmp/algo-mm-production-services/bin/algo-mm-manifest-export.sh /opt/algo-mm/bin/algo-mm-manifest-export.sh",
             install,
         )
+        # The CPU weight drop-ins go in before the reload that applies them.
+        for dropin in (
+            "algo-mm-strategy-.service.d",
+            "nats-server.service.d",
+            "user.slice.d",
+        ):
+            command = (
+                f"install -D -m 0644 /tmp/algo-mm-production-services/systemd/{dropin}/cpu-weight.conf "
+                f"/etc/systemd/system/{dropin}/cpu-weight.conf"
+            )
+            self.assertIn(command, install)
+            self.assertLess(
+                install.index(command),
+                install.index("systemctl daemon-reload", install.index(command)),
+            )
         self.assertIn("systemctl enable --now algo-mm-spool-ingest.timer", install)
         self.assertIn("install -m 0755 /tmp/algo-mm-production-services/bin/algo-mm-spool-ingest.sh /opt/algo-mm/bin/algo-mm-spool-ingest.sh", install)
         self.assertIn("systemctl enable --now algo-mm-catalog-upload.timer", install)
@@ -230,6 +245,41 @@ class DeploymentHostsTests(unittest.TestCase):
                 "algo-mm-recorder-binance-perp.service"
             ),
         )
+
+    def test_install_starts_the_compactor_before_recorders_restart_into_its_spool(self) -> None:
+        def install_command(enabled: bool) -> str:
+            plan = build_host_deploy_plan(
+                host_config=HostDeployConfig.from_dict({"host": "example.invalid"}),
+                services_config=DeploymentConfig.from_dict(
+                    {
+                        "repo_path": "/srv/algo-mm",
+                        "segment_compaction": {"enabled": enabled},
+                        "recorders": [
+                            {
+                                "name": "coinbase",
+                                "binary": "coinbase_recorder",
+                                "instruments": [{"product_id": "MON-USD"}],
+                            }
+                        ],
+                    }
+                ),
+                services_config_path="production-services.json",
+            )
+            return next(
+                action.argv[-1]
+                for action in plan.actions
+                if action.description == "generate and install systemd services"
+            )
+
+        install = install_command(True)
+        self.assertIn(
+            "install -d -m 0755 -o algo -g algo /data/algo-mm-compaction-spool", install
+        )
+        self.assertLess(
+            install.index("systemctl restart algo-mm-segment-compactor.service"),
+            install.index("systemctl restart algo-mm-recorder-coinbase.service"),
+        )
+        self.assertNotIn("algo-mm-segment-compactor", install_command(False))
 
     def test_install_puts_recorded_instruments_files_where_units_read_them(self) -> None:
         def install_command(instruments: object) -> str:

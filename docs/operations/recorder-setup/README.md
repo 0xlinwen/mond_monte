@@ -75,7 +75,10 @@ Each rotating writer:
 - **Exits when the venue closes its websocket**, so the service manager
   restarts it. Binance, Bybit, and OKX run one unit per category.
 - **Queues rows on bounded writer threads** before publishing to the live
-  stream. Rotation, shutdown, and clean exits wait for queued rows.
+  stream. Rotation is queued too, so the thread that reads and publishes
+  never waits for a segment to be compressed; a failed write or rotation
+  stops the recorder at its next row or rotation tick. Shutdown and clean
+  exits wait for queued rows.
 - **Names files by window.** Active files are `STARTNS.avro`; finalized ones
   `STARTNS_STOPNS.avro`, where `STOPNS` is the window end or, for a run's last
   file, when the recorder stopped.
@@ -145,16 +148,26 @@ default, 3; setting it with any other codec is a startup error.
 - **Level 19** writes about 20% fewer bytes than the default on exchange order
   books, for roughly ten times the compression CPU (about 0.2 of a core
   across every recorder in the busiest window measured).
-- **On websocket recorders it never holds up the feed:** compression runs on
-  each recorder's writer thread, and zstd reads back at the same speed
-  whatever the level.
-- **On-chain recorders compress inline, so use level 9 there.** The shared
-  on-chain recorder compresses each closing window on the thread that
-  follows the chain, so both live channels go silent until it finishes. At
-  level 19 that was 16 s for a quiet KURU2 window (27 MB raw) and about 40 s
-  for a busy one (60 MB), past the 30 s at which a strategy marks its feed
-  stale and cancels its orders. Level 9 takes under a second for about 18%
-  more bytes.
+- **Production compacts instead:** with
+  [segment compaction](../deployment.md#segment-compaction) on, recorders
+  write at a fast level and a separate low-priority service recompresses
+  each finalized segment to the archive level, so the cost never lands on a
+  recorder.
+- **It does not hold up the feed:** compression runs on each recorder's
+  writer threads, never on the thread that reads the venue and publishes,
+  and zstd reads back at the same speed whatever the level.
+- **On-chain recorders write each closed window on a window writer thread.**
+  They used to compress it on the thread that follows the chain, which
+  silenced both live channels until it finished: at level 19, 16 s for a
+  quiet KURU2 window (27 MB raw) and about 40 s for a busy one (60 MB), past
+  the 30 s at which a strategy marks its feed stale and cancels its orders.
+  See the on-chain engine's
+  [Windows](../../reference/market-data-spec/onchain-engine.md#windows).
+- **Writer threads run at nice 10.** Every market's writer compresses at once
+  when a segment closes, which wants more CPUs than the host has. A lower
+  nice keeps each recorder's reading and publishing ahead of its own
+  compression; across processes, unit `CPUWeight`s decide (see
+  [CPU weights](../deployment.md#cpu-weights)).
 
 ## Venues
 
