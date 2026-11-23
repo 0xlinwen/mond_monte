@@ -137,7 +137,7 @@ pub(crate) fn apply_fill(
         return Ok(false);
     }
 
-    if order.status == OrderStatus::Canceled {
+    if matches!(order.status, OrderStatus::Canceled | OrderStatus::Expired) {
         return apply_fill_after_cancel(order, timestamp, fill_id, side, quantity, fee_quote);
     }
 
@@ -213,6 +213,8 @@ pub(crate) fn apply_left_book(order: &mut LiveOrder, timestamp: Timestamp) -> bo
 /// filled part of the order, then the cancel removed the rest. On KURU2 the
 /// cancel's receipt arrives before the market data carrying a trade one block
 /// earlier. The fill still happened, so it counts; the order stays canceled.
+/// The same holds after an expiry: an order waiting in `PendingFill` can see
+/// its remainder expire before the fill its cancel reject promised arrives.
 /// It can be for at most the quantity the order had not filled.
 fn apply_fill_after_cancel(
     order: &mut LiveOrder,
@@ -242,6 +244,9 @@ fn apply_fill_after_cancel(
     Ok(true)
 }
 
+/// The venue ended what was left of the order without a fill. That includes
+/// an order waiting in `PendingFill`: its cancel was refused because it left
+/// the book, and leaving partly filled, the rest expired rather than filled.
 pub(crate) fn apply_expired(
     order: &mut LiveOrder,
     timestamp: Timestamp,
@@ -250,7 +255,8 @@ pub(crate) fn apply_expired(
         OrderStatus::PendingSubmit
         | OrderStatus::Resting
         | OrderStatus::PendingCancel
-        | OrderStatus::PendingSubmitAndCancel => {
+        | OrderStatus::PendingSubmitAndCancel
+        | OrderStatus::PendingFill => {
             order.status = OrderStatus::Expired;
             order.remaining_quantity = 0.0;
             order.updated_timestamp = timestamp;
