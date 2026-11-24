@@ -1194,9 +1194,11 @@ impl BlockchainAttrs {
     }
 }
 
+/// A book update as signals see it: the engine's feed as the update leaves
+/// it, borrowed for the callback, and what changed.
 #[derive(Clone, Debug)]
-pub struct FeedBookUpdate {
-    pub feed: Feed,
+pub struct FeedBookUpdate<'a> {
+    pub feed: &'a Feed,
     /// Source book update when the exchange emitted one. Synthetic callbacks
     /// use `None` because only the feed state changed locally.
     pub update: Option<BookUpdate>,
@@ -1204,8 +1206,8 @@ pub struct FeedBookUpdate {
     pub timestamp: Timestamp,
 }
 
-impl FeedBookUpdate {
-    pub fn new(feed: Feed, update: BookUpdate) -> Self {
+impl<'a> FeedBookUpdate<'a> {
+    pub fn new(feed: &'a Feed, update: BookUpdate) -> Self {
         let timestamp = update.timestamp;
         Self {
             feed,
@@ -1215,7 +1217,7 @@ impl FeedBookUpdate {
         }
     }
 
-    pub fn synthetic(feed: Feed, timestamp: Timestamp) -> Self {
+    pub fn synthetic(feed: &'a Feed, timestamp: Timestamp) -> Self {
         Self {
             feed,
             update: None,
@@ -1225,16 +1227,18 @@ impl FeedBookUpdate {
     }
 }
 
+/// A multi-level book update or snapshot as signals see it, with the feed
+/// borrowed as for [`FeedBookUpdate`].
 #[derive(Clone, Debug)]
-pub struct FeedMultiLevelBookUpdate {
-    pub feed: Feed,
+pub struct FeedMultiLevelBookUpdate<'a> {
+    pub feed: &'a Feed,
     pub updates: Vec<BookUpdate>,
     pub is_snapshot: bool,
     pub timestamp: Timestamp,
 }
 
-impl FeedMultiLevelBookUpdate {
-    pub fn new(feed: Feed, update: MultiLevelBookUpdate) -> Self {
+impl<'a> FeedMultiLevelBookUpdate<'a> {
+    pub fn new(feed: &'a Feed, update: MultiLevelBookUpdate) -> Self {
         Self {
             feed,
             updates: update.updates,
@@ -1243,7 +1247,7 @@ impl FeedMultiLevelBookUpdate {
         }
     }
 
-    pub fn snapshot(feed: Feed, timestamp: Timestamp) -> Self {
+    pub fn snapshot(feed: &'a Feed, timestamp: Timestamp) -> Self {
         Self {
             feed,
             updates: Vec::new(),
@@ -1252,9 +1256,9 @@ impl FeedMultiLevelBookUpdate {
         }
     }
 
-    pub fn as_book_update(&self) -> FeedBookUpdate {
+    pub fn as_book_update(&self) -> FeedBookUpdate<'a> {
         FeedBookUpdate {
-            feed: self.feed.clone(),
+            feed: self.feed,
             update: self.updates.last().cloned(),
             is_synthetic: false,
             timestamp: self.timestamp,
@@ -1262,14 +1266,16 @@ impl FeedMultiLevelBookUpdate {
     }
 }
 
+/// A trade as signals see it, with the feed borrowed as for
+/// [`FeedBookUpdate`].
 #[derive(Clone, Debug)]
-pub struct FeedTradeUpdate {
-    pub feed: Feed,
+pub struct FeedTradeUpdate<'a> {
+    pub feed: &'a Feed,
     pub update: TradeUpdate,
 }
 
-impl FeedTradeUpdate {
-    pub fn new(feed: Feed, update: TradeUpdate) -> Self {
+impl<'a> FeedTradeUpdate<'a> {
+    pub fn new(feed: &'a Feed, update: TradeUpdate) -> Self {
         Self { feed, update }
     }
 }
