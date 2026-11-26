@@ -88,12 +88,15 @@ pub struct RestingOrder {
     pub parent_internal_order_id: Option<InternalOrderId>,
 }
 
-/// Unfilled quantity of the actor's own IOC orders that the venue has not
-/// answered yet, per side. A fill or expiry takes an order out of it.
+/// The actor's own IOC orders that the venue has not answered yet, per side:
+/// their unfilled quantity, and the most aggressive limit among them (the
+/// highest buy, the lowest sell). A fill or expiry takes an order out.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct InFlightIoc {
     pub buy: f64,
     pub sell: f64,
+    pub buy_limit: Option<f64>,
+    pub sell_limit: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1705,6 +1708,9 @@ mod tests {
         );
     }
 
+    /// Each IOC is the full `quantity` even where the best level shows less
+    /// (600 and 700 here): its limit keeps every unit it fills within the
+    /// edge, and what does not fill expires.
     #[test]
     fn aggressor_submits_iocs_when_book_crosses_required_edge() {
         let aggressor = sample_aggressor();
@@ -1725,16 +1731,57 @@ mod tests {
                     instrument: InstrumentId::from("KURU1.MONUSDC"),
                     side: Side::Buy,
                     limit_price: 99.99,
-                    quantity: 600.0,
+                    quantity: 1000.0,
                 },
                 OrderIntent::SubmitIoc {
                     actor_id: ActorId::from("Aggressor:a1"),
                     instrument: InstrumentId::from("KURU1.MONUSDC"),
                     side: Side::Sell,
                     limit_price: 100.01,
-                    quantity: 700.0,
+                    quantity: 1000.0,
                 },
             ]
+        );
+    }
+
+    /// While an IOC is in flight the book still shows what it is taking, so
+    /// another on that side goes out only if its limit crosses a level past
+    /// the in-flight IOC's limit: here a 99.99 buy, against asks at 99.97 and
+    /// 99.98, and a 100.01 sell, against bids at 100.03 and 100.02.
+    #[test]
+    fn aggressor_fires_again_only_at_levels_past_its_in_flight_iocs() {
+        let aggressor = sample_aggressor();
+        let mut context = ctx(0.0, StrategyMode::Normal, true, vec![]);
+        context.book = BookEvent::new(
+            "KURU1.MONUSDC",
+            vec![BookLevel::new(100.03, 700.0), BookLevel::new(100.02, 700.0)],
+            vec![BookLevel::new(99.97, 600.0), BookLevel::new(99.98, 600.0)],
+        );
+
+        // In flight at 99.97 and 100.03: the 99.98 ask and the 100.02 bid are
+        // still out of their reach, so each side fires.
+        context.in_flight_ioc = InFlightIoc {
+            buy: 1000.0,
+            sell: 1000.0,
+            buy_limit: Some(99.97),
+            sell_limit: Some(100.03),
+        };
+        assert_eq!(
+            ioc_sides(aggressor.on_signal_update(&context)),
+            [Side::Buy, Side::Sell]
+        );
+
+        // In flight at 99.99 and 100.01: they already reach every level the
+        // new IOCs would, so neither side fires again.
+        context.in_flight_ioc.buy_limit = Some(99.99);
+        context.in_flight_ioc.sell_limit = Some(100.01);
+        assert_eq!(ioc_sides(aggressor.on_signal_update(&context)), []);
+
+        // Answered: nothing in flight, so both sides fire.
+        context.in_flight_ioc = InFlightIoc::default();
+        assert_eq!(
+            ioc_sides(aggressor.on_signal_update(&context)),
+            [Side::Buy, Side::Sell]
         );
     }
 
@@ -1793,7 +1840,7 @@ mod tests {
                 instrument: InstrumentId::from("KURU1.MONUSDC"),
                 side: Side::Sell,
                 limit_price: 1680.9179,
-                quantity: 700.0,
+                quantity: 1000.0,
             }]
         );
     }
@@ -1821,7 +1868,7 @@ mod tests {
                 instrument: InstrumentId::from("KURU1.MONUSDC"),
                 side: Side::Sell,
                 limit_price: 1680.9178,
-                quantity: 700.0,
+                quantity: 1000.0,
             }]
         );
     }
@@ -1856,7 +1903,7 @@ mod tests {
                 instrument: InstrumentId::from("KURU1.MONUSDC"),
                 side: Side::Sell,
                 limit_price: 100.01,
-                quantity: 700.0,
+                quantity: 1000.0,
             }]
         );
 
@@ -1868,7 +1915,7 @@ mod tests {
                 instrument: InstrumentId::from("KURU1.MONUSDC"),
                 side: Side::Buy,
                 limit_price: 99.99,
-                quantity: 600.0,
+                quantity: 1000.0,
             }]
         );
     }
@@ -1898,7 +1945,7 @@ mod tests {
                 instrument: InstrumentId::from("KURU1.MONUSDC"),
                 side: Side::Sell,
                 limit_price: 100.01,
-                quantity: 700.0,
+                quantity: 1000.0,
             }]
         );
 
@@ -1910,7 +1957,7 @@ mod tests {
                 instrument: InstrumentId::from("KURU1.MONUSDC"),
                 side: Side::Buy,
                 limit_price: 99.99,
-                quantity: 600.0,
+                quantity: 1000.0,
             }]
         );
     }
@@ -1933,6 +1980,7 @@ mod tests {
         context.in_flight_ioc = InFlightIoc {
             buy: 600.0,
             sell: 0.0,
+            ..InFlightIoc::default()
         };
         assert_eq!(
             ioc_sides(aggressor.on_signal_update(&context)),
@@ -2029,6 +2077,7 @@ mod tests {
         context.in_flight_ioc = InFlightIoc {
             buy: 0.0,
             sell: 300.0,
+            ..InFlightIoc::default()
         };
 
         let intents = aggressor.on_signal_update(&context);

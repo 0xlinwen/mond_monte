@@ -4,7 +4,9 @@
   `aggressor_buy_price` when the best ask is at or below it, sells at
   `aggressor_sell_price` when the best bid is at or above it, and otherwise
   does nothing.
-- **IOC size is `quantity`, capped at the best level's quantity.**
+- **Every IOC is `quantity`,** whatever the best level shows. Its limit
+  keeps every unit it fills within the edge, so it may fill past the best
+  level; what does not fill expires.
 - **Unanswered IOCs count toward a limit.** The side that grows the position
   stops once the filled position plus that side's in-flight IOCs reaches
   `iterations_max_with_inflights`, which defaults to `iterations_max`, so a
@@ -12,6 +14,9 @@
   buffer, since IOCs often miss.
 - **Only this Aggressor's IOCs count,** and each stays in flight until a fill,
   expiry, or reject.
+- **It does not fire twice at the same liquidity.** While an IOC is in
+  flight, another on that side goes out only if it crosses a level past the
+  in-flight IOC's limit; see [Firing again](#firing-again).
 
 Read [Actors](README.md) first for fair value, edge, skew, and limits.
 Related: [Quoter](quoter.md), [Global Position](global-position.md).
@@ -21,6 +26,7 @@ Related: [Quoter](quoter.md), [Global Position](global-position.md).
 - [Parameters](#parameters)
 - [When it fires](#when-it-fires)
 - [In-flight IOCs](#in-flight-iocs)
+- [Firing again](#firing-again)
 
 ## Parameters
 
@@ -61,7 +67,7 @@ aggressor_sell_price = fair_value * (1 + ask_edge_bps / 10,000)   (min sell pric
 - If `aggressor_buy_price >= best ask`: IOC buy at `aggressor_buy_price`.
 - If `aggressor_sell_price <= best bid`: IOC sell at `aggressor_sell_price`.
 - Otherwise do nothing.
-- IOC quantity is `quantity`, capped at the best level's quantity.
+- IOC quantity is `quantity`, less any position-limit or reduce-only trim.
 - Skew uses the filled position, reaching full effect at `iterations_max`.
 
 ## In-flight IOCs
@@ -92,3 +98,22 @@ same way on the global position.
   sells in full, whatever these limits are.
 - **An IOC stays in flight until a fill, expiry, or reject.** A venue adapter
   that never answers one would keep that side stopped.
+
+## Firing again
+
+Until the venue answers an IOC, the book the Aggressor sees still shows the
+liquidity that IOC is taking, so firing on every update would send IOC after
+IOC at the same levels. Instead, while IOCs are in flight on a side
+(`ActorContext::in_flight_ioc`'s `buy_limit` and `sell_limit`, the most
+aggressive in-flight limit per side):
+
+- **A buy goes out only if its limit crosses an ask above the highest
+  in-flight buy limit,** and a sell only if it crosses a bid below the lowest
+  in-flight sell limit.
+- **So several can be in flight at different levels,** each reaching
+  liquidity the earlier ones cannot, but never two for the same level.
+- **A more aggressive limit alone is not enough:** with nothing on the book
+  past the in-flight limit, the new IOC could only take what the in-flight
+  one is already taking.
+- **Once the IOC is answered,** the side is back to the plain rule in
+  [When it fires](#when-it-fires).
