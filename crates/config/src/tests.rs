@@ -359,6 +359,41 @@ fn rejects_post_trade_output_paths() {
 }
 
 #[test]
+fn max_feed_silence_seconds_names_a_feed_and_a_positive_limit() {
+    let with = |overrides: &str| {
+        valid_runtime_json().replace(
+            "\n  \"post_trade\": {",
+            &format!("\n  \"max_feed_silence_seconds\": {overrides},\n  \"post_trade\": {{"),
+        )
+    };
+    let config = RuntimeConfig::from_json(&with(r#"{"COINBASE.MONUSD": 45}"#)).unwrap();
+    assert_eq!(
+        config.max_feed_silence_seconds[&InstrumentId::from("COINBASE.MONUSD")],
+        45.0
+    );
+    assert!(
+        RuntimeConfig::from_json(&valid_runtime_json())
+            .unwrap()
+            .max_feed_silence_seconds
+            .is_empty()
+    );
+    assert_validation_message_contains(
+        RuntimeConfig::from_json(&with(r#"{"BINANCE.NOPE": 45}"#)),
+        "max_feed_silence_seconds.BINANCE.NOPE: names an instrument with no feed",
+    );
+    assert_validation_message_contains(
+        RuntimeConfig::from_json(&with(r#"{"COINBASE.MONUSD": 0}"#)),
+        "max_feed_silence_seconds.COINBASE.MONUSD: must be a positive number of seconds",
+    );
+    // A huge limit, as if to turn the check off, would overflow the live
+    // loop's wake-up deadline.
+    assert_validation_message_contains(
+        RuntimeConfig::from_json(&with(r#"{"COINBASE.MONUSD": 1e12}"#)),
+        "max_feed_silence_seconds.COINBASE.MONUSD: must be a positive number of seconds, at most 86400",
+    );
+}
+
+#[test]
 fn parses_kuru_order_limits() {
     let json = valid_runtime_json().replace(
         r#"  "venue": {
