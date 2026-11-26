@@ -74,8 +74,10 @@ VIEWER_MEMORY_MAX = "2G"
 
 @dataclass(frozen=True)
 class ViewerService:
-    """The browser viewer. Reads NATS and serves HTTP; it never trades, so it
-    is safe to restart on its own."""
+    """The browser viewer. It reads NATS, serves HTTP, and sends strategy
+    controls (mode, drawdown limits, high-water mark reset) to running bots,
+    so it is not read-only. It places no orders and can be restarted on its
+    own."""
 
     enabled: bool = False
     bind: str = DEFAULT_VIEWER_BIND
@@ -618,8 +620,10 @@ def bundle_readme(config: DeploymentConfig) -> str:
     )
     viewer_note = (
         f"\nEnable `{config.viewer_service.unit_name}` to serve the browser viewer "
-        f"on `{config.viewer_service.bind}`. It only reads NATS and serves HTTP, so "
-        "it can be restarted without affecting recording or trading.\n"
+        f"on `{config.viewer_service.bind}`. It is not read-only: anyone who can "
+        "reach its port can change running strategies' modes and drawdown limits, "
+        "so keep it on loopback or behind an authenticating proxy. It can be "
+        "restarted without affecting recording or trading.\n"
         if config.viewer_service.enabled
         else ""
     )
