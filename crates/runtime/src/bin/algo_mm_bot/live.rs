@@ -811,8 +811,12 @@ impl<V: LiveVenue> LiveRuntime<V> {
         // Marked before the packet is applied, so data the strategy cannot
         // trust never prices an order, and recovering releases the hold in the
         // same cycle.
-        let age_change =
-            update_feed_age(&mut self.runner.engine.market_data, &packet, envelope, now);
+        // A snapshot the filter below drops as not from its recorder says
+        // nothing true about the feed's age, so it is left out.
+        let age_change = match is_unexpected_snapshot(&packet, &self.runner.engine.market_data) {
+            true => None,
+            false => update_feed_age(&mut self.runner.engine.market_data, &packet, envelope, now),
+        };
         let fresh_again = age_change.as_ref().is_some_and(|hold| !hold.holds);
         if let Some(hold) = age_change
             && let Some(trigger) = report_feed_hold(
@@ -830,11 +834,21 @@ impl<V: LiveVenue> LiveRuntime<V> {
             );
         }
         let crossed_before = self.runner.engine.crossed_feeds().clone();
-        if let Some(packet) = without_seeded_recorder_snapshots(
+        let packet = without_seeded_recorder_snapshots(
             packet,
             &self.runner.engine.market_data,
-            &mut self.feed_sequences.reseeding,
-        ) {
+            &mut self.feed_sequences,
+        );
+        if !self.feed_sequences.errors.is_empty() {
+            report_snapshot_errors(
+                &mut self.feed_sequences,
+                "live",
+                &mut self.strategy_log,
+                &mut self.status_dirty,
+                now,
+            );
+        }
+        if let Some(packet) = packet {
             let mut handler = LiveRuntimeLoopHandler {
                 runner: &mut self.runner,
                 fill_markouts: &mut self.fill_markouts,

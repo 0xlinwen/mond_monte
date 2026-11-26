@@ -56,6 +56,16 @@ pub enum SourceExchange {
 }
 
 impl SourceExchange {
+    /// Whether `instrument` names an order-by-order venue, read off its venue
+    /// prefix without allocating; the same answer as
+    /// `SourceExchange::from_instrument(instrument).is_order_by_order()`.
+    pub fn instrument_is_order_by_order(instrument: &InstrumentId) -> bool {
+        matches!(
+            instrument.as_str().split_once('.').map(|(venue, _)| venue),
+            Some("KURU1" | "KURU2" | "PERPL" | "DRAKE" | "CRYSTAL")
+        )
+    }
+
     pub fn from_instrument(instrument: &InstrumentId) -> Self {
         match instrument
             .as_str()
@@ -1314,6 +1324,34 @@ impl MarketDataPacket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instrument_is_order_by_order_matches_every_venue() {
+        for venue in [
+            "BINANCE",
+            "BYBIT",
+            "COINBASE",
+            "HYPERLIQUID",
+            "KRAKEN",
+            "KURU1",
+            "KURU2",
+            "LIGHTER",
+            "OKX",
+            "PERPL",
+            "DRAKE",
+            "CRYSTAL",
+            "HELLOTRADE",
+            "DATABENTO",
+            "OTHER",
+        ] {
+            let instrument = InstrumentId::from(format!("{venue}.TEST").as_str());
+            assert_eq!(
+                SourceExchange::instrument_is_order_by_order(&instrument),
+                SourceExchange::from_instrument(&instrument).is_order_by_order(),
+                "{venue}"
+            );
+        }
+    }
 
     fn exchange(instrument: &str) -> SourceExchange {
         SourceExchange::from_instrument(&InstrumentId::from(instrument))
