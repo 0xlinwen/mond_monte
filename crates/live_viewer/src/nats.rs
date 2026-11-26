@@ -5,13 +5,18 @@ use crate::strategy_log::StrategyLogBatch;
 use algo_mm_core::InstrumentId;
 use algo_mm_engine::MarketDataEngine;
 use algo_mm_market_data::live_consume::{
-    NatsClient, envelope_instrument, parse_market_data_envelope,
+    NatsClient, PermissionDenials, PermissionsViolation, envelope_instrument,
+    parse_market_data_envelope,
 };
 use algo_mm_signals::{SignalGraph, SignalRegistry};
 use anyhow::Result;
 use std::collections::BTreeSet;
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// How long a ladder subject the server refused stays unsubscribed before
+/// the viewer tries it again.
+const DENIED_SUBJECT_RETRY: Duration = Duration::from_secs(30);
 
 /// The viewer commonly reads a production NATS through an SSH tunnel, where
 /// a payload can arrive well after its `MSG` line. It has no other work to do
@@ -73,13 +78,24 @@ pub(crate) fn discover_live_instruments(
     client.set_payload_read_timeout(TUNNELED_PAYLOAD_READ_TIMEOUT);
     let deadline = Instant::now() + window;
     let mut seen = BTreeSet::new();
+    let mut denials = PermissionDenials::default();
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Ok(seen);
         }
-        let Some(message) = client.next_message_timeout(remaining)? else {
-            return Ok(seen);
+        // A subject this identity may not read is logged; the others are
+        // still read.
+        let message = match client.next_message_timeout(remaining) {
+            Ok(Some(message)) => message,
+            Ok(None) => return Ok(seen),
+            Err(error) => match PermissionsViolation::find(&error) {
+                Some(violation) => {
+                    denials.log("LiveViewer instrument discovery", violation);
+                    continue;
+                }
+                None => return Err(error),
+            },
         };
         // A heartbeat names nothing, and an envelope without an instrument is
         // reported by the ladder that opens it.
@@ -151,6 +167,11 @@ pub(crate) fn run_nats_once(config: &ViewerConfig, shared: &SharedState) -> Resu
     let mut engines = std::collections::BTreeMap::<String, MarketDataEngine>::new();
     let mut subscriptions = std::collections::BTreeMap::<String, u64>::new();
     let mut disallowed = std::collections::BTreeSet::<String>::new();
+    // Subjects the server refused this identity, and when, so they are not
+    // resubscribed every pass; retried after `DENIED_SUBJECT_RETRY`, in case
+    // the server's permissions have changed.
+    let mut denied = std::collections::BTreeMap::<String, (Instant, String)>::new();
+    let mut denials = PermissionDenials::default();
     let mut next_sid = 1;
     let mut last_parse_error: Option<std::time::Instant> = None;
     let mut last_check = std::time::Instant::now() - Duration::from_secs(1);
@@ -169,14 +190,22 @@ pub(crate) fn run_nats_once(config: &ViewerConfig, shared: &SharedState) -> Resu
                     )
                 })
                 .collect();
-            let desired: std::collections::BTreeSet<_> =
-                ladders.values().flatten().cloned().collect();
+            let retried = denied.len();
+            denied.retain(|_, (at, _)| at.elapsed() < DENIED_SUBJECT_RETRY);
+            let retried = retried != denied.len();
+            let desired: std::collections::BTreeSet<_> = ladders
+                .values()
+                .flatten()
+                .filter(|subject| !denied.contains_key(*subject))
+                .cloned()
+                .collect();
             let removed: Vec<_> = subscriptions
                 .keys()
                 .filter(|subject| !desired.contains(*subject))
                 .cloned()
                 .collect();
-            let changed = !removed.is_empty()
+            let changed = retried
+                || !removed.is_empty()
                 || desired
                     .iter()
                     .any(|subject| !subscriptions.contains_key(subject))
@@ -212,11 +241,35 @@ pub(crate) fn run_nats_once(config: &ViewerConfig, shared: &SharedState) -> Resu
             if changed {
                 shared.clear_books_except(&requested);
                 shared.set_subjects(subscriptions.keys().cloned().collect());
-                shared.set_connection("connected", subscription_message(&ladders, &disallowed));
+                shared.set_connection(
+                    "connected",
+                    subscription_message(&ladders, &disallowed, &denied_reasons(&denied)),
+                );
             }
         }
-        let Some(message) = client.next_message_timeout(Duration::from_millis(100))? else {
-            continue;
+        let message = match client.next_message_timeout(Duration::from_millis(100)) {
+            Ok(Some(message)) => message,
+            Ok(None) => continue,
+            // A ladder subject this identity may not read: drop just it and
+            // say so, rather than reconnect into the same refusal.
+            Err(error) => match PermissionsViolation::find(&error) {
+                Some(violation) => {
+                    denials.log("LiveViewer market data", violation);
+                    if let Some(subject) = violation.subject() {
+                        if let Some(sid) = subscriptions.remove(subject) {
+                            client.unsubscribe(sid)?;
+                        }
+                        denied.insert(
+                            subject.to_owned(),
+                            (Instant::now(), violation.line().to_owned()),
+                        );
+                    }
+                    shared.set_subjects(subscriptions.keys().cloned().collect());
+                    shared.set_connection("connected", violation.to_string());
+                    continue;
+                }
+                None => return Err(error),
+            },
         };
         // The socket can still contain messages queued before UNSUB. Do not
         // seed a reopened ladder from its previous subscription.
@@ -254,9 +307,22 @@ pub(crate) fn run_nats_once(config: &ViewerConfig, shared: &SharedState) -> Resu
     }
 }
 
+fn denied_reasons(
+    denied: &std::collections::BTreeMap<String, (Instant, String)>,
+) -> std::collections::BTreeMap<String, String> {
+    denied
+        .iter()
+        .map(|(subject, (_, reason))| (subject.clone(), reason.clone()))
+        .collect()
+}
+
+/// The viewer's connection status: how many ladders wait for data, which the
+/// configured subjects exclude, and which subjects the server refused, with
+/// its reason.
 pub(crate) fn subscription_message(
     ladders: &std::collections::BTreeMap<String, Vec<String>>,
     disallowed: &std::collections::BTreeSet<String>,
+    denied: &std::collections::BTreeMap<String, String>,
 ) -> String {
     let mut message = if ladders.is_empty() {
         "waiting for open ladders".to_owned()
@@ -270,6 +336,16 @@ pub(crate) fn subscription_message(
         message.push_str(&format!(
             "; not allowed by --subject: {}",
             disallowed.iter().cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if !denied.is_empty() {
+        message.push_str(&format!(
+            "; denied by the NATS server: {}",
+            denied
+                .iter()
+                .map(|(subject, reason)| format!("{subject} ({reason})"))
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
     message
@@ -298,9 +374,22 @@ fn run_strategy_nats_once(config: &ViewerConfig, shared: &SharedState) -> Result
     subjects.dedup();
     let mut client =
         NatsClient::connect(&config.nats_addr, "algo-mm-live-viewer-strategy", &subjects)?;
+    let mut denials = PermissionDenials::default();
 
     loop {
-        let message = client.next_message()?;
+        // A strategy subject this identity may not read is never delivered;
+        // log it and read the rest, rather than reconnect into the same
+        // refusal every 2 s.
+        let message = match client.next_message() {
+            Ok(message) => message,
+            Err(error) => match PermissionsViolation::find(&error) {
+                Some(violation) => {
+                    denials.log("LiveViewer strategy subjects", violation);
+                    continue;
+                }
+                None => return Err(error),
+            },
+        };
         match parse_strategy_message(&message.payload) {
             Ok(Some(StrategyMessage::Status(strategy))) => shared.apply_strategy(*strategy),
             Ok(Some(StrategyMessage::Log(batch))) => shared.apply_strategy_log(batch),

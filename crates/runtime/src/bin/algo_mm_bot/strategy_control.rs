@@ -1,7 +1,7 @@
 use algo_mm_core::strategy_subjects::{
     default_control_subject, default_log_subject, default_status_subject, subject_token,
 };
-use algo_mm_market_data::live_consume::NatsClient;
+use algo_mm_market_data::live_consume::{NatsClient, PermissionDenials, PermissionsViolation};
 use algo_mm_strategy::{StrategyEngine, StrategyMetrics, StrategyMode};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -28,6 +28,9 @@ const TELEMETRY_QUEUE_CAPACITY: usize = 256;
 const CONTROL_QUEUE_CAPACITY: usize = 16;
 const CONTROL_RESPONSE_TIMEOUT: Duration = Duration::from_secs(2);
 const CONTROL_RECONNECT_DELAY: Duration = Duration::from_secs(1);
+/// The longest the control listener waits between attempts while its
+/// subscription is denied.
+const CONTROL_DENIED_MAX_DELAY: Duration = Duration::from_secs(30);
 const TELEMETRY_RECONNECT_DELAY: Duration = Duration::from_millis(500);
 /// How often the telemetry publisher answers the server's pings.
 const TELEMETRY_ANSWER_SERVER_INTERVAL: Duration = Duration::from_secs(1);
@@ -252,13 +255,17 @@ fn telemetry_loop(
 ) {
     let mut client: Option<NatsClient> = None;
     let mut answered_at = Instant::now();
+    // A status or log subject the identity may not publish on is logged once
+    // and then on powers of two; the server keeps the connection.
+    let mut denials = PermissionDenials::default();
     loop {
         // The publisher answers the server's pings between messages and while
         // idle; one that never does is closed as stale about every two hours.
         if answered_at.elapsed() >= TELEMETRY_ANSWER_SERVER_INTERVAL {
             answered_at = Instant::now();
             if let Some(nats) = client.as_mut()
-                && let Err(error) = nats.answer_server()
+                && let Err(error) = nats
+                    .answer_server_skipping_denials(&mut denials, "strategy telemetry publisher")
             {
                 eprintln!("strategy telemetry publisher: {error:#}");
                 client = None;
@@ -334,7 +341,38 @@ fn control_loop(
     control_subject: String,
     command_tx: SyncSender<PendingControlCommand>,
 ) {
-    loop {
+    control_loop_with(
+        nats_addr,
+        control_subject,
+        command_tx,
+        CONTROL_RECONNECT_DELAY,
+        CONTROL_DENIED_MAX_DELAY,
+        || false,
+    );
+}
+
+/// [`control_loop`], with its delays and a stop condition, checked between
+/// connections, for tests.
+///
+/// A denied control subscription is not skipped: the server holds no such
+/// subscription, so the listener would wait for ever on a subject it never
+/// gets, and the strategy could not be stopped from the viewer even once
+/// the permissions were fixed. It reconnects instead, backing off from
+/// `reconnect_delay` to `denied_max_delay`, so it resubscribes after a
+/// server reload. It does not exit the strategy: losing remote control is
+/// not a reason to stop quoting a market it still sees, the unit can still
+/// be stopped on the host, and every denial is logged as an error.
+fn control_loop_with(
+    nats_addr: String,
+    control_subject: String,
+    command_tx: SyncSender<PendingControlCommand>,
+    reconnect_delay: Duration,
+    denied_max_delay: Duration,
+    stop: impl Fn() -> bool,
+) {
+    let mut denials = PermissionDenials::default();
+    let mut delay = reconnect_delay;
+    while !stop() {
         let mut client = match NatsClient::connect(
             &nats_addr,
             "algo-mm-strategy-control-listener",
@@ -343,18 +381,38 @@ fn control_loop(
             Ok(client) => client,
             Err(error) => {
                 eprintln!("strategy control connect failed: {error:#}");
-                thread::sleep(CONTROL_RECONNECT_DELAY);
+                thread::sleep(reconnect_delay);
                 continue;
             }
         };
 
         loop {
             let message = match client.next_message() {
-                Ok(message) => message,
-                Err(error) => {
-                    eprintln!("strategy control listener failed: {error:#}");
-                    break;
+                Ok(message) => {
+                    delay = reconnect_delay;
+                    message
                 }
+                Err(error) => match PermissionsViolation::find(&error) {
+                    // A denied reply: that one response is lost, and the
+                    // listener goes on.
+                    Some(violation) if !violation.is_subscription() => {
+                        denials.log("strategy control listener", violation);
+                        continue;
+                    }
+                    // A denied control subscription: reconnect, backing off.
+                    Some(violation) => {
+                        denials.log("strategy control listener", violation);
+                        delay = (delay * 2).min(denied_max_delay);
+                        break;
+                    }
+                    // An ordinary disconnect: reconnect at once, whatever
+                    // denials came before.
+                    None => {
+                        eprintln!("strategy control listener failed: {error:#}");
+                        delay = reconnect_delay;
+                        break;
+                    }
+                },
             };
             let response = match serde_json::from_slice::<StrategyControlCommand>(&message.payload)
             {
@@ -368,7 +426,7 @@ fn control_loop(
                 }
             }
         }
-        thread::sleep(CONTROL_RECONNECT_DELAY);
+        thread::sleep(delay);
     }
 }
 
@@ -507,6 +565,87 @@ mod tests {
                 reject_reason: None,
             }],
         }
+    }
+
+    /// A denied control subscription leaves no subscription on the server,
+    /// so the listener must not wait on it: it reconnects and subscribes
+    /// again, and once the server allows it, control requests arrive.
+    #[test]
+    fn a_denied_control_subscription_reconnects_until_it_is_allowed() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (command_tx, command_rx) = mpsc::sync_channel(1);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let listener_thread = {
+            let stop = std::sync::Arc::clone(&stop);
+            std::thread::spawn(move || {
+                control_loop_with(
+                    addr,
+                    "strategy.test.control".to_owned(),
+                    command_tx,
+                    Duration::from_millis(10),
+                    Duration::from_secs(2),
+                    move || stop.load(std::sync::atomic::Ordering::Relaxed),
+                )
+            })
+        };
+        let accept = || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = BufReader::new(stream);
+            writer.write_all(b"INFO {}\r\n").unwrap();
+            let mut subscribed = false;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                subscribed |= line.starts_with("SUB strategy.test.control ");
+                if line.trim_end() == "PING" {
+                    break;
+                }
+            }
+            assert!(subscribed);
+            (reader, writer)
+        };
+        // Denied eight times, backing off to the 2 s cap: each time the
+        // listener comes back and subscribes.
+        for _ in 0..8 {
+            let (_reader, mut writer) = accept();
+            writer
+                .write_all(
+                    b"-ERR 'Permissions Violation for Subscription to \"strategy.test.control\"'\r\n",
+                )
+                .unwrap();
+        }
+        // Allowed, then an ordinary disconnect before any request: the
+        // listener reconnects at its base delay, not the backed-off 2 s.
+        let (reader, writer) = accept();
+        drop((reader, writer));
+        let started = std::time::Instant::now();
+        let (reader, mut writer) = accept();
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "reconnected after {:?}",
+            started.elapsed()
+        );
+
+        // A control request reaches the strategy.
+        let request = br#"{"command":"set_mode","mode":"Stopped"}"#;
+        write!(writer, "MSG strategy.test.control 1 {}\r\n", request.len()).unwrap();
+        writer.write_all(request).unwrap();
+        writer.write_all(b"\r\n").unwrap();
+        let pending = command_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the control request arrives");
+        drop(pending);
+
+        // Stopped, the listener returns once its connection ends.
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        drop((reader, writer));
+        listener_thread.join().unwrap();
     }
 
     #[test]
