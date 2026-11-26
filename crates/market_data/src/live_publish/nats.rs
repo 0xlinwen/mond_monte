@@ -1,6 +1,7 @@
 //! The NATS transport behind [`BestEffortNatsPublisher`]: each envelope is
 //! written to the socket from the publishing thread, without blocking.
 use super::{EnvelopeBody, now_unix_nanos};
+use crate::nats_auth;
 use std::{
     io::{BufRead, BufReader, ErrorKind, Write},
     net::{TcpStream, ToSocketAddrs},
@@ -332,14 +333,16 @@ fn connection_loop(
 }
 
 /// Connect and introduce ourselves: the reader for the server's lines, and
-/// the socket publishers write to.
+/// the socket publishers write to. `addr` may carry credentials; see
+/// [`crate::nats_auth`].
 fn connect_nats(
     addr: &str,
     client_name: &str,
 ) -> std::io::Result<(BufReader<TcpStream>, TcpStream)> {
+    let (auth, host) = nats_auth::split_nats_addr(addr).map_err(std::io::Error::other)?;
     let mut last_error = None;
     let mut stream = None;
-    for candidate in addr.to_socket_addrs()? {
+    for candidate in host.to_socket_addrs()? {
         match TcpStream::connect_timeout(&candidate, CONNECT_TIMEOUT) {
             Ok(connected) => {
                 stream = Some(connected);
@@ -349,7 +352,7 @@ fn connect_nats(
         }
     }
     let stream = stream.ok_or_else(|| {
-        last_error.unwrap_or_else(|| std::io::Error::other(format!("{addr} resolves to nothing")))
+        last_error.unwrap_or_else(|| std::io::Error::other(format!("{host} resolves to nothing")))
     })?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(CONNECT_TIMEOUT))?;
@@ -357,12 +360,19 @@ fn connect_nats(
     let mut reader = BufReader::new(stream);
     let mut info = String::new();
     reader.read_line(&mut info)?;
-    reader.get_ref().set_read_timeout(None)?;
+    // A server that requires TLS gets no CONNECT, so no credentials.
+    nats_auth::read_server_info(&info).map_err(std::io::Error::other)?;
     write!(
         writer,
-        "CONNECT {{\"verbose\":false,\"pedantic\":false,\"name\":\"{client_name}\"}}\r\nPING\r\n"
+        "{}\r\nPING\r\n",
+        nats_auth::connect_line(client_name, auth.as_ref())
     )?;
     writer.flush()?;
+    // Wait for the server to accept the client before calling it connected:
+    // a rejected identity answers `-ERR`, which fails this connect, so the
+    // connection thread backs off and logs why. Once per connection.
+    nats_auth::await_connect_accepted(&mut reader, &mut writer).map_err(std::io::Error::other)?;
+    reader.get_ref().set_read_timeout(None)?;
     Ok((reader, writer))
 }
 
@@ -439,6 +449,65 @@ mod tests {
         reader.read_exact(&mut payload).unwrap();
         assert_eq!(&payload[length..], b"\r\n");
         serde_json::from_slice(&payload[..length]).unwrap()
+    }
+
+    /// A recorder authenticates with the credentials in its NATS URL, sent
+    /// once in `CONNECT`, and publishes as before.
+    #[test]
+    fn the_publisher_authenticates_with_its_url_credentials() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = format!("recorder:pw@{}", listener.local_addr().unwrap());
+        let publisher = thread::spawn(move || BestEffortNatsPublisher::connect(addr, "test", 1024));
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+        writer
+            .write_all(b"INFO {\"auth_required\":true}\r\n")
+            .unwrap();
+        let connect = read_until(&mut reader, |line| line.starts_with("CONNECT "));
+        assert!(
+            connect.contains(r#""user":"recorder","pass":"pw""#),
+            "{connect}"
+        );
+        read_until(&mut reader, |line| line == "PING");
+        writer.write_all(b"PONG\r\n").unwrap();
+        let publisher = publisher.join().unwrap();
+        publish(&publisher, 7, 0);
+        assert_eq!(read_envelope(&mut reader)["publisher_sequence"], json!(7));
+    }
+
+    /// A server that rejects the publisher's credentials fails the connect
+    /// with an error naming the authentication, rather than letting it look
+    /// connected until a write meets the closed socket.
+    #[test]
+    fn rejected_credentials_fail_the_publisher_connect() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = BufReader::new(stream);
+            writer
+                .write_all(b"INFO {\"auth_required\":true}\r\n")
+                .unwrap();
+            read_until(&mut reader, |line| line.starts_with("CONNECT "));
+            writer
+                .write_all(b"-ERR 'Authorization Violation'\r\n")
+                .unwrap();
+        });
+        let error = connect_nats(&format!("recorder:wrong-secret@{host}"), "test")
+            .err()
+            .expect("a rejected identity fails the connect");
+        let message = error.to_string();
+        assert!(
+            message.contains("rejected this client's authentication"),
+            "{message}"
+        );
+        assert!(!message.contains("wrong-secret"), "{message}");
+        server.join().unwrap();
     }
 
     /// Envelopes go out from the publishing thread, stamped as they are

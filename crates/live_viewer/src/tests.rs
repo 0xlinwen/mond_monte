@@ -110,6 +110,43 @@ fn parses_cli_subjects_and_nats_url() {
     assert!(config.read_only);
 }
 
+/// The viewer serves its NATS label to the browser, so the password never
+/// reaches it, nor its `Debug`; the address keeps it for `CONNECT`. A URL
+/// whose credentials are not percent-encoded is refused, and its error
+/// carries none of them either.
+#[test]
+fn the_nats_label_never_carries_the_password() {
+    for (password, encoded) in [
+        ("s3cret", "s3cret"),
+        ("s3/cret", "s3%2Fcret"),
+        ("s3?c#r et", "s3%3Fc%23r%20et"),
+    ] {
+        let config = ViewerConfig::from_env_and_args([
+            "--nats-url".to_owned(),
+            format!("nats://viewer:{encoded}@localhost:4222"),
+        ])
+        .unwrap();
+        assert_eq!(config.nats_label, "nats://viewer:***@localhost:4222");
+        assert_eq!(config.nats_addr, format!("viewer:{encoded}@localhost:4222"));
+        let debug = format!("{config:?}");
+        assert!(!debug.contains(encoded), "{debug}");
+        assert!(!debug.contains(password), "{debug}");
+    }
+    for url in [
+        "nats://viewer:s3/cret@localhost:4222",
+        "nats://viewer:s3 cret@localhost:4222",
+        "wss://viewer:s3cret@localhost:4222",
+        "nats://viewer:s3cret@",
+    ] {
+        let error =
+            ViewerConfig::from_env_and_args(["--nats-url".to_owned(), url.to_owned()]).unwrap_err();
+        let message = format!("{error:#}");
+        for secret in ["s3/cret", "s3 cret", "s3cret"] {
+            assert!(!message.contains(secret), "{url}: {message}");
+        }
+    }
+}
+
 #[test]
 fn cors_headers_require_an_allowed_origin() {
     let mut config = ViewerConfig {
@@ -348,7 +385,11 @@ fn a_long_run_coarsens_strategy_history_rather_than_losing_its_start() {
     assert_eq!(history.points.len(), HISTORY_CAPACITY / 2 + 1);
     assert_eq!(history.sample_interval_ms, 2 * step / 1_000_000);
     assert_eq!(history.points[0].pnl, Some(0.0), "the run's start is kept");
-    assert_eq!(history.points[1].pnl, Some(2.0), "every other point is kept");
+    assert_eq!(
+        history.points[1].pnl,
+        Some(2.0),
+        "every other point is kept"
+    );
     assert_eq!(
         history.points.last().unwrap().pnl,
         Some((count - 1) as f64),
