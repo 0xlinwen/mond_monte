@@ -144,8 +144,9 @@ Keep each strategy's files in a dedicated host-local directory:
   Compare `strategy.json` hashes across simulation and live runs.
 - `runtime.json` does not embed or point at `strategy.json`; pass it with
   `--strategy`.
-- `secrets.env` should be owned by the strategy service user with restrictive
-  permissions, such as `0600`.
+- `secrets.env` is owned by the service user and `0600`; the configs are
+  `0640`, so operators in the service group can review them. Owners, modes,
+  and the systemd unit: [Users And Permissions](users-and-permissions.md).
 - Version-control `strategy.json` and `runtime.json`, never `secrets.env`, in a
   team repo; see [Tracking Production Strategies](strategy-repo.md).
 
@@ -372,6 +373,11 @@ Shadow and live runs write all their files to one directory, one set per run:
   sort by start time. A restart never writes into the last run's files.
 - The bot prints the output dir and session id at startup. A dry run writes
   nothing.
+- The files are readable by the bot user's group, and the output dir by its
+  group too (group read, plus traverse on the dir), even under a unit's
+  private `UMask=0077`, so operators in that group can analyze a run without
+  sudo. The bot only adds these bits; it never removes any. If it cannot add
+  them, it prints a warning and keeps trading.
 
 ## Strategy Log File
 
