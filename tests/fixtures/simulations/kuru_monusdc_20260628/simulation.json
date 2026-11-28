@@ -11,6 +11,7 @@
   "market_data_root": "tests/fixtures/market_data",
   "output": {
     "actions_csv": "tests/fixtures/simulations/kuru_monusdc_20260628/actions.csv",
+    "fills_csv": "tests/fixtures/simulations/kuru_monusdc_20260628/fills.csv",
     "responses_csv": "tests/fixtures/simulations/kuru_monusdc_20260628/responses.csv",
     "states_csv": "tests/fixtures/simulations/kuru_monusdc_20260628/states.csv"
   },

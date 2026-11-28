@@ -399,7 +399,9 @@ fn summarize_single_case(
     #[cfg(feature = "profiling")]
     let csv_start = profile_start(profile.enabled());
     handler.runner.post_trade_sink.flush()?;
-    write_state_csv_log(&handler.state_records, &output.states_csv_path())?;
+    if let Some(path) = &output.states_csv {
+        write_state_csv_log(&handler.state_records, path)?;
+    }
     #[cfg(feature = "profiling")]
     record_profile_counter(&mut profile.csv_write, csv_start);
     #[cfg(feature = "profiling")]
@@ -450,7 +452,9 @@ fn summarize_multi_case(
     #[cfg(feature = "profiling")]
     let csv_start = profile_start(profile.enabled());
     case.runner.post_trade_sink.flush()?;
-    write_state_csv_log(&case.state_records, &case_spec.output.states_csv_path())?;
+    if let Some(path) = &case_spec.output.states_csv {
+        write_state_csv_log(&case.state_records, path)?;
+    }
     #[cfg(feature = "profiling")]
     record_profile_counter(&mut profile.csv_write, csv_start);
     #[cfg(feature = "profiling")]

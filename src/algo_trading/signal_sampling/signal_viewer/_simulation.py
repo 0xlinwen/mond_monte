@@ -55,6 +55,7 @@ def _annotate_viewer_trace(
     signals: Sequence[Signal],
     *,
     actions_csv: str | Path | None = None,
+    responses_csv: str | Path | None = None,
     fills_csv: str | Path | None = None,
     traded_instruments: Sequence[str] = (),
     signal_specs: Sequence[Mapping[str, Any]] = (),
@@ -80,28 +81,21 @@ def _annotate_viewer_trace(
     trace["simulation_actions"] = []
     trace["simulation_responses"] = []
     trace["simulation_fills"] = []
-    if actions_csv is not None:
-        action_path = Path(actions_csv)
+    action_path = Path(actions_csv) if actions_csv is not None else None
+    if action_path is not None:
         actions = _simulation_actions_from_csv(action_path)
         _attach_simulation_records_to_trace(trace, actions)
         trace["simulation_actions_source"] = str(action_path)
         trace["simulation_actions"] = actions
-        fills_path = _simulation_fills_path(fills_csv, action_path)
-        if fills_path is not None:
-            responses = _simulation_responses_from_csv(fills_path)
-            _attach_simulation_records_to_trace(trace, responses)
-            trace["simulation_responses_source"] = str(fills_path)
-            trace["simulation_responses"] = responses
-            fills = _simulation_fills_from_csv(fills_path)
-            _attach_simulation_records_to_trace(trace, fills)
-            trace["simulation_fills_source"] = str(fills_path)
-            trace["simulation_fills"] = fills
-    elif fills_csv is not None:
-        fills_path = Path(fills_csv)
-        responses = _simulation_responses_from_csv(fills_path)
+    responses_path, fills_path = _simulation_response_paths(
+        responses_csv, fills_csv, action_path
+    )
+    if responses_path is not None:
+        responses = _simulation_responses_from_csv(responses_path)
         _attach_simulation_records_to_trace(trace, responses)
-        trace["simulation_responses_source"] = str(fills_path)
+        trace["simulation_responses_source"] = str(responses_path)
         trace["simulation_responses"] = responses
+    if fills_path is not None:
         fills = _simulation_fills_from_csv(fills_path)
         _attach_simulation_records_to_trace(trace, fills)
         trace["simulation_fills_source"] = str(fills_path)
@@ -309,17 +303,44 @@ def _strategy_path_from_simulation_config(simulation_path: Path) -> Path | None:
     return strategy_path if strategy_path.is_file() else None
 
 
-def _simulation_fills_path(
+def _simulation_response_paths(
+    responses_csv: str | Path | None,
     fills_csv: str | Path | None,
-    actions_csv: Path,
-) -> Path | None:
-    if fills_csv is not None:
-        return Path(fills_csv)
+    actions_csv: Path | None,
+) -> tuple[Path | None, Path | None]:
+    """The files to read responses and fills from.
+
+    A simulation writes fills to ``fills.csv`` and every other response to
+    ``responses.csv``; one from before it did has both in ``responses.csv``.
+    Files named here are the only ones read, so a file a run did not ask for,
+    perhaps a stale one from an earlier run in the same directory, is not
+    mistaken for its own. Responses come from ``responses_csv``, else from
+    ``fills_csv`` in case it is such an older file (a ``fills.csv`` holds
+    none). Only when neither is named are both found beside ``actions_csv``.
+    """
+    fills = Path(fills_csv) if fills_csv is not None else None
+    if responses_csv is not None:
+        return Path(responses_csv), fills
+    if fills is not None:
+        return fills, fills
+    if actions_csv is None:
+        return None, None
     responses_sibling = actions_csv.with_name("responses.csv")
-    if responses_sibling.is_file():
-        return responses_sibling
-    fills_sibling = actions_csv.with_name("fills.csv")
-    return fills_sibling if fills_sibling.is_file() else None
+    return (
+        responses_sibling if responses_sibling.is_file() else None,
+        _sibling_fills_csv(actions_csv),
+    )
+
+
+def _sibling_fills_csv(actions_csv: Path) -> Path | None:
+    """The fills beside ``actions_csv``: a simulation writes them to
+    ``fills.csv``; one from before it did has them as ``fill`` rows in
+    ``responses.csv``."""
+    for name in ("fills.csv", "responses.csv"):
+        sibling = actions_csv.with_name(name)
+        if sibling.is_file():
+            return sibling
+    return None
 
 
 def _simulation_actions_from_csv(path: Path) -> list[JsonObject]:

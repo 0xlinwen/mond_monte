@@ -6,8 +6,8 @@ use crate::{
 use algo_mm_core::{BookEvent, InstrumentId};
 use algo_mm_execution::OrderEvent;
 use algo_mm_post_trade::{
-    ActionRecord, ActionType, BboRecord, CsvPostTradeWriter, FillRecord, PostTradeRecord,
-    PostTradeResponseRecord, PostTradeSink,
+    ActionRecord, ActionType, BboRecord, FillRecord, PostTradeRecord, PostTradeResponseRecord,
+    PostTradeSink, SimulationCsvWriter,
 };
 use algo_mm_strategy::StrategyEngine;
 use anyhow::{Context, Result};
@@ -16,8 +16,6 @@ use std::{
     fs::File,
     io::{self, BufWriter},
 };
-
-pub(crate) type SimulationCsvWriter = CsvPostTradeWriter<BufWriter<File>, BufWriter<File>>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SimulationOutputCounts {
@@ -30,7 +28,7 @@ pub(crate) struct SimulationOutputCounts {
 }
 
 pub(crate) struct SimulationPostTradeSink {
-    writer: SimulationCsvWriter,
+    writer: SimulationCsvWriter<BufWriter<File>>,
     summary: SimulationSummaryBuilder,
     counts: SimulationOutputCounts,
     instruments_by_internal_order_id: BTreeMap<String, InstrumentId>,
@@ -39,9 +37,10 @@ pub(crate) struct SimulationPostTradeSink {
 impl SimulationPostTradeSink {
     pub(crate) fn create(output: &OutputSpec, engine: &StrategyEngine) -> io::Result<Self> {
         Ok(Self {
-            writer: CsvPostTradeWriter::create_buffered(
-                &output.actions_csv,
-                &output.responses_csv,
+            writer: SimulationCsvWriter::create(
+                output.actions_csv.as_deref(),
+                output.responses_csv.as_deref(),
+                output.fills_csv.as_deref(),
             )?,
             summary: SimulationSummaryBuilder::from_engine(engine),
             counts: SimulationOutputCounts::default(),
