@@ -8,10 +8,12 @@
   it fills the order.
 - **A drop no trade explains is a cancel,** and the share taken from ahead of
   ours is `(ahead / level) ^ level_cancel_ahead_exponent` (default 2), so
-  cancels come mostly from the back of the level.
+  cancels come mostly from the back of the level. A drop the size of an
+  order that joined behind ours is that order leaving again, from behind.
 - **A book message showing the other side through a resting order of ours
   fills it,** at its own price, from only what those levels hold. A crossed
-  book message fills nothing.
+  book message fills nothing, and on Lighter neither does one crossing an
+  order whose cancel or modify is already in flight.
 - **On Coinbase and Hyperliquid the book can lead its trades.** A drop still
   counts as a cancel, but a trade within the venue's book lead that the drop
   explains is the same trade: the cancel share goes back and the trade takes
@@ -91,6 +93,22 @@ The share of a cancel that was ahead of ours is `(ahead / level) ^ k`, with
 - **Bounded by the queue:** no more than was ahead, and at least whatever
   exceeded the quantity behind. A cancel with nothing behind ours was all
   ahead of it.
+- **An order leaving again is from behind.** The simulator remembers the
+  sizes of the latest eight rises of the level since ours joined: orders
+  that joined behind it. A drop within 1% of one of them is taken as that
+  order leaving again, so it leaves the quantity ahead of ours as it was.
+  The 1% allows for the level's change netting other orders too. Joins are
+  forgotten once they add up to more than the level holds behind ours.
+  - **Why:** a market maker requoting between two prices leaves a level and
+    comes back again and again, each time at the back. Its first exit may be
+    from ahead of ours; every later one is from behind. Split by the share
+    ahead instead, each round trip took a share of the queue ahead of ours,
+    and a few moved it toward the front. On Lighter MON (2026-11-25), a
+    246,000 MON order moved from our bid's price to the next one down and
+    back four times in five seconds. Its first exit really was from ahead
+    of ours, leaving 114,000 MON ahead; its next three, all from behind,
+    took that to 64,000, and 80,000 MON then traded at our price and filled
+    us. With the 114,000 still ahead, it would not have.
 - **An approximation.** The venue removed whole orders, each either ahead of
   ours or behind it; the levels give no way to tell which, so the cancel is
   split by a fraction.
@@ -126,6 +144,21 @@ prints for it, since the venue had no order of ours to trade with.
 - **A crossed book fills nothing.** If the message's own best bid is at or
   above its best ask, it says nothing about which side is stale, and the real
   orders ahead of ours would have met the crossing order first.
+- **On Lighter, not an order we were already canceling.** If a cancel or
+  modify of ours was in flight when the book message came, the order is not
+  filled.
+  We were racing the other side's order, and the levels cannot say which got
+  there first. Where the order that came to rest was post-only, as makers
+  repricing onto our price usually are, the venue refused it on meeting
+  ours. An order we were not trying to move would have rested there to meet
+  it, and fills. On Lighter a post-only order pays no speed bump, where any
+  other order waits 300 ms on a Standard account, so its makers' quotes are
+  post-only. Other level venues keep the plain rule.
+  - **Why:** on Lighter MON (2026-11-25), before this rule, 78% of a
+    Quoter's simulated fills came from book messages with no trade printing,
+    at about −8 bps markout, against +5 bps for the fills trades explained:
+    makers moving their quotes onto ours as the book slid, while our cancels
+    were on their way.
 
 ## Crossing and post-only
 

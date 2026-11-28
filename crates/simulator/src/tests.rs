@@ -2076,6 +2076,42 @@ fn a_level_change_priced_through_an_order_fills_it() {
     assert_eq!(ahead(&simulator, "bid"), Some(0.0));
 }
 
+/// A bid of ours with a cancel in flight, then an ask coming to rest through
+/// it; returns what filled.
+fn cross_while_canceling(instrument: &str) -> Vec<(String, f64)> {
+    let mut simulator =
+        OrderBookExchangeSimulator::new(instrument, OrderBookExchangeSimulatorConfig::new(0, 5));
+    level_changes(
+        &mut simulator,
+        MS,
+        &[(Side::Buy, 100.0, 5.0), (Side::Sell, 101.0, 1.0)],
+    );
+    simulator
+        .submit_order(2 * MS, GenericOrder::new("bid", Side::Buy, 100.0, 2.0))
+        .unwrap();
+    simulator.advance_to(2 * MS);
+    simulator.poll_events();
+    simulator
+        .cancel_order(3 * MS, GenericCancel::new("bid", None))
+        .unwrap();
+    level_changes(&mut simulator, 4 * MS, &[(Side::Sell, 99.9, 1.5)]);
+    filled_quantities(&simulator.poll_events())
+}
+
+/// On Lighter, an ask coming to rest through a bid of ours whose cancel is
+/// already in flight fills nothing: we were racing it, and a post-only ask
+/// would have been refused on meeting ours.
+#[test]
+fn on_lighter_a_change_through_an_order_being_canceled_fills_nothing() {
+    assert!(cross_while_canceling("LIGHTER.BTCUSDCP").is_empty());
+}
+
+/// Elsewhere the cross fills the order, cancel or not.
+#[test]
+fn elsewhere_a_change_through_an_order_being_canceled_fills_it() {
+    assert_eq!(cross_while_canceling(BYBIT), vec![("bid".to_owned(), 1.5)]);
+}
+
 /// A book whose own levels cross says nothing about which side is stale, so
 /// it fills nothing: the ask would have met the real bid ahead of ours first.
 #[test]
