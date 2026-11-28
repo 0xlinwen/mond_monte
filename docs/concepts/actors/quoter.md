@@ -11,7 +11,7 @@
   side, but wider** by `prop_skew_entry_widen` (default `0`: no widening). At
   `iterations_max` that side stops.
 - **`price_change_mode` sequences a reprice** (default `cancel_and_submit`).
-  `modify` needs a venue with a native modify (Crystal, Perpl, the simulator),
+  `modify` needs a venue with a native modify (Crystal, Perpl, Hyperliquid),
   or KURU2 with `post_only`, and a single level.
 - **`num_levels > 1` rests a ladder** spaced by `level_spacing`. The band
   applies to the innermost order; while it holds, the ladder holds.
@@ -168,12 +168,16 @@ The Quoter above, with fair value `5.00`, tick `0.0001`, and the Strategy long
 | `submit_then_cancel` | Submit the new order first. The old one stays live, and no other replacement is sent while the new one is pending. Once it is accepted, cancel stale same-side orders by internal order ID. |
 | `modify` | One request cancels the old order and submits the new price and size as a new order. Until the venue answers, the old order cannot be canceled or modified again. |
 
-`modify` needs a venue with a native modify: Crystal, Perpl, and the
-simulator. On KURU2 it needs `post_only: true`: the venue then sends each
-modify as one in-place `replaceBySlotPacked`, one transaction where a
-cancel-then-submit reprice costs two. Startup rejects a `modify` Quoter on any
-other venue; see
-[Order Management](../order-management.md#modifies).
+`modify` needs a venue with a native modify: Crystal, Perpl, and Hyperliquid.
+On KURU2 it needs `post_only: true`: the venue then sends each modify as one
+in-place `replaceBySlotPacked`, one transaction where a cancel-then-submit
+reprice costs two. Strategy validation, live and in simulation, rejects a
+`modify` Quoter on any other venue, from the venue capability table; see
+[Order Management](../order-management.md#modifies). On Hyperliquid the Quoter
+can reprice again before its last modify is answered
+([pipelined modifies](../order-management.md#pipelined-modifies)), and each
+reprice spends one action of the address budget where `cancel_and_submit`
+spends two.
 
 ## Levels
 

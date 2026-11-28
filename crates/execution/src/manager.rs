@@ -7,6 +7,7 @@ use crate::{
     OrderRequest, OrderStatus, ReplaceOrderRequest, SubmitOrderRequest,
 };
 use algo_mm_actors::{ActorOrderStatus, InFlightIoc, OrderIntent, RestingOrder};
+use algo_mm_core::venue_capabilities::venue_capabilities_for_instrument;
 use algo_mm_core::{
     ActorId, InstrumentId, InternalOrderId, OrderType, Side, StrategyId, TimeInForce, Timestamp,
 };
@@ -579,7 +580,13 @@ impl OrderManager {
             });
         }
 
-        parent.status = OrderStatus::PendingCancel;
+        // A pipelined modify replaces an order whose own modify is unanswered:
+        // it is cancelled before its ack, as a cancel of a pending submit is.
+        parent.status = if parent.status == OrderStatus::PendingSubmit {
+            OrderStatus::PendingSubmitAndCancel
+        } else {
+            OrderStatus::PendingCancel
+        };
         parent.updated_timestamp = timestamp;
         let cancel = cancel_request(parent, timestamp);
         let draft = OrderDraft {
@@ -615,8 +622,19 @@ impl OrderManager {
 
     /// A replace cancels its parent, so the parent must be cancelable too: a
     /// venue that cancels by venue order ID needs the ack first.
+    ///
+    /// On a venue that pipelines modifies (the venue capability table), the
+    /// new order of a modify can be modified again before the venue answers:
+    /// the venue applies the second modify to whichever order the first one
+    /// left. Any other order must be resting.
     fn is_replaceable(&self, order: &LiveOrder) -> bool {
-        order.is_modifiable() && self.is_cancelable(order)
+        let modifiable = order.is_modifiable()
+            || (order.status == OrderStatus::PendingSubmit
+                && order.parent_internal_order_id.is_some()
+                && order.order_type == OrderType::Limit
+                && order.time_in_force == TimeInForce::Gtc
+                && venue_capabilities_for_instrument(&order.instrument).pipelines_modifies());
+        modifiable && self.is_cancelable(order)
     }
 
     fn is_cancelable(&self, order: &LiveOrder) -> bool {

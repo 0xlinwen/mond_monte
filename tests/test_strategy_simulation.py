@@ -426,25 +426,25 @@ class StrategySimulationTests(unittest.TestCase):
                     stats["num_submit_attempts"]
                     for stats in expected_result["instr_stats"].values()
                 ),
-                73,
+                34,
             )
             self.assertEqual(
                 sum(
                     stats["num_cancel_successes"]
                     for stats in expected_result["instr_stats"].values()
                 ),
-                33,
+                22,
             )
             self.assertEqual(
                 sum(stats["num_fills"] for stats in expected_result["instr_stats"].values()),
-                38,
+                10,
             )
             self.assertEqual(
                 {
                     instrument: stats["ending_position"]
                     for instrument, stats in expected_result["instr_stats"].items()
                 },
-                {"KURU1.MONUSDC": -24000.0, "PERPL.MONAUSDP": 14000.0},
+                {"KURU1.MONUSDC": -10000.0, "PERPL.MONAUSDP": 0.0},
             )
             self.assertEqual(
                 {
@@ -453,7 +453,7 @@ class StrategySimulationTests(unittest.TestCase):
                 },
                 {"KURU1.MONUSDC": 0.018755, "PERPL.MONAUSDP": 0.018755},
             )
-            self.assertAlmostEqual(expected_result["pnl"], 1.5959999999999184)
+            self.assertAlmostEqual(expected_result["pnl"], 0.16200000000000614)
             self.assert_matches_fixture(tmp_path, expected_dir, "actions.csv")
             self.assert_matches_fixture(tmp_path, expected_dir, "responses.csv")
             self.assert_matches_fixture(tmp_path, expected_dir, "fills.csv")
@@ -475,7 +475,10 @@ class StrategySimulationTests(unittest.TestCase):
                 for row in response_rows
                 if row["response_type"] == "fill"
             }
-            self.assertEqual(fill_instruments, {"KURU1.MONUSDC", "PERPL.MONAUSDP"})
+            # The Perpl Quoter is post-only, as Perpl requires, and rests
+            # without a fill in this minute; the KURU1 fills still skew it
+            # through the global position.
+            self.assertEqual(fill_instruments, {"KURU1.MONUSDC"})
 
     def test_kuru_perpl_post_only_simulation_has_no_aggressive_volume(self) -> None:
         cargo = shutil.which("cargo")
@@ -757,13 +760,13 @@ class StrategySimulationTests(unittest.TestCase):
             ],
         )
 
-    def test_kuru_coinbase_modify_quoter_simulation_matches_fixtures(self) -> None:
+    def test_perpl_coinbase_modify_quoter_simulation_matches_fixtures(self) -> None:
         cargo = shutil.which("cargo")
         if cargo is None:
             self.skipTest("cargo is required to run the Rust simulation backend")
 
         expected_dir = (
-            self.FIXTURES / "simulations/kuru_coinbase_modify_2026-06-29_010000_011457"
+            self.FIXTURES / "simulations/perpl_coinbase_modify_2026-06-29_010000_011457"
         )
         with TemporaryDirectory() as tmp:
             output = SimulationOutput(Path(tmp), SIMULATION_CSVS)
@@ -784,20 +787,19 @@ class StrategySimulationTests(unittest.TestCase):
                 expected_dir, json.dumps(result.summary)
             )
             self.assert_summary_pnl_identity(result.summary)
-            stats = result.summary["instr_stats"]["KURU1.MONUSDC"]
-            # A modify is a submit attempt and a cancel attempt: 17 plain
-            # submits and 7 plain cancels alongside 174 modifies.
-            self.assertEqual(stats["num_submit_attempts"], 191)
-            self.assertEqual(stats["num_cancel_attempts"], 181)
-            # Four rejected new orders: three post-only crossings and one
-            # whose parent had already left the book. Only the first three
-            # count toward the submit-reject policy, but the summary counts
-            # every rejected response.
+            stats = result.summary["instr_stats"]["PERPL.MONAUSDP"]
+            # A modify is a submit attempt and a cancel attempt: 12 plain
+            # submits and 11 plain cancels alongside 171 modifies.
+            self.assertEqual(stats["num_submit_attempts"], 183)
+            self.assertEqual(stats["num_cancel_attempts"], 182)
+            # Four post-only crossings: Perpl's `Change` does both or
+            # neither, so each rejects the new order and rolls back the
+            # parent's cancel, leaving the parent resting.
             self.assertEqual(stats["num_submit_rejects"], 4)
-            self.assertEqual(stats["num_cancel_rejects"], 0)
-            self.assertEqual(stats["num_fills"], 7)
+            self.assertEqual(stats["num_cancel_rejects"], 4)
+            self.assertEqual(stats["num_fills"], 1)
             self.assertEqual(stats["aggr_volume"], 0.0)
-            self.assertEqual(stats["ending_position"], -3_979.942348)
+            self.assertEqual(stats["ending_position"], -103.0)
             self.assert_matches_path(output.actions_csv, expected_dir / "actions.csv")
             self.assert_matches_path(output.responses_csv, expected_dir / "responses.csv")
             self.assert_matches_path(output.fills_csv, expected_dir / "fills.csv")
@@ -810,7 +812,7 @@ class StrategySimulationTests(unittest.TestCase):
                 {"submit", "modify", "cancel"},
             )
             modifies = [row for row in action_rows if row["action_type"] == "modify"]
-            self.assertEqual(len(modifies), 174)
+            self.assertEqual(len(modifies), 171)
             self.assertEqual(
                 {(row["order_type"], row["time_in_force"]) for row in modifies},
                 {("limit", "gtc")},
@@ -832,20 +834,18 @@ class StrategySimulationTests(unittest.TestCase):
                 for row in response_rows
                 if row["response_type"] in ("rejected", "cancel_rejected")
             ]
-            # Replace outcomes this window reaches: the new order rests, or
-            # the parent had already left the book. A replace that rolls back
-            # and leaves the parent is covered by the simulator's unit tests
-            # (`post_only_replace_that_would_cross_leaves_the_parent_resting`);
-            # here every post-only crossing that used to roll one back crossed
-            # an order the stale-order rule now removes.
+            # Replace outcomes this window reaches: the new order rests, or the
+            # replace rolls back and leaves the parent. A replace whose parent
+            # had already left the book is covered by the simulator's unit
+            # tests (`replace_of_a_filled_order_rejects_only_the_new_order`).
             self.assertEqual(
                 {
                     detail: reject_details.count(detail)
                     for detail in set(reject_details)
                 },
                 {
-                    "post_only_would_cross_resting_liquidity": 3,
-                    "replaced order already left the book": 1,
+                    "post_only_would_cross_resting_liquidity": 4,
+                    "atomic cancel/replace batch reverted": 4,
                 },
             )
             # Each modify cancels its parent, so almost every cancel
@@ -860,8 +860,8 @@ class StrategySimulationTests(unittest.TestCase):
                 for row in response_rows
                 if row["response_type"] == "cancel_accepted"
             }
-            self.assertEqual(len(cancel_action_ids), 7)
-            self.assertEqual(len(cancel_accepted_ids - cancel_action_ids), 173)
+            self.assertEqual(len(cancel_action_ids), 11)
+            self.assertEqual(len(cancel_accepted_ids - cancel_action_ids), 167)
 
     def test_kuru_coinbase_levels_quoter_simulation_matches_fixtures(self) -> None:
         cargo = shutil.which("cargo")
@@ -1269,12 +1269,12 @@ class StrategySimulationTests(unittest.TestCase):
             )
             self.assert_summary_pnl_identity(result.summary)
             stats = result.summary["instr_stats"]["PERPL.MONAUSDP"]
-            self.assertEqual(stats["num_submit_attempts"], 598)
+            self.assertEqual(stats["num_submit_attempts"], 599)
             self.assertEqual(stats["num_cancel_successes"], 576)
             self.assertEqual(stats["num_fills"], 21)
             self.assertEqual(stats["ending_position"], 8.0)
             self.assertEqual(stats["ending_mark_price"], 0.018885)
-            self.assertAlmostEqual(result.summary["pnl"], -0.06737999999999988)
+            self.assertAlmostEqual(result.summary["pnl"], -0.04058000000000017)
             self.assert_matches_path(output.actions_csv, expected_dir / "actions.csv")
             self.assert_matches_path(output.responses_csv, expected_dir / "responses.csv")
             self.assert_matches_path(output.fills_csv, expected_dir / "fills.csv")
@@ -1842,7 +1842,8 @@ class StrategySimulationTests(unittest.TestCase):
         stats and the responses for the venue's own checks: fills come at the
         order's price and side, for no more than its size, and only post-only
         orders crossing the book are rejected, against the venue's liquidity
-        or what our orders already took from it.
+        or what our orders already took from it. A `modify` Quoter's new order
+        is also rejected when the order it replaces has already left the book.
         """
         cargo = shutil.which("cargo")
         if cargo is None:
@@ -1917,6 +1918,11 @@ class StrategySimulationTests(unittest.TestCase):
             filled[fill["internal_order_id"]] += float(fill["quantity"])
         self.assertLessEqual(max(filled.values()), 0.001 + 1e-12)
         for reject in (row for row in responses if row["response_type"] == "rejected"):
+            if (
+                quoter["price_change_mode"] == "modify"
+                and reject["response_detail"] == "replaced order already left the book"
+            ):
+                continue
             self.assertIn(
                 reject["response_detail"],
                 {
@@ -1983,21 +1989,35 @@ class StrategySimulationTests(unittest.TestCase):
     def test_hyperliquid_btcusdcp_simulation_matches_fixtures(self) -> None:
         """HYPERLIQUID.BTCUSDCP, a level venue that sends an image of 20
         levels a side, each block's a tenth of a millisecond before that
-        block's trades.
+        block's trades. The Quoter reprices with modifies, which Hyperliquid
+        lets it send before the last one is answered.
 
-        11 fills on a $1 tick, 6 of them from images showing the other side
-        at or through our quotes. 13 of 32 orders join behind real quantity.
-        Post-only orders sent as the price moves through our quotes are
-        rejected, and after three on a side within ten seconds the strategy
-        holds that side for 30 seconds: the Quoter quotes neither side from
-        02:30:47.740 to 02:31:10.909.
+        11 fills on a $1 tick, 17 submits and 58 modifies. Seven submits
+        reach the book after the price has moved through them and are
+        rejected as post-only crossings. Seven modifies name an order that
+        filled before the modify arrived, or the new order of such a modify,
+        and are rejected because it already left the book. Three post-only
+        sells rejected from 02:30:53.426 to 02:30:54.572 hold the sell side for
+        the rest of the minute. No modify crosses in this minute; the
+        simulator's unit tests cover one.
         """
         stats, responses = self.run_level_venue_quoter(
             "hyperliquid_btcusdcp", "HYPERLIQUID.BTCUSDCP"
         )
         self.assertEqual(stats["num_fills"], 11)
         self.assertAlmostEqual(stats["pass_volume"], 0.01)
-        self.assertEqual(stats["num_submit_rejects"], 8)
+        self.assertEqual(stats["num_submit_rejects"], 14)
+        details = Counter(
+            row["response_detail"] for row in responses if row["response_type"] == "rejected"
+        )
+        self.assertEqual(
+            details,
+            {
+                "post_only_would_cross_resting_liquidity": 7,
+                "replaced order already left the book": 7,
+            },
+        )
+
 
     def test_lighter_btcusdcp_simulation_matches_fixtures(self) -> None:
         """LIGHTER.BTCUSDCP, a level venue that sends changes after its
@@ -2143,6 +2163,10 @@ class StrategySimulationTests(unittest.TestCase):
     def _modify_simulation(self, output: SimulationOutput) -> StrategySimulation:
         """A Quoter that reprices with modifies rather than cancel-and-submit.
 
+        It trades Perpl, a venue with a native modify that cancels by the
+        exchange's order ID, so a new order waits for its ack before it can be
+        modified or cancelled (the venue capability table).
+
         The edge, the post-only flag, and the modify latency are picked so the
         run reaches every replace outcome the simulator reports: the new order
         resting in the parent's place, the whole replace rolling back and
@@ -2151,7 +2175,7 @@ class StrategySimulationTests(unittest.TestCase):
         valuation = Midpoint("COINBASE.MONUSD")
         quoter = Quoter(
             valuation=valuation,
-            instrument="KURU1.MONUSDC",
+            instrument="PERPL.MONAUSDP",
             quantity=1000,
             iterations_widen=3,
             iterations_max=3,
@@ -2179,13 +2203,13 @@ class StrategySimulationTests(unittest.TestCase):
             end_ns=self.END_NS,
             output=output,
             simulator=SimulatorConfig(
-                "KURU1.MONUSDC",
+                "PERPL.MONAUSDP",
                 submit_latency_to_md_ms=400,
                 cancel_latency_to_md_ms=400,
                 modify_latency_to_md_ms=800,
             ),
-            instruments=["KURU1.MONUSDC", "COINBASE.MONUSD"],
-            tick_sizes={"KURU1.MONUSDC": 0.000001},
+            instruments=["PERPL.MONAUSDP", "COINBASE.MONUSD"],
+            tick_sizes={"PERPL.MONAUSDP": 0.000001},
         )
 
     def _levels_simulation(self, output: SimulationOutput) -> StrategySimulation:
@@ -2255,6 +2279,8 @@ class StrategySimulationTests(unittest.TestCase):
             prop_skew_exit=0,
             prop_maintain=0,
             price_change_mode="cancel_and_submit",
+            # Perpl refuses resting orders that could take liquidity.
+            post_only=True,
         )
         strategy = Strategy(
             actors=[quoter],
