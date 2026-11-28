@@ -3,8 +3,20 @@
 Recording US equity data from Databento. Shared settings are in
 [Live Recording Setup](README.md).
 
-The recorder subscribes to `MBP-1` for top-of-book updates and `Trades` for
-public trade prints. Set `DATABENTO_API_KEY` in the recorder environment.
+The recorder subscribes to the dataset's top of book and `Trades` for public
+trade prints. Set `DATABENTO_API_KEY` in the recorder environment.
+
+| Dataset | Namespace | Top of book | Trades |
+| --- | --- | --- | --- |
+| `EQUS.MINI` | `EQUSM` | `MBP-1`: a composite of the smaller venues licensed for it; not Nasdaq or NYSE | Its venues' prints, anonymized |
+| `XNAS.BASIC` | `XNASB` | `CMBP-1`: Nasdaq's own best bid and ask | Nasdaq's own prints (publisher 81). The archive also holds PSX, Texas, and the FINRA/Nasdaq TRFs' off-exchange prints (publishers 82 and 83, which can print well away from the book), but the instrument does not carry them, live or in replay |
+
+Both are recorded into the same Avro schema. `CMBP-1` has no sequence number
+or order counts, so those are recorded as absent and zero. Every row keeps its
+`publisherId`. Which publishers' trades an instrument carries is
+`trade_publishers` on its dataset in `crates/venues/src/databento.rs`; a print
+it does not carry still takes a publisher sequence, published as an empty
+envelope, and never reaches trade-side inference.
 
 ## Recorded instruments
 
@@ -14,13 +26,17 @@ The file lists raw symbols, trimmed and uppercase, and nothing else:
 { "instruments": [{ "raw_symbol": "SPY" }, { "raw_symbol": "QQQ" }] }
 ```
 
-- **`DATABENTO_DATASET`** names the dataset (default `EQUS.MINI`, which every
-  older segment was recorded from). It must be one of the US equity datasets
-  in `EQUITY_DATASETS` (`crates/venues/src/databento.rs`), whose sizes are
-  shares, so Databento instruments need no `instrument-metadata.json` entry.
-- **Instrument ID:** the raw symbol keeping only letters and digits, from the
-  naming rule in `crates/venues/src/databento.rs`. `BRK.B` is
-  `DATABENTO.BRKB`.
+- **`DATABENTO_DATASET`** names the dataset (default `EQUS.MINI`). It must be
+  one of the US equity datasets in `DATASETS` (`crates/venues/src/databento.rs`),
+  whose sizes are shares, so Databento instruments need no
+  `instrument-metadata.json` entry. One recorder records one dataset: to
+  record a second, add another `databento_recorder` unit with
+  `"extra_env": {"DATABENTO_DATASET": "<dataset>"}`.
+- **Instrument ID:** `DB.<namespace>.<symbol>`, from the naming rule in
+  `crates/venues/src/databento.rs`. The namespace is the dataset's (`EQUSM`
+  for `EQUS.MINI`); the symbol is the raw symbol keeping only letters and
+  digits. `BRK.B` in `EQUS.MINI` is `DB.EQUSM.BRKB`, so one symbol recorded
+  from two datasets is two instruments.
 - **No lookup before recording.** Databento's only symbol lookup is its keyed
   historical API. Instead the live recorder exits with an error if the
   gateway reports it could not resolve a raw symbol, or has not sent a symbol
@@ -58,14 +74,44 @@ current BBO, then from the tick rule, so trade signals stay signed.
 
 ```text
 MARKET_DATA_ROOT/
-  databento/
-    events/
-      <raw_symbol>/
-        YYYY/
-          MM/
-            DD/
-              <segment_start_ns>.avro
-              <segment_start_ns>_<stop_ns>.avro
+  db/
+    <namespace, lowercase: equsm>/
+      events/
+        <raw_symbol>/
+          YYYY/
+            MM/
+              DD/
+                <segment_start_ns>.avro
+                <segment_start_ns>_<stop_ns>.avro
 ```
 
-The live bus source is `DATABENTO`.
+Each dataset's recorder locks only its own namespace directory, so two
+datasets record side by side. The live bus source is `DB`, and the symbol
+includes the namespace (`EQUSM.SPY`).
+
+## Renamed archive
+
+Databento markets were first recorded as `DATABENTO.<symbol>` under
+`databento/events/`, all from `EQUS.MINI`.
+`scripts/market_data/rename_databento_archive.py` rewrites such an archive
+to the names above; each step is a dry run without `--apply`:
+
+1. Stop the Databento recorder, so no segment is open.
+2. `rewrite --market-data-root <root>` writes each segment to its new path
+   with a new header (only the header changes: the data blocks are copied
+   byte for byte and checked). Segments recorded before definitions gain one
+   from their sidecar.
+3. `register --market-data-root <root> --database-url <url>` indexes the new
+   segments as `upload_pending` and deletes the old rows, in one transaction.
+   It refuses if the index holds an old segment the rewrite did not produce.
+4. Start the recorder on this build; let the upload timer upload the new
+   segments.
+5. `cleanup --market-data-root <root> --database-url <url> --remote <remote>`
+   waits until every new segment is uploaded, then deletes the old objects
+   and catalog manifests, exports and uploads the manifests of every date the
+   archive covers, and deletes the old local tree.
+
+A research host with its own copy runs `rewrite`, then `cleanup` without
+`--database-url` and `--remote`, which checks the rewrite and deletes only
+the old local tree. The rewrite is deterministic, so its files match the
+uploaded ones byte for byte.

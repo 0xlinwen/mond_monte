@@ -13,8 +13,8 @@ use config::{BackfillConfig, Config, MarketConfig, SymbolCheck, normalize_raw_sy
 use databento::{
     LiveClient,
     dbn::{
-        Action as DbnAction, Mbp1Msg, PitSymbolMap, SType, Schema as DbnSchema, Side as DbnSide,
-        TradeMsg,
+        Action as DbnAction, Cmbp1Msg, Mbp1Msg, PitSymbolMap, SType, Schema as DbnSchema,
+        Side as DbnSide, TradeMsg,
         decode::{DbnDecoder, DecodeRecord},
     },
     live::Subscription,
@@ -27,6 +27,16 @@ mod config;
 
 /// How long after the live session starts every raw symbol must be mapped.
 const SYMBOL_MAPPING_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The schema carrying `dataset`'s best bid and ask. Nasdaq Basic offers
+/// only the consolidated `cmbp-1`, whose quotes are Nasdaq's own; the
+/// others offer `mbp-1`.
+fn book_schema(dataset: &str) -> DbnSchema {
+    match dataset {
+        "XNAS.BASIC" => DbnSchema::Cmbp1,
+        _ => DbnSchema::Mbp1,
+    }
+}
 
 /// The dataset whose live sessions map no symbols when started in
 /// [`closed_until`]'s window.
@@ -56,10 +66,10 @@ pub async fn run_from_env() -> Result<()> {
     dotenv().ok();
 
     let config = Config::from_env()?;
-    // One writer per venue tree; a backfill uses its own staging root. Claimed
+    // One writer per dataset tree; a backfill uses its own staging root. Claimed
     // here rather than in `Config::from_env`, which the config watcher re-runs:
     // a second claim opens a second descriptor and conflicts with our own lock.
-    crate::archive_lock::claim(&config.data_dir)?;
+    crate::archive_lock::claim_category(&config.data_dir, &config.namespace_dir)?;
     let schema = Box::leak(Box::new(
         AvroSchema::parse_str(include_str!("../schemas/databento_market_event.avsc"))
             .context("failed to parse Databento Avro schema")?,
@@ -71,7 +81,7 @@ pub async fn run_backfill_from_env() -> Result<()> {
     dotenv().ok();
 
     let config = BackfillConfig::from_env()?;
-    crate::archive_lock::claim(&config.data_dir)?;
+    crate::archive_lock::claim_category(&config.data_dir, &config.namespace_dir)?;
     let schema = Box::leak(Box::new(
         AvroSchema::parse_str(include_str!("../schemas/databento_market_event.avsc"))
             .context("failed to parse Databento Avro schema")?,
@@ -102,7 +112,7 @@ impl App {
                         writer: new_background(
                             schema,
                             config.avro_codec.codec(),
-                            config.data_dir.clone(),
+                            config.data_dir.join(&config.namespace_dir),
                             market,
                             recording_start_ns,
                             config.segment_duration,
@@ -155,12 +165,17 @@ impl App {
             .subscribe(
                 Subscription::builder()
                     .symbols(symbols.clone())
-                    .schema(DbnSchema::Mbp1)
+                    .schema(book_schema(&self.config.dataset))
                     .stype_in(SType::RawSymbol)
                     .build(),
             )
             .await
-            .context("failed to subscribe Databento MBP-1")?;
+            .with_context(|| {
+                format!(
+                    "failed to subscribe Databento {}",
+                    book_schema(&self.config.dataset)
+                )
+            })?;
         client
             .subscribe(
                 Subscription::builder()
@@ -214,6 +229,8 @@ impl App {
                     };
                     if let Some(mbp1) = record.get::<Mbp1Msg>() {
                         self.handle_mbp1(&symbol_map, mbp1)?;
+                    } else if let Some(cmbp1) = record.get::<Cmbp1Msg>() {
+                        self.handle_cmbp1(&symbol_map, cmbp1)?;
                     } else if let Some(trade) = record.get::<TradeMsg>() {
                         self.handle_trade(&symbol_map, trade)?;
                     } else {
@@ -235,6 +252,14 @@ impl App {
             return Ok(());
         };
         market.append_event(DatabentoEvent::from_mbp1(&raw_symbol, msg)?)
+    }
+
+    fn handle_cmbp1(&mut self, symbol_map: &PitSymbolMap, msg: &Cmbp1Msg) -> Result<()> {
+        let raw_symbol = self.raw_symbol_for(symbol_map, msg.hd.instrument_id)?;
+        let Some(market) = self.markets.get_mut(&raw_symbol) else {
+            return Ok(());
+        };
+        market.append_event(DatabentoEvent::from_cmbp1(&raw_symbol, msg)?)
     }
 
     fn handle_trade(&mut self, symbol_map: &PitSymbolMap, msg: &TradeMsg) -> Result<()> {
@@ -298,7 +323,7 @@ impl BackfillApp {
         let mut writer = RotatingAvroWriter::new(writer_spec(
             self.schema,
             self.config.avro_codec.codec(),
-            self.config.data_dir.clone(),
+            self.config.data_dir.join(&self.config.namespace_dir),
             market,
             self.config.write_start_ns,
             self.config.segment_duration,
@@ -348,7 +373,7 @@ impl BackfillApp {
             self.fetch_schema_events(
                 client,
                 market,
-                DbnSchema::Mbp1,
+                book_schema(&self.config.dataset),
                 chunk_start_ns,
                 chunk_end_ns
             ),
@@ -429,6 +454,17 @@ impl BackfillApp {
                     }
                 }
             }
+            DbnSchema::Cmbp1 => {
+                while let Some(msg) = decoder
+                    .decode_record::<Cmbp1Msg>()
+                    .context("failed to decode Databento CMBP-1 record")?
+                {
+                    let event = DatabentoEvent::from_cmbp1(&market.raw_symbol, msg)?;
+                    if event.ts_event_ns >= chunk_start_ns && event.ts_event_ns < chunk_end_ns {
+                        events.push(event);
+                    }
+                }
+            }
             DbnSchema::Trades => {
                 while let Some(msg) = decoder
                     .decode_record::<TradeMsg>()
@@ -487,6 +523,14 @@ impl MarketRuntime {
                     .unwrap_or_default();
                 vec![LiveMarketDataUpdate::BookSnapshot { bids, asks }]
             }
+            // A trade from a publisher the instrument does not carry (a TRF
+            // print in Nasdaq Basic) is archived but not published as an
+            // update, nor shown to the side inferer: replay skips it too.
+            DatabentoPayload::Trade { .. }
+                if !carries_trade(self.config.dataset, event.publisher_id) =>
+            {
+                Vec::new()
+            }
             DatabentoPayload::Trade { side, price, size } => self
                 .side_inferer
                 .side_for_trade(*side, *price)
@@ -510,7 +554,7 @@ impl MarketRuntime {
         updates: Vec<LiveMarketDataUpdate>,
     ) {
         let meta = LiveEnvelopeMeta::new(
-            "DATABENTO",
+            algo_mm_venues::databento::VENUE,
             self.config.symbol.clone(),
             sequence_number,
             &self.publisher_session_id,
@@ -560,6 +604,33 @@ impl DatabentoEvent {
                 ask_price: level.ask_px_f64(),
                 ask_size: f64::from(level.ask_sz),
                 ask_count: i32::try_from(level.ask_ct).context("ask count exceeds i32")?,
+            },
+        })
+    }
+
+    /// A consolidated top of book. It has no sequence number and no order
+    /// counts, which are recorded as absent and zero; the venue holding each
+    /// side (`bid_pb`, `ask_pb`) is not recorded.
+    fn from_cmbp1(raw_symbol: &str, msg: &Cmbp1Msg) -> Result<Self> {
+        let level = &msg.levels[0];
+        Ok(Self {
+            ts_event_ns: ns_u64_to_i64(msg.hd.ts_event, "ts_event")?,
+            ts_recv_ns: ns_u64_to_i64(msg.ts_recv, "ts_recv")?,
+            publisher_id: i32::from(msg.hd.publisher_id),
+            instrument_id: i64::from(msg.hd.instrument_id),
+            raw_symbol: raw_symbol.to_string(),
+            source_sequence: None,
+            payload: DatabentoPayload::Bbo {
+                action: dbn_action_code(msg.action()?),
+                side: side_from_dbn(msg.side()?),
+                event_price: msg.price_f64(),
+                event_size: f64::from(msg.size),
+                bid_price: level.bid_px_f64(),
+                bid_size: f64::from(level.bid_sz),
+                bid_count: 0,
+                ask_price: level.ask_px_f64(),
+                ask_size: f64::from(level.ask_sz),
+                ask_count: 0,
             },
         })
     }
@@ -666,11 +737,12 @@ enum DatabentoPayload {
     },
 }
 
-/// How a Databento market's archive files are opened.
+/// How a Databento market's archive files are opened. `dataset_root` is
+/// the dataset's tree, `{MARKET_DATA_ROOT}/db/equsm`.
 fn writer_spec(
     schema: &'static AvroSchema,
     codec: Codec,
-    data_dir: PathBuf,
+    dataset_root: PathBuf,
     market: &MarketConfig,
     recording_start_ns: i64,
     segment_duration: Option<Duration>,
@@ -678,11 +750,14 @@ fn writer_spec(
     RotatingWriterSpec {
         schema,
         codec,
-        dataset_dir: data_dir.join("events"),
+        dataset_dir: dataset_root.join("events"),
         market_dir: market.raw_symbol.clone(),
         metadata: vec![
             ("dataset_kind".to_string(), "events".to_string()),
-            ("exchange".to_string(), "databento".to_string()),
+            (
+                "exchange".to_string(),
+                algo_mm_venues::databento::ARCHIVE_DIR.to_string(),
+            ),
             ("raw_symbol".to_string(), market.raw_symbol.clone()),
             ("market_symbol".to_string(), market.symbol.clone()),
             (
@@ -701,7 +776,7 @@ fn writer_spec(
 fn new_background(
     schema: &'static AvroSchema,
     codec: Codec,
-    data_dir: PathBuf,
+    dataset_root: PathBuf,
     market: &MarketConfig,
     recording_start_ns: i64,
     segment_duration: Option<Duration>,
@@ -711,7 +786,7 @@ fn new_background(
         writer_spec(
             schema,
             codec,
-            data_dir,
+            dataset_root,
             market,
             recording_start_ns,
             segment_duration,
@@ -801,6 +876,15 @@ impl DatabentoTradeSideInferer {
             }
         })
     }
+}
+
+/// Whether a trade archived with `publisher_id` is the market data of an
+/// instrument recorded from `dataset`. Live publishing and replay both ask.
+pub(crate) fn carries_trade(
+    dataset: &algo_mm_venues::databento::Dataset,
+    publisher_id: i32,
+) -> bool {
+    u16::try_from(publisher_id).is_ok_and(|publisher_id| dataset.takes_trade(publisher_id))
 }
 
 fn side_from_dbn(side: DbnSide) -> Option<Side> {

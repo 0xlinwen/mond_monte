@@ -2,10 +2,11 @@ use super::continuation::ReplayContinuation;
 use super::recorded_markets::market_dir_name;
 use super::segments::Segments;
 use crate::avro_files::{discover_avro_files, ensure_partition_covers_end};
-use crate::databento::DatabentoTradeSideInferer;
+use crate::databento::{DatabentoTradeSideInferer, carries_trade};
 use algo_mm_core::{InstrumentId, Side, Timestamp};
 use algo_mm_engine::{BookSnapshot, MarketDataPacket, MarketDataUpdate};
 use algo_mm_feed::{BookOrder, FeedBookLevel, TradeUpdate};
+use algo_mm_venues::databento;
 use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -27,7 +28,7 @@ impl DatabentoHistoricalSource {
         mut continuation: Option<&mut ReplayContinuation>,
         #[cfg(feature = "profiling")] mut profile: Option<&mut HistoricalReplayProfile>,
     ) -> Result<Vec<MarketDataPacket>> {
-        let raw_symbol = self.raw_symbol_for_instrument(market_data_root, instrument)?;
+        let (market_dir, dataset) = self.market_dir_for_instrument(market_data_root, instrument)?;
         let start_ns_i64 = i64::try_from(start_ns).context("start_ts exceeds i64")?;
         let end_ns_i64 = i64::try_from(end_ns).context("end_ts exceeds i64")?;
         let mut raw_events = Vec::new();
@@ -42,8 +43,8 @@ impl DatabentoHistoricalSource {
         };
         self.read_events(
             segments,
-            market_data_root,
-            &raw_symbol,
+            &market_dir,
+            dataset,
             start_ns_i64,
             end_ns_i64,
             instrument.as_str(),
@@ -77,41 +78,57 @@ impl DatabentoHistoricalSource {
     fn read_events(
         &self,
         segments: &mut Segments,
-        market_data_root: &Path,
-        raw_symbol: &str,
+        partition_root: &Path,
+        dataset: &databento::Dataset,
         start_ns: i64,
         end_ns: i64,
         dataset_name: &str,
         require_end_coverage: bool,
         events: &mut Vec<DatabentoRawEvent>,
     ) -> Result<()> {
-        let partition_root = market_dir(market_data_root, raw_symbol);
-        let paths = discover_avro_files(&partition_root, start_ns, end_ns)?;
+        let paths = discover_avro_files(partition_root, start_ns, end_ns)?;
         if require_end_coverage {
-            ensure_partition_covers_end(&partition_root, &paths, end_ns, dataset_name)?;
+            ensure_partition_covers_end(partition_root, &paths, end_ns, dataset_name)?;
         }
         segments.retain(&paths);
         for path in &paths {
-            read_events(segments.rows(path)?, start_ns, end_ns, events);
+            read_events(segments.rows(path)?, dataset, start_ns, end_ns, events);
         }
         Ok(())
     }
 
-    /// The raw symbol `instrument` is recorded under, named by its market
-    /// directory's newest segment header or, for segments recorded before
-    /// the header existed, its sidecar.
-    fn raw_symbol_for_instrument(
+    /// The market directory `instrument` is recorded in, and its dataset:
+    /// under the dataset's tree (`db/equsm/events` for `DB.EQUSM.SPY`), the
+    /// one its newest segment header names.
+    fn market_dir_for_instrument(
         &self,
         market_data_root: &Path,
         instrument: &InstrumentId,
-    ) -> Result<String> {
-        let events = market_data_root.join("databento").join("events");
-        market_dir_name(&events, instrument.as_str())?.ok_or_else(|| {
+    ) -> Result<(PathBuf, &'static databento::Dataset)> {
+        let dataset = databento::instrument_namespace(instrument.as_str())
+            .and_then(databento::dataset_for_namespace)
+            .ok_or_else(|| {
+                anyhow!(
+                    "{instrument} is not a Databento instrument: DB.<namespace>.<symbol>, \
+                     with a namespace one of {}",
+                    databento::DATASETS
+                        .iter()
+                        .map(|dataset| dataset.namespace)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })?;
+        let events = market_data_root
+            .join(databento::ARCHIVE_DIR)
+            .join(databento::archive_namespace_dir(dataset))
+            .join("events");
+        let dir = market_dir_name(&events, instrument.as_str())?.ok_or_else(|| {
             anyhow!(
                 "no Databento market recorded under {} for instrument {instrument}",
                 events.display()
             )
-        })
+        })?;
+        Ok((events.join(dir), dataset))
     }
 }
 
@@ -181,11 +198,13 @@ enum DatabentoRawEventKind {
 #[serde(rename_all = "camelCase")]
 struct ArchivedRecord {
     ts_recv_ns: i64,
+    publisher_id: i32,
     payload: DatabentoRawEventKind,
 }
 
 fn read_events(
     records: &[ArchivedRecord],
+    dataset: &databento::Dataset,
     start_ns: i64,
     end_ns: i64,
     events: &mut Vec<DatabentoRawEvent>,
@@ -195,6 +214,14 @@ fn read_events(
         // rather than an exchange clock that can lag or jump.
         let timestamp_ns = record.ts_recv_ns;
         if timestamp_ns < start_ns || timestamp_ns >= end_ns {
+            continue;
+        }
+        // A trade from a publisher the instrument does not carry (a TRF
+        // print in Nasdaq Basic) is archived but is not its market data: it
+        // must not move the side inferer's last trade either.
+        if matches!(record.payload, DatabentoRawEventKind::Trade { .. })
+            && !carries_trade(dataset, record.publisher_id)
+        {
             continue;
         }
         events.push(DatabentoRawEvent {
@@ -224,40 +251,37 @@ fn side_name(side: Side) -> &'static str {
     }
 }
 
-fn market_dir(market_data_root: &Path, raw_symbol: &str) -> PathBuf {
-    market_data_root
-        .join("databento")
-        .join("events")
-        .join(raw_symbol)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_sidecar_names_a_symbol_recorded_before_headers() {
-        let root = std::env::temp_dir().join(format!("databento_sidecar_{}", std::process::id()));
+    fn a_market_is_found_in_its_dataset_tree() {
+        let root = std::env::temp_dir().join(format!("databento_market_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         crate::replay::recorded_markets::write_legacy_market(
-            &root.join("databento/events/SPY"),
-            "databento",
-            "DATABENTO.SPY",
-            serde_json::json!({"raw_symbol": "SPY", "symbol": "SPY"}),
+            &root.join("db/equsm/events/BRK.B"),
+            "db",
+            "DB.EQUSM.BRKB",
+            serde_json::json!({"raw_symbol": "BRK.B"}),
             serde_json::json!({}),
         );
         let source = DatabentoHistoricalSource;
         assert_eq!(
             source
-                .raw_symbol_for_instrument(&root, &InstrumentId::from("DATABENTO.SPY"))
-                .unwrap(),
-            "SPY"
+                .market_dir_for_instrument(&root, &InstrumentId::from("DB.EQUSM.BRKB"))
+                .unwrap()
+                .0,
+            root.join("db/equsm/events/BRK.B")
         );
-        assert!(
-            source
-                .raw_symbol_for_instrument(&root, &InstrumentId::from("DATABENTO.QQQ"))
-                .is_err()
-        );
+        for missing in ["DB.EQUSM.QQQ", "DB.NOPE.BRKB", "DB.BRKB"] {
+            assert!(
+                source
+                    .market_dir_for_instrument(&root, &InstrumentId::from(missing))
+                    .is_err(),
+                "{missing}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -275,7 +299,7 @@ mod tests {
 
         let mut side_inferer = DatabentoTradeSideInferer::default();
         let updates = event
-            .apply_to_updates(InstrumentId::from("DATABENTO.SPY"), &mut side_inferer)
+            .apply_to_updates(InstrumentId::from("DB.EQUSM.SPY"), &mut side_inferer)
             .unwrap();
 
         let snapshot = updates[0]
@@ -300,7 +324,7 @@ mod tests {
 
         let mut side_inferer = DatabentoTradeSideInferer::default();
         let updates = event
-            .apply_to_updates(InstrumentId::from("DATABENTO.SPY"), &mut side_inferer)
+            .apply_to_updates(InstrumentId::from("DB.EQUSM.SPY"), &mut side_inferer)
             .unwrap();
 
         let trade = updates[0].as_trade_update().expect("expected trade update");
@@ -321,7 +345,7 @@ mod tests {
                 ask_size: 200.0,
             },
         }
-        .apply_to_updates(InstrumentId::from("DATABENTO.SPY"), &mut side_inferer)
+        .apply_to_updates(InstrumentId::from("DB.EQUSM.SPY"), &mut side_inferer)
         .unwrap();
         let event = DatabentoRawEvent {
             timestamp_ns: 2,
@@ -333,7 +357,7 @@ mod tests {
         };
 
         let updates = event
-            .apply_to_updates(InstrumentId::from("DATABENTO.SPY"), &mut side_inferer)
+            .apply_to_updates(InstrumentId::from("DB.EQUSM.SPY"), &mut side_inferer)
             .unwrap();
 
         let trade = updates[0].as_trade_update().expect("expected trade update");
@@ -353,7 +377,7 @@ mod tests {
                 size: 40.0,
             },
         }
-        .apply_to_updates(InstrumentId::from("DATABENTO.SPY"), &mut side_inferer)
+        .apply_to_updates(InstrumentId::from("DB.EQUSM.SPY"), &mut side_inferer)
         .unwrap();
         let event = DatabentoRawEvent {
             timestamp_ns: 2,
@@ -365,7 +389,7 @@ mod tests {
         };
 
         let updates = event
-            .apply_to_updates(InstrumentId::from("DATABENTO.SPY"), &mut side_inferer)
+            .apply_to_updates(InstrumentId::from("DB.EQUSM.SPY"), &mut side_inferer)
             .unwrap();
 
         let trade = updates[0].as_trade_update().expect("expected trade update");

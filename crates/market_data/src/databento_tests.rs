@@ -2,10 +2,11 @@ use super::*;
 use crate::test_env::{
     replay_recent, segment_definition, segment_files, segment_rows, with_recorder_env,
 };
+use algo_mm_engine::{MarketDataUpdatePayload, PublicTradeUpdate};
 use algo_mm_venues::databento::MarketDefinition;
 use databento::dbn::{
     ErrorCode, ErrorMsg, Metadata, RecordRef, SymbolMappingMsg,
-    encode::{EncodeRecord, dbn::Encoder},
+    encode::{DbnEncodable, EncodeRecord, dbn::Encoder},
 };
 use serde_json::{Value as JsonValue, json};
 use std::path::Path;
@@ -95,7 +96,7 @@ fn the_recorded_instruments_file_lists_raw_symbols_once() {
         &[],
         "invalid",
     );
-    refused("databento_ids", &[json!("DATABENTO.SPY")], &[], "invalid");
+    refused("databento_ids", &[json!("DB.EQUSM.SPY")], &[], "invalid");
     refused(
         "databento_dataset",
         &[spy.clone()],
@@ -109,14 +110,20 @@ fn the_recorded_instruments_file_lists_raw_symbols_once() {
         |_| {
             let config = Config::from_env().unwrap();
             assert_eq!(config.dataset, "EQUS.MINI");
+            assert_eq!(config.namespace_dir, "equsm");
+            assert!(
+                config.data_dir.ends_with("db"),
+                "{}",
+                config.data_dir.display()
+            );
             let symbols: Vec<&str> = config.markets.iter().map(|m| m.symbol.as_str()).collect();
-            assert_eq!(symbols, ["SPY", "BRKB"]);
+            assert_eq!(symbols, ["EQUSM.SPY", "EQUSM.BRKB"]);
         },
     );
 }
 
 /// A DBN body of `records` for `schema`, as the historical API answers.
-fn dbn_body(schema: DbnSchema, records: &[Mbp1Msg]) -> Vec<u8> {
+fn dbn_body<R: DbnEncodable>(schema: DbnSchema, records: &[R]) -> Vec<u8> {
     let metadata = Metadata::builder()
         .dataset("EQUS.MINI")
         .schema(Some(schema))
@@ -133,28 +140,51 @@ fn dbn_body(schema: DbnSchema, records: &[Mbp1Msg]) -> Vec<u8> {
     body
 }
 
-/// A historical API answering every MBP-1 request with `book` and every
-/// trades request with nothing. Returns its URL.
-async fn fake_historical(book: Mbp1Msg) -> String {
+/// The one top of book a fake historical API serves, in the schema its
+/// dataset offers.
+#[derive(Clone)]
+enum Book {
+    Mbp1(Mbp1Msg),
+    Cmbp1(Cmbp1Msg),
+}
+
+/// A historical API answering a request for its book's schema with the book,
+/// a request for the other book schema with Databento's refusal, and every
+/// trades request with `trades`. Returns its URL.
+async fn fake_historical(book: Book, trades: Vec<TradeMsg>) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
             let book = book.clone();
+            let trades = trades.clone();
             tokio::spawn(async move {
                 let mut buffer = Vec::new();
                 loop {
                     let Some(body) = next_form(&mut stream, &mut buffer).await else {
                         return;
                     };
-                    let response = if body.contains("schema=mbp-1") {
-                        dbn_body(DbnSchema::Mbp1, std::slice::from_ref(&book))
-                    } else {
-                        dbn_body(DbnSchema::Trades, &[])
+                    let response = match (
+                        &book,
+                        body.contains("schema=mbp-1"),
+                        body.contains("schema=cmbp-1"),
+                    ) {
+                        (Book::Mbp1(book), true, _) => {
+                            Ok(dbn_body(DbnSchema::Mbp1, std::slice::from_ref(book)))
+                        }
+                        (Book::Cmbp1(book), _, true) => {
+                            Ok(dbn_body(DbnSchema::Cmbp1, std::slice::from_ref(book)))
+                        }
+                        (_, false, false) => Ok(dbn_body(DbnSchema::Trades, &trades)),
+                        _ => Err(br#"{"detail":{"case":"dataset_schema_not_supported"}}"#.to_vec()),
+                    };
+                    let (status, response) = match response {
+                        Ok(body) => ("200 OK", body),
+                        Err(body) => ("422 Unprocessable Entity", body),
                     };
                     let head = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\n\
+                        "HTTP/1.1 {status}\r\ncontent-type: application/octet-stream\r\n\
                          content-length: {}\r\n\r\n",
                         response.len()
                     );
@@ -208,7 +238,7 @@ fn a_backfill_carries_the_definition_and_replays_by_it() {
     book.levels[0].bid_sz = 300;
     book.levels[0].ask_px = 101_750_000_000;
     book.levels[0].ask_sz = 200;
-    let historical_url = runtime.block_on(fake_historical(book));
+    let historical_url = runtime.block_on(fake_historical(Book::Mbp1(book), Vec::new()));
     let start = (now - 120_000_000_000).to_string();
     let end = (now - 60_000_000_000).to_string();
     with_symbols(
@@ -227,17 +257,104 @@ fn a_backfill_carries_the_definition_and_replays_by_it() {
         |root| {
             runtime.block_on(run_backfill_from_env()).unwrap();
             let market_data = root.join("market_data");
-            let files = segment_files(&market_data.join("databento/events/AAPL"));
+            let files = segment_files(&market_data.join("db/equsm/events/AAPL"));
             assert_eq!(files.len(), 1, "{files:?}");
             let definition: MarketDefinition = segment_definition(&files[0]);
             let rows = segment_rows(&files[0]);
-            assert_eq!(definition.instrument, "DATABENTO.AAPL");
+            assert_eq!(definition.instrument, "DB.EQUSM.AAPL");
             assert_eq!(definition.dataset, "EQUS.MINI");
             assert_eq!(rows, 1, "the one book");
 
-            let packets = replay_recent(&market_data, "DATABENTO.AAPL").unwrap();
+            let packets = replay_recent(&market_data, "DB.EQUSM.AAPL").unwrap();
             assert_eq!(packets.len(), 1, "the one book");
-            let error = replay_recent(&market_data, "DATABENTO.NOPE").unwrap_err();
+            let error = replay_recent(&market_data, "DB.EQUSM.NOPE").unwrap_err();
+            assert!(
+                format!("{error:#}").contains("no Databento market recorded under"),
+                "{error:#}"
+            );
+        },
+    );
+}
+
+/// Nasdaq Basic offers its top of book only as `cmbp-1`: a backfill asks for
+/// that, records it as every other dataset's book, and names the market in
+/// the dataset's namespace, beside the same symbol from EQUS.MINI. It
+/// archives every print, but replays only Nasdaq's own.
+#[test]
+fn a_nasdaq_basic_backfill_records_its_consolidated_book() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let now = now_timestamp_ns().unwrap();
+    let ts = u64::try_from(now - 90_000_000_000).unwrap();
+    let mut book = Cmbp1Msg::default_for_schema(DbnSchema::Cmbp1);
+    book.hd.ts_event = ts;
+    book.ts_recv = ts;
+    book.hd.instrument_id = 7;
+    book.hd.publisher_id = 93;
+    book.action = b'A' as std::ffi::c_char;
+    book.side = b'B' as std::ffi::c_char;
+    book.price = 87_510_000_000;
+    book.size = 16;
+    book.levels[0].bid_px = 87_510_000_000;
+    book.levels[0].bid_sz = 16;
+    book.levels[0].bid_pb = 81;
+    book.levels[0].ask_px = 87_530_000_000;
+    book.levels[0].ask_sz = 100;
+    book.levels[0].ask_pb = 81;
+    // A Nasdaq print, and a TRF print far from the book.
+    let trade = |publisher_id: u16, price: i64, offset: u64| {
+        let mut trade = TradeMsg::default();
+        trade.hd.ts_event = ts + offset;
+        trade.ts_recv = ts + offset;
+        trade.hd.instrument_id = 7;
+        trade.hd.publisher_id = publisher_id;
+        trade.action = b'T' as std::ffi::c_char;
+        trade.side = b'N' as std::ffi::c_char;
+        trade.price = price;
+        trade.size = 10;
+        trade
+    };
+    let trades = vec![trade(81, 87_520_000_000, 1), trade(82, 90_085_000_000, 2)];
+    let historical_url = runtime.block_on(fake_historical(Book::Cmbp1(book), trades));
+    let start = (now - 120_000_000_000).to_string();
+    let end = (now - 60_000_000_000).to_string();
+    with_symbols(
+        "databento_backfill_xnas_basic",
+        &[json!({"raw_symbol": "ANT"})],
+        &[
+            ("DATABENTO_DATASET", Some("XNAS.BASIC")),
+            ("DATABENTO_API_KEY", Some("db-test")),
+            ("DATABENTO_HISTORICAL_URL", Some(historical_url.as_str())),
+            ("WRITE_START_NS", Some(start.as_str())),
+            ("WRITE_END_NS", Some(end.as_str())),
+            ("DATABENTO_BACKFILL_CHUNK_SECONDS", None),
+            ("BACKFILL_CHUNK_SECONDS", None),
+            ("DATABENTO_BACKFILL_REQUEST_PAD_SECONDS", None),
+            ("BACKFILL_REQUEST_PAD_SECONDS", None),
+        ],
+        |root| {
+            runtime.block_on(run_backfill_from_env()).unwrap();
+            let market_data = root.join("market_data");
+            let files = segment_files(&market_data.join("db/xnasb/events/ANT"));
+            assert_eq!(files.len(), 1, "{files:?}");
+            let definition: MarketDefinition = segment_definition(&files[0]);
+            assert_eq!(definition.instrument, "DB.XNASB.ANT");
+            assert_eq!(definition.dataset, "XNAS.BASIC");
+            assert_eq!(segment_rows(&files[0]), 3, "the book and both prints");
+
+            // The instrument carries Nasdaq's own print, not the TRF's.
+            let packets = replay_recent(&market_data, "DB.XNASB.ANT").unwrap();
+            let trades: Vec<f64> = packets
+                .iter()
+                .flat_map(|packet| packet.updates())
+                .filter_map(|update| match &update.payload {
+                    MarketDataUpdatePayload::PublicTrade(PublicTradeUpdate::TradeUpdate(trade)) => {
+                        Some(trade.price)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(trades, vec![87.52]);
+            let error = replay_recent(&market_data, "DB.EQUSM.ANT").unwrap_err();
             assert!(
                 format!("{error:#}").contains("no Databento market recorded under"),
                 "{error:#}"
@@ -265,4 +382,75 @@ fn equs_mini_sessions_wait_out_the_sunday_window() {
     ] {
         assert_eq!(closed_until(at(now)), expected, "{now}");
     }
+}
+
+/// Live, as in replay, a Nasdaq Basic instrument publishes only Nasdaq's own
+/// prints. A TRF print is still archived and still takes a publisher
+/// sequence, but publishes no update and leaves trade-side inference alone.
+#[test]
+fn a_live_nasdaq_basic_market_publishes_only_nasdaqs_prints() {
+    let root = std::env::temp_dir().join(format!("databento_live_trf_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let definition = algo_mm_venues::databento::define(&["ANT".to_owned()], "XNAS.BASIC")
+        .unwrap()
+        .remove(0);
+    let market = MarketConfig::new(definition).unwrap();
+    let schema = Box::leak(Box::new(
+        AvroSchema::parse_str(include_str!("../schemas/databento_market_event.avsc")).unwrap(),
+    ));
+    let mut runtime = MarketRuntime {
+        writer: new_background(schema, Codec::Null, root.clone(), &market, 0, None).unwrap(),
+        config: market,
+        publisher: BestEffortNatsPublisher::disabled(),
+        publisher_session_id: "test".to_owned(),
+        sequence_number: 0,
+        side_inferer: DatabentoTradeSideInferer::default(),
+    };
+    let trade = |publisher_id: i32, price: f64| DatabentoEvent {
+        ts_event_ns: 1,
+        ts_recv_ns: 1,
+        publisher_id,
+        instrument_id: 7,
+        raw_symbol: "ANT".to_owned(),
+        source_sequence: None,
+        payload: DatabentoPayload::Trade {
+            side: None,
+            price,
+            size: 10.0,
+        },
+    };
+    let book = DatabentoEvent {
+        payload: DatabentoPayload::Bbo {
+            action: "A".to_owned(),
+            side: None,
+            event_price: 87.50,
+            event_size: 100.0,
+            bid_price: 87.50,
+            bid_size: 100.0,
+            bid_count: 0,
+            ask_price: 87.54,
+            ask_size: 100.0,
+            ask_count: 0,
+        },
+        ..trade(93, 0.0)
+    };
+    assert_eq!(runtime.live_updates_for_event(&book).len(), 1);
+    // Inside the spread, a print is signed against the last one: 87.535
+    // after 87.53 is an uptick, a buy. Had the TRF print at 90.085 counted
+    // in between, it would be a downtick, a sell.
+    let side_of = |updates: &[LiveMarketDataUpdate]| match updates {
+        [LiveMarketDataUpdate::Trade { side, .. }] => Some(*side),
+        _ => None,
+    };
+    assert_eq!(
+        side_of(&runtime.live_updates_for_event(&trade(81, 87.53))),
+        Some(Side::Buy.into())
+    );
+    assert!(runtime.live_updates_for_event(&trade(82, 90.085)).is_empty());
+    assert_eq!(
+        side_of(&runtime.live_updates_for_event(&trade(81, 87.535))),
+        Some(Side::Buy.into())
+    );
+    runtime.writer.close().unwrap();
+    let _ = std::fs::remove_dir_all(&root);
 }
