@@ -252,18 +252,14 @@ fn write_diagnostic_event<K: std::fmt::Display>(
     summary: &DiagnosticSummary<K>,
 ) -> anyhow::Result<()> {
     use anyhow::Context;
-    use std::{fs, io::Write, path::PathBuf, process, time::UNIX_EPOCH};
+    use std::{fs, io::Write, path::PathBuf};
 
     let spool_root = PathBuf::from(spool_root);
     fs::create_dir_all(&spool_root)
         .with_context(|| format!("failed to create diagnostic spool {}", spool_root.display()))?;
-    let now = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("system clock is before the Unix epoch")?;
     let basename = format!(
-        "diagnostic-{exchange}-{kind}-{}-{}.json",
-        process::id(),
-        now.as_nanos()
+        "diagnostic-{exchange}-{kind}-{}.json",
+        crate::avro_files::spool_event_id()?
     );
     let tmp_path = spool_root.join(format!(".{basename}.tmp"));
     let event_path = spool_root.join(&basename);
@@ -295,7 +291,10 @@ fn write_diagnostic_event<K: std::fmt::Display>(
         "keys": keys,
     });
     {
-        let mut file = fs::File::create(&tmp_path)
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
             .with_context(|| format!("failed to create {}", tmp_path.display()))?;
         serde_json::to_writer(&mut file, &payload)
             .with_context(|| format!("failed to write {}", tmp_path.display()))?;
