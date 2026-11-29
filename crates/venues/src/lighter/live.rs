@@ -46,7 +46,9 @@ use crate::live_session::{
     SessionEnd, Socket, connect, disconnected, next_json, send_json, spawn_session, within,
 };
 use crate::resting_at_startup::{RestingAtStartup, cancel_resting_at_startup};
-use crate::worker::{COMMAND_CAPACITY, WorkerCommand, WorkerOutput, WorkerVenue, now_timestamp_ns};
+use crate::worker::{
+    COMMAND_CAPACITY, UntimedRequests, WorkerCommand, WorkerOutput, WorkerVenue, now_timestamp_ns,
+};
 use algo_mm_core::InstrumentId;
 use algo_mm_execution::{ExecutionError, RejectReason};
 use futures_util::{SinkExt, StreamExt};
@@ -221,6 +223,7 @@ fn start(
         commands,
         output,
         auth,
+        untimed: UntimedRequests::default(),
         last_frame: Instant::now(),
         opened: Instant::now(),
     })
@@ -260,6 +263,9 @@ struct Session {
     commands: mpsc::Receiver<WorkerCommand>,
     output: WorkerOutput,
     auth: AuthCache,
+    /// Requests taken but not yet timed: timed when their batch goes out,
+    /// or as soon as nothing will be sent for them.
+    untimed: UntimedRequests,
     last_frame: Instant,
     /// When the current connection was opened.
     opened: Instant,
@@ -286,9 +292,12 @@ impl Session {
             SessionEnd::Fatal { error, .. } => {
                 eprintln!("Lighter venue stopping: {error}");
                 self.output.stop(error);
+                self.untimed.drain(&self.output);
                 self.cancel_everything().await;
                 // Requests already queued are dropped; the venue refuses more.
-                while self.commands.recv().await.is_some() {}
+                while let Some(command) = self.commands.recv().await {
+                    self.output.answered_locally(&command);
+                }
             }
         }
     }
@@ -299,6 +308,10 @@ impl Session {
             if let Err(end) = self.flush().await {
                 return end;
             }
+            let orders = &self.orders;
+            self.untimed.settle(&self.output, |internal_order_id| {
+                orders.is_queued(internal_order_id)
+            });
             tokio::select! {
                 frame = self.socket.next() => {
                     if let Err(end) = self.on_frame(frame) {
@@ -338,6 +351,7 @@ impl Session {
 
     fn on_command(&mut self, command: WorkerCommand) {
         let now = now_timestamp_ns();
+        self.untimed.take(&command);
         match &command {
             WorkerCommand::Submit(request) => {
                 if let Err(reason) = self.orders.submit(request, now) {
@@ -438,10 +452,13 @@ impl Session {
     /// Send `batch`, which the order state tracks, and apply its reply. A
     /// send whose outcome is unknown is recovered as a lost connection.
     async fn send_tracked(&mut self, batch: &OutgoingBatch) -> Result<(), SessionEnd> {
-        let reply = self
-            .rest
-            .send(batch)
-            .await
+        // Signing is done: the send time is the request's alone.
+        let started = now_timestamp_ns();
+        let reply = self.rest.send(batch).await;
+        let done = reply.is_ok().then(now_timestamp_ns);
+        self.untimed
+            .sent(&self.output, &batch.requests, started, done);
+        let reply = reply
             .map_err(|error| disconnected(format!("Lighter send outcome unknown: {error}")))?;
         let events = self
             .orders

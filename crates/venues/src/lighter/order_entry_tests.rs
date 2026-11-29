@@ -1717,6 +1717,51 @@ fn a_refused_send_rejects_and_the_next_reuses_the_nonce() {
     assert_eq!(api.expect_send().txs()[0].1["Nonce"], 40);
 }
 
+/// Every request is timed, so the strategy writes its action record: those
+/// a batch carries when it goes out, with the send's start and answer, and
+/// those nothing is sent for as soon as that is known. An order's requests
+/// are timed in the order they went out.
+#[test]
+fn every_request_is_timed_sent_or_not() {
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    let mut venue = spawn(live_config(&socket, &api), Duration::from_secs(1)).unwrap();
+    assert!(venue.defers_action_records_until_timing());
+    socket.expect_subscription("account_tx");
+    api.hold_sends();
+    venue
+        .submit(submit("o1", Side::Buy, 0.0098, 2500.0))
+        .unwrap();
+    api.expect_send();
+    // While o1's send is out: o2 and its cancel wait for the next batch, a
+    // second cancel of o2 adds nothing, and two requests are refused.
+    venue
+        .submit(submit("o2", Side::Buy, 0.0097, 2500.0))
+        .unwrap();
+    venue.cancel(cancel("o2")).unwrap();
+    venue.cancel(cancel("o2")).unwrap();
+    venue
+        .submit(submit("off-tick", Side::Buy, 0.009705, 2500.0))
+        .unwrap();
+    venue.cancel(cancel("unknown")).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    api.release_sends();
+    assert_eq!(api.expect_send().txs().len(), 2);
+
+    let sent = crate::worker::wait_for_timings(&mut venue, 6);
+    assert_eq!(
+        sent,
+        [
+            ("o1".to_owned(), true),
+            ("o2".to_owned(), true),
+            ("o2".to_owned(), true),
+            ("o2".to_owned(), false),
+            ("off-tick".to_owned(), false),
+            ("unknown".to_owned(), false),
+        ]
+    );
+}
+
 /// Whether Lighter reports each order a market's `CancelAllOrders` removes,
 /// which a graceful shutdown relies on to end each order. Against mainnet
 /// with a funded test account (`LIGHTER_TEST_ACCOUNT`, its API key's private
