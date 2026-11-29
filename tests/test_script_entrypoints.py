@@ -14,9 +14,11 @@ class ScriptEntrypointTests(unittest.TestCase):
                 "scripts/deployment/services.py",
                 "validate",
                 "--config",
-                "deploy/production-services.json.example",
+                "control-repo-example/deploy/hosts/prod-fal/production-services.json",
                 "--repo-root",
                 ".",
+                "--colos",
+                "control-repo-example/deploy/colos.csv",
             ]
         )
 

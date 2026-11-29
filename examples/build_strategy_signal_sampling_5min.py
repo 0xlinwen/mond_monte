@@ -18,6 +18,7 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from algo_trading.deployment.research_files import research_deploy_files
 from algo_trading.signal_sampling import BookSampler, SignalSamplingSpec, TimeLookahead, TradeSampler
 from algo_trading.signal_sampling.historical_research import RemoteHistoricalResearchClient, RemoteHistoricalResearchConfig
 from algo_trading.signals import Constant, EMA, Expression, Midpoint, PriceForSize, TradeAttrImpulse
@@ -127,8 +128,7 @@ def build_combined_sampling_spec() -> SignalSamplingSpec:
 def main() -> int:
     remote_sampling = RemoteHistoricalResearchClient(
         RemoteHistoricalResearchConfig.from_deployment_files(
-            REPO_ROOT / "deploy" / "production-host.json",
-            REPO_ROOT / "deploy" / "production-services.json",
+            *research_deploy_files(),
             colo="fal",
         )
     )

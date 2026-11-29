@@ -1,9 +1,10 @@
 # Deployment
 
 How to set up a host that records market data and runs strategies, then how
-to keep it up to date. Two git-ignored configs under `deploy/` drive
-everything, and `scripts/deployment/hosts.py` turns them into a plan it
-prints, or runs with `--execute`.
+to keep it up to date. Your control repo drives everything: a private repo,
+separate from this one, holding a colos file for the installation and a host
+config and a services config for each host. `scripts/deployment/hosts.py`
+turns a host's configs into a plan it prints, or runs with `--execute`.
 
 - Which hosts to run, what runs on each, and how research reaches them:
   [Host Roles](host-roles.md).
@@ -36,36 +37,72 @@ prints, or runs with `--execute`.
 
 ## Set Up a Host
 
-Run every command from a local checkout of this repo, on the machine you
-deploy from.
+Run every command from a checkout of this repo on a control host: your
+laptop or a sandbox, configured as in
+[Control Hosts](host-roles.md#control-hosts).
 
-1. **Provision the server.** The helper targets Debian or Ubuntu. Size CPU,
+1. **Set up your control repo.** Copy this repo's
+   [`control-repo-example/`](../../control-repo-example/README.md) into a
+   new private repo beside this checkout, and point `ALGO_CONTROL_REPO` at
+   it:
+
+   ```sh
+   cp -R control-repo-example ~/git/algo-control
+   git -C ~/git/algo-control init -b main
+   export ALGO_CONTROL_REPO=~/git/algo-control
+   ```
+
+   Its `AGENTS.md` has the rules for changing it. Paths below such as
+   `deploy/colos.csv` are in the control repo. The helpers read configs only
+   from it, and run a plan only when the configs it reads are committed
+   there, so every deploy matches a commit.
+
+2. **Provision the server.** The helper targets Debian or Ubuntu. Size CPU,
    memory, and disk for the instruments you will record, and mount the data
    volume at `/data` so `/data/market_data` is on the intended disk. Make
    sure you can SSH in as root, or as a user with `sudo` (set `become` in
    the host config).
 
-2. **Write the host config.** Copy `deploy/production-host.json.example` to
-   the git-ignored `deploy/production-host.json` and set:
+3. **List your colos.** A colo is a location you run servers in, such as a
+   data center or cloud region. Each colo keeps its own copy of what its
+   hosts record, so pick one name per location, ideally three lowercase
+   letters (`fal` for Falkenstein, `tok` for Tokyo), and at most 16 letters
+   and digits. Give each colo a row in `deploy/colos.csv`:
+
+   ```csv
+   colo_abbrev,description
+   fal,"Falkenstein, Germany (Hetzner fsn1)"
+   tok,"Tokyo, Japan (AWS ap-northeast-1)"
+   ```
+
+   The helper and `services.py validate` refuse a services config whose
+   colo is not listed, so a mistyped colo never records into a tree of its
+   own. The name ends up in paths and in the segment index; see
+   [Colos](../architecture/segment-index.md#colos).
+
+4. **Write the host config.** Each host gets its own folder,
+   `deploy/hosts/<host>/`, named however you refer to the host, such as
+   `prod-fal`. Start from the example's
+   `deploy/hosts/prod-fal/production-host.json` and set:
    - `host`, `ssh_user`, `ssh_port`: how to reach the server.
    - `repo_url` and `branch`: what the host checks out. For a public
      checkout, use the HTTPS URL and remove `git_ssh_command`. A private
-     repository needs a deploy key; see step 5.
-   - `local_rclone_config_path`: your real `rclone.conf`, relative to
-     `deploy/`, if the host uploads to object storage. Remove the key
-     otherwise.
+     repository needs a deploy key; see step 7.
+   - `local_rclone_config_path`: your real `rclone.conf`, relative to the
+     host's folder, such as `../../rclone.conf`, if the host uploads to
+     object storage. Remove the key otherwise. The control repo git-ignores
+     `rclone.conf`, so each control host keeps its own copy.
    - Leave `bootstrap`, `build_release`, and `enable_recorders` at `true`
      for a first install.
 
    The helper refuses a host config that still has an example's
    documentation address, `your-org` repo URL, or `.example` rclone config.
 
-3. **Write the services config.** Copy
-   `deploy/production-services.json.example` to the git-ignored
-   `deploy/production-services.json` and set:
-   - `colo`: `fal` or `tok`. The host records into
-     `/data/market_data/{colo}` and uploads under `{colo}/market-data/v1/`;
-     see [Colos](../architecture/segment-index.md#colos).
+5. **Write the services config.** Start from the example's
+   `deploy/hosts/prod-fal/production-services.json` and set:
+   - `colo`: the colo this host is in, from `deploy/colos.csv`. The host
+     records into `/data/market_data/{colo}` and uploads under
+     `{colo}/market-data/v1/`.
    - `recorders`: one entry per recorder unit, each listing exactly the
      instruments it records, as the venue's native IDs; see
      [Recorded instruments](#recorded-instruments). Record every instrument
@@ -76,27 +113,32 @@ deploy from.
      `market_stats_job` ([Market Stats](market-stats.md#deployment)), and
      `segment_compaction` ([Segment compaction](#segment-compaction)).
 
-   Then validate it:
+   Every host needs its own services config, since each records its own
+   colo and instruments. The settings hosts share (user, paths, bucket) are
+   repeated in each; keep them in step. Then validate it:
 
    ```sh
    PYTHONPATH=src python3 scripts/deployment/services.py validate \
-     --config deploy/production-services.json \
+     --config "$ALGO_CONTROL_REPO/deploy/hosts/<host>/production-services.json" \
      --repo-root .
    ```
 
-4. **Review the plan.** Without `--execute`, the helper only prints what it
-   would run:
+6. **Review the plan.** Without `--execute`, the helper only prints what it
+   would run, and under `control_repo` the commit its configs come from and
+   any of them that are uncommitted:
 
    ```sh
    PYTHONPATH=src python3 scripts/deployment/hosts.py \
-     --host-config deploy/production-host.json \
-     --services-config deploy/production-services.json
+     --host-config "$ALGO_CONTROL_REPO/deploy/hosts/<host>/production-host.json" \
+     --services-config "$ALGO_CONTROL_REPO/deploy/hosts/<host>/production-services.json"
    ```
 
-5. **Run it.** Add `--execute` to the same command. The helper installs
-   build packages, Rust, and NATS, creates the `algo` service user, checks
-   out and builds the repo as that user, generates the services bundle on
-   your machine, installs it, and enables the timers and recorder units; see
+7. **Run it.** Commit the configs in the control repo, then add `--execute`
+   to the same command; the helper refuses configs that differ from the
+   control repo's commit. It installs build packages, Rust, and NATS,
+   creates the `algo` service user, checks out and builds the repo as that
+   user, generates the services bundle on the control host, installs it, and
+   enables the timers and recorder units; see
    [What the helper installs](#what-the-helper-installs). It stops before
    generating if the host's checkout is not at your checkout's `HEAD`
    (`--allow-commit-mismatch` skips that check).
@@ -108,7 +150,7 @@ deploy from.
      missing, never restarts a running NATS server, and never overwrites an
      edited NATS config.
 
-6. **Fill in the env file.** The first run installs a template at
+8. **Fill in the env file.** The first run installs a template at
    `/etc/algo-mm/algo-mm.env`, readable by the `algo` group, and never
    overwrites it afterwards. Set:
    - `MARKET_DATA_SEGMENTS_DATABASE_URL`: the Postgres segment index.
@@ -127,7 +169,7 @@ deploy from.
    sudo systemctl restart 'algo-mm-recorder-*'
    ```
 
-7. **Without object storage, disable the upload timers.** They are always
+9. **Without object storage, disable the upload timers.** They are always
    enabled, and fail without a real `rclone_remote`. Research then replays
    on this host.
 
@@ -135,7 +177,7 @@ deploy from.
    sudo systemctl disable --now algo-mm-catalog-upload.timer algo-mm-manifest-export.timer
    ```
 
-8. **Check it is recording.** Each recorder logs its commit at startup, and
+10. **Check it is recording.** Each recorder logs its commit at startup, and
    writes segments under `/data/market_data/{colo}`. Spool ingestion
    registers each finalized segment within a few minutes of its 15-minute
    window closing, and the Data Dashboard shows it.
@@ -146,7 +188,7 @@ deploy from.
    journalctl -u algo-mm-spool-ingest.service -n 50 --no-pager
    ```
 
-9. **Run strategies in shadow mode first,** on this host, beside NATS and the
+11. **Run strategies in shadow mode first,** on this host, beside NATS and the
    recorders. See
    [Running Live Strategies](live-strategies.md#shadow-mode). Recording
    needs no NATS (recorders publish the live stream best effort and keep
@@ -160,9 +202,10 @@ a prod host, so jobs need no per-host paths: the checkout at `/srv/algo-mm`,
 owned by `algo`, with binaries in `target/release`, market data under
 `/data/market_data`, and the rclone config at `/etc/algo-mm/rclone.conf`.
 
-Copy `deploy/research-host.json.example` to the git-ignored
-`deploy/research-host.json` and set `host`, `repo_url`, and
-`local_rclone_config_path` (your real `rclone.conf`, relative to `deploy/`).
+Give it a folder in the control repo like any host, starting from the
+example's `deploy/hosts/research/research-host.json`, and set `host`,
+`repo_url`, and `local_rclone_config_path` (your real `rclone.conf`,
+relative to the host's folder).
 The helper refuses a host config that still has an example's documentation
 address, `your-org` repo URL, or `.example` rclone config. The example sets
 `install_services: false`, so the plan bootstraps packages, directories, the
@@ -170,12 +213,12 @@ address, `your-org` repo URL, or `.example` rclone config. The example sets
 builds, and stops there. It installs no NATS server, services config, env
 file, timers, or recorder units, so the host never uploads to or exports from
 the shared bucket. The helper still reads `--services-config` for the user,
-group, and data paths.
+group, and data paths, so pass any prod host's services config.
 
 ```sh
 PYTHONPATH=src python3 scripts/deployment/hosts.py \
-  --host-config deploy/research-host.json \
-  --services-config deploy/production-services.json
+  --host-config "$ALGO_CONTROL_REPO/deploy/hosts/research/research-host.json" \
+  --services-config "$ALGO_CONTROL_REPO/deploy/hosts/prod-fal/production-services.json"
 ```
 
 Rebuild it like a prod host; see [Pull and rebuild](#pull-and-rebuild).
@@ -191,7 +234,8 @@ Rebuild it like a prod host; see [Pull and rebuild](#pull-and-rebuild).
 - **Only a restart changes the commit a service runs.** A rebuild replaces
   the binaries; each service logs `git_commit=` when it starts.
 - **Changing what a recorder records** takes editing its `instruments`,
-  re-running the helper with `--execute`, and restarting that unit, except on
+  committing it in the control repo, re-running the helper with `--execute`,
+  and restarting that unit, except on
   the recorders that pick up their file's changes (Hyperliquid, Binance,
   Bybit, OKX, Coinbase, Kraken, and Lighter).
 - **Changing the services config** (new recorders, optional jobs) takes
@@ -235,13 +279,16 @@ services. With a single host, keep rebuilding in place as above.
 
 ```sh
 PYTHONPATH=src python3 scripts/deployment/ship-release.py \
-  --build-host-config deploy/research-host.json \
-  --host-config deploy/production-host.json \
-  --services-config deploy/production-services.json
+  --build-host-config "$ALGO_CONTROL_REPO/deploy/hosts/research/research-host.json" \
+  --host-config "$ALGO_CONTROL_REPO/deploy/hosts/prod-fal/production-host.json" \
+  --host-config "$ALGO_CONTROL_REPO/deploy/hosts/prod-tok/production-host.json" \
+  --services-config "$ALGO_CONTROL_REPO/deploy/hosts/prod-fal/production-services.json"
 ```
 
-It prints the plan; add `--execute` to run it. Repeat `--host-config` to
-install on several hosts from one build.
+It prints the plan; add `--execute` to run it, with the configs committed in
+the control repo as for the host helper. Repeat `--host-config` to
+install on several hosts from one build. The services config gives only the
+service user and repo path, which every host shares, so any host's will do.
 
 - The build host runs `build-release.sh --pull --stage`, which builds as
   usual, then copies the binaries it built and their commit into a bundle.
@@ -336,7 +383,7 @@ helper installs. To see what it generates without a host:
 
 ```sh
 PYTHONPATH=src python3 scripts/deployment/services.py generate \
-  --config deploy/production-services.json \
+  --config "$ALGO_CONTROL_REPO/deploy/hosts/<host>/production-services.json" \
   --output-dir "$(mktemp -d)"
 ```
 
@@ -365,8 +412,8 @@ Each recorder entry lists the instruments that unit records under
 }
 ```
 
-- `deploy/production-services.json` is git-ignored, so choosing different
-  instruments never shows up as a repo diff.
+- Services configs live in your control repo, so choosing different
+  instruments never shows up as a diff in this repo.
 - Every recorder lists the venue's native IDs, in the entry shape
   `NATIVE_ID_RECORDERS` in `src/algo_trading/deployment/recorded_instruments.py`
   gives its binary; an instrument ID is refused, as is a recorder with no

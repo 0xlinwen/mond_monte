@@ -13,6 +13,7 @@ from build_strategy_signal_sampling_5min import (
     REPO_ROOT,
     build_combined_sampling_spec,
 )
+from algo_trading.deployment.research_files import research_deploy_files
 from algo_trading.signal_sampling.historical_research import (
     RemoteHistoricalResearchClient,
     RemoteHistoricalResearchConfig,
@@ -55,8 +56,7 @@ def run_phase(name: str, argv: list[str]) -> tuple[subprocess.CompletedProcess[s
 def main() -> int:
     remote_sampling = RemoteHistoricalResearchClient(
         RemoteHistoricalResearchConfig.from_deployment_files(
-            REPO_ROOT / "deploy" / "production-host.json",
-            REPO_ROOT / "deploy" / "production-services.json",
+            *research_deploy_files(),
             colo="fal",
         )
     )
