@@ -34,8 +34,10 @@
   `PYTHONPATH=src python3 -m unittest discover -s tests`.
   The Python signal replay tests build and run the recorder and
   `signal_sampling` binaries, so a Rust-only change can break them.
-- A change that touches only Markdown (`*.md`) can skip both: nothing builds
-  or reads it, and CI still runs them.
+- A change that touches only Markdown (`*.md`) and code comments can skip
+  both: nothing builds or reads them, and CI still runs them. This does not
+  cover a Rust doc comment's code block, which `cargo test` runs as a
+  doctest, or a string such as a Python docstring that code reads.
 - The Python suite needs Python 3.10 or newer. Where `python3` is older, use a
   newer interpreter such as `python3.12`.
 - CI runs both suites on every PR (`.github/workflows/tests.yml`).
@@ -149,6 +151,11 @@
   example one generated from the production services config (currently under
   `recorders`, as `algo-mm-recorder-<name>.service`). Then confirm
   its rows appear in `market_data_segments` with status `uploaded`.
+- Document it: a page under `docs/venues/market-data/`, written for someone
+  learning what the venue publishes (instruments, book and trades, gaps and
+  validity), with recorder setup, segment layout, and parser details in a
+  final Recording and Development section. Add it to that README's table
+  and to the venue table in `docs/README.md`.
 
 ## New Trading Venues
 
@@ -231,10 +238,14 @@
   it done, check on testnet or with minimum size: fills and position, reject
   texts, startup and shutdown cancels, and recovery after a disconnect.
   Say in the PR which of these was checked live.
-- Document it: a page under `docs/operations/live-venues/` in the standard
-  order (config, funding and account, startup checks, orders, fills,
-  failures), a column in that README's comparison table, and the venue lists
-  in `docs/operations/live-strategies.md` and
+- Document it: a page under `docs/venues/order-entry/`, written for someone
+  learning how the venue's order entry behaves, in the standard order
+  (orders, fills and fees, position and margin, startup and shutdown,
+  failures and recovery, configuration), with what only someone changing
+  the adapter needs in a final Implementation Notes section. Add a row to
+  that README's venue table, a column in its comparison table, the venue to
+  the venue table in `docs/README.md`, and the venue lists in
+  `docs/operations/live-strategies.md` and
   `docs/reference/config-schema.md`.
 
 ## Signal And Venue Parser Changes

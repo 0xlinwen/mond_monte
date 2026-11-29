@@ -1,6 +1,26 @@
 # Algo Trading
 
-This repo contains tools for building algorithmic trading strategies.
+Record market data, research signals, simulate, and run algorithmic trading
+strategies, with one code path for both research and live trading.
+
+## Venues
+
+| Venue | Market data | Order entry | Chain | Type | Data granularity |
+| --- | --- | --- | --- | --- | --- |
+| Kuru (KURU2) | [✓](venues/market-data/kuru2.md) | [✓](venues/order-entry/kuru2.md) | Monad | Spot | Order by order |
+| Perpl | [✓](venues/market-data/perpl.md) | [✓](venues/order-entry/perpl.md) | Monad | Perpetual | Order by order |
+| HelloTrade | [✓](venues/market-data/hellotrade.md) | [✓](venues/order-entry/hellotrade.md) | Monad | Perpetual | Levels |
+| Crystal | [✓](venues/market-data/crystal.md) | [✓](venues/order-entry/crystal.md) | Monad | Spot | Order by order |
+| Hyperliquid | [✓](venues/market-data/hyperliquid.md) | [✓](venues/order-entry/hyperliquid.md) | Hyperliquid | Perpetual | Levels |
+| Lighter | [✓](venues/market-data/lighter.md) | [✓](venues/order-entry/lighter.md) | Lighter | Perpetual | Levels |
+| Binance | [✓](venues/market-data/binance.md) |  | Off-chain | Spot, perpetual | Levels |
+| Bybit | [✓](venues/market-data/bybit.md) |  | Off-chain | Spot, perpetual | Levels |
+| Coinbase | [✓](venues/market-data/coinbase.md) |  | Off-chain | Spot | Levels |
+| Kraken | [✓](venues/market-data/kraken.md) |  | Off-chain | Spot | Levels |
+| OKX | [✓](venues/market-data/okx.md) |  | Off-chain | Spot, perpetual | Levels |
+| Databento (US equities vendor) | [✓](venues/market-data/databento.md) |  | Off-chain | Equities | Top of book |
+
+## How It Works
 
 Signals and production infrastructure are written in Rust. Research workflows
 are driven from Python, which builds configs, launches Rust binaries, and reads
@@ -30,7 +50,7 @@ principles are in the
    same loop runs end to end in
    [examples/build_strategy.ipynb](../examples/build_strategy.ipynb).
 5. **Go live.** [Running Live Strategies](operations/live-strategies.md) in
-   shadow mode first, then [Live Venues](operations/live-venues/README.md) for your
+   shadow mode first, then [Order Entry](venues/order-entry/README.md) for your
    venue, watched in [LiveViewer](core-workflow/live-viewer/README.md).
 6. **Before your first PR.** Read [AGENTS.md](../AGENTS.md) and
    [Testing](core-workflow/testing.md): fixtures are the behavior spec, and
@@ -47,6 +67,8 @@ Adding a venue or changing a recorder or parser? Read
     feed is invalid.
     - [Instruments](reference/instruments.md): canonical instrument IDs and
       where to find which instruments exist.
+    - [Market Data by Venue](venues/market-data/README.md): what each venue
+      publishes, its data granularity, and how we record it.
   - How recorders, parsers, and feeds work underneath:
     [Market Data Internals](#market-data-internals).
 - **Signals**
@@ -107,8 +129,8 @@ each piece works underneath is in the internals sections below.
 - **Trade live**
   - [Running Live Strategies](operations/live-strategies.md): shadow mode,
     live mode, and pre-trade checks.
-  - [Live Venues](operations/live-venues/README.md): per-venue setup, funding,
-    and startup checks.
+  - [Order Entry](venues/order-entry/README.md): how each venue's order
+    entry behaves, and how to set it up.
   - [Use LiveViewer](core-workflow/live-viewer/README.md): live ladders,
     strategy status, and operator controls.
     - [LiveViewer Development](core-workflow/live-viewer/development.md): the
@@ -141,8 +163,9 @@ Market Data Correctness checklist.
     the live stream, and the contract every recorder keeps.
   - [Venue Book Messages](architecture/venue-book-messages.md): each venue's
     channels, book messages, message rates, and how deep its book reaches.
-    - [Binance Streams](reference/binance-streams.md): every field on the
-      Binance streams and which the recorder keeps.
+    - [Market Data by Venue](venues/market-data/README.md): each venue's
+      streams, segments, and recorder, in its Recording and Development
+      section.
   - [Market Definitions](architecture/market-definitions.md): how a recorder
     names a market, and the definition each segment carries.
   - [Instrument Metadata](reference/instrument-metadata.md): per-instrument
