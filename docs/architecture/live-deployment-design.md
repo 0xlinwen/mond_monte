@@ -59,7 +59,7 @@ flowchart LR
     DB --> Upload
     Upload --> Store[Object storage]
     Store --> Research[Historical research]
-    DB --> Dashboard[Availability dashboard]
+    DB --> Dashboard[Data Dashboard]
 ```
 
 ## Live transport
@@ -92,9 +92,10 @@ flowchart LR
 - Recorders can queue Avro appends on background threads before publication,
   so a successful live publish does not confirm a durable disk write.
   Rotation and clean shutdown wait for pending archive work.
-- The built-in NATS transport is plain TCP. Do not assume TLS or
-  authenticated connections; keep the bus and its monitoring endpoints on a
-  protected network.
+- The built-in NATS transport is plain TCP, with no TLS. Clients can
+  authenticate with credentials in the NATS URL, and the server can limit
+  each identity's subjects (see [NATS Server](../operations/nats-server.md));
+  keep the bus and its monitoring endpoints on a protected network.
 
 ## Envelope
 
@@ -171,7 +172,7 @@ Consumer behavior:
 ## Strategy lifecycle
 
 - A strategy process starts independently of recorders.
-- The bot derives subjects from `strategy.feeds` unless the operator supplies
+- The strategy process derives subjects from `strategy.feeds` unless the operator supplies
   subjects.
 - Live modes start stopped by default. A stopped process still receives data
   and publishes status.

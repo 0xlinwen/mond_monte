@@ -211,7 +211,8 @@ Each recorder entry lists the instruments that unit records under
 - A one-category unit (`BINANCE_CATEGORY`, `BYBIT_CATEGORY`, `OKX_CATEGORY`)
   lists only instruments of its category; `validate` rejects an entry of the
   other one, and so does the recorder.
-- `validate` rejects IDs the config does not define. `generate` writes each
+- `validate` rejects malformed and duplicate entries; whether an ID exists
+  is the recorder's check at startup. `generate` writes each
   list to `etc/recorded-instruments/<name>.json` in the bundle, installed to
   `recorded_instruments_dir` (default `/etc/algo-mm/recorded-instruments`),
   and the unit sets `MARKET_DATA_RECORDED_INSTRUMENTS` to that file's path.
@@ -247,7 +248,7 @@ Set `viewer_service.enabled` to generate `algo-mm-live-viewer.service`.
 
 - The viewer is not read-only. Anyone who can reach its HTTP port can send
   strategy controls (mode, drawdown limits, high-water mark reset) to the
-  running bots, so keep it on loopback or behind an authenticating proxy.
+  running strategy processes, so keep it on loopback or behind an authenticating proxy.
 - Behind a proxy, forward the browser's original `Host` header or list the
   proxy's origin in `viewer_service.allowed_origins`; otherwise the viewer
   answers 403 to requests that carry an `Origin`, including strategy

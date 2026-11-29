@@ -72,7 +72,8 @@ Each rotating writer:
   one-category recorder (`BINANCE_CATEGORY`, `BYBIT_CATEGORY`, `OKX_CATEGORY`:
   `spot` or `perp`; Databento's `DATABENTO_DATASET`, under the dataset's
   namespace directory) locks the venue shared and `<venue>/<category>`
-  exclusively, so spot and perp, or two datasets, run side by side.
+  exclusively (the perp directory is `usdm` on Binance, `linear` on Bybit,
+  and `swap` on OKX), so spot and perp, or two datasets, run side by side.
 - **Exits when the venue closes its websocket**, so the service manager
   restarts it. Binance, Bybit, and OKX run one unit per category, and
   Databento one per dataset.
@@ -249,7 +250,7 @@ For each live-only venue:
 5. Restart on crashes only, and monitor restarts as data-gap events.
 6. Run one recorder per venue tree, or per category of it. The writer lock
    makes a second one fail at start.
-7. Alert when no Avro file has grown recently for an expected live market.
+7. Alert when no segment has grown recently for an expected live market.
 8. Alert on active `STARTNS.avro` files older than the current UTC day unless
    a recorder still has them open.
 
@@ -267,7 +268,7 @@ For the on-chain venues, see the
 
 Before relying on a live-only recording for research or replay:
 
-- Verify every expected market has at least one finalized Avro file.
+- Verify every expected market has at least one finalized segment.
 - Verify active `STARTNS.avro` files are either open now or intentionally
   being recorded.
 - Optionally run the finalizer with `--dry-run --unfinalized-only` and confirm
