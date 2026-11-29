@@ -8,6 +8,8 @@ import shlex
 from typing import TYPE_CHECKING, Any
 
 from .cpu_weights import BACKGROUND_CPU_WEIGHT, cpu_weight_line
+from algo_trading._config import optional_str as _optional_str
+from algo_trading.market_data.colo import require_colo
 
 if TYPE_CHECKING:
     from .services import DeploymentConfig
@@ -52,6 +54,14 @@ class MarketStatsJob:
     psql_bin: str = "psql"
     # Manifests for instrument discovery, including segments not yet uploaded.
     catalog_root: str = DEFAULT_MARKET_STATS_CATALOG_ROOT
+    # Whose recordings the stats describe; by default the host's own colo.
+    # The stats table has no colo column, so only one colo's job may load it.
+    colo: str | None = None
+
+
+def market_stats_colo(config: DeploymentConfig) -> str:
+    """The colo the stats job reads: its own setting, else the host's."""
+    return config.market_stats_job.colo or config.colo
 
 
 def market_stats_job_errors(config: DeploymentConfig) -> list[str]:
@@ -71,6 +81,18 @@ def market_stats_job_errors(config: DeploymentConfig) -> list[str]:
         errors.append("market_stats_job.sample_interval_ms must be positive")
     if job.fetch and not config.rclone_remote:
         errors.append("market_stats_job.fetch requires rclone_remote")
+    if job.colo is not None:
+        try:
+            require_colo(job.colo)
+        except ValueError as error:
+            errors.append(f"market_stats_job.colo: {error}")
+        # Without fetch the job replays this host's own recordings, which
+        # are only ever its own colo's.
+        if not job.fetch and job.colo != config.colo:
+            errors.append(
+                f"market_stats_job.colo {job.colo} differs from the host's colo "
+                f"{config.colo}: a job that replays local files needs fetch to read another colo"
+            )
     return errors
 
 
@@ -157,7 +179,7 @@ def hourly_market_stats_script(config: DeploymentConfig) -> str:
             '    --market-data-root "$MARKET_DATA_ROOT" \\',
             '    --catalog-root "$STATS_CATALOG_ROOT" \\',
             '    --date "$DATE" \\',
-            f"    --data-prefix {shlex.quote(config.data_prefix)} \\",
+            f"    --colo {shlex.quote(market_stats_colo(config))} \\",
             f"    --table-name {shlex.quote(DEFAULT_MARKET_DATA_SEGMENTS_TABLE)} \\",
             "    --status closed_local \\",
             "    --status upload_pending",
@@ -172,6 +194,7 @@ def hourly_market_stats_script(config: DeploymentConfig) -> str:
         "set +e",
         f"{shlex.quote(config.python_bin)} scripts/market_data/hourly_market_stats.py \\",
         '  --date "$DATE" \\',
+        f"  --colo {shlex.quote(market_stats_colo(config))} \\",
         '  --market-data-root "$MARKET_DATA_ROOT" \\',
         f"  --catalog-root {discovery_root} \\",
         f"  --signal-sampling-binary {shlex.quote(job.signal_sampling_binary)} \\",
@@ -269,6 +292,7 @@ def _fetch_discovery_lines(config: DeploymentConfig) -> list[str]:
     psql = shlex.quote(job.psql_bin)
     return [
         f"{python} scripts/market_data/await_uploads.py \\",
+        f"  --colo {shlex.quote(market_stats_colo(config))} \\",
         '  --date "$DATE" \\',
         f"  --table-name {table} \\",
         f"  --psql-bin {psql} \\",
@@ -278,7 +302,7 @@ def _fetch_discovery_lines(config: DeploymentConfig) -> list[str]:
         '  --market-data-root "$MARKET_DATA_ROOT" \\',
         '  --catalog-root "$CATALOG_ROOT" \\',
         '  --date "$DATE" \\',
-        f"  --data-prefix {shlex.quote(config.data_prefix)} \\",
+        f"  --colo {shlex.quote(market_stats_colo(config))} \\",
         f"  --table-name {table} \\",
         f"  --psql-bin {psql}",
         "",
@@ -370,6 +394,7 @@ def market_stats_job_from_dict(data: Any) -> MarketStatsJob:
         database_table=str(data.get("database_table", DEFAULT_MARKET_STATS_TABLE)),
         psql_bin=str(data.get("psql_bin", "psql")),
         catalog_root=str(data.get("catalog_root", DEFAULT_MARKET_STATS_CATALOG_ROOT)),
+        colo=_optional_str(data.get("colo")),
     )
 
 
