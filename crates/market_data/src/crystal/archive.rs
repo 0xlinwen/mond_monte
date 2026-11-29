@@ -22,10 +22,12 @@ pub async fn run_from_env() -> Result<()> {
     let rpc = EvmRpcClient::new(
         env::var("CRYSTAL_RPC_HTTP_URL")
             .or_else(|_| env::var("RPC_URL"))
-            .context("CRYSTAL_RPC_HTTP_URL or RPC_URL is required")?,
-        env::var("CRYSTAL_RPC_WS_URL")
-            .or_else(|_| env::var("RPC_WEBSOCKET_URL"))
-            .ok(),
+            .unwrap_or_else(|_| "https://rpc.monad.xyz".to_owned()),
+        Some(
+            env::var("CRYSTAL_RPC_WS_URL")
+                .or_else(|_| env::var("RPC_WEBSOCKET_URL"))
+                .unwrap_or_else(|_| "wss://rpc.monad.xyz".to_owned()),
+        ),
         RPC_TIMEOUT_SECS,
     )?;
     let run_config = RunConfig::from_env()?;
