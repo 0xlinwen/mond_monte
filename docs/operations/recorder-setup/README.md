@@ -27,6 +27,7 @@ open: [Finalizer And Repair](repair.md).
 - [Which Venues Can Re-fetch](#which-venues-can-re-fetch)
 - [Recording Contract](#recording-contract)
 - [Shared Environment](#shared-environment)
+- [Busy Polling And CPU Pinning](#busy-polling-and-cpu-pinning)
 - [Venues](#venues)
 - [Build And Smoke Test](#build-and-smoke-test)
 - [Supervision Checklist](#supervision-checklist)
@@ -171,6 +172,53 @@ default, 3; setting it with any other codec is a startup error.
   nice keeps each recorder's reading and publishing ahead of its own
   compression; across processes, unit `CPUWeight`s decide (see
   [CPU weights](../deployment.md#cpu-weights)).
+
+## Busy Polling And CPU Pinning
+
+Off by default. The websocket recorders (Binance, Bybit, Coinbase,
+HelloTrade, Hyperliquid, Kraken, Lighter, OKX) take two variables, set per
+unit (`extra_env` in the services config), that trade a core for latency:
+
+- `MARKET_DATA_BUSY_POLL=1`: the thread that reads the venue and publishes
+  never sleeps. It polls the socket with no timeout, so a message is read as
+  soon as it lands, without the wakeup from idle, and is processed on a warm
+  core. It uses a whole core all the time, even while the venue is quiet.
+- `MARKET_DATA_PIN_CPU=N`: pins that thread to CPU `N`. The recorder's other
+  threads (archive writers, the NATS connection, tokio's blocking pool) move
+  off `N` as they start.
+- **Use them together.** Busy polling without a pin lets the scheduler move
+  the spinning thread; a pin without busy polling still sleeps between
+  messages.
+- **The core should belong to the recorder alone.** The pin keeps the
+  recorder on its core, not other processes off it. Do not exclude the core
+  from `system.slice` alone: a unit inherits its slice's CPUs, and the
+  recorder's unit is under `system.slice`, so it could no longer pin to the
+  core (the pin fails the start). Instead, move the recorder's unit to a
+  slice of its own beside `system.slice`, letting it use the shared cores
+  and its own, then keep `system.slice`, `user.slice` and `init.scope` on the
+  shared cores. On an 8-core host spinning on CPU 7, a drop-in for the
+  recorder's unit:
+
+  ```ini
+  [Service]
+  Slice=algo-mm-isolated.slice
+  AllowedCPUs=0-7
+  ```
+
+  then `systemctl set-property system.slice AllowedCPUs=0-6`, and the same
+  for `user.slice` and `init.scope`. Its other threads leave CPU 7 on their
+  own. Give each spinning thread, recorder or strategy, its own core.
+- **Spend cores where strategies wait.** A spinning recorder serves every
+  strategy that reads its venue, so the reference feeds several strategies
+  price off come first.
+- **What it buys:** in the recorder latency benchmarks on a production host
+  type, the median from the venue's write to the receive stamp fell from
+  about 55-70 us to 15-20 us, and from receive to publish from about
+  10-15 us to 4-7 us. The rest of the way to a strategy, through
+  `nats-server` and the strategy's own wakeup, is unchanged.
+- Each recorder prints `feed thread busy polling` and
+  `feed thread pinned to cpu N` at startup. A bad value, or a CPU the unit may
+  not use, fails the start.
 
 ## Venues
 
