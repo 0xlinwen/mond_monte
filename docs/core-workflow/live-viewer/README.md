@@ -304,3 +304,38 @@ These are account balances, not funds allocated only to this strategy.
 
 For example, `--clear-subjects --subject 'md.kuru.*.*'` allows only Kuru
 ladders.
+
+## Order Fills On The Ladder
+
+An order with a partial fill shows `remaining / filled` at its price. For
+example, an order for 4000 with a fill of 1000 shows `3000 / 1000`. The
+remaining quantity uses the normal text color (white in dark mode); the
+filled quantity is amber. The filled quantity stays visible until cancel
+acknowledgement removes the order. A replacement starts with its own fill
+quantity.
+
+A fully filled order shows `0 / filled` and fades over three seconds from
+the fill time. Its price row stays visible during the fade, even if that
+level has left the market book. It does not count toward open-order totals.
+This requires a strategy build that publishes `recently_filled_orders`;
+older strategy builds still show partial fills from `active_orders`.
+
+## Market Trades On The Ladder
+
+Every ladder has a **Trades** column showing the market's trades at each
+price, in orange. A trade shows on the side whose order it filled, so a sell
+shows on the bid it hit. Each trade at a price adds to that price's total and
+restarts its three-second fade; a price that goes three seconds without a
+trade disappears, and its next trade starts a new total. Hover a total for
+its trade count. The price row stays during the fade even if the trade took
+the whole level.
+
+- Fills that carry their maker's book change (on-chain venues, Perpl) show at
+  the maker's resting price, the row they traded against, rather than the
+  print.
+- The viewer server keeps the totals, so every tab shows the same ones and a
+  trade between two snapshots is not lost. The fade is timed from when the
+  viewer server received the trade.
+- Our own fills are market trades too, so a fill shows in both columns: in
+  **Trades** as part of the market's total, and in **Orders** against our
+  order.
