@@ -146,6 +146,8 @@ fn refusals_name_their_reason() {
     assert!(matches!(refusal(40).reason, RejectReason::InvalidPrice(_)));
     assert!(matches!(refusal(42).reason, RejectReason::InvalidSize(_)));
     assert!(matches!(refusal(33).reason, RejectReason::OrderNotLive(_)));
+    assert!(matches!(refusal(50).reason, RejectReason::OrderNotLive(_)));
+    assert!(!refusal(50).fatal && refusal(51).fatal);
     assert!(matches!(refusal(15).reason, RejectReason::Reverted(_)));
     assert!(matches!(
         refusal(ORDER_DESC_ID_TOO_LOW).reason,
@@ -158,6 +160,7 @@ fn refusals_name_their_reason() {
     assert!(matches!(refusal(1).reason, RejectReason::VenueError(_)));
     assert!(refusal(34).fatal && refusal(2).fatal && !refusal(13).fatal);
     assert_eq!(reason_name(34), "OrderForwardingNotAllowed");
+    assert_eq!(reason_name(50), "WrongAccountForOrder");
     assert_eq!(reason_name(55), "InvalidAmount");
     assert_eq!(reason_name(999), "Unknown");
     let text = refusal(13).reason.to_string();
@@ -407,6 +410,12 @@ fn signs_in_sends_requests_and_reports_updates() {
         reason: 13
     }));
     assert!(*woken.lock().unwrap() >= 2);
+    // The heartbeat follows the order updates on the socket thread, so the
+    // reports can be in before it moves the head.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while forwarder.head_block() != 700 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(forwarder.head_block(), 700);
     assert!(forwarder.fault().is_none());
 }
