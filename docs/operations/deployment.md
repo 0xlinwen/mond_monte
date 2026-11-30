@@ -546,6 +546,102 @@ free. There are two tiers: the market-data path, then everything else.
   cat /sys/fs/cgroup/user.slice/cpu.weight
   ```
 
+### CPU isolation
+
+A busy-polling thread, a recorder's feed thread or a strategy's live loop,
+spins on its core all the time, and gains nothing if anything else runs
+there. `cpu_isolation` keeps cores for them, one thread to a core, and keeps
+everything else off those cores. Without it, nothing is isolated and no
+recorder busy polls.
+
+To busy poll one recorder on CPU 7 of an 8-CPU host, add `cpu_isolation` at
+the top level of the host's services config and `busy_poll_cpu` to that
+recorder's entry (the config's other keys and recorders are left out):
+
+```json
+{
+  "repo_path": "/srv/algo-mm",
+  "colo": "tok",
+  "cpu_isolation": {
+    "cpu_count": 8,
+    "isolated_cpus": [7]
+  },
+  "recorders": [
+    {
+      "name": "binance-perp",
+      "binary": "binance_recorder",
+      "busy_poll_cpu": 7,
+      "extra_env": {"BINANCE_CATEGORY": "perp", "SEGMENT_SECONDS": "900"},
+      "instruments": [{"category": "perp", "symbol": "BTCUSDT"}]
+    }
+  ]
+}
+```
+
+| Key | Where | Meaning |
+|---|---|---|
+| `cpu_count` | `cpu_isolation` | The host's CPUs, as `nproc --all` prints them. The install stops if the host has another number. |
+| `isolated_cpus` | `cpu_isolation` | The cores nothing else runs on. Each has at most one owner below; one with none sits idle. At least one core must stay shared. |
+| `strategies` | `cpu_isolation`, optional | A busy-polling strategy unit's name, mapped to its core: `{"algo-mm-strategy-<id>.service": 6}`. |
+| `busy_poll_cpu` | a recorder entry, optional | The isolated core that recorder busy polls on. Only the websocket recorders can busy poll. |
+
+- **A recorder's `busy_poll_cpu` sets its unit's `MARKET_DATA_BUSY_POLL=1`
+  and `MARKET_DATA_PIN_CPU`**, so its `extra_env` may not set them. See
+  [Busy Polling And CPU Pinning](recorder-setup/README.md#busy-polling-and-cpu-pinning)
+  for what it buys.
+- **A strategy needs two things,** since its unit is written by hand: its
+  entry under `strategies`, which gets it a drop-in, and
+  `--busy-poll --pin-cpu N` in its `ExecStart`, with the same `N` (see
+  [live strategies](live-strategies.md#busy-polling-and-cpu-pinning)). To add
+  one beside the recorder above:
+
+  ```json
+  "cpu_isolation": {
+    "cpu_count": 8,
+    "isolated_cpus": [6, 7],
+    "strategies": {"algo-mm-strategy-<id>.service": 6}
+  }
+  ```
+
+- **Choosing cores:** any core will do, but take the highest numbers and
+  leave CPU 0, which takes more interrupts. Where `lscpu` shows two threads
+  per core, two CPUs share a physical core, and a thread spinning on one
+  slows whatever runs on the other.
+  `/sys/devices/system/cpu/cpu7/topology/thread_siblings_list` names CPU 7's
+  sibling: isolate it too and give it no owner, which keeps it idle.
+- **Applying it:** deploy as usual. The install checks the CPU count, writes
+  the drop-ins, reloads systemd, which moves running units off the isolated
+  cores, and restarts the recorders. Restart each listed strategy yourself.
+- **Checking it:**
+
+  ```sh
+  cat /sys/fs/cgroup/system.slice/cpuset.cpus.effective
+  cat /sys/fs/cgroup/algo-mm-isolated.slice/algo-mm-recorder-binance-perp.service/cpuset.cpus.effective
+  grep Cpus_allowed_list /proc/<pid>/task/*/status
+  journalctl -u algo-mm-recorder-binance-perp | grep "feed thread"
+  ```
+
+  The first prints the shared cores, the second those plus the recorder's,
+  and the recorder's main thread alone lists its own core.
+
+How it works:
+
+- **Everything else runs on the shared cores.** Drop-ins limit
+  `system.slice`, `user.slice` and `init.scope` to them: every other unit,
+  SSH session and build, and PID 1.
+- **Each owner runs in `algo-mm-isolated.slice`**, beside `system.slice`, on
+  the shared cores and its own. It cannot stay in `system.slice`: a unit
+  inherits its slice's CPUs, and the kernel refuses to pin a thread to a CPU
+  its unit may not use (`EINVAL`).
+- **`validate` and the deploy helper refuse** a core with two owners, an
+  owner whose core is not isolated, a CPU at or above `cpu_count`, no
+  shared core, a recorder that cannot busy poll, and `extra_env` setting the
+  two variables.
+- **Turning it off:** remove `cpu_isolation` and every `busy_poll_cpu`, and
+  deploy. The slice drop-ins are then written empty, which lifts the limit.
+  A strategy's drop-in stays on the host: delete
+  `/etc/systemd/system/<unit>.d/cpu-isolation.conf` and restart it.
+
 ### Segment ingestion and uploads
 
 - `algo-mm-spool-ingest.timer` registers finalized segments in the segment
