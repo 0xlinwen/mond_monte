@@ -729,6 +729,26 @@ impl HistoricalMarketDataReader {
                 #[cfg(feature = "profiling")]
                 profile.as_deref_mut(),
             ),
+            algo_mm_venues::univ3::definition::VENUE => {
+                crate::clmm::replay::load_pool_packets::<crate::univ3::Univ3>(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    require_end_coverage,
+                    continuation.as_deref_mut(),
+                )
+            }
+            algo_mm_venues::univ4::definition::VENUE => {
+                crate::clmm::replay::load_pool_packets::<crate::univ4::Univ4>(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    require_end_coverage,
+                    continuation.as_deref_mut(),
+                )
+            }
             other => bail!("unsupported historical market data exchange {other}"),
         }?;
         // Archives hold decoded venue quantities; convert once per instrument load.
