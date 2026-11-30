@@ -21,8 +21,8 @@ use crate::live_publish::{
     BestEffortNatsPublisher, LiveEnvelopeFields, LiveEnvelopeHeader, new_publisher_session_id,
 };
 use crate::recorder_common::{
-    AvroCodecChoice, IMAGE_TICK, ShutdownSignal, next_image_ns, now_timestamp_ns,
-    optional_long_value,
+    AvroCodecChoice, IMAGE_TICK, ShutdownSignal, connect_websocket, next_image_ns,
+    now_timestamp_ns, optional_long_value,
 };
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
 use algo_mm_core::Side;
@@ -37,10 +37,7 @@ use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use std::{collections::HashMap, path::PathBuf};
 use tokio::time::{Duration, Instant, interval, sleep_until};
-use tokio_tungstenite::{
-    connect_async,
-    tungstenite::{Error as WsError, Message},
-};
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 /// The venue as error messages name it.
 const VENUE: &str = "Kraken";
@@ -112,7 +109,7 @@ impl App {
 
     async fn run_loop(&mut self) -> Result<()> {
         let mut shutdown = ShutdownSignal::new()?;
-        let (mut ws, _) = connect_async(&self.ws_url)
+        let (mut ws, _) = connect_websocket(&self.ws_url)
             .await
             .with_context(|| format!("failed to connect {}", self.ws_url))?;
         let pairs = self.markets.keys().cloned().collect::<Vec<_>>();
@@ -474,8 +471,11 @@ impl MarketRuntime {
         // Publish first: the live stream should not wait on the archive row.
         self.publisher.publish(&self.live_header, fields, &updates);
         // Files segment on receive time, the clock a live strategy ran on.
-        self.writer
-            .append(received_timestamp_ns, event.to_avro(sequence_number))
+        // The writer thread builds the row: this thread reads the next
+        // message once it returns.
+        self.writer.append_with(received_timestamp_ns, move || {
+            event.to_avro(sequence_number)
+        })
     }
 }
 

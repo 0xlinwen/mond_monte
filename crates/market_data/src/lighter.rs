@@ -6,7 +6,7 @@ use crate::live_publish::{
 };
 use crate::recorded_instruments::{RECORDED_INSTRUMENTS_ENV, load_recorded};
 use crate::recorder_common::{
-    AvroCodecChoice, ShutdownSignal, WsStr, env_var_any, initial_lookback_env,
+    AvroCodecChoice, ShutdownSignal, WsStr, connect_websocket, env_var_any, initial_lookback_env,
     market_data_root_env, now_timestamp_ns, optional_long_value, parse_decimal_f64,
     parse_segment_duration_env, raw_field, raw_str, rest_client, run_seconds_env,
     timestamp_ms_to_ns,
@@ -24,10 +24,7 @@ use serde_json::Value as JsonValue;
 use serde_json::{json, value::RawValue};
 use std::{collections::HashMap, path::PathBuf};
 use tokio::time::{Duration, Instant, interval, sleep_until};
-use tokio_tungstenite::{
-    connect_async,
-    tungstenite::{Error as WsError, Message},
-};
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 /// The venue as error messages name it.
 const VENUE: &str = "Lighter";
@@ -117,7 +114,7 @@ impl App {
 
     async fn run_loop(&mut self) -> Result<()> {
         let mut shutdown = ShutdownSignal::new()?;
-        let (mut ws, _) = connect_async(&self.ws_url)
+        let (mut ws, _) = connect_websocket(&self.ws_url)
             .await
             .with_context(|| format!("failed to connect {}", self.ws_url))?;
 
@@ -428,17 +425,17 @@ impl MarketRuntime {
     fn append_event(&mut self, event: LighterEvent) -> Result<()> {
         let sequence_number = self.sequence_number;
         self.sequence_number += 1;
-        // Publish first: building and queueing the archive row takes about as
-        // long as everything before it, and the live stream should not wait
-        // on it.
-        self.publish_live_event(event.clone(), sequence_number);
+        // Publish first: the live stream should not wait on the archive.
+        self.publish_live_event(&event, sequence_number);
         // Files segment on receive time, the clock a live strategy ran on.
         let timestamp_ns = event.received_timestamp_ns;
-        let value = event.to_avro(sequence_number);
-        self.writer.append(timestamp_ns, value)
+        // The writer thread builds the row: this thread reads the next
+        // message once it returns.
+        self.writer
+            .append_with(timestamp_ns, move || event.to_avro(sequence_number))
     }
 
-    fn publish_live_event(&self, event: LighterEvent, sequence_number: i64) {
+    fn publish_live_event(&self, event: &LighterEvent, sequence_number: i64) {
         let fields = LiveEnvelopeFields::new(
             sequence_number,
             event.timestamp_ns,

@@ -6,7 +6,7 @@ use crate::live_publish::{
 };
 use crate::recorded_instruments::{RECORDED_INSTRUMENTS_ENV, load_recorded};
 use crate::recorder_common::{
-    AvroCodecChoice, ShutdownSignal, WsStr, env_var_any, initial_lookback_env,
+    AvroCodecChoice, ShutdownSignal, WsStr, connect_websocket, env_var_any, initial_lookback_env,
     json_scalar_to_string, market_data_root_env, now_timestamp_ns, parse_decimal_f64,
     parse_segment_duration_env, rest_client, run_seconds_env, timestamp_ms_to_ns,
 };
@@ -20,10 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value as JsonValue, json, value::RawValue};
 use std::{collections::HashMap, path::PathBuf};
 use tokio::time::{Duration, Instant, sleep_until};
-use tokio_tungstenite::{
-    connect_async,
-    tungstenite::{Error as WsError, Message},
-};
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 /// The venue as error messages name it.
 const VENUE: &str = "Hyperliquid";
@@ -107,7 +104,7 @@ impl App {
 
     async fn run_loop(&mut self) -> Result<()> {
         let mut shutdown = ShutdownSignal::new()?;
-        let (mut ws, _) = connect_async(&self.config.ws_url)
+        let (mut ws, _) = connect_websocket(&self.config.ws_url)
             .await
             .with_context(|| format!("failed to connect {}", self.config.ws_url))?;
 
@@ -392,26 +389,26 @@ impl MarketRuntime {
     fn append_event(&mut self, event: HyperliquidEvent) -> Result<()> {
         let sequence_number = self.sequence_number;
         self.sequence_number += 1;
-        // Publish first: building and queueing the archive row takes about as
-        // long as everything before it, and the live stream should not wait
-        // on it.
-        self.publish_live_event(event.clone(), sequence_number);
+        // Publish first: the live stream should not wait on the archive.
+        self.publish_live_event(&event, sequence_number);
         // Files segment on receive time, the clock a live strategy ran on.
         let timestamp_ns = event.received_timestamp_ns;
-        let value = event.to_avro(sequence_number);
-        self.writer.append(timestamp_ns, value)
+        // The writer thread builds the row: this thread reads the next
+        // message once it returns.
+        self.writer
+            .append_with(timestamp_ns, move || event.to_avro(sequence_number))
     }
 
-    fn publish_live_event(&self, event: HyperliquidEvent, sequence_number: i64) {
+    fn publish_live_event(&self, event: &HyperliquidEvent, sequence_number: i64) {
         let fields = LiveEnvelopeFields::new(
             sequence_number,
             event.timestamp_ns,
             event.received_timestamp_ns,
         );
-        let updates = match event.payload {
+        let updates = match &event.payload {
             HyperliquidPayload::L2Book { bids, asks } => vec![LiveMarketDataUpdate::BookSnapshot {
-                bids: bids.into_iter().map(HyperliquidLevel::live).collect(),
-                asks: asks.into_iter().map(HyperliquidLevel::live).collect(),
+                bids: bids.iter().map(HyperliquidLevel::live).collect(),
+                asks: asks.iter().map(HyperliquidLevel::live).collect(),
             }],
             HyperliquidPayload::Bbo { .. } => vec![LiveMarketDataUpdate::Status {
                 message: "bbo".to_string(),
@@ -424,9 +421,9 @@ impl MarketRuntime {
                 ..
             } => vec![LiveMarketDataUpdate::Trade {
                 side: side.live_side(),
-                price,
-                quantity: size,
-                trade_id: Some(trade_id),
+                price: *price,
+                quantity: *size,
+                trade_id: Some(trade_id.clone()),
             }],
         };
         self.publisher.publish(&self.live_header, fields, &updates);
@@ -626,7 +623,7 @@ impl HyperliquidLevel {
         })
     }
 
-    fn live(self) -> LiveBookLevel {
+    fn live(&self) -> LiveBookLevel {
         LiveBookLevel::new(self.price, self.size)
             .with_order_count(u32::try_from(self.num_orders).ok())
     }
