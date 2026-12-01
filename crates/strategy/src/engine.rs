@@ -871,6 +871,11 @@ impl StrategyEngine {
         // Actors, so they see the mode it sets. Only here: an order event's
         // cycle is for that order, and a boundary is not one of its events.
         self.strategy.state.apply_trading_hours(timestamp);
+        // After the marks too, which may have just entered `ReducePosition`.
+        self.strategy.stop_reduce_position_when_flat(
+            self.order_manager.has_open_orders(),
+            pnl_mark_values.as_ref(),
+        );
         let metrics = metrics.map(|metrics| StrategyMetrics {
             mode: self.strategy.state.mode,
             ..metrics
