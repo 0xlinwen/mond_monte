@@ -38,6 +38,7 @@ Start with the simplest object that can express the idea:
 | Need | Prefer |
 | --- | --- |
 | Best executable reference price | `Midpoint`, `PriceForNotional`, `PriceForSize`, or `PriceForRestingQuantity` |
+| Reference price leaning toward the thinner side of the best level, optionally without our own orders | `Microprice` |
 | One book field for diagnostics or formulas | `BookField` |
 | Trade-time impulse or recent trade price | `TradeAttrImpulse`, `TradePacketAccumulatorImpulse`, `Hold`, `EMA`, `WeightedEMA`, or `VolumeClockedEMA` |
 | Fixed formula over existing values | `Expression` |
@@ -128,10 +129,13 @@ These build a nontrivial graph from lower-level Signals:
   `(bid_quantity - ask_quantity) / (bid_quantity + ask_quantity)`, in
   `[-1, 1]`. Invalid, like `MicropriceFitSignal`, when a side is empty or
   the book is crossed. Zero-centered.
-- `MicropriceFitSignal`: the midpoint moved toward the best-level side with
-  less resting quantity, `(bid * ask_quantity + ask * bid_quantity) /
-  (bid_quantity + ask_quantity)`. Invalid when the book is empty on a side or
-  crossed, like `Midpoint`; a locked book gives the shared price.
+- `MicropriceFitSignal`: wraps `Microprice`, the midpoint moved toward the
+  best-level side with less resting quantity, `(bid * ask_quantity + ask *
+  bid_quantity) / (bid_quantity + ask_quantity)`. Invalid when the book is
+  empty on a side or crossed, like `Midpoint`; a locked book gives the shared
+  price. `exclude_own_orders` defaults to true: the recorded books a fit
+  samples never show our orders, so live the model reads the book without
+  them too. `Microprice` itself defaults to false.
 - `TradeFlowImbalanceFitSignal`: net aggressor flow as a fraction of recent
   volume, in `[-1, 1]`: a bias-corrected `VolumeClockedEMA` of trade side
   weighted by quantity, so the first trades count only for their own volume.
