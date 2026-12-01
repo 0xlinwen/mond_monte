@@ -244,10 +244,12 @@ Two nonces must never repeat, and neither does:
   shared `k` over different messages would give away the API key, which is
   how unofficial Lighter signers leaked keys in November 2026. Each `k` is
   `SHA3-512(domain, key, message, 32 bytes from the OS) mod n`, so neither a
-  failed random source nor a repeated message repeats it; the signer refuses
-  to sign if a commitment `R = k·G` ever repeats, and verifies every
-  signature before it is sent. The official signer draws `k` uniformly from
-  Go's `crypto/rand`.
+  failed random source nor a repeated message repeats it, and the signer
+  refuses to sign if a `k` ever repeats. `R = k·G` repeats exactly when `k`
+  does, so checking `k` covers `R`. Signatures are not verified before
+  they are sent; the venue refuses one that does not verify, which stops
+  the venue. The official signer draws `k` uniformly
+  from Go's `crypto/rand`.
 
 ### Checked Live
 
