@@ -18,7 +18,7 @@
 //! shutdown sweep ([`super::shutdown`]) cancels whatever it left resting.
 
 use super::intent::{IntentHeader, WalletIntent};
-use super::lost_intent::{LostIntent, resolve_lost_intent};
+use super::lost_intent::{LostIntent, intent_ran, ran_in, resolve_lost_intent};
 use super::receipt::relayed_intent_failure;
 use super::relay::{RelayClient, RelayError, Submitted, base_url, now_ms};
 use super::shutdown::{SIGNING_CLOSED, SigningGate};
@@ -231,6 +231,85 @@ fn relay_error(error: RelayError) -> KuruClientError {
 /// The reason the orders of an intent that never ran are rejected with.
 const NEVER_RAN_REASON: &str = "Relay reply lost; the intent expired without running";
 
+/// An intent sent through Relay, with the trading key that signed it. A
+/// receipt answers its call only if that key's wallet logged running it
+/// ([`super::ran_in`]): Relay names the transaction, and nothing else ties
+/// it to the intent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::kuru) struct SentIntent {
+    pub(in crate::kuru) wallet: String,
+    pub(in crate::kuru) header: IntentHeader,
+}
+
+/// What the receipt poller is to answer a call from.
+struct Track {
+    tx_hash: String,
+    /// Checked against the receipt.
+    intent: Option<SentIntent>,
+    never_ran: Option<String>,
+}
+
+/// An intent answered as failed from `named`'s receipt, which does not show
+/// it: a failing intent rolls back its wallet log.
+struct Unverified {
+    intent: SentIntent,
+    named: String,
+}
+
+/// How many times the check of a failed intent reads the chain before it
+/// gives up, and how long it waits between tries.
+const VERIFY_TRIES: usize = 3;
+const VERIFY_RETRY_WAIT: Duration = Duration::from_secs(1);
+
+/// Check each intent answered as failed once it has expired. Until then
+/// Relay could still land the signed intent, so the answer is not final, but
+/// waiting for that would hold the key for the intent's whole deadline. The
+/// key sends on instead: once a later intent of it runs, the wallet refuses
+/// this one's nonce.
+///
+/// An intent that ran after all is a fatal, since its orders may rest with
+/// nothing tracking them. A check whose reads keep failing logs a warning and
+/// trading goes on: a missed order needs Relay to misreport a failure and the
+/// reads to fail as well, and stopping on every failed read would stop the
+/// strategy far more often than that. Such an order still leaves its slot when
+/// the slot's next placement replaces it, and at the shutdown sweep.
+fn run_verifier(
+    rpc: JsonRpc,
+    unverified: mpsc::Receiver<Unverified>,
+    fatal_tx: WakingSender<KuruClientError>,
+) {
+    for Unverified { intent, named } in unverified {
+        let nonce = intent.header.nonce;
+        let mut tries = 0;
+        let ran = loop {
+            tries += 1;
+            match intent_ran(&rpc, &intent.wallet, &intent.header) {
+                Err(error) if tries < VERIFY_TRIES => {
+                    eprintln!(
+                        "KURU2: checking failed intent nonce {nonce} ({tries}/{VERIFY_TRIES}): \
+                         {error}"
+                    );
+                    thread::sleep(VERIFY_RETRY_WAIT);
+                }
+                ran => break ran,
+            }
+        };
+        match ran {
+            Ok(None) => {}
+            Ok(Some(tx_hash)) => {
+                let _ = fatal_tx.send(KuruClientError::new(format!(
+                    "KURU2 intent nonce {nonce} was answered as failed from {named}, but ran \
+                     in {tx_hash}"
+                )));
+            }
+            Err(error) => eprintln!(
+                "WARNING: KURU2 intent nonce {nonce} was answered as failed from {named}, and \
+                 the chain cannot tell whether it ran ({error}); trading on"
+            ),
+        }
+    }
+}
+
 /// What a call sent through Relay came to.
 #[derive(Debug, PartialEq, Eq)]
 enum Sent {
@@ -278,6 +357,49 @@ impl Kuru2Relay {
             Err(read) => Err(fatal(format!("; could not tell whether it ran: {read}"))),
         }
     }
+
+    /// The intent the last [`Self::submit`] signed, by this key.
+    fn sent_intent(&self) -> Option<SentIntent> {
+        self.signed.clone().map(|header| SentIntent {
+            wallet: self.wallet(),
+            header,
+        })
+    }
+
+    /// After the receipt of `named`, which Relay named for `intent`, succeeded
+    /// without showing the intent run: wait out its deadline and read from
+    /// the chain what became of it, as for a lost reply. Until the deadline
+    /// has passed, a signed intent can still land, so nothing short of that
+    /// settles it.
+    ///
+    /// - It ran in another transaction: that one answers the call.
+    /// - Anything else is a fatal: it never ran, so Relay named a transaction
+    ///   that did not carry it, or the chain cannot tell.
+    fn settle_not_run(&self, intent: &SentIntent, named: &str) -> Result<Track, KuruClientError> {
+        let nonce = intent.header.nonce;
+        eprintln!("KURU2 Relay: reading the chain for intent nonce {nonce} once it expires");
+        let fatal = |detail: String| {
+            KuruClientError::new(format!(
+                "KURU2 Relay named {named} for intent nonce {nonce}, which does not show it \
+                 run; {detail}"
+            ))
+        };
+        match resolve_lost_intent(&self.rpc, &intent.wallet, &intent.header) {
+            Ok(LostIntent::Ran { tx_hash }) if tx_hash != named => {
+                eprintln!("KURU2 Relay: intent nonce {nonce} ran in {tx_hash}");
+                Ok(Track {
+                    tx_hash,
+                    intent: Some(intent.clone()),
+                    never_ran: None,
+                })
+            }
+            Ok(LostIntent::Ran { .. }) => Err(fatal("the chain says it ran there".to_owned())),
+            Ok(LostIntent::NeverRan) => Err(fatal(
+                "that transaction succeeded, and the intent expired without running".to_owned(),
+            )),
+            Err(read) => Err(fatal(format!("could not tell whether it ran: {read}"))),
+        }
+    }
 }
 
 /// Start one worker per trading key, in place of the direct sender. They
@@ -289,18 +411,31 @@ pub(in crate::kuru) fn spawn(
     fatal_tx: WakingSender<KuruClientError>,
 ) -> JoinHandle<()> {
     let queue = Arc::new(Mutex::new(command_rx));
+    let (verify_tx, verify_rx) = mpsc::channel();
+    let verifier = relays.first().map(|relay| {
+        let (rpc, fatal_tx) = (relay.rpc.clone(), fatal_tx.clone());
+        thread::Builder::new()
+            .name("kuru2-relay-verify".to_owned())
+            .spawn(move || run_verifier(rpc, verify_rx, fatal_tx))
+            .expect("failed to spawn KURU2 Relay verifier")
+    });
     let mut workers: Vec<JoinHandle<()>> = relays
         .into_iter()
         .enumerate()
         .map(|(index, relay)| {
-            let (queue, submitted_tx, fatal_tx) =
-                (queue.clone(), submitted_tx.clone(), fatal_tx.clone());
+            let (queue, submitted_tx, verify_tx, fatal_tx) = (
+                queue.clone(),
+                submitted_tx.clone(),
+                verify_tx.clone(),
+                fatal_tx.clone(),
+            );
             thread::Builder::new()
                 .name(format!("kuru2-relay-{index}"))
-                .spawn(move || run_worker(relay, &queue, &submitted_tx, &fatal_tx))
+                .spawn(move || run_worker(relay, &queue, &submitted_tx, &verify_tx, &fatal_tx))
                 .expect("failed to spawn KURU2 Relay send worker")
         })
         .collect();
+    workers.extend(verifier);
     // The client holds one handle; it outlives the workers it stands for.
     thread::Builder::new()
         .name("kuru2-relay-pool".to_owned())
@@ -316,6 +451,7 @@ fn run_worker(
     mut relay: Kuru2Relay,
     queue: &Mutex<mpsc::Receiver<KuruAsyncSendCommand>>,
     submitted_tx: &mpsc::Sender<SubmittedKuruTransaction>,
+    verify_tx: &mpsc::Sender<Unverified>,
     fatal_tx: &WakingSender<KuruClientError>,
 ) {
     loop {
@@ -343,6 +479,7 @@ fn run_worker(
         };
         let send_start_ts = now_timestamp_ns();
         let result = relay.submit(intent, *client_order_id);
+        let sent_intent = relay.sent_intent();
         let action_timing = ActionLifecycleTimestamps {
             send_start_ts: Some(send_start_ts),
             send_done_ts: Some(now_timestamp_ns()),
@@ -366,30 +503,65 @@ fn run_worker(
                 }
             },
         };
-        let (tx_hash, never_ran) = match sent {
-            Sent::Transaction(tx_hash) => (tx_hash, None),
-            Sent::NeverRan => (String::new(), Some(NEVER_RAN_REASON.to_owned())),
+        let mut track = match sent {
+            Sent::Transaction(tx_hash) => Track {
+                tx_hash,
+                intent: sent_intent,
+                never_ran: None,
+            },
+            Sent::NeverRan => Track {
+                tx_hash: String::new(),
+                intent: None,
+                never_ran: Some(NEVER_RAN_REASON.to_owned()),
+            },
         };
-        let (settled_tx, settled_rx) = mpsc::channel();
-        // Relay pays the gas, so nothing is charged to the strategy.
-        let tracked = submitted_tx.send(SubmittedKuruTransaction {
-            tx_hash,
-            pending: request.pending,
-            action_timing,
-            gas_limit: 0,
-            settled: SettleSignal(Some(settled_tx)),
-            never_ran,
-            nonce: None,
-        });
-        if tracked.is_err() {
-            let _ = fatal_tx.send(KuruClientError::new(
-                "Kuru receipt poll worker disconnected before transaction could be tracked",
-            ));
-            continue;
+        let mut timed = false;
+        loop {
+            let (settled_tx, settled_rx) = mpsc::channel();
+            // Relay pays the gas, so nothing is charged to the strategy.
+            let tracked = submitted_tx.send(SubmittedKuruTransaction {
+                tx_hash: track.tx_hash.clone(),
+                pending: request.pending.clone(),
+                action_timing,
+                gas_limit: 0,
+                settled: SettleSignal(Some(settled_tx)),
+                never_ran: track.never_ran.clone(),
+                nonce: None,
+                intent: track.intent.clone(),
+                timed,
+            });
+            if tracked.is_err() {
+                let _ = fatal_tx.send(KuruClientError::new(
+                    "Kuru receipt poll worker disconnected before transaction could be tracked",
+                ));
+                break;
+            }
+            timed = true;
+            // One in flight per key: wait until the poller has answered the
+            // call or given up on it (and reported a fatal), or until the
+            // chain has settled a receipt that did not show the intent run.
+            let (settled, Some(intent)) = (settled_rx.recv(), &track.intent) else {
+                break;
+            };
+            let tx_hash = match settled {
+                Ok(Settled::NotRun { tx_hash }) => tx_hash,
+                Ok(Settled::FailedUnverified { tx_hash }) => {
+                    let _ = verify_tx.send(Unverified {
+                        intent: intent.clone(),
+                        named: tx_hash,
+                    });
+                    break;
+                }
+                Ok(Settled::Answered) | Err(_) => break,
+            };
+            match relay.settle_not_run(intent, &tx_hash) {
+                Ok(next) => track = next,
+                Err(fatal) => {
+                    let _ = fatal_tx.send(fatal);
+                    break;
+                }
+            }
         }
-        // One in flight per key: wait until the poller has its receipt or
-        // has given up on it (and reported a fatal).
-        let _ = settled_rx.recv();
     }
 }
 
@@ -411,6 +583,9 @@ impl KuruRpcTransactionClient {
             .map_err(relay_error)?
             .tx_hash()
             .to_owned();
+        let sent = relay
+            .sent_intent()
+            .ok_or_else(|| KuruClientError::new(format!("{label} was not signed")))?;
         let receipts = self.receipt_client();
         let deadline = Instant::now() + STARTUP_RECEIPT_WAIT;
         loop {
@@ -419,11 +594,17 @@ impl KuruRpcTransactionClient {
                     return Err(KuruClientError::new(format!("{label} {tx_hash} reverted")));
                 }
                 // Relay's wrapper catches a failed intent inside a successful
-                // transaction; name the failure rather than read on.
+                // transaction; name the failure rather than read on. A
+                // transaction that shows neither the failure nor the intent
+                // run is not the call's: Relay named the wrong one.
                 return match relayed_intent_failure(&receipt) {
                     Some(reason) => {
                         Err(KuruClientError::new(format!("{label} {tx_hash}: {reason}")))
                     }
+                    None if !ran_in(&receipt, &sent) => Err(KuruClientError::new(format!(
+                        "{label} {tx_hash} does not show intent nonce {} run",
+                        sent.header.nonce
+                    ))),
                     None => Ok(()),
                 };
             }
@@ -494,7 +675,7 @@ impl Kuru2Relay {
 
 #[cfg(test)]
 mod tests {
-    use super::super::relay::tests::{UNBOUND_URL, broadcast, login_script, mock_relay};
+    use super::super::relay::tests::{UNBOUND_URL, broadcast, hash, login_script, mock_relay};
     use super::*;
 
     fn intent() -> WalletIntent {
@@ -521,13 +702,13 @@ mod tests {
             429,
             json!({"requestId": null, "status": "REJECTED", "code": "RATE_LIMITED", "message": "slow", "retryable": true, "retryAfterMs": 10, "candidateTxHash": null}),
         ));
-        script.push(broadcast("0xaa"));
+        script.push(broadcast(&hash("aa")));
         let (url, server) = mock_relay(script);
         let mut relay = Kuru2Relay::for_test(url, 3, 0);
 
         let submitted = relay.submit(&intent(), [0xab; 32]).unwrap();
 
-        assert_eq!(submitted.tx_hash(), "0xaa");
+        assert_eq!(submitted.tx_hash(), hash("aa"));
         let received = server.join().unwrap();
         let (first, second) = (&received[2].body, &received[3].body);
         assert_eq!(first["payload"], second["payload"]);
