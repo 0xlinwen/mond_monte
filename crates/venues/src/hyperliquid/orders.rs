@@ -57,7 +57,9 @@ mod settle;
 use super::signing::HyperliquidSigner;
 use super::units::OrderUnits;
 use super::wire::Wire;
+use crate::worker::{Stamp, VenueEvent};
 use algo_mm_core::{InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, Timestamp};
+use algo_mm_execution::VenueTime;
 use algo_mm_execution::{
     CancelOrderRequest, ExecutionError, FillLiquidity, OrderEvent, RejectReason, SubmitOrderRequest,
 };
@@ -110,8 +112,13 @@ struct Ending {
     kind: EndKind,
     /// How much the venue says the order filled before it ended, in lots.
     venue_filled: u64,
-    timestamp: Timestamp,
+    at: Stamp,
 }
+
+/// How long after the post's reply, which accepts the order on our clock,
+/// the venue's `open` update has to bring the accept's venue time. The
+/// update follows the reply on the same socket.
+pub(crate) const ACCEPT_WAIT_NS: Timestamp = 200 * 1_000_000;
 
 #[derive(Debug)]
 struct Order {
@@ -128,6 +135,9 @@ struct Order {
     /// The placement, or the modify carrying it, has been posted.
     placement_sent: bool,
     accepted: bool,
+    /// When the post's reply accepted the order, while the accept's venue
+    /// time waits for the venue's `open` update; see [`ACCEPT_WAIT_NS`].
+    venue_time_due: Option<Timestamp>,
     cancel: CancelState,
     /// The cancel in flight was sent before the placement was acknowledged,
     /// and has not been sent again.
@@ -197,6 +207,9 @@ pub(crate) struct HyperliquidOrders {
     seen_fills: HashSet<u64>,
     /// Fills for an `oid` not yet known, while a placement is unacknowledged.
     parked_fills: Vec<Value>,
+    /// Venue times for accepts already reported, for the worker to send
+    /// ahead of the events they come with.
+    venue_times: Vec<VenueTime>,
     /// The account's signed position, in lots: as read at startup, then moved
     /// by every fill counted.
     position: i128,
@@ -227,6 +240,7 @@ impl HyperliquidOrders {
             next_post_id: 1,
             seen_fills: HashSet::new(),
             parked_fills: Vec::new(),
+            venue_times: Vec::new(),
             position: 0,
         }
     }
@@ -315,6 +329,7 @@ impl HyperliquidOrders {
                 placing: true,
                 placement_sent: false,
                 accepted: false,
+                venue_time_due: None,
                 cancel: CancelState::None,
                 cancel_early: false,
                 filled: 0,
@@ -520,21 +535,21 @@ impl HyperliquidOrders {
         &mut self,
         message: &Value,
         now: Timestamp,
-    ) -> Result<Vec<OrderEvent>, ExecutionError> {
+    ) -> Result<Vec<VenueEvent>, ExecutionError> {
         let mut events = Vec::new();
         let data = &message["data"];
         match message["channel"].as_str() {
             Some("post") => self.on_post(data, now, &mut events)?,
             Some("orderUpdates") => {
                 for update in data.as_array().into_iter().flatten() {
-                    self.on_order_update(update, &mut events)?;
+                    self.on_order_update(update, now, &mut events)?;
                 }
             }
             // The snapshot on subscribing repeats fills from before this
             // session; recovery reads the ones it missed itself.
             Some("userFills") if data["isSnapshot"] != true => {
                 for fill in data["fills"].as_array().into_iter().flatten() {
-                    self.apply_fill(fill, &mut events)?;
+                    self.apply_fill(fill, now, &mut events)?;
                 }
             }
             Some("error") => {
@@ -547,13 +562,16 @@ impl HyperliquidOrders {
     }
 
     /// The venue has the order, as `oid`: accept it, release a cancel waiting
-    /// on the placement, and count fills that waited for its `oid`.
+    /// on the placement, and count fills that waited for its `oid`. Accepted
+    /// on our clock, by the post's reply, the accept's venue time follows
+    /// with the venue's `open` update, up to [`ACCEPT_WAIT_NS`] later.
     fn acknowledge(
         &mut self,
         cloid: Cloid,
         oid: u64,
-        timestamp: Timestamp,
-        events: &mut Vec<OrderEvent>,
+        at: Stamp,
+        now: Timestamp,
+        events: &mut Vec<VenueEvent>,
     ) -> Result<(), ExecutionError> {
         let Some(order) = self.orders.get_mut(&cloid) else {
             return Ok(());
@@ -573,11 +591,24 @@ impl HyperliquidOrders {
         }
         if !order.accepted {
             order.accepted = true;
-            events.push(OrderEvent::Accepted {
-                timestamp,
+            let accepted = OrderEvent::Accepted {
+                timestamp: at.timestamp(),
                 internal_order_id: order.internal_order_id.clone(),
                 venue_order_id: oid.to_string().into(),
                 transaction_hash: None,
+            };
+            events.push(match at {
+                Stamp::Venue(_) => VenueEvent::venue(accepted),
+                Stamp::Local(timestamp) => {
+                    order.venue_time_due = Some(timestamp);
+                    VenueEvent::venue_time_follows(accepted)
+                }
+            });
+        } else if let (Stamp::Venue(timestamp), Some(_)) = (at, order.venue_time_due) {
+            order.venue_time_due = None;
+            self.venue_times.push(VenueTime {
+                internal_order_id: order.internal_order_id.clone(),
+                venue_ts: Some(timestamp),
             });
         }
         if order.placing {
@@ -592,9 +623,70 @@ impl HyperliquidOrders {
             .partition(|fill| fill["oid"].as_u64() == Some(oid));
         self.parked_fills = rest;
         for fill in &waiting {
-            self.apply_fill(fill, events)?;
+            self.apply_fill(fill, now, events)?;
         }
         Ok(())
+    }
+
+    /// Give up on the venue time of an order's accept: something else about
+    /// the order, a fill or its end, is about to be reported, and the
+    /// accept's `open` update has not come.
+    fn release_venue_time(&mut self, cloid: Cloid) {
+        let Some(order) = self.orders.get_mut(&cloid) else {
+            return;
+        };
+        if order.venue_time_due.take().is_some() {
+            self.venue_times.push(VenueTime {
+                internal_order_id: order.internal_order_id.clone(),
+                venue_ts: None,
+            });
+        }
+    }
+
+    /// Give up on the venue time of every accept whose `open` update has
+    /// not come within [`ACCEPT_WAIT_NS`] of its reply.
+    pub(crate) fn release_due_venue_times(&mut self, now: Timestamp) {
+        let due: Vec<Cloid> = self
+            .orders
+            .iter()
+            .filter(|(_, order)| {
+                order
+                    .venue_time_due
+                    .is_some_and(|acked| now.saturating_sub(acked) >= ACCEPT_WAIT_NS)
+            })
+            .map(|(cloid, _)| *cloid)
+            .collect();
+        for cloid in due {
+            self.release_venue_time(cloid);
+        }
+    }
+
+    /// Give up on every accept's venue time: the venue is stopping.
+    pub(crate) fn release_all_venue_times(&mut self) {
+        let waiting: Vec<Cloid> = self
+            .orders
+            .iter()
+            .filter(|(_, order)| order.venue_time_due.is_some())
+            .map(|(cloid, _)| *cloid)
+            .collect();
+        for cloid in waiting {
+            self.release_venue_time(cloid);
+        }
+    }
+
+    /// When the earliest accept waiting for its venue time gives up, if any.
+    pub(crate) fn next_accept_due(&self) -> Option<Timestamp> {
+        self.orders
+            .values()
+            .filter_map(|order| order.venue_time_due)
+            .min()
+            .map(|acked| acked + ACCEPT_WAIT_NS)
+    }
+
+    /// The venue times found since the last call, to send ahead of the
+    /// events that came with them.
+    pub(crate) fn take_venue_times(&mut self) -> Vec<VenueTime> {
+        std::mem::take(&mut self.venue_times)
     }
 
     /// The venue refused the placement.
@@ -602,8 +694,8 @@ impl HyperliquidOrders {
         &mut self,
         cloid: Cloid,
         reason: &str,
-        timestamp: Timestamp,
-        events: &mut Vec<OrderEvent>,
+        at: Stamp,
+        events: &mut Vec<VenueEvent>,
     ) -> Result<(), ExecutionError> {
         let Some(order) = self.orders.get(&cloid) else {
             return Ok(());
@@ -628,12 +720,12 @@ impl HyperliquidOrders {
             // Insufficient margin, a rate limit, or any other refusal.
             RejectReason::VenueError(text)
         };
-        events.push(OrderEvent::Rejected {
-            timestamp,
+        events.push(at.event(OrderEvent::Rejected {
+            timestamp: at.timestamp(),
             internal_order_id: order.internal_order_id,
             reason,
             transaction_hash: None,
-        });
+        }));
         Ok(())
     }
 
@@ -642,7 +734,8 @@ impl HyperliquidOrders {
     fn on_order_update(
         &mut self,
         update: &Value,
-        events: &mut Vec<OrderEvent>,
+        now: Timestamp,
+        events: &mut Vec<VenueEvent>,
     ) -> Result<(), ExecutionError> {
         let order = &update["order"];
         if order["coin"].as_str() != Some(self.units.coin.as_str()) {
@@ -656,16 +749,14 @@ impl HyperliquidOrders {
             return Ok(());
         }
         let status = update["status"].as_str().unwrap_or_default();
-        let timestamp = update["statusTimestamp"]
-            .as_u64()
-            .map_or(0, |ms| ms * 1_000_000);
+        let at = Stamp::from_ms(update["statusTimestamp"].as_u64(), now);
         let Some(oid) = order["oid"].as_u64() else {
             return Err(fatal(format!(
                 "Hyperliquid order update without oid: {update}"
             )));
         };
         let kind = match status {
-            "open" => return self.acknowledge(cloid, oid, timestamp, events),
+            "open" => return self.acknowledge(cloid, oid, at, now, events),
             "filled" => EndKind::Filled,
             "liquidatedCanceled" => {
                 return Err(fatal(format!(
@@ -676,7 +767,7 @@ impl HyperliquidOrders {
             "canceled" | "scheduledCancel" | "iocCancelRejected" => EndKind::Cancelled,
             status if status.ends_with("Canceled") => EndKind::Cancelled,
             status if status == "rejected" || status.ends_with("Rejected") => {
-                return self.reject(cloid, status, timestamp, events);
+                return self.reject(cloid, status, at, events);
             }
             // Trigger orders only.
             _ => return Ok(()),
@@ -696,12 +787,15 @@ impl HyperliquidOrders {
                 self.units.quantity_text(quantity)
             )));
         }
-        self.acknowledge(cloid, oid, timestamp, events)?;
+        // Only an `open` update times the accept. One that ends the order
+        // shows the venue had it, but its time is the end's: an accept it
+        // brings is on our clock, and one waiting for its time gives up.
+        self.acknowledge(cloid, oid, Stamp::Local(now), now, events)?;
         if let Some(order) = self.orders.get_mut(&cloid) {
             order.ending = Some(Ending {
                 kind,
                 venue_filled: original - remaining,
-                timestamp,
+                at,
             });
         }
         self.try_finish(cloid, events)
@@ -712,7 +806,7 @@ impl HyperliquidOrders {
     fn try_finish(
         &mut self,
         cloid: Cloid,
-        events: &mut Vec<OrderEvent>,
+        events: &mut Vec<VenueEvent>,
     ) -> Result<(), ExecutionError> {
         let Some(order) = self.orders.get(&cloid) else {
             return Ok(());
@@ -732,6 +826,7 @@ impl HyperliquidOrders {
             )));
         }
         let requested = order.cancel != CancelState::None;
+        self.release_venue_time(cloid);
         let order = self.remove(cloid);
         match ending.kind {
             // The fills ended it.
@@ -746,19 +841,19 @@ impl HyperliquidOrders {
             }
             // Anything we did not ask for, such as self-trade prevention or
             // margin, left the book on the venue's own.
-            EndKind::Cancelled => events.push(if requested {
+            EndKind::Cancelled => events.push(ending.at.event(if requested {
                 OrderEvent::CancelAccepted {
-                    timestamp: ending.timestamp,
+                    timestamp: ending.at.timestamp(),
                     internal_order_id: order.internal_order_id,
                     transaction_hash: None,
                 }
             } else {
                 OrderEvent::Expired {
-                    timestamp: ending.timestamp,
+                    timestamp: ending.at.timestamp(),
                     internal_order_id: order.internal_order_id,
                     transaction_hash: None,
                 }
-            }),
+            })),
         }
         Ok(())
     }
@@ -767,7 +862,8 @@ impl HyperliquidOrders {
     fn apply_fill(
         &mut self,
         fill: &Value,
-        events: &mut Vec<OrderEvent>,
+        now: Timestamp,
+        events: &mut Vec<VenueEvent>,
     ) -> Result<(), ExecutionError> {
         // A fill against someone else's liquidation, such as one that took a
         // resting quote, names that user and is an ordinary fill.
@@ -824,13 +920,17 @@ impl HyperliquidOrders {
             )));
         }
         self.seen_fills.insert(tid);
+        let internal_order_id = order.internal_order_id.clone();
+        let filled_all = order.filled == order.quantity;
+        self.release_venue_time(cloid);
         self.position += match side {
             Side::Buy => i128::from(lots),
             Side::Sell => -i128::from(lots),
         };
-        events.push(OrderEvent::Filled {
-            timestamp: fill["time"].as_u64().map_or(0, |ms| ms * 1_000_000),
-            internal_order_id: order.internal_order_id.clone(),
+        let at = Stamp::from_ms(fill["time"].as_u64(), now);
+        events.push(at.event(OrderEvent::Filled {
+            timestamp: at.timestamp(),
+            internal_order_id,
             fill_id: tid.to_string(),
             liquidity: match fill["crossed"].as_bool() {
                 Some(true) => FillLiquidity::Aggressive,
@@ -844,8 +944,8 @@ impl HyperliquidOrders {
             fee_quote: decimal(fill, "fee")?,
             transaction_hash: None,
             left_book: false,
-        });
-        if order.filled == order.quantity {
+        }));
+        if filled_all {
             self.remove(cloid);
             return Ok(());
         }

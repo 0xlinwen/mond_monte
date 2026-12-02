@@ -171,13 +171,18 @@ Shutdown:
 
 ## Timestamps
 
-- **`fill` and `cancel_accepted` carry Hyperliquid's time** (the fill's
-  `time`, the order update's `statusTimestamp`, in whole milliseconds).
-  `accepted`, `rejected`, and `expired` carry when the post's reply arrived,
-  on our clock, as does `answer_observed_ts` on every response.
+- **A response's `venue_ts` is Hyperliquid's own time,** in whole
+  milliseconds: a fill's `time`, and the `statusTimestamp` of the order
+  update that accepted, ended, or rejected the order. A reply to a post
+  carries no time, so a rejection or cancel rejection in one has none.
+- **The post's reply accepts the order at once, on our clock;** its venue
+  time comes with the order's `open` update, and its `accepted` record is
+  written once it does. An update that has not come within 200 ms of the
+  reply, or comes after a fill or the order's end, leaves the record with no
+  `venue_ts`.
 - **That time is on the clock Hyperliquid stamps its market data with,** so
-  a `cancel_accepted` timestamp minus its action's `send_start_ts` is the
-  trip to the venue, given a host clock in sync.
+  `venue_ts` minus the action's `send_start_ts` is the trip to the venue,
+  given a host clock in sync.
 - **Plain cancels reach the venue later than modifies;** the cause is not
   yet known.
 

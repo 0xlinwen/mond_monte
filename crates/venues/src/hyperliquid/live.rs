@@ -45,7 +45,7 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio::time::Instant;
+use tokio::time::{Instant, sleep};
 use tokio_tungstenite::tungstenite::Message;
 
 const VENUE: &str = "Hyperliquid";
@@ -189,6 +189,10 @@ impl Session {
                 Err(end) => end,
             };
         }
+        // No `open` update comes after this, so the accepts waiting for one
+        // are written without it.
+        self.orders.release_all_venue_times();
+        self.emit_venue_times();
         match end {
             SessionEnd::Disconnected(_) => unreachable!("recovered above"),
             SessionEnd::Shutdown => {
@@ -221,7 +225,20 @@ impl Session {
             self.untimed.settle(&self.output, |internal_order_id| {
                 orders.is_queued(internal_order_id)
             });
+            // Accepts whose `open` update has not come in time get no venue
+            // time.
+            let now = now_timestamp_ns();
+            self.orders.release_due_venue_times(now);
+            self.emit_venue_times();
+            let accept_due = self.orders.next_accept_due();
+            let accept_wait = async move {
+                match accept_due {
+                    Some(due) => sleep(Duration::from_nanos(due.saturating_sub(now))).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
+                () = accept_wait => {}
                 frame = self.socket.next() => {
                     if let Err(end) = self.on_frame(frame).await {
                         return end;
@@ -307,8 +324,18 @@ impl Session {
                 error,
                 connected: true,
             })?;
+        self.emit_venue_times();
         self.output.emit_all(events);
         Ok(())
+    }
+
+    /// Send the venue times the order state has found. They go ahead of the
+    /// events found with them, which can be later events of the same orders.
+    pub(super) fn emit_venue_times(&mut self) {
+        for time in self.orders.take_venue_times() {
+            self.output
+                .venue_time(time.internal_order_id, time.venue_ts);
+        }
     }
 
     /// Sign and send what the order state has queued.

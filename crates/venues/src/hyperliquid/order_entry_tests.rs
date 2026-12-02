@@ -1,8 +1,12 @@
 use super::live::{HyperliquidLiveConfig, RecoveryLimits, spawn_live_venue_with};
-use super::orders::{CancelAction, Cloid, HyperliquidOrders, MAX_POSTS_IN_FLIGHT, cloid_text};
+use super::orders::{
+    ACCEPT_WAIT_NS, CancelAction, Cloid, HyperliquidOrders, MAX_POSTS_IN_FLIGHT, cloid_text,
+};
 use super::signing::HyperliquidSigner;
 use super::units::OrderUnits;
+use crate::worker::VenueEvent;
 use algo_mm_core::{ActorId, InstrumentId, OrderType, Side, TimeInForce, Timestamp};
+use algo_mm_execution::VenueTime;
 use algo_mm_execution::{
     CancelOrderRequest, ExecutionVenue, FillLiquidity, OrderEvent, RejectKind, RejectReason,
     ReplaceOrderRequest, SubmitOrderRequest,
@@ -110,6 +114,14 @@ fn fills(fills: Vec<Value>) -> Value {
 }
 
 fn events(orders: &mut HyperliquidOrders, message: Value) -> Vec<OrderEvent> {
+    venue_events(orders, message)
+        .into_iter()
+        .map(|event| event.event)
+        .collect()
+}
+
+/// The events of `message`, each with its venue time, if any.
+fn venue_events(orders: &mut HyperliquidOrders, message: Value) -> Vec<VenueEvent> {
     orders.on_message(&message, NOW).unwrap()
 }
 
@@ -955,6 +967,102 @@ fn an_order_filled_on_arrival_ends_with_its_fills() {
     assert!(!orders.has_open_orders());
 }
 
+/// The post's reply accepts the order at once, on our clock; the venue's
+/// `open` update then brings the accept's venue time, as a `VenueTime`.
+#[test]
+fn the_open_update_brings_the_accepts_venue_time() {
+    let mut orders = orders();
+    orders
+        .submit(&submit("o1", Side::Buy, 60_000.0, 0.003), NOW)
+        .unwrap();
+    let post = posts(&mut orders).remove(0);
+    let accepted = venue_events(&mut orders, reply(&post, json!([{"resting": {"oid": 77}}])));
+    assert!(matches!(
+        accepted.as_slice(),
+        [VenueEvent { event: OrderEvent::Accepted { timestamp, .. }, venue_ts: None, venue_ts_follows: true }]
+            if *timestamp == NOW
+    ));
+    assert_eq!(orders.next_accept_due(), Some(NOW + ACCEPT_WAIT_NS));
+    assert!(orders.take_venue_times().is_empty());
+    assert!(events(&mut orders, update(cloid(1), 77, "open", "0.003", "0.003")).is_empty());
+    assert_eq!(
+        orders.take_venue_times(),
+        [VenueTime {
+            internal_order_id: "o1".into(),
+            venue_ts: Some(1_790_000_000_500_000_000),
+        }]
+    );
+    assert_eq!(orders.next_accept_due(), None);
+}
+
+/// An accept whose `open` update has not come gets no venue time: once
+/// something else about the order is reported, or `ACCEPT_WAIT_NS` after
+/// its reply.
+#[test]
+fn an_accept_without_its_open_update_gets_no_venue_time() {
+    let no_time = |id: &str| VenueTime {
+        internal_order_id: id.into(),
+        venue_ts: None,
+    };
+    let mut filled_first = orders();
+    resting(&mut filled_first, "o1", 0.003, 77);
+    let filled = venue_events(
+        &mut filled_first,
+        fills(vec![fill_json(77, 1, "B", "0.001", false)]),
+    );
+    assert!(matches!(
+        filled.as_slice(),
+        [VenueEvent { event: OrderEvent::Filled { timestamp, .. }, venue_ts, venue_ts_follows: false }]
+            if *venue_ts == Some(*timestamp)
+    ));
+    assert_eq!(filled_first.take_venue_times(), [no_time("o1")]);
+
+    let mut waited = orders();
+    resting(&mut waited, "o2", 0.003, 78);
+    waited.release_due_venue_times(NOW + ACCEPT_WAIT_NS - 1);
+    assert!(waited.take_venue_times().is_empty());
+    waited.release_due_venue_times(NOW + ACCEPT_WAIT_NS);
+    assert_eq!(waited.take_venue_times(), [no_time("o2")]);
+    // The update that comes late times nothing.
+    assert!(events(&mut waited, update(cloid(1), 78, "open", "0.003", "0.003")).is_empty());
+    assert!(waited.take_venue_times().is_empty());
+}
+
+/// An `open` update ahead of the post's reply accepts the order on the
+/// venue's time, and no venue time follows.
+#[test]
+fn an_open_update_before_the_reply_accepts_on_the_venues_time() {
+    let mut orders = orders();
+    orders
+        .submit(&submit("o1", Side::Buy, 60_000.0, 0.003), NOW)
+        .unwrap();
+    let post = posts(&mut orders).remove(0);
+    let accepted = venue_events(&mut orders, update(cloid(1), 77, "open", "0.003", "0.003"));
+    assert!(matches!(
+        accepted.as_slice(),
+        [VenueEvent { event: OrderEvent::Accepted { timestamp, .. }, venue_ts, venue_ts_follows: false }]
+            if *timestamp == 1_790_000_000_500_000_000 && *venue_ts == Some(*timestamp)
+    ));
+    assert!(events(&mut orders, reply(&post, json!([{"resting": {"oid": 77}}]))).is_empty());
+    assert_eq!(orders.next_accept_due(), None);
+}
+
+/// A venue message without its time is stamped on our clock, with no venue
+/// time, rather than at the epoch.
+#[test]
+fn a_fill_without_the_venues_time_is_stamped_on_our_clock() {
+    let mut orders = orders();
+    resting(&mut orders, "o1", 0.003, 77);
+    let mut fill = fill_json(77, 1, "B", "0.001", false);
+    fill.as_object_mut().unwrap().remove("time");
+    let filled = venue_events(&mut orders, fills(vec![fill]));
+    assert!(matches!(
+        filled.as_slice(),
+        [VenueEvent { event: OrderEvent::Filled { timestamp, .. }, venue_ts: None, .. }]
+            if *timestamp == NOW
+    ));
+}
+
 #[test]
 fn what_the_order_state_cannot_explain_is_fatal() {
     let fatal = |message: Value| {
@@ -1058,12 +1166,17 @@ fn a_lost_connection_rejects_what_never_went_out_and_settles_the_rest() {
 
     // o1 filled 0.002 while the connection was down, then was cancelled.
     let status = json!({"status": "order", "order": update(cloid(1), 77, "canceled", "0.003", "0.001")["data"][0]});
-    assert!(orders.settle(&status).unwrap().is_empty());
+    assert!(orders.settle(&status, NOW).unwrap().is_empty());
     let history = vec![
         fill_json(77, 1, "B", "0.002", false),
         fill_json(77, 1, "B", "0.002", false),
     ];
-    let settled = orders.apply_fills(&history).unwrap();
+    let settled: Vec<OrderEvent> = orders
+        .apply_fills(&history, NOW)
+        .unwrap()
+        .into_iter()
+        .map(|event| event.event)
+        .collect();
     assert!(matches!(
         settled.as_slice(),
         [OrderEvent::Filled { quantity, .. }, OrderEvent::Expired { .. }] if *quantity == 0.002
@@ -1071,7 +1184,7 @@ fn a_lost_connection_rejects_what_never_went_out_and_settles_the_rest() {
     // o2 was never acknowledged, and the venue does not know it: lost.
     assert!(
         orders
-            .settle(&json!({"status": "unknownOid"}))
+            .settle(&json!({"status": "unknownOid"}), NOW)
             .unwrap()
             .is_empty()
     );

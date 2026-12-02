@@ -123,8 +123,11 @@ impl Session {
                     "type": "orderStatus", "user": self.rest.account, "oid": cloid_text(cloid),
                 });
                 match self.rest.info(request).await {
-                    Ok(reply) => match self.orders.settle(&reply) {
-                        Ok(events) => self.output.emit_all(events),
+                    Ok(reply) => match self.orders.settle(&reply, now_timestamp_ns()) {
+                        Ok(events) => {
+                            self.emit_venue_times();
+                            self.output.emit_all(events);
+                        }
                         Err(error) => return Err(Interrupt::Failed(error)),
                     },
                     Err(error) => eprintln!("Hyperliquid order status read failed: {error}"),
@@ -132,8 +135,11 @@ impl Session {
             }
             if let Some(since) = since {
                 match self.fills_since(since).await {
-                    Ok(fills) => match self.orders.apply_fills(&fills) {
-                        Ok(events) => self.output.emit_all(events),
+                    Ok(fills) => match self.orders.apply_fills(&fills, now_timestamp_ns()) {
+                        Ok(events) => {
+                            self.emit_venue_times();
+                            self.output.emit_all(events);
+                        }
                         Err(error) => return Err(Interrupt::Failed(error)),
                     },
                     Err(error) => eprintln!("Hyperliquid fill history read failed: {error}"),
