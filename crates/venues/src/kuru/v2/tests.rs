@@ -2425,3 +2425,191 @@ fn a_transaction_already_polled_for_another_call_is_fatal() {
         "first"
     );
 }
+
+/// Settle an intent whose named transaction `named` had no receipt, with
+/// `rpc` answering the chain reads, and return the result and the reads.
+fn settle_without_receipt(
+    named: &str,
+    rpc: Vec<(&'static str, serde_json::Value)>,
+) -> Result<relay_send::Track, KuruClientError> {
+    use crate::mock_rpc::mock_rpc;
+
+    let (rpc_url, rpc_server) = mock_rpc(rpc);
+    let relay = Kuru2Relay::for_test_key("http://127.0.0.1:1".into(), 1, 3, LOST_LAST_NONCE, true)
+        .with_rpc(rpc_url);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let intent = SentIntent {
+        wallet: relay.wallet(),
+        header: intent::IntentHeader {
+            account_id: 7,
+            market: [0; 20],
+            auth_nonce: 3,
+            nonce: LOST_LAST_NONCE + 1,
+            // Already expired, so settling waits only the block-time margin.
+            deadline: now - 10,
+            client_order_id: client_order_id_word(&[&InternalOrderId::from("quote")]),
+        },
+    };
+    let settled = relay.settle_from_chain(&intent, named, relay_send::Unanswered::NoReceipt);
+    rpc_server.join().unwrap();
+    settled
+}
+
+/// The intent's wallet log, found in `tx_hash` by the chain read that
+/// settles it.
+fn logged_in(tx_hash: &str) -> serde_json::Value {
+    serde_json::json!({
+        "topics": [super::lost_intent::WALLET_INTENT_RAN_TOPIC0],
+        "data": wallet_log(1, LOST_LAST_NONCE + 1, &["quote"])["data"],
+        "transactionHash": tx_hash,
+    })
+}
+
+/// Relay scheduled the transaction, but it was dropped or replaced and the
+/// intent never ran: the call's orders are rejected, and trading goes on.
+#[test]
+fn a_relay_transaction_without_a_receipt_whose_intent_never_ran_is_rejected() {
+    let named = format!("0x{}", "e1".repeat(32));
+
+    let track = settle_without_receipt(
+        &named,
+        vec![
+            finalized_past_deadline(),
+            ("eth_call", last_seen_nonce(LOST_LAST_NONCE)),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(track.tx_hash, "");
+    assert_eq!(track.intent, None);
+    assert!(!track.ran_here);
+    assert_eq!(
+        track.never_ran.as_deref(),
+        Some(relay_send::NO_RECEIPT_REASON)
+    );
+}
+
+/// The intent ran after all, in the named transaction (whose receipt the
+/// node was slow to serve) or in another: that transaction is polled.
+#[test]
+fn a_relay_transaction_without_a_receipt_whose_intent_ran_is_polled_where_it_ran() {
+    let named = format!("0x{}", "e2".repeat(32));
+    let other = format!("0x{}", "e3".repeat(32));
+    for ran in [&named, &other] {
+        let track = settle_without_receipt(
+            &named,
+            vec![
+                finalized_past_deadline(),
+                ("eth_call", last_seen_nonce(LOST_LAST_NONCE + 1)),
+                (
+                    "eth_getLogs",
+                    serde_json::json!({"result": [logged_in(ran)]}),
+                ),
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(&track.tx_hash, ran);
+        assert!(track.ran_here);
+        assert_eq!(
+            track.intent.map(|intent| intent.header.nonce),
+            Some(LOST_LAST_NONCE + 1)
+        );
+        assert_eq!(track.never_ran, None);
+    }
+}
+
+/// A chain that cannot tell whether the intent ran stays a fatal.
+#[test]
+fn a_relay_transaction_without_a_receipt_the_chain_cannot_settle_is_fatal() {
+    let named = format!("0x{}", "e4".repeat(32));
+
+    let error = settle_without_receipt(
+        &named,
+        vec![(
+            "eth_getBlockByNumber",
+            serde_json::json!({"error": {"code": -32000, "message": "upstream unavailable"}}),
+        )],
+    )
+    .err()
+    .unwrap()
+    .to_string();
+
+    assert!(error.contains(&named), "{error}");
+    assert!(error.contains("has no receipt"), "{error}");
+    assert!(error.contains("could not tell whether it ran"), "{error}");
+}
+
+/// The chain showed the intent run in the transaction Relay named, yet the
+/// poller still reads no receipt for it: a fatal, rather than settling from
+/// the chain again and polling the same transaction forever.
+#[test]
+fn a_relay_transaction_the_chain_ran_whose_receipt_cannot_be_read_is_fatal() {
+    use super::super::{KuruAsyncSendCommand, Settled};
+    use super::relay::tests::{broadcast, mock_relay};
+    use crate::mock_rpc::mock_rpc;
+    use std::sync::mpsc;
+
+    let named = format!("0x{}", "e5".repeat(32));
+    let (relay_url, relay_server) = mock_relay(vec![broadcast(&named)]);
+    let (rpc_url, rpc_server) = mock_rpc(vec![
+        finalized_past_deadline(),
+        ("eth_call", last_seen_nonce(LOST_LAST_NONCE + 1)),
+        (
+            "eth_getLogs",
+            serde_json::json!({"result": [logged_in(&named)]}),
+        ),
+    ]);
+    let relay = Kuru2Relay::for_test_key(relay_url, 1, 3, LOST_LAST_NONCE, true)
+        .with_deadline(Duration::ZERO)
+        .with_rpc(rpc_url);
+    let context = context(&[]);
+    let request = packed_transaction(
+        &params(&context),
+        &context,
+        &[],
+        &[limit("quote", Side::Buy, 0.0206, 1000.0)],
+        &mut Vec::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let (command_tx, command_rx) = mpsc::channel();
+    let (submitted_tx, submitted_rx) = mpsc::channel();
+    let (fatal_tx, fatal_rx) = algo_mm_execution::live_wake::channel();
+    let pool = relay_send::spawn(vec![relay], command_rx, submitted_tx, fatal_tx);
+    command_tx
+        .send(KuruAsyncSendCommand::Send(Box::new(request)))
+        .unwrap();
+    let wait = Duration::from_secs(10);
+
+    // No receipt by the deadline: the chain shows the intent ran in the
+    // named transaction, so the worker polls it again.
+    let first = submitted_rx.recv_timeout(wait).unwrap();
+    assert_eq!(first.tx_hash, named);
+    first.settled.send(Settled::NoReceipt {
+        tx_hash: named.clone(),
+        detail: "no receipt".to_owned(),
+    });
+    let again = submitted_rx.recv_timeout(wait).unwrap();
+    assert_eq!(again.tx_hash, named);
+    assert!(fatal_rx.try_recv().is_err());
+
+    // Still no receipt: fatal, with why the poll failed.
+    again.settled.send(Settled::NoReceipt {
+        tx_hash: named.clone(),
+        detail: "malformed receipt".to_owned(),
+    });
+    let error = fatal_rx.recv_timeout(wait).unwrap().to_string();
+    assert!(error.contains(&named), "{error}");
+    assert!(error.contains("receipt cannot be read"), "{error}");
+    assert!(error.contains("malformed receipt"), "{error}");
+    assert!(submitted_rx.try_recv().is_err());
+
+    command_tx.send(KuruAsyncSendCommand::Shutdown).unwrap();
+    pool.join().unwrap();
+    relay_server.join().unwrap();
+    rpc_server.join().unwrap();
+}
