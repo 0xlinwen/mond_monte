@@ -1,8 +1,9 @@
+use crate::gas::{Gas, GasSpec, resolve_gas};
 use algo_mm_config::StrategyConfig;
 use algo_mm_core::fees::{MAX_FEE_BPS, valid_fee_bps};
 use algo_mm_core::{InstrumentId, Timestamp};
 use algo_mm_execution::FeeBps;
-use algo_mm_market_data::replay::recorded_size_rules;
+use algo_mm_market_data::replay::{recorded_base_asset, recorded_size_rules};
 use algo_mm_simulator::{OrderBookExchangeSimulator, SimulatorClock, supports_venue_time};
 use algo_mm_strategy::OrderSizeRules;
 use algo_mm_venues::fees::default_fee_bps;
@@ -41,6 +42,10 @@ struct RawSimulationSpec {
     /// (`algo_mm_venues::fees::default_fee_bps`), each side on its own.
     #[serde(default)]
     fees_bps: BTreeMap<InstrumentId, FeeBpsSpec>,
+    /// Gas to charge each KURU2 instrument's sends, as with `direct` order
+    /// entry; an instrument not listed pays none (`crate::gas`).
+    #[serde(default)]
+    gas: BTreeMap<InstrumentId, GasSpec>,
     #[serde(default)]
     simulator: Option<SimulatorSpec>,
     #[serde(default)]
@@ -90,6 +95,8 @@ pub(crate) struct SimulationSpec {
     /// Each simulated instrument's fees: `fees_bps` where the spec gives
     /// them, else the instrument's default.
     pub(crate) fees: BTreeMap<InstrumentId, FeeBps>,
+    /// The gas each listed instrument's sends pay.
+    pub(crate) gas: BTreeMap<InstrumentId, Gas>,
 }
 
 /// A spec's fee override for one instrument. A side it leaves out keeps the
@@ -135,13 +142,24 @@ impl SimulationSpec {
             simulators,
             order_rules: BTreeMap::new(),
             fees: BTreeMap::new(),
+            gas: BTreeMap::new(),
         };
         spec.validate()?;
         let order_rules = spec.resolve_order_rules()?;
         let fees = resolve_fees(&spec.simulators, &raw.fees_bps)?;
+        let simulated: BTreeSet<&InstrumentId> = spec
+            .simulators
+            .iter()
+            .map(|simulator| &simulator.instrument)
+            .collect();
+        let gas = resolve_gas(&simulated, &raw.gas, |instrument| {
+            recorded_base_asset(&spec.market_data_root, instrument.as_str())
+                .with_context(|| format!("failed to read {instrument}'s recorded base asset"))
+        })?;
         Ok(Self {
             order_rules,
             fees,
+            gas,
             ..spec
         })
     }

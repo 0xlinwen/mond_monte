@@ -226,11 +226,26 @@ Top-level simulation fields:
 | `size_steps` | no | Instrument-specific size steps: every size a reducing actor sends is a whole number of one. Defaults to the instrument's recording (KURU2 and Kuru `size_precision`, Perpl `size_decimals`, HelloTrade `quantity_increment`). |
 | `min_order_notionals` | no | Instrument-specific minimum order values, in quote. Defaults to the instrument's recording (KURU2 `min_quote_notional`, Crystal `min_size`), where its segments carry it, and for a Hyperliquid main-dex perp to the 10 USDC live order entry applies. |
 | `fees_bps` | no | Instrument-to-fees map, in bps of notional, e.g. `{"KURU2.MONUSDC": {"maker": 0, "taker": 1}}`; negative is a rebate. Each simulated instrument's fees default to its venue's lowest-volume tier (`default_fee_bps` in `crates/venues/src/fees.rs`); a side given replaces that side's default. An instrument with no default must give both. Each must be below 100 bps in magnitude, and name a simulated instrument. |
+| `gas` | no | KURU2 instrument-to-gas map, for `direct` order entry. An instrument not listed pays no gas. See [Gas](#gas). |
 | `simulator` | yes unless `simulators` is used | Single executable-instrument simulator config. |
 | `simulators` | yes unless `simulator` is used | Multiple simulator configs. Use either `simulator` or `simulators`, not both. |
 | `output` | no | Output paths for single-case specs. |
 
 A simulated instrument also takes its minimum order quantity from its recording (Kuru `min_size`, HelloTrade `min_quantity`), where its segments carry it.
+
+### Gas
+
+Each call pays its gas limit times `base_fee_gwei + priority_fee_gwei`, in
+MON, valued at `mark_instrument`'s ending PnL mark or at `mon_price`. Requests
+are split into calls as live KURU2 order entry splits them.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `base_fee_gwei` | 100 | Base fee. |
+| `priority_fee_gwei` | 0 | Tip. |
+| `packed_base`, `packed_per_op`, `ioc` | 420,000, 100,000, 600,000 | Gas limits, as in the venue config's `gas`. |
+| `mark_instrument` | the instrument, if its recorded base is MON | Instrument whose PnL mark prices MON. Required otherwise, unless `mon_price` is set. |
+| `mon_price` | none | Fixed MON price in quote, in place of `mark_instrument`. |
 
 Simulator timing fields:
 
@@ -274,7 +289,9 @@ The summary JSON printed by the runner has top-level `pnl`, `closed_usd`, and
 `num_cancel_attempts`, `num_cancel_rejects`, `num_cancel_successes`,
 `min_position`, `max_position`, and `ending_mark_price`. Positions in
 `instr_stats` are that instrument's own position; they are never summed
-across instruments, which can trade in different units.
+across instruments, which can trade in different units. With `gas`, the summary
+also has `gas_quote` and `pnl_after_gas`, and each listed instrument has
+`gas` (`calls`, `gas`, `gas_mon`, `gas_quote`).
 
 ## Validation Notes
 
