@@ -1111,10 +1111,17 @@ fn reads_the_position_from_the_account() {
 /// A local stand-in for Lighter's websocket: it greets, acknowledges
 /// subscriptions with empty snapshots, and hands every request to the test,
 /// which scripts the rest.
+enum MockAction {
+    Text(Value),
+    Ping(Vec<u8>),
+    Close,
+}
+
 struct MockSocket {
     url: String,
     received: std_mpsc::Receiver<Value>,
-    connections: Arc<Mutex<Vec<tokio::sync::mpsc::UnboundedSender<Option<Value>>>>>,
+    pongs: std_mpsc::Receiver<Vec<u8>>,
+    connections: Arc<Mutex<Vec<tokio::sync::mpsc::UnboundedSender<MockAction>>>>,
 }
 
 impl MockSocket {
@@ -1123,6 +1130,7 @@ impl MockSocket {
         listener.set_nonblocking(true).unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let (received_tx, received) = std_mpsc::channel();
+        let (pongs_tx, pongs) = std_mpsc::channel();
         let connections = Arc::new(Mutex::new(Vec::new()));
         let shared = connections.clone();
         thread::spawn(move || {
@@ -1135,13 +1143,19 @@ impl MockSocket {
                 while let Ok((stream, _)) = listener.accept().await {
                     let (to_client, from_test) = tokio::sync::mpsc::unbounded_channel();
                     shared.lock().unwrap().push(to_client);
-                    tokio::spawn(serve(stream, received_tx.clone(), from_test));
+                    tokio::spawn(serve(
+                        stream,
+                        received_tx.clone(),
+                        pongs_tx.clone(),
+                        from_test,
+                    ));
                 }
             });
         });
         Self {
             url,
             received,
+            pongs,
             connections,
         }
     }
@@ -1153,12 +1167,31 @@ impl MockSocket {
     /// Send `message` on the newest connection.
     fn send(&self, message: Value) {
         let connections = self.connections.lock().unwrap();
-        connections.last().unwrap().send(Some(message)).unwrap();
+        connections
+            .last()
+            .unwrap()
+            .send(MockAction::Text(message))
+            .unwrap();
+    }
+
+    fn send_ping(&self, payload: Vec<u8>) {
+        let connections = self.connections.lock().unwrap();
+        connections
+            .last()
+            .unwrap()
+            .send(MockAction::Ping(payload))
+            .unwrap();
+    }
+
+    fn expect_pong(&self) -> Vec<u8> {
+        self.pongs
+            .recv_timeout(Duration::from_secs(5))
+            .expect("no pong received")
     }
 
     fn close(&self) {
         let connections = self.connections.lock().unwrap();
-        connections.last().unwrap().send(None).unwrap();
+        connections.last().unwrap().send(MockAction::Close).unwrap();
     }
 
     /// The next subscription to a channel starting with `channel`.
@@ -1183,7 +1216,8 @@ impl MockSocket {
 async fn serve(
     stream: tokio::net::TcpStream,
     received: std_mpsc::Sender<Value>,
-    mut from_test: tokio::sync::mpsc::UnboundedReceiver<Option<Value>>,
+    pongs: std_mpsc::Sender<Vec<u8>>,
+    mut from_test: tokio::sync::mpsc::UnboundedReceiver<MockAction>,
 ) {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
@@ -1196,11 +1230,14 @@ async fn serve(
     loop {
         tokio::select! {
             frame = socket.next() => {
-                let Some(Ok(Message::Text(text))) = frame else {
-                    if matches!(frame, None | Some(Err(_)) | Some(Ok(Message::Close(_)))) {
-                        return;
+                let text = match frame {
+                    Some(Ok(Message::Text(text))) => text,
+                    Some(Ok(Message::Pong(payload))) => {
+                        let _ = pongs.send(payload.to_vec());
+                        continue;
                     }
-                    continue;
+                    None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
+                    Some(Ok(_)) => continue,
                 };
                 let request: Value = serde_json::from_str(&text).unwrap();
                 let channel = request["channel"].as_str().unwrap_or_default().to_owned();
@@ -1218,10 +1255,13 @@ async fn serve(
                 let _ = received.send(request);
             }
             scripted = from_test.recv() => match scripted {
-                Some(Some(message)) => {
+                Some(MockAction::Text(message)) => {
                     socket.send(Message::Text(message.to_string().into())).await.unwrap();
                 }
-                _ => {
+                Some(MockAction::Ping(payload)) => {
+                    socket.send(Message::Ping(payload.into())).await.unwrap();
+                }
+                Some(MockAction::Close) | None => {
                     let _ = socket.close(None).await;
                     return;
                 }
@@ -1758,6 +1798,71 @@ fn a_lost_connection_reconnects_and_settles_the_missed_fills() {
     );
     assert!(venue.check_health().is_ok());
     assert!(socket.connection_count() >= 2);
+}
+
+/// A server's websocket ping is answered with a pong carrying its payload.
+/// tungstenite already queued that pong and sent it at the next read; the
+/// session now sends it itself, as the other websocket venues do.
+#[test]
+fn server_ping_frames_are_answered_with_pong() {
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    let _venue = spawn(live_config(&socket, &api), Duration::from_secs(1)).unwrap();
+    socket.expect_subscription("account_tx");
+    let payload = b"lighter-keepalive".to_vec();
+    socket.send_ping(payload.clone());
+    assert_eq!(socket.expect_pong(), payload);
+}
+
+/// Commands queued while reconnecting and drained at the end of `recover()`
+/// are timed as locally answered so their action records are never leaked.
+#[test]
+fn commands_queued_during_recovery_are_timed() {
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    let (mut venue, index) = trading_with_a_partial_fill(&socket, &api, Duration::from_secs(2));
+    // Drain the initial placement's timing.
+    assert_eq!(
+        crate::worker::wait_for_timings(&mut venue, 1),
+        [("o1".to_owned(), true)]
+    );
+    api.reply("nextNonce", json!({"code": 200, "nonce": 41}));
+    api.reply(
+        "accountInactiveOrders",
+        json!({"code": 200, "orders": [
+            order_json(index, 700, "canceled", "2500.0", "1000.0"),
+        ]}),
+    );
+    api.reply(
+        "trades",
+        json!({"code": 200, "trades": [
+            trade_json(1, index, 700, Side::Buy, "1000.0", true),
+        ]}),
+    );
+    api.reply("account", account_reply("1000.0"));
+    // Hold the recovery cancel-all send so `o2` is queued in `commands` before
+    // `settle()` completes in one pass and drains `commands.try_recv()`.
+    api.hold_sends();
+    socket.close();
+    api.expect_send();
+    venue
+        .submit(submit("o2", Side::Buy, 0.0097, 2500.0))
+        .unwrap();
+    api.release_sends();
+    let events = wait_for(&mut venue, |events| events.len() >= 2);
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            OrderEvent::Rejected { internal_order_id, reason, .. }
+                if internal_order_id.as_str() == "o2"
+                    && matches!(reason, RejectReason::NotSent(text) if text.contains("reconnecting"))
+        )),
+        "{events:?}"
+    );
+    assert_eq!(
+        crate::worker::wait_for_timings(&mut venue, 1),
+        [("o2".to_owned(), false)]
+    );
 }
 
 #[test]
