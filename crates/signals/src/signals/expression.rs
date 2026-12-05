@@ -15,7 +15,10 @@
 //! - Comparisons emit `1.0` for true and `0.0` for false.
 //! - Unary `!` emits `1.0` when its input is `0.0`, otherwise `0.0`.
 //! - Is valid only when every referenced input signal needed for evaluation is
-//!   valid.
+//!   valid and finite, and every evaluated subexpression and final result is
+//!   finite (`NaN` and `±inf` invalidate the expression, including inside
+//!   comparisons, `!`, `if(...)`, `min(...)`, `max(...)`, `sign(...)`, and
+//!   `clamp(...)`).
 //! - Recomputes during after-packet cleanup when any dependency changes during
 //!   that phase.
 
@@ -150,10 +153,11 @@ impl Signal for ExpressionSignal {
 
 impl ExpressionSignal {
     fn recompute(&mut self, ctx: &SignalContext) -> SignalUpdate {
-        match self.expression.eval(ctx, &self.inputs) {
-            Some(value) => self.set_number_and_validity(Some(value)),
-            None => self.set_number_and_validity(None),
-        }
+        let value = self
+            .expression
+            .eval(ctx, &self.inputs)
+            .filter(|value| value.is_finite());
+        self.set_number_and_validity(value)
     }
 }
 
@@ -169,9 +173,14 @@ impl MutableSignalState for ExpressionSignal {
 
 impl Expr {
     fn eval(&self, ctx: &SignalContext, dependencies: &[Dependency]) -> Option<f64> {
+        self.eval_raw(ctx, dependencies)
+            .filter(|value| value.is_finite())
+    }
+
+    fn eval_raw(&self, ctx: &SignalContext, dependencies: &[Dependency]) -> Option<f64> {
         match self {
             Self::Number(value) => Some(*value),
-            Self::Var(index) => ctx.valid_number(dependencies.get(*index)?),
+            Self::Var(index) => ctx.valid_finite_number(dependencies.get(*index)?),
             Self::Neg(expr) => Some(-expr.eval(ctx, dependencies)?),
             Self::Not(expr) => Some(if expr.eval(ctx, dependencies)? == 0.0 {
                 1.0

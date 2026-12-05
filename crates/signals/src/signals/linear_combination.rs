@@ -9,8 +9,10 @@
 //!   changes.
 //! - Recomputes during the after-packet cleanup phase when any dependency
 //!   changed during that phase.
-//! - Emits `sum(weights[i] * signals[i])` while every dependency is valid.
-//! - Becomes invalid when any dependency is invalid.
+//! - Emits `sum(weights[i] * signals[i])` while every dependency is valid and
+//!   finite and the sum is finite.
+//! - Becomes invalid when any dependency is invalid or non-finite (`NaN`,
+//!   `±inf`), or when the sum overflows to a non-finite value.
 
 use algo_mm_config::SignalConfig;
 use algo_mm_core::SignalId;
@@ -79,12 +81,12 @@ impl LinearCombinationSignal {
     fn recompute(&mut self, ctx: &SignalContext) -> SignalUpdate {
         let mut total = 0.0;
         for (weight, input) in self.weights.iter().zip(&self.inputs) {
-            let Some(value) = ctx.valid_number(input) else {
+            let Some(value) = ctx.valid_finite_number(input) else {
                 return self.set_number_and_validity(None);
             };
             total += weight * value;
         }
-        self.set_number_and_validity(Some(total))
+        self.set_number_and_validity(Some(total).filter(|value| value.is_finite()))
     }
 }
 

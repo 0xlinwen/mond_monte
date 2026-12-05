@@ -10,7 +10,8 @@
 //! - Recomputes whenever any dependency value or validity changes.
 //! - Emits `signal_if_true` when `condition` is nonzero, otherwise emits
 //!   `signal_if_false`.
-//! - Is valid only when `condition` and the selected branch are valid.
+//! - Is valid only when `condition` is valid and finite, and the selected
+//!   branch is valid (and finite if numeric).
 //! - Recomputes during after-packet cleanup when any dependency changes during
 //!   that phase.
 
@@ -71,7 +72,7 @@ impl Signal for CondSignal {
 
 impl CondSignal {
     fn recompute(&mut self, ctx: &SignalContext) -> SignalUpdate {
-        let Some(condition) = ctx.valid_number(&self.condition) else {
+        let Some(condition) = ctx.valid_finite_number(&self.condition) else {
             return self.set_number_and_validity(None);
         };
         let selected = if condition != 0.0 {
@@ -79,7 +80,7 @@ impl CondSignal {
         } else {
             &self.signal_if_false
         };
-        self.set_number_and_validity(ctx.valid_number(selected))
+        self.set_number_and_validity(ctx.valid_finite_number(selected))
     }
 }
 
