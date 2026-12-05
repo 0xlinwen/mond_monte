@@ -96,7 +96,18 @@ python -m unittest discover -s tests
 
 > **Tip:** For research runs over large real datasets, set `ALGO_MM_CARGO_PROFILE=release` so the Python wrappers build and run release binaries (5–7× faster, identical output). Leave it unset for test runs.
 
-### 3. Try the Interactive Browser Demo
+### 3. Run the Live Stack Locally (Docker Compose)
+
+Spin up NATS, five live MON recorders (`COINBASE.MONUSD`, `BINANCE.MONUSDTP`, `BINANCE.MONUSDT`, `HYPERLIQUID.MONUSDCP`, `KURU2.MONUSDC`), and **LiveViewer** on your laptop with one command (no API keys or cloud server required):
+
+```sh
+docker compose -f docker/docker-compose.yml up --build
+# Open http://127.0.0.1:8787 to watch live multi-venue order-book ladders
+```
+
+Finalized 15-minute Avro segments are written to `./.docker-data/market_data` and can be replayed directly with `MARKET_DATA_ROOT=./.docker-data/market_data`. See [docker/README.md](docker/README.md) for details—this Docker setup is an optional local testing sandbox; production hosts run native `systemd` services.
+
+### 4. Try the Interactive Browser Demo
 
 Explore a live paper market-making visualization (no Rust backend or API keys required):
 
@@ -105,7 +116,7 @@ python3 -m http.server 8000 --directory demo
 # Open http://localhost:8000/index.html
 ```
 
-### 4. End-to-End Recording, Modeling & Live Trading
+### 5. End-to-End Recording, Modeling & Live Trading
 
 Follow the full [Quickstart Guide](docs/quickstart.md) to deploy recorders, inspect coverage in the Data Dashboard, sample signals, fit a valuation model ([examples/build_strategy.ipynb](examples/build_strategy.ipynb)), simulate, and run a strategy in shadow mode and live mode watched in LiveViewer.
 
