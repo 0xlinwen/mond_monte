@@ -23,8 +23,17 @@ def _viewer_html(title: str) -> str:
   --muted: #697386;
   --bid: #2563eb;
   --ask: #b42318;
+  --valuation: #0f766e;
   --accent: #315c96;
   --accent-soft: #e8f0fb;
+  --signal-0: #315c96;
+  --signal-1: #b42318;
+  --signal-2: #0f766e;
+  --signal-3: #7c3aed;
+  --signal-4: #b45309;
+  --signal-5: #0e7490;
+  --signal-6: #be185d;
+  --signal-7: #4d7c0f;
   --action-submit: #7c3aed;
   --action-cancel: #b45309;
   --action-ioc-submit: #0e7490;
@@ -68,15 +77,24 @@ def _viewer_html(title: str) -> str:
 }}
 :root[data-theme="dark"] {{
   color-scheme: dark;
-  --bg: #0f172a;
+  --bg: #0b1120;
   --panel: #111827;
   --line: #334155;
   --text: #e5e7eb;
-  --muted: #94a3b8;
+  --muted: #a3b1c6;
   --bid: #93c5fd;
   --ask: #fca5a5;
+  --valuation: #2dd4bf;
   --accent: #93c5fd;
   --accent-soft: #1e3a5f;
+  --signal-0: #60a5fa;
+  --signal-1: #f87171;
+  --signal-2: #2dd4bf;
+  --signal-3: #c4b5fd;
+  --signal-4: #fbbf24;
+  --signal-5: #67e8f9;
+  --signal-6: #f472b6;
+  --signal-7: #a3e635;
   --action-submit: #c4b5fd;
   --action-cancel: #fbbf24;
   --action-ioc-submit: #67e8f9;
@@ -94,22 +112,22 @@ def _viewer_html(title: str) -> str:
   --event-fill-sell: #c084fc;
   --event-fill-sell-soft: rgba(192, 132, 252, 0.15);
   --button-bg: #172033;
-  --chart-bg: #0f172a;
+  --chart-bg: #0d1526;
   --changed-bg: #1e3a5f;
-  --grid: #64748b;
+  --grid: #334155;
   --nav-bg: #172033;
   --nav-line: #334155;
   --nav-shadow: rgba(0, 0, 0, 0.28);
-  --row-bg: #111827;
-  --soft-line: #243247;
+  --row-bg: #172033;
+  --soft-line: #1f2b3e;
   --signal-key-bg: #0f172a;
   --signal-key-line: #334155;
-  --selected-update-bg: #2f2a1a;
-  --selected-update-line: #a98b2e;
-  --selected-update-shadow: rgba(169, 139, 46, 0.16);
-  --updating-bg: #3b3112;
-  --updating-line: #a88722;
-  --updating-shadow: rgba(168, 135, 34, 0.24);
+  --selected-update-bg: #262115;
+  --selected-update-line: #ca8a04;
+  --selected-update-shadow: rgba(234, 179, 8, 0.16);
+  --updating-bg: #242013;
+  --updating-line: #ca8a04;
+  --updating-shadow: rgba(234, 179, 8, 0.22);
   --both-level-bg: rgba(251, 191, 36, 0.14);
   --both-level-line: #fbbf24;
   --both-level-text: #fcd34d;
@@ -583,28 +601,28 @@ td {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
   padding-inline: 2px;
 }}
 .order-submit-box {{
-  background: color-mix(in srgb, var(--order-color) 8%, transparent);
+  background: color-mix(in srgb, var(--order-color) 10%, transparent);
   min-width: 14px;
-  opacity: 0.5;
+  opacity: 0.65;
   padding-inline: 2px;
 }}
 .order-fill-box {{
-  background: color-mix(in srgb, var(--order-color) 12%, transparent);
+  background: color-mix(in srgb, var(--order-color) 14%, transparent);
 }}
 .order-entry.pending-submit .order-id-box,
 .order-entry.pending-submit .order-submit-box,
 .order-entry.pending-submit .order-size-box,
 .order-entry.pending-submit .order-fill-box {{
-  opacity: 0.5;
+  opacity: 0.62;
 }}
 .order-entry.pending-cancel .order-id-box,
 .order-entry.pending-cancel .order-submit-box,
 .order-entry.pending-cancel .order-size-box,
 .order-entry.pending-cancel .order-fill-box {{
-  opacity: 0.35;
+  opacity: 0.5;
 }}
 .order-entry.pending-cancel .order-cancel-box {{
-  opacity: 0.75;
+  opacity: 0.85;
 }}
 .quantity-value {{
   display: inline-grid;
@@ -1009,6 +1027,22 @@ th {{
   text-overflow: ellipsis;
   white-space: nowrap;
 }}
+.signal-value-wrap {{
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  justify-content: flex-end;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}}
+.signal-delta {{
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}}
+.signal-delta.up {{ color: var(--event-fill-buy); }}
+.signal-delta.down {{ color: var(--event-ask); }}
 .signal-note {{
   align-items: center;
   color: var(--muted);
@@ -1040,13 +1074,12 @@ th {{
   min-width: 0;
 }}
 .everything-else-2 {{
-  display: grid;
-  gap: 8px;
-  grid-template-rows: auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
+  gap: 0;
   min-height: 0;
   min-width: 0;
-  overflow-y: auto;
-  padding-right: 2px;
+  overflow: hidden;
 }}
 .timeline-panel,
 .update-panel,
@@ -1054,18 +1087,65 @@ th {{
 .signals-panel {{
   min-height: 0;
 }}
-.update-panel {{
+.update-panel,
+.actions-panel,
+.signals-panel {{
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }}
-.update-panel > .content {{
+.actions-panel {{
+  flex: 0 0 auto;
+  height: var(--actions-panel-height, 124px);
+}}
+.actions-panel.collapsed {{
+  height: auto;
+}}
+.actions-panel[hidden] {{
+  display: none;
+}}
+.signals-panel {{
+  flex: 1 1 auto;
+}}
+.update-panel > .content,
+.actions-panel > .content,
+.signals-panel > .content {{
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
 }}
-.signals-panel .content {{
-  min-height: 76px;
+.actions-resize-handle {{
+  flex: 0 0 8px;
+  height: 8px;
+  cursor: ns-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  touch-action: none;
+}}
+.actions-resize-handle[hidden] {{
+  display: none;
+}}
+.actions-resize-handle::after {{
+  content: "";
+  width: 36px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--line);
+  transition: background 120ms ease, width 120ms ease;
+}}
+.actions-resize-handle:hover::after,
+.actions-resize-handle.dragging::after {{
+  background: var(--accent);
+  width: 52px;
+}}
+.actions-panel.collapsed + .actions-resize-handle {{
+  cursor: default;
+  pointer-events: none;
+}}
+.actions-panel.collapsed + .actions-resize-handle::after {{
+  opacity: 0;
 }}
 .section-heading {{
   align-items: center;
@@ -1179,11 +1259,12 @@ pre {{
           <div class="section-title" onclick="togglePanel('actions')"><span>Simulation Events</span><button class="collapse-toggle" type="button" aria-expanded="true" title="Collapse Actions">-</button></div>
           <div class="content"><div id="actions"></div></div>
         </section>
+        <div class="actions-resize-handle" id="actions-resize-handle" role="separator" aria-orientation="horizontal" title="Drag to resize Simulation Events" hidden></div>
         <section class="signals-panel collapsible-panel" data-panel="signals">
           <div class="section-title" onclick="togglePanel('signals')"><span>Signals</span><button class="collapse-toggle" type="button" aria-expanded="true" title="Collapse Signals">-</button></div>
           <div class="content">
             <div class="signals" id="signals"></div>
-            <div class="signal-note"><span class="changed-swatch"></span>Blue signal rows changed on this packet.</div>
+            <div class="signal-note"><span class="changed-swatch"></span><span id="signal-note-text">Blue signal rows changed on this packet.</span></div>
           </div>
         </section>
       </div>
@@ -1229,15 +1310,24 @@ const TIMELINE_DRAG_THRESHOLD_PX = 3;
 const TIMELINE_MIN_SPAN = 8;
 const TIMELINE_ZOOM_IN_FACTOR = 0.9;
 const TIMELINE_ZOOM_OUT_FACTOR = 1.12;
-const TIMELINE_BID_COLOR = "#2563eb";
-const TIMELINE_ASK_COLOR = "#b42318";
-const TIMELINE_VALUATION_COLOR = "#0f766e";
-const TIMELINE_ACTION_SUBMIT_COLOR = "#7c3aed";
-const TIMELINE_ACTION_CANCEL_COLOR = "#b45309";
-const TIMELINE_ACTION_IOC_SUBMIT_COLOR = "#0e7490";
-const TIMELINE_FILL_COLOR = "#9333ea";
-const TIMELINE_BUY_FILL_COLOR = "#16a34a";
-const signalPalette = ["#315c96", "#b42318", "#0f766e", "#7c3aed", "#b45309", "#0e7490", "#be185d", "#4d7c0f"];
+const TIMELINE_BID_COLOR = "var(--bid)";
+const TIMELINE_ASK_COLOR = "var(--ask)";
+const TIMELINE_VALUATION_COLOR = "var(--valuation)";
+const TIMELINE_ACTION_SUBMIT_COLOR = "var(--action-submit)";
+const TIMELINE_ACTION_CANCEL_COLOR = "var(--action-cancel)";
+const TIMELINE_ACTION_IOC_SUBMIT_COLOR = "var(--action-ioc-submit)";
+const TIMELINE_FILL_COLOR = "var(--fill)";
+const TIMELINE_BUY_FILL_COLOR = "var(--event-fill-buy)";
+const signalPalette = [
+  "var(--signal-0)",
+  "var(--signal-1)",
+  "var(--signal-2)",
+  "var(--signal-3)",
+  "var(--signal-4)",
+  "var(--signal-5)",
+  "var(--signal-6)",
+  "var(--signal-7)",
+];
 
 const $ = (id) => document.getElementById(id);
 
@@ -1556,9 +1646,28 @@ function initializeExpandedSignalIds() {{
   }}
 }}
 
+function signalDisplayDecimals() {{
+  let maxPriceDecimals = 0;
+  for (const meta of bookDisplayMeta.values()) {{
+    if (Number.isFinite(meta.priceDecimals)) {{
+      maxPriceDecimals = Math.max(maxPriceDecimals, meta.priceDecimals);
+    }}
+  }}
+  if (maxPriceDecimals > 0) return Math.min(8, Math.max(4, maxPriceDecimals + 2));
+  return 6;
+}}
+
 function signalValueText(frame, signalId) {{
   const snapshot = frame.signals[signalId] || {{ is_valid: false, formatted: "" }};
-  return snapshot.is_valid ? snapshot.formatted : "invalid";
+  if (!snapshot.is_valid) return "invalid";
+  const num = finiteNumber(snapshot.value);
+  if (num !== null) return num.toFixed(signalDisplayDecimals());
+  return snapshot.formatted;
+}}
+
+function signalExactText(frame, signalId) {{
+  const snapshot = frame.signals[signalId] || {{ is_valid: false, formatted: "" }};
+  return snapshot.is_valid ? (snapshot.formatted || String(snapshot.value ?? "")) : "invalid";
 }}
 
 function simulationActions() {{
@@ -1644,7 +1753,7 @@ function actionColor(action) {{
 }}
 
 function sideColor(side) {{
-  return String(side || "").toLowerCase() === "sell" ? TIMELINE_ASK_COLOR : TIMELINE_BID_COLOR;
+  return String(side || "").toLowerCase() === "sell" ? "var(--ask)" : "var(--bid)";
 }}
 
 function fillColor(fill) {{
@@ -1873,12 +1982,44 @@ function currentSimulationEvents(frame) {{
 function renderActions(frame) {{
   const panel = document.querySelector(`[data-panel="actions"]`);
   if (!panel) return;
-  panel.hidden = !simulationHasEvents();
-  if (!simulationHasEvents()) return;
+  const hasEvents = simulationHasEvents();
+  panel.hidden = !hasEvents;
+  const handle = $("actions-resize-handle");
+  if (handle) handle.hidden = !hasEvents;
+  if (!hasEvents) return;
   const events = currentSimulationEvents(frame);
   $("actions").innerHTML = events.length
     ? `<div class="action-list">${{events.map(renderSimulationEventRow).join("")}}</div>`
     : `<div class="timeline-empty">No simulation events for this packet</div>`;
+}}
+
+function setupActionsResize() {{
+  const handle = $("actions-resize-handle");
+  const panel = document.querySelector(`[data-panel="actions"]`);
+  const container = panel?.parentElement;
+  if (!handle || !panel || !container) return;
+  handle.addEventListener("pointerdown", event => {{
+    if (panel.classList.contains("collapsed")) return;
+    event.preventDefault();
+    const startY = event.clientY;
+    const startHeight = panel.getBoundingClientRect().height;
+    const maxHeight = Math.max(120, container.getBoundingClientRect().height - 100);
+    handle.classList.add("dragging");
+    handle.setPointerCapture?.(event.pointerId);
+    const onMove = moveEvent => {{
+      const nextHeight = Math.max(72, Math.min(maxHeight, startHeight + (moveEvent.clientY - startY)));
+      panel.style.setProperty("--actions-panel-height", `${{Math.round(nextHeight)}}px`);
+    }};
+    const onEnd = () => {{
+      handle.classList.remove("dragging");
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+    }};
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+  }});
 }}
 
 function allSimulationEvents() {{
@@ -3159,19 +3300,86 @@ function renderUpdate(frame) {{
   syncSelectedMarketUpdate();
 }}
 
-function renderSignals(frame) {{
-  const changed = new Set((frame.notifications || []).map(n => n.id));
-  const byId = signalInfoById();
-  $("signals").innerHTML = `<div class="signal-tree">${{signalTree().map((node, signalIndex) => (
-    renderSignalNode(node, frame, changed, byId, 0, signalIndex)
-  )).join("")}}</div>`;
+function changedSignalIds(frame) {{
+  if (frame?.kind === "end_of_packet" && trace?.frames?.length) {{
+    const ids = new Set();
+    for (const entry of marketUpdateFrameEntriesInPacket(frame.packet_index)) {{
+      for (const notification of entry.frame.notifications || []) {{
+        if (notification?.id) ids.add(notification.id);
+      }}
+    }}
+    return ids;
+  }}
+  return new Set((frame?.notifications || []).map(n => n.id));
 }}
 
-function renderSignalNode(node, frame, changed, byId, depth, signalIndex) {{
+function signalBaselineFrame(frame) {{
+  if (!trace?.frames?.length || !frame) return null;
+  if (frame.kind === "end_of_packet") {{
+    const prevPacket = packetPosition(frame) - 1;
+    if (prevPacket < 0) return null;
+    const prev = trace.frames[packetFrameIndex(prevPacket)];
+    return prev && prev !== frame && prev.signals ? prev : null;
+  }}
+  const currentIdx = Number.isInteger(frame.index) ? frame.index : index;
+  if (currentIdx > 0) {{
+    const prev = trace.frames[currentIdx - 1];
+    if (prev && prev !== frame && prev.signals) return prev;
+  }}
+  const prevPacket = packetPosition(frame) - 1;
+  if (prevPacket < 0) return null;
+  const prev = trace.frames[packetFrameIndex(prevPacket)];
+  return prev && prev !== frame && prev.signals ? prev : null;
+}}
+
+function formatSignalDelta(delta) {{
+  const abs = Math.abs(delta);
+  const sign = delta > 0 ? "+" : "-";
+  if (abs >= 1) return `${{sign}}${{Number(abs.toFixed(3))}}`;
+  if (abs >= 1e-3) return `${{sign}}${{Number(abs.toFixed(5))}}`;
+  return `${{sign}}${{abs.toExponential(2).replace(/[.]?0+e/, "e")}}`;
+}}
+
+function signalDeltaHtml(frame, baselineFrame, signalId) {{
+  if (!baselineFrame?.signals) return "";
+  const currSnap = frame.signals?.[signalId];
+  const prevSnap = baselineFrame.signals?.[signalId];
+  if (!currSnap?.is_valid || !prevSnap?.is_valid) return "";
+  const curr = finiteNumber(currSnap.value);
+  const prev = finiteNumber(prevSnap.value);
+  if (curr === null || prev === null) return "";
+  const delta = curr - prev;
+  const eps = Math.max(1e-12, Math.abs(curr) * 1e-12);
+  if (Math.abs(delta) <= eps) return "";
+  const cls = delta > 0 ? "up" : "down";
+  const shown = formatSignalDelta(delta);
+  const title = `${{prevSnap.formatted || prev}} -> ${{currSnap.formatted || curr}} (${{shown}})`;
+  return `<span class="signal-delta ${{cls}}" title="${{escapeHtml(title)}}">${{escapeHtml(shown)}}</span>`;
+}}
+
+function renderSignals(frame) {{
+  const changed = changedSignalIds(frame);
+  const baselineFrame = signalBaselineFrame(frame);
+  const byId = signalInfoById();
+  $("signals").innerHTML = `<div class="signal-tree">${{signalTree().map((node, signalIndex) => (
+    renderSignalNode(node, frame, changed, byId, 0, signalIndex, baselineFrame)
+  )).join("")}}</div>`;
+  const note = $("signal-note-text");
+  if (note) {{
+    note.textContent = frame.kind === "end_of_packet"
+      ? "Blue signal rows changed on this packet."
+      : "Blue signal rows changed on this update.";
+  }}
+}}
+
+function renderSignalNode(node, frame, changed, byId, depth, signalIndex, baselineFrame = null) {{
   const info = signalInfo(node.id, byId);
   const label = node.label || info.readable_label || info.label || info.id;
   const role = node.role ? `<span class="signal-role">${{escapeHtml(String(node.role))}}</span>` : "";
   const value = signalValueText(frame, node.id);
+  const exactValue = signalExactText(frame, node.id);
+  const valueTitle = exactValue && exactValue !== value ? ` title="${{escapeHtml(exactValue)}}"` : "";
+  const deltaHtml = signalDeltaHtml(frame, baselineFrame, node.id);
   const children = Array.isArray(node.children) ? node.children : [];
   const hasChildren = children.length > 0;
   const isExpanded = hasChildren && expandedSignalIds.has(node.id);
@@ -3184,9 +3392,9 @@ function renderSignalNode(node, frame, changed, byId, depth, signalIndex) {{
     changed.has(node.id) ? "changed" : "",
   ].filter(Boolean).join(" ");
   const childHtml = isExpanded
-    ? children.map(child => renderSignalNode(child, frame, changed, byId, depth + 1, signalIndex)).join("")
+    ? children.map(child => renderSignalNode(child, frame, changed, byId, depth + 1, signalIndex, baselineFrame)).join("")
     : "";
-  return `<div class="${{classes}}" style="--signal-color:${{signalColor(signalIndex)}}; --signal-depth:${{depth}}"><div class="signal-line">${{toggle}}${{role}}<span class="signal-label" title="${{escapeHtml(String(label))}}">${{escapeHtml(String(label))}}</span><span class="signal-id" title="${{escapeHtml(info.id)}}">${{escapeHtml(info.id)}}</span></div><div class="value">${{escapeHtml(value)}}</div></div>${{childHtml}}`;
+  return `<div class="${{classes}}" style="--signal-color:${{signalColor(signalIndex)}}; --signal-depth:${{depth}}"><div class="signal-line">${{toggle}}${{role}}<span class="signal-label" title="${{escapeHtml(String(label))}}">${{escapeHtml(String(label))}}</span><span class="signal-id" title="${{escapeHtml(info.id)}}">${{escapeHtml(info.id)}}</span></div><div class="signal-value-wrap">${{deltaHtml}}<div class="value"${{valueTitle}}>${{escapeHtml(value)}}</div></div></div>${{childHtml}}`;
 }}
 
 function render() {{
@@ -3216,6 +3424,7 @@ function escapeHtml(value) {{
 
 async function boot() {{
   setupThemeToggle();
+  setupActionsResize();
   trace = await loadTrace();
   if (!trace.frames.length) throw new Error("trace has no frames");
   bookDisplayMeta = inferBookDisplayMeta(trace.frames);
