@@ -668,11 +668,53 @@ class SignalViewerTests(unittest.TestCase):
 
         self.assertIn("--book-qty-int-width:5ch", result["style"])
         self.assertIn("--book-qty-dot-width:1ch", result["style"])
-        self.assertIn("--book-qty-frac-width:6ch", result["style"])
+        self.assertIn("--book-qty-frac-width:2ch", result["style"])
         self.assertIn('<span class="quantity-int">26666</span>', result["whole"])
         self.assertIn('<span class="quantity-dot empty">.</span>', result["whole"])
         self.assertIn('<span class="quantity-int">1276</span>', result["decimal"])
-        self.assertIn('<span class="quantity-frac">216036</span>', result["decimal"])
+        self.assertIn('<span class="quantity-frac">22</span>', result["decimal"])
+        self.assertIn('title="1276.216036"', result["decimal"])
+
+    def test_multi_level_book_updates_render_compact_table_and_collapse_past_ten(self) -> None:
+        result = _run_viewer_js(
+            """
+            const levels = [];
+            for (let i = 0; i < 12; i++) {
+              levels.push({
+                side: i % 2 === 0 ? "bid" : "ask",
+                price: 0.0081 + i * 0.00001,
+                qty_before: 150000 + i * 1000,
+                qty_after: 153000 + i * 1000,
+                level: i,
+              });
+            }
+            const frame = {
+              index: 4,
+              kind: "market_update",
+              update: {
+                update_type: "multi_level_book",
+                instrument: "COINBASE.MONUSD",
+                source_event_type: "Generic(LevelUpdate)",
+                update_count: 12,
+                updates: levels,
+              },
+            };
+            const collapsed = updateFieldRows(frame);
+            expandedMultiLevelFrames.add(4);
+            const expanded = updateFieldRows(frame);
+            this.__result = { collapsed, expanded };
+            """
+        )
+
+        self.assertIn("multi-level-updates", result["collapsed"])
+        self.assertIn("BID", result["collapsed"])
+        self.assertIn("ASK", result["collapsed"])
+        self.assertIn("150k &rarr;", result["collapsed"])
+        self.assertIn("153k", result["collapsed"])
+        self.assertIn("+2 more levels", result["collapsed"])
+        self.assertEqual(result["collapsed"].count('class="multi-level-row"'), 10)
+        self.assertIn("Show fewer", result["expanded"])
+        self.assertEqual(result["expanded"].count('class="multi-level-row"'), 12)
 
     def test_simulation_event_metadata_shows_order_details_without_actor_id(self) -> None:
         result = _run_viewer_js(
@@ -1029,18 +1071,27 @@ class SignalViewerTests(unittest.TestCase):
               id: "parent",
               label: "ParentSignal",
               children: [
-                { id: "child", label: "ChildSignal", role: "s0", children: [] },
+                {
+                  id: "child",
+                  label: "ChildSignal",
+                  role: "s0",
+                  children: [
+                    { id: "grandchild", label: "GrandchildSignal", children: [] },
+                  ],
+                },
               ],
             };
             trace = { signal_tree: [tree], signals: [] };
             const byId = new Map([
               ["parent", { id: "parent", label: "ParentSignal" }],
               ["child", { id: "child", label: "ChildSignal" }],
+              ["grandchild", { id: "grandchild", label: "GrandchildSignal" }],
             ]);
             const firstFrame = {
               signals: {
                 parent: { is_valid: true, formatted: "10" },
                 child: { is_valid: true, formatted: "1" },
+                grandchild: { is_valid: true, formatted: "0.5" },
               },
               notifications: [],
             };
@@ -1048,21 +1099,19 @@ class SignalViewerTests(unittest.TestCase):
               signals: {
                 parent: { is_valid: true, formatted: "11" },
                 child: { is_valid: true, formatted: "2" },
+                grandchild: { is_valid: true, formatted: "0.6" },
               },
               notifications: [],
             };
 
             initializeExpandedSignalIds();
             const initial = renderSignalNode(tree, firstFrame, new Set(), byId, 0, 0);
-            expandedSignalIds.add("parent");
-            const expanded = renderSignalNode(tree, firstFrame, new Set(), byId, 0, 0);
             const expandedAfterPacket = renderSignalNode(tree, nextFrame, new Set(), byId, 0, 0);
             expandedSignalIds.delete("parent");
             const collapsedAgain = renderSignalNode(tree, nextFrame, new Set(), byId, 0, 0);
 
             this.__result = {
               initial,
-              expanded,
               expandedAfterPacket,
               collapsedAgain,
             };
@@ -1071,15 +1120,11 @@ class SignalViewerTests(unittest.TestCase):
 
         self.assertIn('class="signal-toggle"', result["initial"])
         self.assertIn('data-signal-id="parent"', result["initial"])
-        self.assertIn('aria-expanded="false"', result["initial"])
-        self.assertIn(">+<", result["initial"])
+        self.assertIn('aria-expanded="true"', result["initial"])
+        self.assertIn(">-<", result["initial"])
         self.assertIn("ParentSignal", result["initial"])
-        self.assertNotIn("ChildSignal", result["initial"])
-        self.assertIn('class="signal-toggle"', result["expanded"])
-        self.assertIn('data-signal-id="parent"', result["expanded"])
-        self.assertIn('aria-expanded="true"', result["expanded"])
-        self.assertIn(">-<", result["expanded"])
-        self.assertIn("ChildSignal", result["expanded"])
+        self.assertIn("ChildSignal", result["initial"])
+        self.assertNotIn("GrandchildSignal", result["initial"])
         self.assertIn('aria-expanded="true"', result["expandedAfterPacket"])
         self.assertIn('<div class="value">11</div>', result["expandedAfterPacket"])
         self.assertIn("ChildSignal", result["expandedAfterPacket"])
@@ -1189,14 +1234,14 @@ class SignalViewerTests(unittest.TestCase):
             result["reference"],
             ["BINANCE.MONUSDTP", "BYBIT.MONUSDT", "COINBASE.MONUSD"],
         )
-        self.assertEqual(result["tradedRows"], 25)
+        self.assertEqual(result["tradedRows"], 38)
         self.assertEqual(result["referenceRows"], 16)
         self.assertIn('data-book-group="traded"', result["tradedHtml"])
         self.assertIn('data-book-group="reference"', result["referenceHtml"])
-        self.assertIn("--book-visible-levels:25", result["tradedHtml"])
+        self.assertIn("--book-visible-levels:38", result["tradedHtml"])
         self.assertIn("--book-visible-levels:16", result["referenceHtml"])
-        self.assertIn("--book-viewport-height:628px", result["tradedHtml"])
-        self.assertIn("--book-viewport-height:412px", result["referenceHtml"])
+        self.assertIn("--book-viewport-height:784px", result["tradedHtml"])
+        self.assertIn("--book-viewport-height:344px", result["referenceHtml"])
         self.assertIn("--reference-book-row-count:2", result["referenceHtml"])
         self.assertNotIn("--reference-book-column-width", result["referenceHtml"])
         self.assertNotIn("book-group-title", result["tradedHtml"])
