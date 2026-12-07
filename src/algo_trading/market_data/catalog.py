@@ -199,7 +199,7 @@ MARKET_DIR_LAYOUTS: dict[str, tuple[frozenset[str], int, int]] = {
     "hyperliquid": (frozenset({"events"}), 1, 3),
     "upbit": (frozenset({"events"}), 1, 3),
     "binance": (frozenset({"events"}), 2, 4),
-    "db": (frozenset({"events"}), 2, 4),
+    "db": (frozenset({"events", "snapshots"}), 2, 4),
     "bybit": (frozenset({"events"}), 2, 4),
     "okx": (frozenset({"events"}), 2, 4),
     "lighter": (frozenset({"events"}), 2, 4),
