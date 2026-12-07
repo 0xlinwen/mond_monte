@@ -116,12 +116,18 @@ fn executed(trader_order_id: u64, quantity: &str, remaining: &str, match_id: u64
     )
 }
 
+fn parse_json(text: &str) -> Value {
+    serde_json::from_str(text).expect("outgoing HelloTrade message is valid JSON")
+}
+
 /// Place a buy and return its trader order ID, with the placement acknowledged.
 fn placed(orders: &mut HelloTradeOrders, id: &str) -> u64 {
-    let message = orders
+    let placement = orders
         .submit(&submit(id, Side::Buy, 65000.5, 0.015), NOW)
         .unwrap();
-    let trader_order_id = message["traderOrderId"].as_u64().unwrap();
+    let message = parse_json(&placement.message);
+    assert_eq!(message["traderOrderId"].as_u64(), Some(placement.trader_order_id));
+    let trader_order_id = placement.trader_order_id;
     let reaction = orders
         .on_message(
             &json!({"type": "orderPlaced", "traderOrderId": trader_order_id, "orderId": 9_001}),
@@ -215,7 +221,12 @@ fn units_write_orders_exactly_or_refuse_them() {
     assert!(units.check_tick_size(0.5).is_ok());
     assert!(units.check_tick_size(0.000000001).is_err());
 
-    let mut archived = Instrument::parse(&btc_metadata()).unwrap();
+    let active = Instrument::parse(&btc_metadata()).unwrap();
+    for bad in ["", "BTC\"USD", "BTC\\USD", "BTC USD", "BTC€"] {
+        assert!(OrderUnits::new(bad, &active).is_err(), "expected {bad:?} to fail");
+    }
+
+    let mut archived = active;
     archived.activity_status = "DISABLED".into();
     assert!(OrderUnits::new("BTC", &archived).is_err());
 }
@@ -245,9 +256,12 @@ fn quantities_follow_the_increment_and_minimum() {
 #[test]
 fn submits_a_signed_post_only_limit_order() {
     let mut orders = orders();
-    let message = orders
-        .submit(&submit("o1", Side::Sell, 65000.5, 0.015), NOW)
-        .unwrap();
+    let message = parse_json(
+        &orders
+            .submit(&submit("o1", Side::Sell, 65000.5, 0.015), NOW)
+            .unwrap()
+            .message,
+    );
     assert_eq!(message["type"], "placeOrder");
     // Centiseconds since 2026-01-01.
     assert_eq!(message["traderOrderId"], 2_277_440_000u64);
@@ -265,9 +279,12 @@ fn submits_a_signed_post_only_limit_order() {
     assert!(payload.contains(&format!("{:064x}", 1_790_000_000 + 30 * 86_400)));
 
     // Each order gets the next ID, even within one centisecond.
-    let next = orders
-        .submit(&submit("o2", Side::Buy, 65000.0, 0.015), NOW)
-        .unwrap();
+    let next = parse_json(
+        &orders
+            .submit(&submit("o2", Side::Buy, 65000.0, 0.015), NOW)
+            .unwrap()
+            .message,
+    );
     assert_eq!(next["traderOrderId"], 2_277_440_001u64);
 
     let mut ioc = submit("o3", Side::Buy, 65000.0, 0.015);
@@ -280,7 +297,7 @@ fn submits_a_signed_post_only_limit_order() {
             .contains("post-only")
     );
     ioc.post_only = false;
-    let ioc = orders.submit(&ioc, NOW).unwrap();
+    let ioc = parse_json(&orders.submit(&ioc, NOW).unwrap().message);
     assert_eq!(ioc["timeInForce"], "IOC");
     assert!(ioc.get("instructions").is_none());
 
@@ -366,6 +383,7 @@ fn cancels_name_the_trader_order_id_and_end_on_the_report() {
     let CancelAction::Send(message) = orders.cancel(&cancel("o1", Side::Buy), NOW) else {
         panic!("cancel not sent");
     };
+    let message = parse_json(&message);
     assert_eq!(message["type"], "cancelOrder");
     assert_eq!(message["traderOrderId"], id);
     assert_eq!(message["instrument"], "BTC");
@@ -412,9 +430,8 @@ fn shutdown_cancels_go_as_one_cancel_all() {
     ));
     let placing = orders
         .submit(&submit("o3", Side::Buy, 65000.5, 0.015), NOW)
-        .unwrap()["traderOrderId"]
-        .as_u64()
-        .unwrap();
+        .unwrap()
+        .trader_order_id;
 
     let (message, rejected) = orders.cancel_all_of(
         &[
@@ -425,7 +442,7 @@ fn shutdown_cancels_go_as_one_cancel_all() {
         ],
         NOW,
     );
-    let message = message.expect("cancelAll sent");
+    let message = parse_json(&message.expect("cancelAll sent"));
     assert_eq!(message["type"], "cancelAll");
     assert_eq!(message["targetScope"], "Instrument");
     assert_eq!(message["instrument"], "BTC");
@@ -451,7 +468,7 @@ fn shutdown_cancels_go_as_one_cancel_all() {
         )
         .unwrap();
     assert!(
-        matches!(reaction.send.as_slice(), [(_, cancel)] if cancel["traderOrderId"] == placing)
+        matches!(reaction.send.as_slice(), [(_, cancel)] if parse_json(cancel)["traderOrderId"] == placing)
     );
 
     // Nothing left to cancel sends nothing.
@@ -462,10 +479,10 @@ fn shutdown_cancels_go_as_one_cancel_all() {
 #[test]
 fn a_cancel_before_the_placement_reply_waits_for_it() {
     let mut orders = orders();
-    let message = orders
+    let id = orders
         .submit(&submit("o1", Side::Buy, 65000.5, 0.015), NOW)
-        .unwrap();
-    let id = message["traderOrderId"].as_u64().unwrap();
+        .unwrap()
+        .trader_order_id;
     assert_eq!(
         orders.cancel(&cancel("o1", Side::Buy), NOW),
         CancelAction::Deferred
@@ -476,7 +493,9 @@ fn a_cancel_before_the_placement_reply_waits_for_it() {
             NOW,
         )
         .unwrap();
-    assert!(matches!(reaction.send.as_slice(), [(_, cancel)] if cancel["type"] == "cancelOrder"));
+    assert!(
+        matches!(reaction.send.as_slice(), [(_, cancel)] if parse_json(cancel)["type"] == "cancelOrder")
+    );
 
     // A report shows the placement was processed, even if its reply is late.
     orders
@@ -496,7 +515,9 @@ fn a_cancel_before_the_placement_reply_waits_for_it() {
         [VenueEvent { event: OrderEvent::Accepted { timestamp, .. }, venue_ts, .. }]
             if *timestamp == 1_790_000_001_000_000_000 && *venue_ts == Some(*timestamp)
     ));
-    assert!(matches!(reaction.send.as_slice(), [(_, cancel)] if cancel["traderOrderId"] == late));
+    assert!(
+        matches!(reaction.send.as_slice(), [(_, cancel)] if parse_json(cancel)["traderOrderId"] == late)
+    );
 
     // A placement that fails takes its waiting cancel with it.
     orders
@@ -700,10 +721,10 @@ fn settling_refuses_a_history_that_contradicts_the_reports() {
 #[test]
 fn an_order_the_history_never_shows_was_lost_only_if_unacknowledged() {
     let mut orders = orders();
-    let message = orders
+    let unacknowledged = orders
         .submit(&submit("o1", Side::Buy, 65000.5, 0.015), NOW)
-        .unwrap();
-    let unacknowledged = message["traderOrderId"].as_u64().unwrap();
+        .unwrap()
+        .trader_order_id;
     assert!(matches!(
         orders.lose(unacknowledged, NOW).unwrap(),
         OrderEvent::Rejected { internal_order_id, .. } if internal_order_id.as_str() == "o1"
@@ -1490,7 +1511,6 @@ fn live_deployment_takes_our_signed_orders_and_cancels() {
             .unwrap();
         println!("BTC metadata {instrument:?}");
         let units = OrderUnits::new("BTC", &instrument).unwrap();
-        let market = units.market;
         let mut orders = HelloTradeOrders::new(
             InstrumentId::from("HELLOTRADE.BTCUSDCP"),
             units,
@@ -1528,26 +1548,31 @@ fn live_deployment_takes_our_signed_orders_and_cancels() {
         let mut request = submit("live-check", Side::Buy, 1000.0, 0.01);
         request.instrument = InstrumentId::from("HELLOTRADE.BTCUSDCP");
         let place = orders.submit(&request, now_timestamp_ns()).unwrap();
-        let trader_order_id = place["traderOrderId"].as_u64().unwrap();
-        println!("sending {place}");
-        send_json(&mut socket, &place).await.unwrap();
+        let trader_order_id = place.trader_order_id;
+        println!("sending {}", place.message);
+        crate::live_session::send_text(&mut socket, place.message)
+            .await
+            .unwrap();
         let placed = reply_for(&mut socket, trader_order_id).await;
         assert_signature_accepted(&placed);
 
-        let signature = signer
-            .cancel(
-                market,
-                trader_order_id,
-                now_timestamp_ns() / 1_000_000 + 1,
-                now_timestamp_ns() / 1_000_000_000 + 7_200,
+        // Acknowledge placement locally even if an unfunded test wallet got a
+        // margin error, so `orders.cancel` builds the signed `cancelOrder` text.
+        orders
+            .on_message(
+                &json!({"type": "orderPlaced", "traderOrderId": trader_order_id}),
+                now_timestamp_ns(),
             )
             .unwrap();
-        let cancel = json!({
-            "type": "cancelOrder", "traderOrderId": trader_order_id, "instrument": "BTC",
-            "signature": signature.to_json(),
-        });
+        let mut cancel_request = cancel("live-check", Side::Buy);
+        cancel_request.instrument = InstrumentId::from("HELLOTRADE.BTCUSDCP");
+        let CancelAction::Send(cancel) = orders.cancel(&cancel_request, now_timestamp_ns()) else {
+            panic!("expected CancelAction::Send after orderPlaced");
+        };
         println!("sending {cancel}");
-        send_json(&mut socket, &cancel).await.unwrap();
+        crate::live_session::send_text(&mut socket, cancel)
+            .await
+            .unwrap();
         let cancelled = reply_for(&mut socket, trader_order_id).await;
         assert_signature_accepted(&cancelled);
         let _ = socket.close(None).await;
