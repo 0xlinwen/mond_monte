@@ -150,6 +150,25 @@ pub fn claim_okx_account(uid: &str) -> Result<(), RuntimeBuildError> {
     })
 }
 
+/// Claim a Binance API key (by its non-secret SHA-256 fingerprint) for this
+/// process until it exits so two live strategies cannot share one key.
+pub fn claim_binance_api_key(api_key: &str) -> Result<(), RuntimeBuildError> {
+    let fp = algo_mm_venues::strategy_key::api_key_fingerprint(api_key);
+    claim_api_key("Binance", "binance-key", &fp)
+}
+
+/// Claim a Binance account (by category and numeric `uid`) for this process
+/// until it exits so two strategies with different API keys cannot share one
+/// Binance account.
+pub fn claim_binance_account(category: &str, uid: u64) -> Result<(), RuntimeBuildError> {
+    claim_named(&format!("binance-{category}-account-{uid}"), |holder| {
+        format!(
+            "Binance {category} account {uid} is already trading under {holder}. Each strategy \
+             needs its own account; give this one a separate account or stop the other first."
+        )
+    })
+}
+
 fn claim_named(name: &str, held: impl Fn(&str) -> String) -> Result<(), RuntimeBuildError> {
     let mut held_here = HELD.lock().unwrap_or_else(|error| error.into_inner());
     if held_here.contains(name) {

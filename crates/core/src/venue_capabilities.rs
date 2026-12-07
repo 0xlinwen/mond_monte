@@ -246,6 +246,24 @@ pub fn venue_capabilities(venue: &str) -> VenueCapabilities {
             fills_report_fees: true,
             cancel_all: false,
         },
+        // Established from Binance Spot and USD-M Futures API documentation;
+        // `rejected_modify_keeps_parent: false` was measured on USD-M testnet,
+        // where a crossing `GTX` modify cancels the order (Spot's is from the
+        // docs: `STOP_ON_FAILURE` cancels before placing). Orders carry a client
+        // order ID (`newClientOrderId`) assigned before sending, and cancels and
+        // modifies name it (`origClientOrderId`). Spot modifies via
+        // `order.cancelReplace` (`STOP_ON_FAILURE`) and USD-M perps via
+        // `order.modify`; on both, a post-only replacement that would cross
+        // (`LIMIT_MAKER` / `GTX`) cancels the old order and rests nothing.
+        // Resting orders need not be post-only. Every fill reports its
+        // commission and commission asset. Both Spot (`openOrders.cancelAll`)
+        // and USD-M perps (`DELETE /fapi/v1/allOpenOrders`) cancel every open
+        // order on one symbol and emit a cancel report for each.
+        "BINANCE" => VenueCapabilities {
+            rejected_modify_keeps_parent: false,
+            cancel_all: true,
+            ..NO_ADAPTER
+        },
         _ => NO_ADAPTER,
     }
 }
@@ -361,11 +379,11 @@ mod tests {
                 "BINANCE",
                 true,
                 ModifySupport::Supported,
-                true,
+                false,
                 ModifyPipelining::None,
                 false,
                 true,
-                false,
+                true,
             ),
         ];
         for (
