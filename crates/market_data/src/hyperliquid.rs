@@ -2,7 +2,7 @@ use crate::background_avro_writer::BackgroundAvroWriter;
 use crate::config_refresh::{recv_refresh, spawn_config_watcher};
 use crate::live_publish::{
     BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, LiveMarketDataUpdate,
-    live_updates_from_market_data_updates, new_publisher_session_id,
+    flat_live_updates_from_market_data_updates, new_publisher_session_id,
 };
 use crate::recorded_instruments::{RECORDED_INSTRUMENTS_ENV, load_recorded};
 use crate::recorder_common::{
@@ -166,8 +166,8 @@ impl App {
                     }
                 } => break,
                 message = ws.next() => {
-                    // Take every frame that is ready before publishing, so the
-                    // frames of one socket read go out as one envelope per market.
+                    // Drain every frame already ready on the socket before releasing
+                    // held Avro rows; each frame flushes its own live envelope.
                     let mut ready = ReadyFrames::new();
                     let mut frame = (message, receive_clock.last_read_ns());
                     loop {
@@ -294,6 +294,8 @@ impl App {
     fn flush_live(&mut self) -> Result<()> {
         for market in self.markets.values_mut() {
             market.live.flush();
+        }
+        for market in self.markets.values_mut() {
             market.writer.release()?;
         }
         Ok(())
@@ -348,7 +350,9 @@ impl App {
                     .collect::<Result<Vec<_>>>()?,
             },
         };
-        market.append_event(event)
+        market.append_event(event)?;
+        market.live.flush();
+        Ok(())
     }
 
     fn handle_bbo(&mut self, data: &str, received_timestamp_ns: i64) -> Result<()> {
@@ -380,12 +384,15 @@ impl App {
                     .transpose()?,
             },
         };
-        market.append_event(event)
+        market.append_event(event)?;
+        market.live.flush();
+        Ok(())
     }
 
     fn handle_trades(&mut self, data: &str, received_timestamp_ns: i64) -> Result<()> {
         let trades: Vec<WsTrade> =
             serde_json::from_str(data).context("failed to decode Hyperliquid trades")?;
+        let mut any_appended = false;
         for trade in trades {
             let Some(market) = self.markets.get_mut(trade.coin.as_str()) else {
                 continue;
@@ -407,6 +414,12 @@ impl App {
                 },
             };
             market.append_event(event)?;
+            any_appended = true;
+        }
+        if any_appended {
+            for market in self.markets.values_mut() {
+                market.live.flush();
+            }
         }
         Ok(())
     }
@@ -419,27 +432,28 @@ struct MarketRuntime {
     /// The book as replay builds it, so the live stream publishes every
     /// change a replayed book shows, `bbo` corrections included.
     book: HyperliquidBookState,
-    /// The live envelope the events of the current socket read gather in.
+    /// The live envelope the events of the current frame gather in.
     live: LiveBatcher,
     writer: BackgroundAvroWriter,
 }
 
 impl MarketRuntime {
     fn append_event(&mut self, event: HyperliquidEvent) -> Result<()> {
-        // Batch for the live stream first: it should not wait on the archive.
+        // Add to the current frame's live envelope before holding the Avro
+        // row; the frame handler flushes once all events in the frame are added.
         let sequence_number = self.publish_live_event(&event);
         // Files segment on receive time, the clock a live strategy ran on.
         let timestamp_ns = event.received_timestamp_ns;
         // The writer thread builds the row: this thread reads the next
         // message once it returns.
-        // Held until the envelope is published (`flush_live`): queueing
-        // it wakes the writer thread, which the live stream must not wait on.
+        // Held until the burst finishes (`flush_live`): queueing it wakes
+        // the writer thread, which the live stream must not wait on.
         self.writer
             .hold_with(timestamp_ns, move || event.to_avro(sequence_number));
         Ok(())
     }
 
-    /// Adds `event`'s live updates to the envelope of its socket read and
+    /// Adds `event`'s live updates to the envelope of its frame and
     /// returns the envelope's sequence number, which its archive row records.
     /// A message that changes nothing, such as a `bbo` repeating the top,
     /// still joins it with no updates.
@@ -469,7 +483,7 @@ impl MarketRuntime {
             .book
             .apply_to_updates(normalized, self.instrument.clone())
         {
-            Ok(updates) => live_updates_from_market_data_updates(updates),
+            Ok(updates) => flat_live_updates_from_market_data_updates(updates),
             Err(error) => {
                 eprintln!("{error:#}");
                 vec![LiveMarketDataUpdate::Status {
