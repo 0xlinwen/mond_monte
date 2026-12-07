@@ -41,12 +41,12 @@ invariants: [Market Data Correctness](market-data-correctness.md).
 ## Kinds Of Recorder
 
 Each venue has one recorder binary in `crates/market_data_recorder`, run as
-one service unit (one per category for Binance, Bybit, and OKX, and one per
-Databento dataset).
+one service unit (one per category for Binance, Bybit, Gate, and OKX, and one
+per Databento dataset).
 
 | Kind | Venues | Writer | Can re-fetch the past |
 | --- | --- | --- | --- |
-| Websocket, level-based | Binance, Bybit, Coinbase, Hyperliquid, Kraken, Lighter, OKX, Upbit | `RotatingAvroWriter` | No: a stopped recorder leaves a gap |
+| Websocket, level-based | Binance, Bybit, Coinbase, Gate, Hyperliquid, Kraken, Lighter, OKX, Upbit | `RotatingAvroWriter` | No: a stopped recorder leaves a gap |
 | Websocket, level-based | HelloTrade | Its own archive writer | No |
 | Market-data API | Databento | `RotatingAvroWriter`; `databento_backfill` for history | Yes, through the historical API |
 | On-chain, order-by-order | Crystal, KURU2, Perpl | The shared on-chain engine (`OnchainVenue`) | Yes, from chain logs |
