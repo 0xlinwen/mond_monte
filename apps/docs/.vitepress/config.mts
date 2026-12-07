@@ -89,6 +89,7 @@ const config = withMermaid({
                     link: "/signals/price-for-resting-quantity",
                   },
                   { text: "BookField", link: "/signals/book-field" },
+                  { text: "PassiveOFIImpulse", link: "/signals/passive-ofi-impulse" },
                 ],
               },
               {
@@ -146,9 +147,24 @@ const config = withMermaid({
           { text: "Build a Strategy & Simulate", link: "/core-workflow/build-a-strategy" },
           { text: "Post-Trade Analysis", link: "/core-workflow/post-trade-analysis" },
           { text: "Write a New Signal", link: "/core-workflow/writing-a-new-signal" },
+          {
+            text: "Signal Research Best Practices",
+            link: "/core-workflow/signal-research-best-practices",
+          },
           { text: "Feed Replay", link: "/core-workflow/feed-replay" },
           { text: "Profiling", link: "/core-workflow/profiling" },
           { text: "Testing", link: "/core-workflow/testing" },
+        ],
+      },
+      {
+        text: "Recipes",
+        collapsed: false,
+        items: [
+          { text: "All Recipes", link: "/recipes/" },
+          {
+            text: "Developing a New Signal: PassiveOFIImpulse",
+            link: "/recipes/developing-a-new-signal",
+          },
         ],
       },
       {
