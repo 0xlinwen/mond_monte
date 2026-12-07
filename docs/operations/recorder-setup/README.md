@@ -32,7 +32,7 @@ Related docs:
 
 | Venues | Missed data |
 | --- | --- |
-| Binance, Bitget, Bybit, Coinbase, Gate, HelloTrade, Hyperliquid, Kraken, KuCoin, Lighter, OKX, Upbit *(live-only)* | Any downtime leaves a permanent gap unless an independent recording covers it. Treat every restart as a data-gap event. |
+| Binance, Bitget, Bybit, CDC, Coinbase, Gate, HelloTrade, Hyperliquid, Kraken, KuCoin, Lighter, OKX, Upbit *(live-only)* | Any downtime leaves a permanent gap unless an independent recording covers it. Treat every restart as a data-gap event. |
 | Crystal, KURU2, Perpl, UNIV3, UNIV4 *(on-chain)* | Backfillable from chain RPC; see [market data spec](../../reference/market-data-spec/README.md). |
 | Databento | Backfillable from Databento's historical API. |
 
@@ -56,8 +56,8 @@ Related docs:
 
 ### Config refresh
 
-Recorders with hot-reload support (Hyperliquid, Binance, Bitget, Bybit, Gate,
-KuCoin, OKX, Coinbase, Kraken, Upbit, and Lighter) poll the mtime of
+Recorders with hot-reload support (Hyperliquid, Binance, Bitget, Bybit, CDC,
+Gate, KuCoin, OKX, Coinbase, Kraken, Upbit, and Lighter) poll the mtime of
 `MARKET_DATA_RECORDED_INSTRUMENTS` every
 60 seconds (`MARKET_DATA_CONFIG_REFRESH_SECONDS` or `CONFIG_REFRESH_SECONDS`;
 `0` disables):
@@ -99,6 +99,7 @@ segments fall back to `legacy-market.json`; see
 | [Binance](../../venues/market-data/binance.md) | `binance_recorder` | `category`, `symbol` |
 | [Bitget](../../venues/market-data/bitget.md) | `bitget_recorder` | `category`, `symbol` |
 | [Bybit](../../venues/market-data/bybit.md) | `bybit_recorder` | `category`, `symbol` |
+| [Crypto.com (CDC)](../../venues/market-data/cdc.md) | `cdc_recorder` | `instrument_name` |
 | [Gate](../../venues/market-data/gate.md) | `gate_recorder` | `category`, `symbol` |
 | [Coinbase](../../venues/market-data/coinbase.md) | `coinbase_recorder` | `product_id` |
 | [Crystal](../../venues/market-data/crystal.md) | `crystal_recorder` | `market_address` |
@@ -183,9 +184,9 @@ currently open for writing.
 
 ## Busy Polling And CPU Pinning
 
-Off by default. Websocket recorders (Binance, Bitget, Bybit, Coinbase, Gate,
-HelloTrade, Hyperliquid, Kraken, KuCoin, Lighter, OKX, Upbit) accept two env
-vars that trade a dedicated core for lower latency:
+Off by default. Websocket recorders (Binance, Bitget, Bybit, CDC, Coinbase,
+Gate, HelloTrade, Hyperliquid, Kraken, KuCoin, Lighter, OKX, Upbit) accept two
+env vars that trade a dedicated core for lower latency:
 
 - `MARKET_DATA_BUSY_POLL=1`: spins the feed thread on the socket without
   sleeping (uses 100% of one core continuously).
