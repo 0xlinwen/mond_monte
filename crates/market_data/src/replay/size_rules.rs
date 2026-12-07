@@ -102,6 +102,8 @@ fn recorded(market_data_root: &Path, instrument: &str) -> Result<Option<Recorded
         "OKX" => ("okx/spot/events", okx_rules),
         "BINANCE" if algo_mm_core::is_perp_symbol(symbol) => ("binance/usdm/events", binance_rules),
         "BINANCE" => ("binance/spot/events", binance_rules),
+        "BYBIT" if algo_mm_core::is_perp_symbol(symbol) => ("bybit/linear/events", bybit_rules),
+        "BYBIT" => ("bybit/spot/events", bybit_rules),
         _ => return Ok(None),
     };
     // Recordings name a market as its venue's archive does: `KURU1` is `KURU`.
@@ -225,15 +227,14 @@ fn kraken_rules(definition: &Value) -> Result<RecordedSizeRules> {
 }
 
 fn decimal_and_min_rules(definition: &Value, decimals_field: &str) -> Result<RecordedSizeRules> {
-    let number = |field: &str| decimal_field(definition, field);
     let size_units = match definition[decimals_field].as_u64() {
         Some(decimals) => Some(10f64.powi(i32::try_from(decimals)?)),
         None => None,
     };
     Ok(RecordedSizeRules {
         size_units,
-        min_notional: number("min_quote_amount")?,
-        min_quantity: number("min_base_amount")?,
+        min_notional: decimal_field(definition, "min_quote_amount")?,
+        min_quantity: decimal_field(definition, "min_base_amount")?,
     })
 }
 
@@ -266,18 +267,32 @@ fn okx_rules(definition: &Value) -> Result<RecordedSizeRules> {
 /// Whole steps of `step_size`, `min_qty`, and `min_notional`, all decimal
 /// text. A sidecar written before Binance definitions carries none of them.
 fn binance_rules(definition: &Value) -> Result<RecordedSizeRules> {
-    let number = |field: &str| decimal_field(definition, field);
-    let size_units = match number("step_size")? {
+    step_and_min_rules(definition, "step_size", "min_qty", "min_notional")
+}
+
+/// Whole steps of `qty_step`, `min_order_qty`, and `min_notional` (schema v2).
+/// A schema v1 definition carries `qty_step` only; a legacy sidecar carries none.
+fn bybit_rules(definition: &Value) -> Result<RecordedSizeRules> {
+    step_and_min_rules(definition, "qty_step", "min_order_qty", "min_notional")
+}
+
+fn step_and_min_rules(
+    definition: &Value,
+    step_field: &str,
+    min_qty_field: &str,
+    min_notional_field: &str,
+) -> Result<RecordedSizeRules> {
+    let size_units = match decimal_field(definition, step_field)? {
         Some(step) => Some(
             units_per_step(step)
-                .with_context(|| format!("step_size {step} is not one over a whole number"))?,
+                .with_context(|| format!("{step_field} {step} is not one over a whole number"))?,
         ),
         None => None,
     };
     Ok(RecordedSizeRules {
         size_units,
-        min_notional: number("min_notional")?,
-        min_quantity: number("min_qty")?,
+        min_notional: decimal_field(definition, min_notional_field)?,
+        min_quantity: decimal_field(definition, min_qty_field)?,
     })
 }
 
@@ -291,7 +306,6 @@ fn decimal_field(definition: &Value, field: &str) -> Result<Option<f64>> {
         })
         .transpose()
 }
-
 /// `1 / step` when it is a whole number, as `100_000_000` for 0.00000001:
 /// the `size_units` of a size grid of `step`. `None` for a step no
 /// `size_units` can express, such as 0.3 or 10. Live trading reads a venue's
@@ -622,5 +636,31 @@ mod tests {
         .unwrap();
         assert!((btc_spot.size_units.unwrap() - 1e8).abs() < 1e-3);
         assert_eq!(btc_spot.min_quantity, Some(0.00001));
+    }
+
+    #[test]
+    fn bybit_rules_read_qty_step_and_minimums() {
+        assert_eq!(
+            bybit_rules(&json!({
+                "qty_step": "0.001",
+                "min_order_qty": "0.001",
+                "min_notional": "5"
+            }))
+            .unwrap(),
+            RecordedSizeRules {
+                size_units: Some(1000.0),
+                min_notional: Some(5.0),
+                min_quantity: Some(0.001),
+            }
+        );
+        // Schema v1 definition without min_order_qty / min_notional still reads qty_step.
+        assert_eq!(
+            bybit_rules(&json!({"qty_step": "0.1"})).unwrap(),
+            RecordedSizeRules {
+                size_units: Some(10.0),
+                min_notional: None,
+                min_quantity: None,
+            }
+        );
     }
 }
