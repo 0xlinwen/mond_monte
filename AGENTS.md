@@ -106,7 +106,7 @@
 ## Research Runs
 
 - Run signal sampling and strategy simulations over real market data with
-  `ALGO_MM_CARGO_PROFILE=release`, so the Python wrappers build and run
+  `MONTE_CARGO_PROFILE=release`, so the Python wrappers build and run
   release binaries: identical output, 5-7x faster.
 - Leave it unset (`dev`) for tests, locally and in CI: `dev` compiles faster
   and keeps overflow checks and `debug_assert!`s.
@@ -130,3 +130,10 @@
 - Treat unrelated fixture churn, suspicious missing rows, unexpected extra rows,
   or unexplained value changes as blockers to committing until they are
   understood and called out.
+
+## Docs Preview
+
+- To preview the VitePress docs site locally, run `./apps/docs/scripts/preview.sh`
+  (or `npm --prefix apps/docs run preview`). Never run `vitepress dev` directly:
+  `vitepress-plugin-mermaid` leaves CommonJS `fastdom` unbundled in Vite dev
+  mode, causing a blank white screen.
