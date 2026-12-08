@@ -14,10 +14,14 @@
 //! nonce over another message. Unofficial Lighter signing code that reused
 //! nonces leaked API keys in November 2026. So each signature here:
 //!
-//! - takes a hedged nonce, `k = SHA3-512(domain, key, message, 32 fresh bytes
-//!   from the OS) mod n`, rejecting zero. A failed or repeating random source
-//!   still gives a different `k` for every message, and a repeated message
-//!   still gets a fresh `k`;
+//! - takes a hedged nonce, rejecting zero:
+//!   - on the hot path, from a 16-entry idle-refilled pool of precomputed
+//!     `(k, encode(k·G))` commitments where `k = SHA3-512(precompute_domain,
+//!     key, seed, counter, 32 fresh bytes from the OS) mod n` and `seed` mixes
+//!     32 OS random bytes with startup wall-clock nanoseconds and PID (so a
+//!     stuck RNG still cannot repeat `k` within a run or across restarts);
+//!   - on the fallback path when the pool is empty, `k = SHA3-512(domain, key,
+//!     message, 32 fresh bytes from the OS) mod n`;
 //! - is refused if its `k` matches one this signer already used. `R = k·G`
 //!   repeats exactly when `k` does, since `k` is reduced below the group
 //!   order, so this needs no curve arithmetic of its own: computing `R` for
@@ -53,32 +57,34 @@ const NONCES_REMEMBERED: usize = 1_000_000;
 /// Bytes of a scalar, field element, or hashed message.
 pub(crate) const ELEMENT_BYTES: usize = 40;
 pub(crate) const SIGNATURE_BYTES: usize = 80;
-/// Positive multiples `1..=128` per byte position in signed-byte radix-256
-/// recoding (`40 * 128 = 5,120` affine points of 80 bytes, 400 KiB).
-const SIGNED_BYTE_MULTIPLES: usize = 128;
+/// Positive multiples `1..=64` per 7-bit window in signed radix-128 recoding
+/// (`46 * 64 = 2,944` affine points of 80 bytes, ~230 KiB).
+const WINDOW_BITS: usize = 7;
+const WINDOW_ROWS: usize = (319 + WINDOW_BITS - 1) / WINDOW_BITS;
+const WINDOW_MULTIPLES: usize = 1 << (WINDOW_BITS - 1);
 
 /// Precomputed fixed-base table for the ECgFp5 generator `G`:
-/// `table[byte_index * 128 + (d - 1)] = d * 2^(8 * byte_index) * G`
-/// for `byte_index in 0..40` and `d in 1..=128`.
+/// `table[row * 64 + (d - 1)] = d * 2^(7 * row) * G`
+/// for `row in 0..46` and `d in 1..=64`.
 ///
 /// Built once with Montgomery batch inversion (1 field inversion total) so
-/// every Schnorr commitment `R = k·G` needs 40 `add_affine` calls and no
+/// every Schnorr commitment `R = k·G` needs 46 `add_affine` calls and no
 /// point doublings.
 fn generator_table() -> &'static [AffinePoint] {
     static TABLE: OnceLock<Box<[AffinePoint]>> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let total = ELEMENT_BYTES * SIGNED_BYTE_MULTIPLES;
+        let total = WINDOW_ROWS * WINDOW_MULTIPLES;
         let mut projective = Vec::with_capacity(total);
         let mut base = Point::generator();
-        for byte_index in 0..ELEMENT_BYTES {
+        for row in 0..WINDOW_ROWS {
             let mut acc = base;
             projective.push(acc);
-            for _ in 1..SIGNED_BYTE_MULTIPLES {
+            for _ in 1..WINDOW_MULTIPLES {
                 acc = acc.add(&base);
                 projective.push(acc);
             }
-            if byte_index + 1 < ELEMENT_BYTES {
-                // Next byte position: `2^8 * base`.
+            if row + 1 < WINDOW_ROWS {
+                // Next 7-bit window: `2^7 * base`.
                 base = acc.double();
             }
         }
@@ -133,10 +139,10 @@ fn batch_to_affine(points: &[Point]) -> Vec<AffinePoint> {
     affine
 }
 
-/// One table row's entry `|digit|·2^(8·byte_index)·G`, negated when `digit`
+/// One table row's entry `|digit|·2^(7·row)·G`, negated when `digit`
 /// is negative, or the neutral point (affine `(0, 0)`) when `digit` is zero.
 ///
-/// Reads all 128 entries of the row and keeps one with constant-time
+/// Reads all 64 entries of the row and keeps one with constant-time
 /// selects, so which memory is read, and which branches run, do not depend
 /// on `digit`: a secret-indexed read of this table would show the nonce's
 /// digits to anyone timing the cache, and a few bits of each nonce suffice
@@ -168,9 +174,9 @@ fn lookup_signed(row: &[AffinePoint], digit: i32) -> AffinePoint {
 }
 
 /// Compute `scalar * G` for a canonical little-endian scalar (`< n < 2^319`)
-/// using signed-byte recoding over [`generator_table`].
+/// using 7-bit signed window recoding over [`generator_table`].
 ///
-/// Every byte costs the same: digits are recoded without branches, each is
+/// Every window costs the same: digits are recoded without branches, each is
 /// looked up with [`lookup_signed`], and a zero digit still adds (the
 /// neutral point) rather than being skipped. The scalar is a nonce or the
 /// private key, so none of this may depend on its value.
@@ -181,29 +187,38 @@ fn mul_generator(scalar_le: &[u8; ELEMENT_BYTES]) -> Point {
         scalar_le[ELEMENT_BYTES - 1] <= 0x7f,
         "mul_generator needs a canonical scalar"
     );
+    const MASK: u32 = (1 << WINDOW_BITS) - 1;
+    const HALF: i32 = 1 << (WINDOW_BITS - 1);
     let table = generator_table();
     let mut acc = Point::neutral();
     let mut carry = 0i32;
-    for (byte_index, &byte) in scalar_le.iter().enumerate() {
-        let val = i32::from(byte) + carry;
-        // `val` is in `0..=256`; digits above 128 become `val - 256` with a
-        // carry into the next byte. `128 - val` is negative exactly then.
-        carry = ((128 - val) >> 31) & 1;
-        let digit = val - (carry << 8);
-        let row = &table[byte_index * SIGNED_BYTE_MULTIPLES..][..SIGNED_BYTE_MULTIPLES];
+    for row_index in 0..WINDOW_ROWS {
+        let bit_pos = row_index * WINDOW_BITS;
+        let byte_idx = bit_pos / 8;
+        let bit_off = bit_pos % 8;
+        let mut word = u32::from(scalar_le[byte_idx]);
+        if byte_idx + 1 < ELEMENT_BYTES {
+            word |= u32::from(scalar_le[byte_idx + 1]) << 8;
+        }
+        let val = ((word >> bit_off) & MASK) as i32 + carry;
+        // `val` is in `0..=128`; digits above 64 become `val - 128` with a
+        // carry into the next window. `64 - val` is negative exactly then.
+        carry = ((HALF - val) >> 31) & 1;
+        let digit = val - (carry << WINDOW_BITS);
+        let row = &table[row_index * WINDOW_MULTIPLES..][..WINDOW_MULTIPLES];
         acc = acc.add_affine(&lookup_signed(row, digit));
     }
     assert_eq!(carry, 0, "a canonical scalar leaves no final carry");
     acc
 }
 
-/// Schnorr signature over a pre-hashed 40-byte Poseidon2 message, identical
-/// byte-for-byte to `goldilocks_crypto::sign_hashed_message` but using
-/// [`mul_generator`] for `R = k·G`.
-fn sign_hashed_message_fast(
+/// Complete a Schnorr signature given a pre-encoded commitment `r_encoded =
+/// encode(nonce · G)` and the corresponding canonical `nonce`.
+fn sign_with_commitment(
     secret: &[u8; ELEMENT_BYTES],
     hashed_message_fp5: &[u8; ELEMENT_BYTES],
     nonce: &[u8; ELEMENT_BYTES],
+    r_encoded: Fp5Element,
 ) -> Result<[u8; SIGNATURE_BYTES], String> {
     let mut private_scalar = ScalarField::from_bytes_le(secret)
         .map_err(|error| format!("cannot parse the Lighter private key: {error}"))?;
@@ -211,8 +226,6 @@ fn sign_hashed_message_fast(
         .map_err(|error| format!("cannot parse Lighter nonce scalar: {error}"))?;
     let message_fp5 = Fp5Element::from_bytes_le(hashed_message_fp5)
         .map_err(|error| format!("cannot parse Lighter message hash: {error}"))?;
-
-    let r_encoded = canonicalize_fp5(mul_generator(nonce).encode());
 
     let mut pre_image = [Goldilocks::zero(); 10];
     pre_image[..5].copy_from_slice(&r_encoded.0);
@@ -230,6 +243,18 @@ fn sign_hashed_message_fast(
     signature[..ELEMENT_BYTES].copy_from_slice(&s.to_bytes_le());
     signature[ELEMENT_BYTES..].copy_from_slice(&e_scalar.to_bytes_le());
     Ok(signature)
+}
+
+/// Schnorr signature over a pre-hashed 40-byte Poseidon2 message, identical
+/// byte-for-byte to `goldilocks_crypto::sign_hashed_message` but using
+/// [`mul_generator`] for `R = k·G`.
+fn sign_hashed_message_fast(
+    secret: &[u8; ELEMENT_BYTES],
+    hashed_message_fp5: &[u8; ELEMENT_BYTES],
+    nonce: &[u8; ELEMENT_BYTES],
+) -> Result<[u8; SIGNATURE_BYTES], String> {
+    let r_encoded = canonicalize_fp5(mul_generator(nonce).encode());
+    sign_with_commitment(secret, hashed_message_fp5, nonce, r_encoded)
 }
 
 fn order() -> &'static BigUint {
@@ -252,6 +277,24 @@ fn scalar_bytes(value: &BigUint) -> [u8; ELEMENT_BYTES] {
     bytes
 }
 
+/// Number of `(k, encode(k·G))` Schnorr commitments kept ready for idle-time
+/// refill, matching `MAX_IN_FLIGHT_TXS`.
+pub(crate) const PRECOMPUTE_POOL_SIZE: usize = 16;
+
+/// Separates precomputed counter-hedged nonces from message-hedged nonces.
+const PRECOMPUTE_NONCE_DOMAIN: &[u8] = b"monte/lighter/precomputed-schnorr-nonce/v1";
+
+struct PrecomputedCommitment {
+    nonce: [u8; ELEMENT_BYTES],
+    r_encoded: Fp5Element,
+}
+
+impl Drop for PrecomputedCommitment {
+    fn drop(&mut self) {
+        self.nonce.zeroize();
+    }
+}
+
 /// One API key, signing as the exchange verifies.
 pub(crate) struct LighterSigner {
     /// The private key: a canonical, non-zero scalar, little-endian.
@@ -261,6 +304,11 @@ pub(crate) struct LighterSigner {
     /// so the nonces themselves are not kept.
     nonces: HashSet<[u8; 16]>,
     nonce_order: VecDeque<[u8; 16]>,
+    /// Precomputed `(k, encode(k·G))` commitments refilled during idle time so
+    /// hot-path signing skips `mul_generator`.
+    precomputed: VecDeque<PrecomputedCommitment>,
+    precompute_counter: u64,
+    precompute_seed: [u8; 32],
 }
 
 impl std::fmt::Debug for LighterSigner {
@@ -274,6 +322,8 @@ impl std::fmt::Debug for LighterSigner {
 impl Drop for LighterSigner {
     fn drop(&mut self) {
         self.secret.zeroize();
+        self.precompute_seed.zeroize();
+        self.precomputed.clear();
     }
 }
 
@@ -300,6 +350,20 @@ impl LighterSigner {
             secret.zeroize();
             return Err("the Lighter API private key is not a valid scalar".to_owned());
         }
+        let mut raw_seed = [0u8; 32];
+        getrandom::fill(&mut raw_seed)
+            .map_err(|error| format!("no randomness from the OS to seed signer: {error}"))?;
+        let now_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let mut seed_hasher = Sha3_256::new();
+        seed_hasher.update(b"monte/lighter/precompute-seed/v1");
+        seed_hasher.update(raw_seed);
+        seed_hasher.update(now_ns.to_le_bytes());
+        seed_hasher.update(std::process::id().to_le_bytes());
+        raw_seed.zeroize();
+        let precompute_seed: [u8; 32] = seed_hasher.finalize().into();
         // Warms the fixed-base generator table at startup so the first live
         // order pays no table-build latency.
         let public = canonicalize_fp5(mul_generator(&secret).encode()).to_bytes_le();
@@ -308,6 +372,9 @@ impl LighterSigner {
             public,
             nonces: HashSet::new(),
             nonce_order: VecDeque::new(),
+            precomputed: VecDeque::with_capacity(PRECOMPUTE_POOL_SIZE),
+            precompute_counter: 0,
+            precompute_seed,
         })
     }
 
@@ -317,12 +384,47 @@ impl LighterSigner {
         hex::encode(self.public)
     }
 
+    /// Whether the precomputed commitment pool has room for another entry.
+    pub(crate) fn needs_precompute(&self) -> bool {
+        self.precomputed.len() < PRECOMPUTE_POOL_SIZE
+    }
+
+    /// Precompute one `(k, encode(k·G))` commitment into the pool if it is not
+    /// full. Returns `Ok(true)` if an entry was added, `Ok(false)` if already
+    /// full.
+    pub(crate) fn precompute_one(&mut self) -> Result<bool, String> {
+        if self.precomputed.len() >= PRECOMPUTE_POOL_SIZE {
+            return Ok(false);
+        }
+        let mut fresh = [0u8; 32];
+        getrandom::fill(&mut fresh)
+            .map_err(|error| format!("no randomness from the OS to precompute with: {error}"))?;
+        let counter = self.precompute_counter;
+        self.precompute_counter = self.precompute_counter.wrapping_add(1);
+        let nonce = precomputed_nonce(&self.secret, &self.precompute_seed, counter, &fresh);
+        fresh.zeroize();
+        let nonce = nonce?;
+        let r_encoded = canonicalize_fp5(mul_generator(&nonce).encode());
+        self.precomputed
+            .push_back(PrecomputedCommitment { nonce, r_encoded });
+        Ok(true)
+    }
+
     /// Sign a transaction's 40-byte message hash. An error is fatal: the OS
     /// gave no randomness, or a nonce repeated.
     pub(crate) fn sign(
         &mut self,
         message: &[u8; ELEMENT_BYTES],
     ) -> Result<[u8; SIGNATURE_BYTES], String> {
+        if let Some(commitment) = self.precomputed.pop_front() {
+            self.remember(&commitment.nonce)?;
+            return sign_with_commitment(
+                &self.secret,
+                message,
+                &commitment.nonce,
+                commitment.r_encoded,
+            );
+        }
         let mut fresh = [0u8; 32];
         getrandom::fill(&mut fresh)
             .map_err(|error| format!("no randomness from the OS to sign with: {error}"))?;
@@ -394,9 +496,29 @@ fn hedged_nonce(
     hasher.update(secret);
     hasher.update(message);
     hasher.update(fresh);
-    let mut digest = hasher.finalize();
-    let value = BigUint::from_bytes_le(&digest) % order();
-    digest.as_mut_slice().zeroize();
+    reduce_nonce_digest(&mut hasher.finalize())
+}
+
+/// `SHA3-512(precompute_domain, key, seed, counter, fresh) mod n`: canonical
+/// and non-zero, guaranteed distinct across calls even if OS randomness repeats.
+fn precomputed_nonce(
+    secret: &[u8; ELEMENT_BYTES],
+    seed: &[u8; 32],
+    counter: u64,
+    fresh: &[u8; 32],
+) -> Result<[u8; ELEMENT_BYTES], String> {
+    let mut hasher = Sha3_512::new();
+    hasher.update(PRECOMPUTE_NONCE_DOMAIN);
+    hasher.update(secret);
+    hasher.update(seed);
+    hasher.update(counter.to_le_bytes());
+    hasher.update(fresh);
+    reduce_nonce_digest(&mut hasher.finalize())
+}
+
+fn reduce_nonce_digest(digest: &mut [u8]) -> Result<[u8; ELEMENT_BYTES], String> {
+    let value = BigUint::from_bytes_le(digest) % order();
+    digest.zeroize();
     if value == BigUint::ZERO {
         return Err("the Lighter signature nonce came out zero".to_owned());
     }
@@ -566,5 +688,28 @@ pub(crate) mod tests {
             let actual = sign_hashed_message_fast(&signer.secret, &msg, &nonce).unwrap();
             assert_eq!(actual.as_slice(), expected.as_slice(), "case {i}");
         }
+    }
+
+    #[test]
+    fn precomputed_commitments_verify_and_never_repeat() {
+        let mut signer = LighterSigner::new(TEST_KEY).unwrap();
+        let public = signer.public;
+        let mut filled = 0;
+        while signer.precompute_one().unwrap() {
+            filled += 1;
+        }
+        assert_eq!(filled, PRECOMPUTE_POOL_SIZE);
+        assert!(!signer.needs_precompute());
+
+        // Drain the entire precomputed pool plus 4 fallback signatures.
+        let mut seen = HashSet::new();
+        for i in 0..(PRECOMPUTE_POOL_SIZE + 4) {
+            let msg = message((i % 5) as u8);
+            let sig = signer.sign(&msg).unwrap();
+            assert!(verify(&public, &msg, &sig), "failed verify at {i}");
+            assert!(seen.insert(sig), "duplicate signature at {i}");
+        }
+        assert!(signer.needs_precompute());
+        assert_eq!(signer.nonces.len(), PRECOMPUTE_POOL_SIZE + 4);
     }
 }
