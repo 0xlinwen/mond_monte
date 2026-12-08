@@ -330,15 +330,25 @@ fn live_updates_are_what_replay_builds_from_the_recording() {
         }
         recorder.writer.close().unwrap();
 
-        // The moving bbo reaches the live book; the repeat publishes nothing.
+        // The moving bbo reaches the live book as compact book deltas (1 new bid,
+        // 2 removed better asks, 1 new ask); the repeat publishes nothing.
         assert_eq!(live.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1, 0, 1]);
-        let moved = live[1][0].as_book_snapshot().expect("a book snapshot");
-        let prices = |levels: &[monte_feed::FeedBookLevel]| {
-            levels.iter().map(|level| level.price).collect::<Vec<_>>()
-        };
-        assert_eq!(prices(&moved.bids), [0.009403, 0.0094, 0.009399]);
-        // Both old asks are better than the new top ask, so both leave.
-        assert_eq!(prices(&moved.asks), [0.009405]);
+        let moved = live[1][0]
+            .as_multi_level_book_update()
+            .expect("compact multi-level book delta on live bbo");
+        assert_eq!(
+            moved
+                .updates
+                .iter()
+                .map(|u| (u.side, u.price, u.qty_before, u.qty_after))
+                .collect::<Vec<_>>(),
+            vec![
+                (monte_core::Side::Buy, 0.009403, 0.0, 2000.0),
+                (monte_core::Side::Sell, 0.009402, 0.0, 0.0),
+                (monte_core::Side::Sell, 0.009403, 0.0, 0.0),
+                (monte_core::Side::Sell, 0.009405, 0.0, 3000.0),
+            ]
+        );
 
         let reader =
             crate::replay::HistoricalMarketDataReader::new(Some(root.join("market_data"))).unwrap();
@@ -346,7 +356,7 @@ fn live_updates_are_what_replay_builds_from_the_recording() {
             .load_packets(
                 &market.instrument(),
                 (start_ns - 1_000_000_000) as u64,
-                (start_ns + 1_000_000_000) as u64,
+                (start_ns + 5_000_000_000) as u64,
             )
             .unwrap()
             .into_iter()
