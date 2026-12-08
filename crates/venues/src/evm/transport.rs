@@ -100,6 +100,11 @@ pub trait ChainTransport {
     fn behind(&self) -> bool {
         false
     }
+    /// The last poll returned early while waiting for an off-thread read, so
+    /// it neither succeeded nor failed.
+    fn poll_waiting(&self) -> bool {
+        false
+    }
     /// What this transport's sends have spent on gas so far, kept up to date
     /// as it polls.
     fn gas_spent(&self) -> GasSpent {
@@ -220,6 +225,8 @@ pub struct RpcTransport {
     timings: Vec<(String, ActionLifecycleTimestamps)>,
     /// The last poll left blocks it could have loaded for the next one.
     behind: bool,
+    /// The last poll returned early while waiting for an off-thread read.
+    waiting: bool,
     /// Set when a send is refused or another sender used this account; the
     /// venue then stops.
     fault: Option<ExecutionError>,
@@ -352,6 +359,7 @@ impl RpcTransport {
             gas_spent: GasSpent::default(),
             timings: Vec::new(),
             behind: false,
+            waiting: false,
             fault: None,
             last_outside_sender_check: None,
             reader: None,
@@ -872,13 +880,22 @@ impl ChainTransport for RpcTransport {
     fn poll(&mut self) -> Result<Vec<ChainReceipt>> {
         let polled = self.poll_once();
         let Some(reader) = &mut self.reader else {
+            self.waiting = false;
+            if polled.is_err() {
+                self.behind = false;
+            }
             return polled;
         };
         if reader.take_waiting() {
             // The answer wakes the owner, and this poll runs again with it;
             // behind brings it back soon should the wake be lost.
             self.behind = true;
+            self.waiting = true;
             return Ok(Vec::new());
+        }
+        self.waiting = false;
+        if polled.is_err() {
+            self.behind = false;
         }
         reader.finish();
         polled
@@ -907,6 +924,10 @@ impl ChainTransport for RpcTransport {
 
     fn behind(&self) -> bool {
         self.behind
+    }
+
+    fn poll_waiting(&self) -> bool {
+        self.waiting
     }
 
     fn gas_spent(&self) -> GasSpent {
