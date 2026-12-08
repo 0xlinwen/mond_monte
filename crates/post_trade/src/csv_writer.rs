@@ -295,9 +295,13 @@ mod tests {
             5e-324,
             // Ties between two shortest decimals, where ryu alone rounds the
             // last digit to even and Display rounds it away from zero.
+            #[allow(clippy::excessive_precision)]
             1690060720831323.25,
+            #[allow(clippy::excessive_precision)]
             233115890514796.125,
+            #[allow(clippy::excessive_precision)]
             -26829767983277.3125,
+            #[allow(clippy::excessive_precision)]
             -80268389491067.125,
             0.5,
             2.5,
