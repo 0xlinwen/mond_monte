@@ -212,6 +212,37 @@ fn mul_generator(scalar_le: &[u8; ELEMENT_BYTES]) -> Point {
     acc
 }
 
+/// Reduce a 5-limb canonical `Fp5Element` modulo the group order `n` into a
+/// `ScalarField` without heap allocations or `BigUint` division.
+///
+/// Matches `ScalarField::from_fp5_element` bit-for-bit: each canonical
+/// Goldilocks limb is `< 2^64`, so the 320-bit value is `< 2^320 < 3 * n`,
+/// meaning at most two 5-limb subtractions of `ScalarField::N` reduce it into
+/// `[0, n)`.
+fn fp5_to_scalar(e_fp5: &Fp5Element) -> ScalarField {
+    let mut limbs = [
+        e_fp5.0[0].to_canonical_u64(),
+        e_fp5.0[1].to_canonical_u64(),
+        e_fp5.0[2].to_canonical_u64(),
+        e_fp5.0[3].to_canonical_u64(),
+        e_fp5.0[4].to_canonical_u64(),
+    ];
+    for _ in 0..2 {
+        let mut diff = [0u64; 5];
+        let mut borrow = 0u64;
+        for i in 0..5 {
+            let (d1, b1) = limbs[i].overflowing_sub(ScalarField::N.0[i]);
+            let (d2, b2) = d1.overflowing_sub(borrow);
+            diff[i] = d2;
+            borrow = u64::from(b1) + u64::from(b2);
+        }
+        if borrow == 0 {
+            limbs = diff;
+        }
+    }
+    ScalarField(limbs)
+}
+
 /// Complete a Schnorr signature given a pre-encoded commitment `r_encoded =
 /// encode(nonce · G)` and the corresponding canonical `nonce`.
 fn sign_with_commitment(
@@ -231,7 +262,7 @@ fn sign_with_commitment(
     pre_image[..5].copy_from_slice(&r_encoded.0);
     pre_image[5..].copy_from_slice(&message_fp5.0);
     let e_fp5 = hash_to_quintic_extension(&pre_image);
-    let e_scalar = ScalarField::from_fp5_element(&e_fp5);
+    let e_scalar = fp5_to_scalar(&e_fp5);
 
     let mut e_times_private = e_scalar.mul(&private_scalar);
     let s = nonce_scalar.sub(e_times_private);
@@ -711,5 +742,44 @@ pub(crate) mod tests {
         }
         assert!(signer.needs_precompute());
         assert_eq!(signer.nonces.len(), PRECOMPUTE_POOL_SIZE + 4);
+    }
+
+    #[test]
+    fn fp5_to_scalar_matches_reference() {
+        const GOLDILOCKS_MAX: u64 = 0xFFFF_FFFF_0000_0000;
+        let order = ScalarField::N.0;
+        let boundary_cases = [
+            [0u64; 5],
+            [1, 0, 0, 0, 0],
+            order,
+            [order[0] - 1, order[1], order[2], order[3], order[4]],
+            [GOLDILOCKS_MAX; 5],
+            [0, 0, 0, 0, 0xFFFF_FFFB_0000_000E],
+            [0, 0, 0, 0, 0xFFFF_FFFB_0000_000F],
+        ];
+        for (i, limbs) in boundary_cases.into_iter().enumerate() {
+            let fp5 = Fp5Element(limbs.map(Goldilocks::from_noncanonical_u64));
+            assert_eq!(
+                fp5_to_scalar(&fp5).to_bytes_le(),
+                ScalarField::from_fp5_element(&fp5).to_bytes_le(),
+                "boundary case {i}"
+            );
+        }
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for i in 0..1000 {
+            let limbs = [next(), next(), next(), next(), next()];
+            let fp5 = Fp5Element(limbs.map(Goldilocks::from_noncanonical_u64));
+            assert_eq!(
+                fp5_to_scalar(&fp5).to_bytes_le(),
+                ScalarField::from_fp5_element(&fp5).to_bytes_le(),
+                "random case {i}"
+            );
+        }
     }
 }
