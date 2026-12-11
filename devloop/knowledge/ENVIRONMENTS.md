@@ -4,12 +4,12 @@
 
 | 项 | 值 |
 | --- | --- |
-| 平台 | （待补充） |
-| 语言与版本 | （待补充） |
-| 依赖安装 | （待补充：命令） |
-| 静态检查 | （待定：按主语言装好 lint + 类型检查、实跑通过后写命令，如 `ruff check . && mypy .`；没有合适工具写“无（原因）”） |
-| 测试 | （待补充：命令） |
-| 启动 | （待补充：命令） |
+| 平台 | macOS（所有者 Mac）；Linux 上同一组命令 |
+| 语言与版本 | Python ≥3.10（本机 3.11.11）；Rust 1.95.0（`rust-toolchain.toml` 钉，rustup 自动装） |
+| 依赖安装 | `python3 -m venv .venv && .venv/bin/pip install -r requirements-ci.txt mypy mypy-baseline`（Rust 依赖按 `Cargo.lock` 由 cargo 自动装） |
+| 静态检查 | `.venv/bin/ruff check src tests scripts && .venv/bin/mypy \| .venv/bin/mypy-baseline filter && cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| 测试 | `cargo test --workspace`，然后 `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests`（顺序跑，不并行） |
+| 启动 | （待补充） |
 
 ## 静态检查默认建议
 
