@@ -42,7 +42,7 @@
 - 审计简报的分级默认 `auto`，路径规则可配：`config/audit.json` 的 `deep_paths`（`{类别: [通配]}`，整体替换默认关键词）、`deep_paths_extra`（追加）、`ignore_paths`（替换默认忽略）。
 - 审不审、怎么抽查见 `knowledge/PREFERENCES.md`「审查与合并」；`audit-brief` 标“轻审查”的按那一条，`audit_gap` 不变。
 - 试合：临时 worktree 里 `--no-ff` 合进最新 origin/main（踩坑走 origin/main 上的合并驱动），冲突就停、列文件。
-- 全量（`config/ship.json` 的 `test`）：带对应 devhub 跑；环境只留白名单（PATH、语言、临时目录、代理 / CA、`DEVHUB_SRC`），HOME、`DEVLOOP_CONFIG_DIR`、`XDG_CACHE_HOME` 换成空目录，git 不读全局 / 系统配置；测试缓存经 `DEVLOOP_TEST_CACHE` 指到本机那份（和执行端验证共用钥匙池、`tests/run.py` 用时记录、整机并发预算 `slots/`）。没过就停、列失败的测试文件、按基线、同一份白名单环境跑一次 `tests/run.py --changed` 的选测试比对（挂了却没被选中的报“相关测试没选中：<文件>”）和完整日志位置。“测过没有”只看按（合并树, devhub 提交, 测试命令, 配置）记在本机的那份通过记录，合并前后都一样。
+- 全量（`config/ship.json` 的 `test`）：带对应 devhub 跑；环境只留白名单（PATH、语言、临时目录、代理 / CA、`DEVHUB_SRC`），HOME、`DEVLOOP_CONFIG_DIR`、`XDG_CACHE_HOME` 换成空目录，git 不读全局 / 系统配置；测试缓存经 `DEVLOOP_TEST_CACHE` 指到本机那份（和执行端验证共用钥匙池、`tests/run.py` 用时记录）。没过就停、列失败的测试文件、按基线、同一份白名单环境跑一次 `tests/run.py --changed` 的选测试比对（挂了却没被选中的报“相关测试没选中：<文件>”）和完整日志位置。“测过没有”只看按（合并树, devhub 提交, 测试命令, 配置）记在本机的那份通过记录，合并前后都一样。
 - 通过后推 `merge/<任务号小写>`，输出“可以开 PR：merge/<id> → main”（`dry_run` 不推）。
 
 **合并后（`merged`）**
