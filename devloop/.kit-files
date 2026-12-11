@@ -6,6 +6,8 @@ bin/devctl
 bin/hub
 config/network.example.json
 docs/README.md
+docs/kit-constraints.md
+docs/kit-constraints.old-sums
 docs/kit-pitfalls.md
 docs/reports/README.md
 docs/runbooks/arch-review-schedule.json
