@@ -4,12 +4,12 @@
 
 | 项 | 值 |
 | --- | --- |
-| 平台 | （待补充） |
-| 语言与版本 | （待补充） |
-| 依赖安装 | （待补充：命令） |
-| 静态检查 | （待定：按主语言装好 lint + 类型检查、实跑通过后写命令，如 `ruff check . && mypy .`；没有合适工具写“无（原因）”） |
-| 测试 | （待补充：命令） |
-| 启动 | （待补充：命令） |
+| 平台 | macOS（所有者 Mac）；Linux 上同一组命令 |
+| 语言与版本 | Python ≥3.10（本机 3.11.11）；Rust 1.95.0（`rust-toolchain.toml` 钉，rustup 自动装） |
+| 依赖安装 | `python3 -m venv .venv && .venv/bin/pip install -r requirements-ci.txt mypy mypy-baseline`（Rust 依赖按 `Cargo.lock` 由 cargo 自动装） |
+| 静态检查 | `V="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.venv/bin"; "$V/ruff" check src tests scripts && "$V/mypy" \| "$V/mypy-baseline" filter && cargo clippy --workspace --all-targets --locked -- -D warnings`（.venv 只建在主仓库根，worktree / 收尾 checkout 靠这条定位） |
+| 测试 | `cargo test --workspace`，然后 `V="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.venv/bin"; PYTHONPATH=src "$V/python" -m unittest discover -s tests`（顺序跑，不并行；macOS 上 test_book_imbalance_signal_sampling 有末位浮点差异，全量以 Linux CI 为准） |
+| 启动 | （待补充） |
 
 ## 静态检查默认建议
 

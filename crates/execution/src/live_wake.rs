@@ -104,17 +104,16 @@ impl LiveWake {
     }
 
     fn wake(&self) {
-        if self.pending.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::fd::AsRawFd;
-            let one: u64 = 1;
-            // SAFETY: writes 8 bytes from a live u64 to an eventfd this value
-            // owns. A full counter (impossible here) only drops the write.
-            unsafe {
-                libc::write(self.fd.as_raw_fd(), (&raw const one).cast(), 8);
+        if !self.pending.swap(true, Ordering::AcqRel) {
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::fd::AsRawFd;
+                let one: u64 = 1;
+                // SAFETY: writes 8 bytes from a live u64 to an eventfd this value
+                // owns. A full counter (impossible here) only drops the write.
+                unsafe {
+                    libc::write(self.fd.as_raw_fd(), (&raw const one).cast(), 8);
+                }
             }
         }
     }
