@@ -182,6 +182,35 @@ class SpreadPaperEngineTests(unittest.TestCase):
         self.assertAlmostEqual(trade.max_adverse_bps, 150.0)
         self.assertAlmostEqual(trade.net_bps, -169.0)
 
+    def test_wide_top_of_book_blocks_entry(self) -> None:
+        subject = engine(scenarios=(BOTH_NOW,), max_quote_width_bps=20.0)
+        wide = snapshot(0, bid_a=99.0, ask_a=101.0, bid_b=104.0, ask_b=104.02)
+        self.assertEqual(subject.feed(wide), [])
+        self.assertEqual(subject.open_positions, 0)
+
+        self.assertEqual(subject.feed(snapshot(1)), [])
+        self.assertEqual(subject.open_positions, 1)
+
+    def test_spread_stop_blocks_new_entry_for_stop_cooldown(self) -> None:
+        subject = engine(scenarios=(BOTH_NOW,), stop_cooldown_s=600.0)
+        subject.feed(snapshot(0))
+        trades = subject.feed(
+            snapshot(
+                10,
+                bid_a=100.0,
+                ask_a=100.01,
+                bid_b=102.49,
+                ask_b=102.5,
+            )
+        )
+        self.assertEqual([trade.exit_reason for trade in trades], [SPREAD_STOP])
+        self.assertEqual(subject.open_positions, 0)
+
+        subject.feed(snapshot(11))
+        self.assertEqual(subject.open_positions, 0)
+        subject.feed(snapshot(610))
+        self.assertEqual(subject.open_positions, 1)
+
     def test_both_next_opens_on_next_sample_even_when_spread_is_gone(self) -> None:
         subject = engine(scenarios=(BOTH_NEXT,))
         self.assertEqual(subject.feed(snapshot(0)), [])

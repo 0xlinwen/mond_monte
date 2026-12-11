@@ -204,6 +204,18 @@ def entry_spread_bps(
     return (sell / buy - 1.0) * 1e4
 
 
+def quote_width_bps(snapshot: Snapshot) -> float:
+    """Sum of both venues' top-of-book widths in bps; inf if a mid is invalid."""
+    mid_a = (snapshot.bid_a + snapshot.ask_a) / 2.0
+    mid_b = (snapshot.bid_b + snapshot.ask_b) / 2.0
+    if mid_a <= 0 or mid_b <= 0:
+        return float("inf")
+    return (
+        (snapshot.ask_a - snapshot.bid_a) / mid_a
+        + (snapshot.ask_b - snapshot.bid_b) / mid_b
+    ) * 1e4
+
+
 def exit_spread_bps(
     direction: str,
     snapshot: Snapshot,
@@ -301,6 +313,8 @@ class SpreadPaperEngine:
         exit_bps: float = 5.0,
         time_stop_s: float = 14_400.0,
         spread_stop_bps: float = 100.0,
+        max_quote_width_bps: float = 20.0,
+        stop_cooldown_s: float = 600.0,
         one_leg_delay_polls: int = 1,
         notional_usd: float = 1_000.0,
         fill_price: str = FILL_PRICE_VWAP,
@@ -312,6 +326,8 @@ class SpreadPaperEngine:
         self._exit_bps = float(exit_bps)
         self._time_stop_s = float(time_stop_s)
         self._spread_stop_bps = float(spread_stop_bps)
+        self._max_quote_width_bps = float(max_quote_width_bps)
+        self._stop_cooldown_s = float(stop_cooldown_s)
         self._one_leg_delay_polls = int(one_leg_delay_polls)
         self._notional_usd = float(notional_usd)
         self._fill_price = fill_price
@@ -322,6 +338,7 @@ class SpreadPaperEngine:
         self._positions: dict[PositionKey, _Position] = {}
         self._pending: dict[PositionKey, _Pending] = {}
         self._last_snapshot: dict[str, Snapshot] = {}
+        self._last_spread_stop: dict[str, int] = {}
 
     @property
     def open_positions(self) -> int:
@@ -386,6 +403,8 @@ class SpreadPaperEngine:
                 reason = SPREAD_STOP
             else:
                 continue
+            if reason == SPREAD_STOP:
+                self._last_spread_stop[snapshot.coin] = snapshot.ts
             trades.append(self._close(key, position, snapshot.ts, close_bps, reason))
         return trades
 
@@ -437,6 +456,11 @@ class SpreadPaperEngine:
 
     def _detect_signals(self, snapshot: Snapshot) -> list[Trade]:
         trades: list[Trade] = []
+        if quote_width_bps(snapshot) > self._max_quote_width_bps:
+            return trades
+        last_stop = self._last_spread_stop.get(snapshot.coin)
+        if last_stop is not None and snapshot.ts - last_stop < self._stop_cooldown_s:
+            return trades
         direction, signal = _signal(snapshot, self._fill_price, self._notional_usd)
         for scenario in self._scenarios:
             for threshold in self._enter_bps:

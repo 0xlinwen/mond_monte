@@ -58,6 +58,8 @@ class Config:
     exit_bps: float = 5.0
     time_stop_s: float = 14_400.0
     spread_stop_bps: float = 100.0
+    max_quote_width_bps: float = 20.0
+    stop_cooldown_s: float = 600.0
     one_leg_delay_polls: int = 1
     notional_usd: float = 1_000.0
     depth_levels: int = 5
@@ -69,6 +71,8 @@ class Config:
     scan_enter_bps: float = 10.0
     max_hot: int = 12
     hot_cooldown_s: float = 600.0
+    scan_confirm_rounds: int = 2
+    min_hot_s: float = 120.0
 
 
 def load_config(path: Path) -> Config:
@@ -89,6 +93,8 @@ def load_config(path: Path) -> Config:
         exit_bps=float(data.get("exit_bps", 5.0)),
         time_stop_s=float(data.get("time_stop_s", 14_400.0)),
         spread_stop_bps=float(data.get("spread_stop_bps", 100.0)),
+        max_quote_width_bps=float(data.get("max_quote_width_bps", 20.0)),
+        stop_cooldown_s=float(data.get("stop_cooldown_s", 600.0)),
         one_leg_delay_polls=int(data.get("one_leg_delay_polls", 1)),
         notional_usd=float(data.get("notional_usd", 1_000.0)),
         depth_levels=int(data.get("depth_levels", 5)),
@@ -107,6 +113,8 @@ def load_config(path: Path) -> Config:
         scan_enter_bps=float(data.get("scan_enter_bps", 10.0)),
         max_hot=int(data.get("max_hot", 12)),
         hot_cooldown_s=float(data.get("hot_cooldown_s", 600.0)),
+        scan_confirm_rounds=int(data.get("scan_confirm_rounds", 2)),
+        min_hot_s=float(data.get("min_hot_s", 120.0)),
     )
 
 
@@ -118,6 +126,8 @@ def build_engine(config: Config) -> SpreadPaperEngine:
         exit_bps=config.exit_bps,
         time_stop_s=config.time_stop_s,
         spread_stop_bps=config.spread_stop_bps,
+        max_quote_width_bps=config.max_quote_width_bps,
+        stop_cooldown_s=config.stop_cooldown_s,
         one_leg_delay_polls=config.one_leg_delay_polls,
         notional_usd=config.notional_usd,
         fill_price=config.fill_price,
@@ -340,7 +350,18 @@ def _refresh_pool(
     okx_prices: Mapping[str, tuple[float, float]],
     hl_mids: Mapping[str, float],
 ) -> tuple[list[PoolCoin], list[tuple[str, float]]] | None:
-    """Rebuild the pool, or return None when either universe fetch failed."""
+    """Rebuild the pool, or return None when either universe fetch failed.
+
+    Both batch quotes are required: without them same-name coins cannot be
+    screened, so the whole refresh is retried instead of widening the pool.
+    """
+    if not okx_prices or not hl_mids:
+        print(
+            f"pool refresh skipped: missing batch prices okx={len(okx_prices)} "
+            f"hyperliquid={len(hl_mids)}",
+            file=sys.stderr,
+        )
+        return None
     okx_ids = okx.fetch_universe()
     hl_names = hyperliquid.fetch_universe()
     if not okx_ids or not hl_names:
@@ -381,6 +402,8 @@ def run_live(config: Config) -> None:
         enter_bps=config.scan_enter_bps,
         max_hot=config.max_hot,
         cooldown_s=config.hot_cooldown_s,
+        confirm_rounds=config.scan_confirm_rounds,
+        min_hot_s=config.min_hot_s,
         resident=[item.coin for item in config.coins],
     )
     scan_writer: ScanWriter | None = ScanWriter(config.out) if auto else None

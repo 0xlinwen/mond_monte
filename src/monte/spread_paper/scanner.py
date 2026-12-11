@@ -192,7 +192,8 @@ def filter_pool(
     """Drop excluded coins and same-name pairs whose mids differ too much.
 
     Returns (kept, suspects); suspects holds (coin, difference percent) for
-    the log. Pairs missing one venue's price cannot be checked and are kept.
+    the log. A pair missing either venue's batch price cannot be screened and
+    is not kept, so a refresh with incomplete quotes never widens the pool.
     """
     excluded = set(exclude)
     kept: list[PoolCoin] = []
@@ -202,11 +203,12 @@ def filter_pool(
             continue
         prices = okx_prices.get(pair.okx_inst_id)
         hl_mid = hl_mids.get(pair.hl_coin)
-        if prices is not None and hl_mid is not None:
-            difference = mid_diff_pct(prices[0], prices[1], hl_mid / pair.hl_price_divisor)
-            if difference > suspect_pct:
-                suspects.append((pair.coin, difference))
-                continue
+        if prices is None or hl_mid is None:
+            continue
+        difference = mid_diff_pct(prices[0], prices[1], hl_mid / pair.hl_price_divisor)
+        if difference > suspect_pct:
+            suspects.append((pair.coin, difference))
+            continue
         kept.append(pair)
     return kept, suspects
 
@@ -214,10 +216,16 @@ def filter_pool(
 class HotSet:
     """Tracks which coins tier 2 should poll level by level.
 
-    Coins above 'enter_bps' become hot. Coins with an open position or a
-    pending leg are never removed. Hot coins without either are removed once
-    they have been continuously below 'enter_bps' for 'cooldown_s'. Resident
-    coins (the configured list) are always hot.
+    A coin becomes hot only after 'confirm_rounds' consecutive scans at or
+    above 'enter_bps', so a single noisy scan does not start level-by-level
+    tracking. Coins with an open position or a pending leg are never removed.
+    Hot coins without either are removed once they have been continuously
+    below 'enter_bps' for 'cooldown_s'. A coin that entered the hot set less
+    than 'min_hot_s' ago is not displaced by ranking, so each promotion gets
+    tracked for a while. When 'max_hot' is full, a new coin can only take the
+    slot of a hot coin that has already served 'min_hot_s', has no open or
+    pending state, and has a lower recent scan score. Resident coins (the
+    configured list) are always hot.
     """
 
     def __init__(
@@ -226,13 +234,19 @@ class HotSet:
         enter_bps: float = 10.0,
         max_hot: int = 12,
         cooldown_s: float = 600.0,
+        confirm_rounds: int = 2,
+        min_hot_s: float = 120.0,
         resident: Sequence[str] = (),
     ) -> None:
         self._enter_bps = float(enter_bps)
         self._max_hot = int(max_hot)
         self._cooldown_s = float(cooldown_s)
+        self._confirm_rounds = max(1, int(confirm_rounds))
+        self._min_hot_s = float(min_hot_s)
         self._resident = frozenset(resident)
         self._hot: set[str] = set(self._resident)
+        self._entered: dict[str, float] = {}
+        self._above_rounds: dict[str, int] = {}
         self._last_above: dict[str, float] = {}
         self._promotions = 0
 
@@ -251,9 +265,16 @@ class HotSet:
         locked: AbstractSet[str],
     ) -> tuple[str, ...]:
         """Apply one scan round and return the new hot coin names."""
+        for coin in self._above_rounds:
+            if coin not in scan_bps:
+                self._above_rounds[coin] = 0
         for coin, value in scan_bps.items():
             if value >= self._enter_bps:
                 self._last_above[coin] = ts
+                self._above_rounds[coin] = self._above_rounds.get(coin, 0) + 1
+            else:
+                self._above_rounds[coin] = 0
+
         for coin in sorted(self._hot):
             if coin in self._resident or coin in locked:
                 continue
@@ -263,11 +284,20 @@ class HotSet:
                 continue
             if last is None or ts - last >= self._cooldown_s:
                 self._hot.discard(coin)
+                self._entered.pop(coin, None)
 
         must_keep = set(self._resident) | set(locked)
-        candidates = (self._hot - must_keep) | {
-            coin for coin, value in scan_bps.items() if value >= self._enter_bps
+        for coin in self._hot:
+            if coin in must_keep:
+                continue
+            if ts - self._entered.get(coin, ts) < self._min_hot_s:
+                must_keep.add(coin)
+        newcomers = {
+            coin
+            for coin, rounds in self._above_rounds.items()
+            if rounds >= self._confirm_rounds and coin not in self._hot
         }
+        candidates = (self._hot - must_keep) | newcomers
         capacity = max(0, self._max_hot - len(must_keep))
         ranked = sorted(
             candidates,
@@ -275,6 +305,8 @@ class HotSet:
         )
         new_hot = must_keep | set(ranked[:capacity])
         self._promotions += len(new_hot - self._hot - must_keep)
+        for coin in new_hot - self._hot:
+            self._entered[coin] = ts
         self._hot = new_hot
         return self.coins
 

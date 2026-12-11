@@ -51,11 +51,15 @@ quotes 复制到 `<out>/quotes`；`.csv` 与 `.csv.gz` 都能读。
   "scan_enter_bps": 10,
   "max_hot": 12,
   "hot_cooldown_s": 600,
+  "scan_confirm_rounds": 2,
+  "min_hot_s": 120,
   "interval_s": 2,
   "enter_bps": [20, 30, 50],
   "exit_bps": 5,
   "time_stop_s": 14400,
   "spread_stop_bps": 100,
+  "max_quote_width_bps": 20,
+  "stop_cooldown_s": 600,
   "one_leg_delay_polls": 1,
   "notional_usd": 1000,
   "depth_levels": 5,
@@ -89,12 +93,14 @@ USD 名义额不变。
 OKX 用 tickers 的买一卖一，Hyperliquid 用 allMids 的中间价。这个口径偏乐观，
 只用来发现候选，不开虚拟仓。
 
-热点规则（`scanner.py`，纯逻辑）：`scan_bps >= scan_enter_bps`（默认 10）升为
-热点；热点数受 `max_hot`（默认 12）约束，超出时保留有未平仓虚拟持仓或待成交
-腿的币，其余按最近 `scan_bps` 从高到低取；有持仓或待成交腿的币不得移出（即使
-因此超过 `max_hot`）。无持仓且连续 `hot_cooldown_s`（默认 600）低于门槛的币
-移出。`coins` 占热点名额：auto 下若常驻币已占满 `max_hot`，扫描候选就进不来，
-所以自动扫全市场时通常把 `coins` 设为空。
+热点规则（`scanner.py`，纯逻辑）：`scan_bps >= scan_enter_bps`（默认 10）且
+连续 `scan_confirm_rounds`（默认 2）轮达标才升为热点，避免单轮噪声引起换手；
+热点数受 `max_hot`（默认 12）约束，有未平仓虚拟持仓或待成交腿的币永远保留
+（即使因此超过 `max_hot`）。进入热点未满 `min_hot_s`（默认 120）的币不因排名被
+挤出；名额满时，新币只替换已满 `min_hot_s`、无持仓且最近 `scan_bps` 更低的币，
+其余按最近 `scan_bps` 从高到低取。无持仓且连续 `hot_cooldown_s`（默认 600）低于
+门槛的币移出。`coins` 是常驻热点并占名额：auto 下若常驻币已占满 `max_hot`，
+扫描候选就进不来，所以自动扫全市场时通常把 `coins` 设为空。
 
 限频预算：Hyperliquid 每 IP 每分钟权重 1200，`l2Book` 与 `allMids` 各计 2，
 `metaAndAssetCtxs` 计 20。2 秒一轮时，`allMids` 每分钟约 60 次（权重 120），
@@ -122,6 +128,11 @@ OKX 用 tickers 的买一卖一，Hyperliquid 用 allMids 的中间价。这个�
 
 某方向开仓价差 `>= enter_bps` 就是信号。每个
 `(coin, scenario, enter_bps)` 同时最多一笔虚拟持仓。
+
+两个只管“是否开仓”、不改价差与收益计算的约束：信号时两所第一档宽度
+`(ask - bid) / mid` 之和超过 `max_quote_width_bps`（默认 20）就不开仓，避免在
+买卖一档很宽的币上反复开平；某币出现 `spread_stop` 后 `stop_cooldown_s`（默认
+600）内不再为该币开新仓。
 
 三种成交假设：
 
@@ -188,6 +199,9 @@ net_usd,depth_ok,fill_price
 `venues.py` 的 `VenueAdapter` 只要求 `fetch(coins) -> dict[coin, Quote]`，
 接新交易所只增加一个适配器。两所都逐币并发请求（标准库
 `ThreadPoolExecutor`）；单个币网络错误、缺字段、`bid >= ask` 时本轮跳过并
-计数，不中断主循环。某轮耗时超过 `interval_s` 时下一轮直接开始，不排队补跑；
+计数，不中断主循环。币池刷新需要本轮两个批量价都在：任一为空则本次刷新作废，
+`POOL_REFRESH_RETRY_S`（60 秒）后重试，缺任一侧价格的配对也不进池，避免同一轮
+不完整行情把同名不同资产的币放进币池。某轮耗时超过 `interval_s` 时下一轮直接
+开始，不排队补跑；
 每 10 分钟在日志打一行轮数、平均每轮用时和各所跳过次数。
 User-Agent 为通用值，不含个人或项目信息。

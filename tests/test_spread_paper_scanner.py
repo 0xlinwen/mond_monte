@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, Sequence
 import unittest
 
-from monte.spread_paper.__main__ import _fetch_poll, load_config
+from monte.spread_paper.__main__ import _fetch_poll, _refresh_pool, load_config
 from monte.spread_paper.scanner import (
     HotSet,
     aggregate_scan_minute,
@@ -17,6 +17,7 @@ from monte.spread_paper.scanner import (
     parse_okx_swap_universe,
     parse_okx_tickers,
     scan_bps,
+    scan_spreads,
 )
 from monte.spread_paper.venues import Quote, scale_quote
 
@@ -74,11 +75,32 @@ class SuspectFilterTests(unittest.TestCase):
         self.assertEqual([coin for coin, _ in suspects], ["BAD"])
         self.assertGreater(suspects[0][1], 3.0)
 
-    def test_pair_missing_one_venue_is_kept(self) -> None:
+    def test_pair_missing_one_venue_is_not_kept(self) -> None:
         pairs = pair_universe(["PEPE-USDT-SWAP"], ["PEPE"])
-        kept, suspects = filter_pool(pairs, {}, {}, [], 3.0)
+        for okx_prices, hl_mids in (
+            ({}, {}),
+            ({"PEPE-USDT-SWAP": (1.0, 1.01)}, {}),
+            ({}, {"PEPE": 1.0}),
+        ):
+            kept, suspects = filter_pool(pairs, okx_prices, hl_mids, [], 3.0)  # type: ignore[arg-type]
+            self.assertEqual([pair.coin for pair in kept], [])
+            self.assertEqual(suspects, [])
+
+    def test_k_prefixed_pair_is_compared_after_scaling(self) -> None:
+        pairs = pair_universe(
+            ["PEPE-USDT-SWAP", "BAD-USDT-SWAP"],
+            ["kPEPE", "kBAD"],
+        )
+        okx = {
+            "PEPE-USDT-SWAP": (0.0000099, 0.00001),
+            "BAD-USDT-SWAP": (1.0, 1.0001),
+        }
+        hl_mids = {"kPEPE": 0.0101, "kBAD": 0.01}
+
+        kept, suspects = filter_pool(pairs, okx, hl_mids, [], 3.0)
+
         self.assertEqual([pair.coin for pair in kept], ["PEPE"])
-        self.assertEqual(suspects, [])
+        self.assertEqual([coin for coin, _ in suspects], ["BAD"])
 
 
 class ScanBpsTests(unittest.TestCase):
@@ -86,10 +108,25 @@ class ScanBpsTests(unittest.TestCase):
         self.assertAlmostEqual(scan_bps(99.9, 100.0, 100.2), 20.0)
         self.assertAlmostEqual(scan_bps(102.0, 103.0, 100.0), 200.0)
 
+    def test_scan_spreads_scales_k_prefixed_mid(self) -> None:
+        pairs = pair_universe(["PEPE-USDT-SWAP"], ["kPEPE"])
+        values = scan_spreads(
+            pairs,
+            {"PEPE-USDT-SWAP": (0.0000099, 0.00001)},
+            {"kPEPE": 0.0101},
+        )
+        self.assertAlmostEqual(values["PEPE"], scan_bps(0.0000099, 0.00001, 0.0000101))
+
 
 class HotSetTests(unittest.TestCase):
     def test_promote_then_remove_after_cooldown(self) -> None:
-        hot = HotSet(enter_bps=10.0, max_hot=12, cooldown_s=600.0)
+        hot = HotSet(
+            enter_bps=10.0,
+            max_hot=12,
+            cooldown_s=600.0,
+            confirm_rounds=1,
+            min_hot_s=0.0,
+        )
         self.assertEqual(hot.update(0, {"A": 15.0}, set()), ("A",))
         self.assertEqual(hot.promotions, 1)
         self.assertEqual(hot.update(300, {"A": 5.0}, set()), ("A",))
@@ -99,19 +136,61 @@ class HotSetTests(unittest.TestCase):
         self.assertEqual(hot.promotions, 2)
 
     def test_locked_coin_is_never_removed(self) -> None:
-        hot = HotSet(enter_bps=10.0, max_hot=12, cooldown_s=600.0)
+        hot = HotSet(
+            enter_bps=10.0,
+            max_hot=12,
+            cooldown_s=600.0,
+            confirm_rounds=1,
+            min_hot_s=0.0,
+        )
         hot.update(0, {"A": 20.0}, set())
         self.assertEqual(hot.update(10_000, {"A": 1.0}, {"A"}), ("A",))
 
     def test_max_hot_keeps_locked_and_highest_spreads(self) -> None:
-        hot = HotSet(enter_bps=10.0, max_hot=2, cooldown_s=600.0)
+        hot = HotSet(
+            enter_bps=10.0,
+            max_hot=2,
+            cooldown_s=600.0,
+            confirm_rounds=1,
+            min_hot_s=0.0,
+        )
         values = {"A": 50.0, "B": 40.0, "C": 30.0}
         self.assertEqual(hot.update(0, values, set()), ("A", "B"))
         self.assertEqual(hot.update(1, values, {"C"}), ("A", "C"))
 
     def test_resident_coins_are_always_hot(self) -> None:
-        hot = HotSet(enter_bps=10.0, max_hot=1, cooldown_s=600.0, resident=["R"])
+        hot = HotSet(
+            enter_bps=10.0,
+            max_hot=1,
+            cooldown_s=600.0,
+            confirm_rounds=1,
+            resident=["R"],
+        )
         self.assertEqual(hot.update(0, {"R": 0.0, "A": 50.0}, set()), ("R",))
+
+    def test_two_consecutive_rounds_are_required_to_promote(self) -> None:
+        hot = HotSet(enter_bps=10.0, max_hot=12, cooldown_s=600.0)
+        self.assertEqual(hot.update(0, {"A": 15.0}, set()), ())
+        self.assertEqual(hot.update(2, {"A": 15.0}, set()), ("A",))
+        self.assertEqual(hot.promotions, 1)
+
+        reset = HotSet(enter_bps=10.0, max_hot=12, cooldown_s=1.0)
+        self.assertEqual(reset.update(0, {"B": 15.0}, set()), ())
+        self.assertEqual(reset.update(2, {"B": 5.0}, set()), ())
+        self.assertEqual(reset.update(4, {"B": 15.0}, set()), ())
+        self.assertEqual(reset.update(6, {"B": 15.0}, set()), ("B",))
+
+    def test_new_hot_coin_keeps_its_slot_for_min_hot_s(self) -> None:
+        hot = HotSet(
+            enter_bps=10.0,
+            max_hot=2,
+            cooldown_s=600.0,
+            confirm_rounds=1,
+            min_hot_s=120.0,
+        )
+        self.assertEqual(hot.update(0, {"A": 20.0, "B": 11.0}, set()), ("A", "B"))
+        self.assertEqual(hot.update(10, {"A": 20.0, "B": 11.0, "C": 100.0}, set()), ("A", "B"))
+        self.assertEqual(hot.update(120, {"A": 20.0, "B": 11.0, "C": 100.0}, set()), ("A", "C"))
 
 
 class ScanParserTests(unittest.TestCase):
@@ -195,6 +274,7 @@ class _FakeAdapter:
 
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
+        self.universe_calls = 0
 
     def fetch(self, coins: Sequence[str]) -> dict[str, Quote]:
         self.calls.append(list(coins))
@@ -207,7 +287,39 @@ class _FakeAdapter:
         raise AssertionError("configured universe must not scan")
 
     def fetch_universe(self) -> list[str]:
-        raise AssertionError("configured universe must not refresh the pool")
+        self.universe_calls += 1
+        return []
+
+
+class PoolRefreshTests(unittest.TestCase):
+    def test_refresh_is_skipped_when_either_batch_quote_is_empty(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "coins": [],
+                        "universe": "auto",
+                        "out": str(Path(tmp) / "unused"),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            config = load_config(path)
+
+        for okx_prices, hl_mids in (
+            ({}, {"PEPE": 1.0}),
+            ({"PEPE-USDT-SWAP": (1.0, 1.01)}, {}),
+            ({}, {}),
+        ):
+            okx = _FakeAdapter()
+            hyperliquid = _FakeAdapter()
+            result = _refresh_pool(  # type: ignore[arg-type]
+                config, okx, hyperliquid, okx_prices, hl_mids
+            )
+            self.assertIsNone(result)
+            self.assertEqual(okx.universe_calls, 0)
+            self.assertEqual(hyperliquid.universe_calls, 0)
 
 
 class ConfiguredUniverseTests(unittest.TestCase):
