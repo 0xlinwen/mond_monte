@@ -25,6 +25,7 @@
 - [规格怎么写](https://github.com/0xlinwen/devloop/blob/main/devloop/docs/specs/README.md)
 - [devhub 与本地任务的同步](https://github.com/0xlinwen/devloop/blob/main/devloop/docs/specs/ws-task-center.md)：分工、上下行映射、鉴权
 - [改已派任务](https://github.com/0xlinwen/devloop/blob/main/devloop/docs/specs/改已派任务.md)：`amend_task` 的签名、devhub 检查、执行端落地与防重放
+- [规则地图](https://github.com/0xlinwen/devloop/blob/main/devloop/docs/specs/规则地图.md)：面板「记忆 → 规则」的数据接口与效果图对应
 - [架构图说明](https://github.com/0xlinwen/devloop/blob/main/devloop/docs/diagrams/README.md)
 - [ADR 索引](https://github.com/0xlinwen/devloop/blob/main/devloop/docs/adr/README.md)：被取代 / 过时的在 `adr/archive/`
 - [遗留排查报告 2026-11-26](https://github.com/0xlinwen/devloop/tree/main/devloop/docs/reports/legacy-audit-2026-11-26)：话题等历史遗留，入口 `reports/legacy-audit-2026-11-26/README.md`，各区域报告 `reports/legacy-audit-2026-11-26/1-bridge.md`、`reports/legacy-audit-2026-11-26/2-devctl.md`、`reports/legacy-audit-2026-11-26/3-devmcp.md`、`reports/legacy-audit-2026-11-26/4-docs.md`、`reports/legacy-audit-2026-11-26/5-mac-env.md`

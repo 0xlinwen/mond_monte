@@ -4,7 +4,7 @@
 
 记忆和规矩在哪，看目录地图（会话开始、压缩后自动给；没自动给就运行 `devloop/bin/hub memory-context --hook`），细节按需读。执行端 / 讨论会话启动时不给目录地图，只在压缩后给一句简报路径。
 
-## 硬约束（一行一条，细节以 `devloop/CONSTRAINTS.md` 为准，执行端简报只给路径）
+## 硬约束（一行一条，细节以 `devloop/CONSTRAINTS.md` 和 devloop/docs/kit-constraints.md 为准，执行端简报只给路径）
 1. C-001/C-004 状态只经 `devloop/bin/devctl` / MCP 工具写（本机 `state/` 是缓存，以 devhub 为准）；生成物不手改。
 2. C-003 收尾：执行者只提交、写 `state/artifacts/<任务号>/summary.md`，由程序合 main、verify、交接、送审；人工收尾用 devctl 分步 `task verify → task accept → task handoff → task done`。
 3. C-012 只改任务 scope 内的文件；范围、方向、规则与框架由派发方定，执行者不改。

@@ -4,7 +4,7 @@
 > 升级时整份替换，项目里只读；要改就回框架源仓库改（devctl pitfall update），别在这里改。
 
 ## K-136 shell 命令写法三坑
-- module: devloop/docs,devloop/lib/devbridge
+- module: global
 - tags: shell,bash,zsh,引号,进程
 - kinds: code,ops
 - symptom: 双引号参数里的反引号被当命令执行；zsh 里 `$名字` 后紧跟中文，变量名被吞；通配符没匹配到整条中断；`kill -0 -PGID` 把信号打到自己所在的进程组。
@@ -13,7 +13,7 @@
 - guard: 命令里有反引号、中文、通配符时先写进脚本文件再用 bash 执行。
 
 ## K-137 执行端沙箱限制
-- module: devloop/device,devloop/lib/devmcp,devloop/tests,devloop/lib/devctl
+- module: global
 - tags: sandbox,沙箱,权限,devctl
 - kinds: code,ops,curator
 - symptom: 写家目录、`git config --global`、sudo、ps、再起一层沙箱时报 Operation not permitted；devctl 写记忆报 `state/.lock` PermissionError。
@@ -22,7 +22,7 @@
 - guard: 报 Operation not permitted 就停，不换着法子重试。
 
 ## K-138 devctl 路径一律给绝对路径
-- module: devloop/lib/devctl
+- module: global
 - tags: devctl,路径,root
 - kinds: code,curator
 - symptom: `--root devloop` 报找不到项目；`devctl outline lib/x.py` 找不到文件或解析到外层同名文件。
