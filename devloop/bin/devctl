@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# 转发入口：项目仓库里的 devloop/bin/devctl 只转发到设备上的桥程序（程序只在 ~/.devloop/devloop/，仓库里没有副本）。
+# DEVLOOP_LAYER 指向本仓库的 devloop/：程序按它认项目（状态、.kit-version、追踪仓库）。
+# 不设 DEVCTL_ROOT（会跳过 worktree 检查）、不设 DEVTASK_*（会被当成执行端身份）。
+set -euo pipefail
+layer=$(cd "$(dirname "$0")/.." && pwd)
+program="${DEVLOOP_HOME:-$HOME/.devloop}/devloop/bin/devctl"
+if [ ! -x "$program" ]; then
+  echo "这台机器没装 devloop 桥程序（~/.devloop）：git clone https://github.com/0xlinwen/devloop-kit ~/.devloop" >&2
+  exit 2
+fi
+DEVLOOP_LAYER=$layer exec python3 "$program" "$@"

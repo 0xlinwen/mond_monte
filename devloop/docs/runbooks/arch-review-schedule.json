@@ -1,0 +1,27 @@
+{
+  "assignee": "dev-1",
+  "title": "架构对账",
+  "cron": "41 4 * * 1",
+  "tz": "+08:00",
+  "gate": "devloop/bin/devctl arch due",
+  "summary": "只读核对 reviewed 之后改过的模块和架构图、架构文字是否还对得上；结论写进说明，不改文件。",
+  "plan": [
+    "读触发原因和改过的模块：cd devloop && bin/devctl arch due（退出 1 才是这一轮；第一行是原因，之后每行一个模块 id）",
+    "只读核对：读 devloop/architecture.json 里这些模块的 paths、场景和 refs，对照 devloop/ARCHITECTURE.md 的模块描述和这些 paths 下现在的代码，看模块职责、场景步骤、连线是否还对得上",
+    "发现对不上（模块职责变了、场景步骤引用的函数搬了或改了、连线过时）：只写进说明，不改 architecture.json、不改文字、不动代码",
+    "说明里写一行“架构：不受影响”或“架构：需要改 <模块/场景>：<原因>”，给出对应的文件或步骤；派发方核实后自己改 json，架构文字交所有者确认，改完更新 reviewed",
+    "说明里附上触发原因和核对过的模块 id，够派发方判断要不要细看"
+  ],
+  "acceptance": [
+    "没有改动任何文件",
+    "每条触发原因都核对过，说明里写了核对过的模块 id",
+    "说明里有以“架构：”开头的一行",
+    "对不上的写了需要改哪个模块 / 场景和原因"
+  ],
+  "scope": [
+    "devloop/"
+  ],
+  "verify": [
+    "git diff --quiet HEAD"
+  ]
+}

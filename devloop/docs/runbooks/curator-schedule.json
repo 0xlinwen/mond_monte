@@ -1,0 +1,41 @@
+{
+  "assignee": "dev-1",
+  "title": "整理者",
+  "cron": "17 3 * * *",
+  "tz": "+08:00",
+  "gate": "devloop/bin/devctl memory due",
+  "summary": "按材料整理本轮记忆：踩坑、architecture.json、规划按材料改；冲突和固化建议写进 lean done 说明，偏好与约束不直接改。",
+  "plan": [
+    "做法：下面各步按轮合并做，不要一步一轮、不要分片读：第 1 轮一个脚本读齐——材料全文、材料点名的踩坑条目全文（devctl pitfall show 一次给多个编号）、architecture.json 里材料涉及的模块和场景，以及判断冲突要对照的原文；第 2 轮一个脚本做完全部改动（pitfall add / update / retire 连着写，architecture.json 一次改完）；第 3 轮一次跑 cd devloop && python3 tests/run.py test_lean test_arch test_memcheck 和 devloop/bin/devctl arch check；第 4 轮 lean done。没改动就不重跑同一条测试；不为写一条踩坑去翻实现代码（材料和交接够用；不够就在说明里写“证据不足”跳过）。",
+    "材料：跑 devloop/bin/devctl memory digest 读（桥开工前已从 devhub 生成的那份会直接给出，进度里有一行“整理材料已生成（来源：…）”；没有才按本机缓存现生成），不要自己按路径找材料文件。读其中“已关闭任务的交接要点”和“这段时间新增的踩坑”。材料里没有任何要处理的内容（新关闭的任务、新踩坑、已过期的条目、结束了的讨论都为空，且“为什么到了整理时机”不是总量超限）：一个文件都不改，说明只写“本轮无新材料”和整理到一行，直接 lean done",
+    "只按材料里本轮任务的交接整理：不重新扫描整个仓库，不对本轮没碰过的代码、文档提问题；以前整理过、提过的不再重复提（本轮任务又出现的同因坑照下一步更新）",
+    "踩坑：材料里有新坑、或同因重复的，用 devctl pitfall add / update / retire；add / update 带来源任务号（--task）。只记有任务证据、半年后还成立的，不写提交号 / 版本号 / 数量；guard 还只是文字提醒、又能做成检查（lint、门禁、测试）的，不自己改代码，用 lean done --durable \"…\" 提议做成哪种检查；已有检查兜住的坑 retire；被新坑取代的 retire 原因（--reason）写“被 P-xxx 取代”（旧条目留在文件里、不进简报，从旧的能找到新的）；本轮动到的 module 为 global 的踩坑，能看出属于哪个目录或领域的，顺手 devctl pitfall update --module 补上（不专门全扫）",
+    "台账：材料“待确认的长期结论”里本轮新出现的，逐条用 devctl memory durable record 记：能判定的直接记 已落地 / 已过时 / 重复 / 不采纳（--to 写去向或 --reason 写理由）；拿不准的仍记 待确认，--to 写建议去向。台账里仍待确认、本轮能判定的改状态；值得采纳但要改偏好或约束的只记 待确认 + 建议去向，不自己改。没有新条目、也没有能判定的就跳过",
+    "冲突：把本轮材料里的新结论（交接要点、新踩坑）和偏好 devloop/knowledge/PREFERENCES.md、约束 devloop/CONSTRAINTS.md、决策记录 devloop/docs/adr/、现有踩坑对一遍；值、适用范围或状态对不上的，不自己挑、不合并成一条，原文都不改，在 lean done 说明里写一节“冲突”，每条一行：A（出处、日期）说…；B（出处、日期）说…；哪边是所有者定的决定、哪边是执行端的观察或推断。所有者的决定优先，执行端的推断（尤其“搜了没找到所以没有”）不能推翻它；两条各自适用不同场景的写明各自场景，不算冲突。没有冲突就不写这一节",
+    "固化：看材料“派发方记录”（按类别 ×次数：任务号 列）和交接要点，同一种手工流程出现 3 次以上的，用 lean done --durable \"建议固化：…（命令 / 技能，理由）\" 提议，写明出现次数和建议形式；不自己写技能或代码；已有技能（devloop/skills/）或命令覆盖的不提；材料写“本机缓存没有派发方记录”时跳过这一步",
+    "升级：读材料「近 7 天规则事件」一节，连续 3 天都触发、或标了“建议升级成拦截”的规则，用 lean done --durable \"建议升级：<编号> 从提醒改成拦截（依据：…次数…）\" 提议；没有就跳过；不自己改代码、钩子、偏好或约束",
+    "架构图：改了模块文件、场景步骤的，更新 devloop/architecture.json，devctl arch check 通过",
+    "规划：只勾有合并证据（PR / 合并提交）的步骤，写明证据；不改规划的其它文字",
+    "偏好、约束：不直接改；要改的用 lean done --durable \"…\" 写（只作待确认提议）",
+    "说明靠前位置单独写一行整理到：<材料“整理范围”的结束时间>（交接仅超过 devhub 64000 字上限时截断，并注明全文在 state/handoffs/）"
+  ],
+  "acceptance": [
+    "每处改动都能对上材料里本轮的任务",
+    "本轮无新材料时没有改任何文件",
+    "devctl arch check 通过",
+    "lean done 的说明有整理到：一行",
+    "说明里的每条冲突都写了双方出处和哪边是所有者决定",
+    "材料里本轮新出现的待确认都已 durable record（键都在 DURABLE.md），已判定的有去向或理由",
+    "提议的固化项都写了出现次数和建议形式",
+    "材料写“本机缓存没有派发方记录”时没有固化提议"
+  ],
+  "scope": [
+    "devloop/knowledge/DURABLE.md",
+    "devloop/knowledge/PITFALLS.md",
+    "devloop/architecture.json",
+    "devloop/plans/*.md"
+  ],
+  "verify": [
+    "cd devloop && make verify"
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "assignee": "dev-1",
+  "title": "踩坑核对",
+  "cron": "47 3 * * *",
+  "tz": "+08:00",
+  "gate": "devloop/bin/devctl pitfall due repo",
+  "summary": "每晚核对 where 为 repo 的生效踩坑：逐条看现象是否还成立、是否已有检查兜住；有证据才 retire，拿不准的不动。只经 devctl 改 PITFALLS.md；mac/server/devhub 的条目由每周仓库外模板核对。",
+  "plan": [
+    "做法：各步按轮合并，不要一条一轮：第 1 轮一个脚本读齐——where 为 repo 的全部生效条目（devloop/bin/devctl pitfall list --where repo 一次给全部）、这些编号的全文（devloop/bin/devctl pitfall show 一次给多个编号）、每条对应的代码、测试、门禁；第 2 轮一次改完所有要 retire 的条目；第 3 轮一次跑测试；第 4 轮 lean done。所有 devctl 命令加 --root \"$PWD/devloop\" 指本 worktree（P-105）；lean done 不加 --root，它写桥收尾读的主仓库 state/artifacts/。没证据的不改。where 含 mac/server/devhub 的条目不在这里碰，由每周仓库外模板核对。",
+    "编号：devloop/bin/devctl pitfall list --where repo --root \"$PWD/devloop\" 拿 where 为 repo 的全部生效条目（没写 where 的算 repo；本仓库外的条目不在这一组），整份清单是本轮范围，不是只看当轮交接或材料里提到的。",
+    "下线判据：有证据才 devloop/bin/devctl pitfall retire --root \"$PWD/devloop\" --reason。证据写 文件:函数 或测试名，不写提交号、版本号。两类可下线：一是坑已被代码结构、测试或门禁兜住，reason 写拦在哪一处；二是事实还成立、但现在的命令或流程已不会走到那一步，reason 写替代者。被别条覆盖的 reason 写“被 P-xxx 取代”。拿不准的不动，证据在本仓库外要另开仓库外核对的记“拿不准：缺 X”。不算证据：测试或门禁报错本身就是这条坑描述的现象（坑要提醒的是派任务时带上那个文件、照着改），这种仍成立、不 retire。",
+    "核对：拿每条踩坑的 module 路径去搜代码（文件:函数）、devloop/tests/ 里点名的用例、门禁（hook / lint / 命令表）；成批跑一个脚本，不要逐条翻。搜过的地方和没搜到的都记下来，下一轮能复用。",
+    "改动：只经 devctl 改 devloop/knowledge/PITFALLS.md（retire 和 checked 都是改它），不手改文件；核过的条目 devloop/bin/devctl pitfall update <编号> --checked <当天日期> --root \"$PWD/devloop\"，只改这一个字段；改完跑 devloop/bin/devctl check --root \"$PWD/devloop\"。范围里只有这一个文件，其它文件不动。",
+    "说明：lean done 说明写三张表——已 retire（编号、现象、证据）、拿不准（编号、缺什么）、仍成立（只列编号）；上一轮已判仍成立且对应代码没变的只列编号。每行都要能对上一条编号。"
+  ],
+  "acceptance": [
+    "每条 retire 都有 文件:函数 或测试名当证据，没有提交号、版本号",
+    "两类可下线判据都用对了：检查兜住，或流程已不会走到；被取代的 reason 写了“被 P-xxx 取代”",
+    "证据要仓库外核对的条目标了拿不准，没有改",
+    "核过的条目都写了当天 checked，且只改了 checked 这一个字段",
+    "PITFALLS.md 只经 devctl 改，devctl check 通过",
+    "说明里有已 retire、拿不准、仍成立三张表",
+    "仍生效的条目没有被误 retire",
+    "把“测试/门禁报错本身就是该坑现象”当兜住证据的没有 retire"
+  ],
+  "scope": [
+    "devloop/knowledge/PITFALLS.md"
+  ],
+  "verify": [
+    "cd devloop && make verify"
+  ]
+}

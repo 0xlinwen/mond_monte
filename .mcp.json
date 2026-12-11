@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "devloop": {
+      "command": "devloop/bin/hub",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

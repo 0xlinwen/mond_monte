@@ -1,0 +1,30 @@
+---
+name: devctl-loop
+description: 在本仓库做任何开发（领任务、改代码、按调用链跑测试、收尾）时用，按精简模式或人工收尾走完一轮。
+---
+
+# Skill: devctl-loop
+
+**何时用**：在本仓库做任何开发。
+**前提**：`devloop/bin/devctl` 可用；读 `AGENTS.md`。
+
+## 默认：精简模式（桥起的执行者）
+1. `devctl task next --agent <你> --claim`；读 `brief`。
+2. 改代码，跑简报里的验证命令（测试按调用链跑：改动模块 + 依赖它的模块；全量由派发方合并前跑；测试要精简、要快，测行为不测实现细节）；步骤做完可以用 `report(step=k)` 记一条（可选，面板靠它显示进度）。
+3. `devctl lean done "<说明>"`：说明写改了什么、跑过的验证，够审查的人判断就停；它提交改动、写 summary，合 main、verify、交接、送审由程序收尾。
+
+## 人工收尾（没有程序收尾时）
+1. `devctl status`；无任务就停。
+2. `devctl task next --agent <你> --claim`；读 `brief`。
+3. 每做完一步记进度：`devctl task note <id> --message "做了什么/结果/下一步"`。
+4. `devctl task verify <id>`。
+5. `git fetch origin && git merge origin/main`，有冲突就解决并重跑验证。
+6. `accept A1…` → `handoff --from <文件>` → `done`。
+
+## 判据
+- 默认模式看简报里的验收和验证命令；人工收尾过 `devloop/PROTOCOL.md`「门禁（done）」。
+- `devctl check` 0 错误（记账类警告按提示补）。
+
+## 失败
+- 卡住：`devctl lean done "<说明>" --blocked "原因"`（人工收尾用 `blocked --reason`），不要猜。
+- 验证失败：修完重跑；默认模式不要自己跑收尾。

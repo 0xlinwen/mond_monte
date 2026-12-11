@@ -1,0 +1,12 @@
+{
+  "hosts": {
+    "my-mac.local": {
+      "proxy": "http://127.0.0.1:7890",
+      "no_proxy": "localhost,127.0.0.1"
+    },
+    "build-box": {
+      "proxy": "off"
+    }
+  },
+  "default": {}
+}

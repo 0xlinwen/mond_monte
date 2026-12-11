@@ -1,0 +1,31 @@
+{
+  "assignee": "dev-1",
+  "title": "踩坑核对（仓库外，每周）",
+  "cron": "17 4 * * 0",
+  "tz": "+08:00",
+  "gate": "devloop/bin/devctl pitfall due external",
+  "summary": "每周核对 where 含 mac/server/devhub 且 checked 早于 7 天前的生效踩坑：只读核对本机、服务器和 devhub 上的副本，核过写 checked，拿不准的不动。",
+  "plan": [
+    "做法：各步按轮合并，不要一条一轮：第 1 轮一个脚本读齐——候选编号（devloop/bin/devctl pitfall list --where mac,server,devhub 一次给全部，挑 checked 早于 7 天前或没写 checked 的）、这些编号的全文（devloop/bin/devctl pitfall show 一次给多个编号）、每台机器上要跑的那一条合并命令；第 2 轮一次跑完各机器的核对；第 3 轮一次写回 checked；第 4 轮 lean done。所有 devctl 命令加 --root \"$PWD/devloop\" 指本 worktree（P-105）；lean done 不加 --root，它写桥收尾读的主仓库 state/artifacts/。",
+    "范围：只读核对。不改仓库代码和服务器上的配置、文件，不往工作区外写任何东西；唯一的写入是经 devctl 改 devloop/knowledge/PITFALLS.md 的 checked。",
+    "ssh：每台机器只连一次，把所有要核对的命令合并成一条串行跑；多台机器之间串行，相邻两台间隔 ≥25 秒（P-050：62 服务器并行或连续建连会被 kex_exchange_identification reset）。命令加 BatchMode=yes 和连接超时；连不上就记拿不准，不当场重试。",
+    "凭据：不读、不转述密钥类内容（~/.ssh、钥匙串、~/.config/devloop/、环境变量里的令牌）；用机器上已有的登录方式，不复制私钥、不把令牌写进命令，不新增免密配置。",
+    "devhub：只用 gh api 读取仓库里的文件页（只读）；不改分支、不提交、不下载大文件。踢到权限不够或文件不在的记拿不准。",
+    "写回：核过的条目 devloop/bin/devctl pitfall update <编号> --checked <当天日期> --root \"$PWD/devloop\"，只改这一个字段；拿不准的不改，说明里写清缺什么。改完跑 devloop/bin/devctl check --root \"$PWD/devloop\"。",
+    "说明：lean done 说明写三张表——已核对（编号、在哪台机器或哪个仓库看的、结论）、拿不准（编号、缺什么）、跳过（编号、为什么这周没核）。判据同每晚模板：有证据才 retire，拿不准的不动；retire 也只在确有证据时做。"
+  ],
+  "acceptance": [
+    "只读：没有改服务器配置、仓库代码或工作区外文件",
+    "每台机器只连一次、命令合并串行；相邻两台间隔 ≥25 秒",
+    "没有读或转述密钥、凭据类内容",
+    "devhub 只用 gh api 只读，没有写分支或提交",
+    "核过的条目都写了当天 checked，且只经 devctl 改 PITFALLS.md",
+    "说明里有已核对、拿不准、跳过三张表"
+  ],
+  "scope": [
+    "devloop/knowledge/PITFALLS.md"
+  ],
+  "verify": [
+    "cd devloop && make verify"
+  ]
+}

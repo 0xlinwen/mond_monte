@@ -1,0 +1,27 @@
+{
+  "assignee": "dev-1",
+  "title": "代码库体检",
+  "cron": "17 3 * * *",
+  "tz": "+08:00",
+  "gate": "devloop/bin/devctl health due",
+  "summary": "每天凌晨在没人改代码时体检一次（gate：① ② ③ 全绿就安静结束，不进已完成）：看规则有没有在悄悄推高代码量、制造返工。只读，不改任何文件，结论写进说明（面板上看）。所有者 2026-12-03 定内容。",
+  "plan": [
+    "只读：不改仓库任何文件，不派任务、不发消息。先 git fetch origin main，全部统计对 origin/main 做；“基线”= origin/main 7 天前的提交（git rev-list -1 --before='7 days ago' origin/main），“昨天”= 24 小时前的提交。统计范围：git 跟踪的文件，不含 devloop/state/。一次脚本算齐，不要一步一轮。 进到这里说明 gate（devloop/bin/devctl health due）发现了黄 / 红项，进度里有它列的清单，先核对这些。",
+    "① 代码量：程序（devloop/lib、devloop/bin、devloop/device 的代码）、测试（devloop/tests）、文档（.md）三块的行数，今天 / 昨天 / 基线；7 天累计比基线涨超过 5% 标黄、超过 10% 标红；测试 ÷ 程序 的比例，超过 0.5 标黄。",
+    "② 谁在长：最近 24 小时合进 main 的任务（merge commit 标题里的任务号），每个算程序增量、测试增量（git diff --numstat 父提交..合并提交）。只点名这几种：测试增量超过程序增量 1 倍；任务计划写了“测试：0 档 / 1 档”（hub call get_task 或进度里能看到就核，看不到就跳过）却新增了测试；标题含“精简 / 修复 / 删”却净增。",
+    "③ 防御写法：在程序文件里数 except、retry / 重试、timeout / 超时、fallback / 回退 / 兜底 这几类写法的个数，今天比昨天的增量；增量占比高于同期程序行数增量占比时标黄，并点名带进来的任务（按 ② 的合并提交 diff 里新增行匹配）。同时列：超过 160 字的行数、超过 1000 行的文件（只列，不标色）。",
+    "④ 规则在拦什么：最近 24 小时看板 /acme/devloop 的任务进度里，数“收尾退回 / 验证没过”“blocked”“返工（changes_requested）”“要 split_reason / 偏大”各几次，按原因归类；同一原因 ≥3 次标黄，写“这条规则可能在制造返工”。⑤ 流程卡点：同一时段任务从送审到审计的等待时长，超过 30 分钟的列出来（这是派发方的问题）。数据取不到的栏写“取不到：原因”，不要编。",
+    "⑥ 规矩改动：最近 24 小时 devloop/knowledge/PREFERENCES.md、devloop/CONSTRAINTS.md、devloop/skills/、AGENTS.md 的提交，每个一行摘要。",
+    "测试：0 档（只读体检）。说明不超过 25 行，第一行写结论（全绿 / 有黄 / 有红），按 ①–⑥ 每栏 1–3 行，最后一行“今天建议看什么”最多 3 条；有黄或红时用 lean done --anomaly 再写一遍黄红项。"
+  ],
+  "acceptance": [
+    "说明按 ①–⑥ 给出数字和黄红标记，取不到的写明原因",
+    "没有改仓库任何文件"
+  ],
+  "scope": [
+    "devloop/"
+  ],
+  "verify": [
+    "git diff --quiet HEAD"
+  ]
+}
