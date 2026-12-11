@@ -26,16 +26,20 @@ from monte.spread_paper.engine import (
     snapshot_from_csv_row,
     sort_snapshots,
 )
-from monte.spread_paper.venues import HyperliquidAdapter, OKXAdapter, Quote
+from monte.spread_paper.scanner import (
+    HotSet,
+    PoolCoin,
+    SCAN_COLUMNS,
+    aggregate_scan_minute,
+    filter_pool,
+    pair_universe,
+    scan_spreads,
+)
+from monte.spread_paper.venues import HyperliquidAdapter, OKXAdapter, Quote, scale_quote
 
 STATS_INTERVAL_S = 600.0
-
-
-@dataclass(frozen=True)
-class CoinConfig:
-    coin: str
-    okx_inst_id: str
-    hl_coin: str
+POOL_REFRESH_S = 3_600.0
+POOL_REFRESH_RETRY_S = 60.0
 
 
 def _default_fees() -> dict[str, dict[str, float]]:
@@ -47,7 +51,7 @@ def _default_fees() -> dict[str, dict[str, float]]:
 
 @dataclass
 class Config:
-    coins: list[CoinConfig]
+    coins: list[PoolCoin]
     out: Path
     interval_s: float = 2.0
     enter_bps: list[float] = field(default_factory=lambda: [20.0, 30.0, 50.0])
@@ -59,17 +63,23 @@ class Config:
     depth_levels: int = 5
     fill_price: str = FILL_PRICE_VWAP
     fees: dict[str, dict[str, float]] = field(default_factory=_default_fees)
+    universe: str = "configured"
+    exclude: list[str] = field(default_factory=list)
+    suspect_pct: float = 3.0
+    scan_enter_bps: float = 10.0
+    max_hot: int = 12
+    hot_cooldown_s: float = 600.0
 
 
 def load_config(path: Path) -> Config:
     data: Mapping[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     coins = [
-        CoinConfig(
+        PoolCoin(
             coin=str(item["coin"]),
             okx_inst_id=str(item["okx_inst_id"]),
             hl_coin=str(item["hl_coin"]),
         )
-        for item in data["coins"]
+        for item in data.get("coins", [])
     ]
     return Config(
         coins=coins,
@@ -91,6 +101,12 @@ def load_config(path: Path) -> Config:
             if data.get("fees")
             else _default_fees()
         ),
+        universe=str(data.get("universe", "configured")),
+        exclude=[str(value) for value in data.get("exclude", [])],
+        suspect_pct=float(data.get("suspect_pct", 3.0)),
+        scan_enter_bps=float(data.get("scan_enter_bps", 10.0)),
+        max_hot=int(data.get("max_hot", 12)),
+        hot_cooldown_s=float(data.get("hot_cooldown_s", 600.0)),
     )
 
 
@@ -110,17 +126,18 @@ def build_engine(config: Config) -> SpreadPaperEngine:
 
 
 def build_snapshots(
-    config: Config,
     ts: int,
+    coins: Sequence[PoolCoin],
     okx_quotes: Mapping[str, Quote],
     hl_quotes: Mapping[str, Quote],
 ) -> list[Snapshot]:
     snapshots: list[Snapshot] = []
-    for item in config.coins:
+    for item in coins:
         quote_a = okx_quotes.get(item.okx_inst_id)
         quote_b = hl_quotes.get(item.hl_coin)
         if quote_a is None or quote_b is None:
             continue
+        quote_b = scale_quote(quote_b, item.hl_price_divisor, item.hl_size_multiplier)
         snapshots.append(
             Snapshot(
                 ts=ts,
@@ -213,21 +230,128 @@ class TradeWriter:
         self._file.close()
 
 
+class ScanWriter:
+    """Aggregates scan samples per minute, one CSV per UTC date.
+
+    Older days are compressed to '.csv.gz' exactly like the quotes writer.
+    """
+
+    def __init__(self, out_dir: Path, append: bool = True) -> None:
+        self._dir = out_dir / "scan"
+        self._dir.mkdir(parents=True, exist_ok=True)
+        self._append = append
+        self._day: str | None = None
+        self._file: Any = None
+        self._writer: csv.DictWriter[str] | None = None
+        self._minute: int | None = None
+        self._samples: dict[str, list[float]] = {}
+        self._hot: set[str] = set()
+
+    def _compress_older_days(self, day: str) -> None:
+        for path in sorted(self._dir.glob("*.csv")):
+            if path.stem >= day:
+                continue
+            gzip_path = path.with_suffix(".csv.gz")
+            with path.open("rb") as source, gzip.open(gzip_path, "wb") as target:
+                shutil.copyfileobj(source, target)
+            path.unlink()
+
+    def write(self, ts: int, scan_values: Mapping[str, float], hot: Sequence[str]) -> None:
+        minute = ts - ts % 60
+        if self._minute is None:
+            self._minute = minute
+        elif minute != self._minute:
+            self._flush()
+            self._minute = minute
+        for coin, value in scan_values.items():
+            self._samples.setdefault(coin, []).append(value)
+        self._hot = set(hot)
+
+    def _flush(self) -> None:
+        if self._minute is None:
+            return
+        rows = aggregate_scan_minute(self._minute, self._samples, self._hot)
+        self._samples = {}
+        if not rows:
+            return
+        day = _utc_day(self._minute)
+        if day != self._day:
+            self._close_file()
+            self._compress_older_days(day)
+            mode = "a" if self._append else "w"
+            self._file = (self._dir / f"{day}.csv").open(mode, encoding="utf-8", newline="")
+            self._writer = csv.DictWriter(self._file, fieldnames=SCAN_COLUMNS)
+            if self._file.tell() == 0:
+                self._writer.writeheader()
+            self._day = day
+        assert self._writer is not None
+        self._writer.writerows(rows)
+        self._file.flush()
+
+    def _close_file(self) -> None:
+        if self._file is not None:
+            self._file.close()
+        self._file = None
+        self._writer = None
+        self._day = None
+
+    def close(self) -> None:
+        self._flush()
+        self._close_file()
+
+
 def _fetch_poll(
-    config: Config,
+    coins: Sequence[PoolCoin],
     okx: OKXAdapter,
     hyperliquid: HyperliquidAdapter,
+    ts: int | None = None,
 ) -> list[Snapshot]:
-    ts = int(time.time())
-    okx_quotes = okx.fetch([item.okx_inst_id for item in config.coins])
-    hl_quotes = hyperliquid.fetch([item.hl_coin for item in config.coins])
+    ts = int(time.time()) if ts is None else ts
+    okx_quotes = okx.fetch([item.okx_inst_id for item in coins])
+    hl_quotes = hyperliquid.fetch([item.hl_coin for item in coins])
     skipped = okx.skipped + hyperliquid.skipped
     for adapter in (okx, hyperliquid):
         if adapter.skipped and adapter.last_error:
             print(f"{adapter.name}: {adapter.last_error}", file=sys.stderr)
     if skipped:
         print(f"skipped {skipped} venue quotes this poll", file=sys.stderr)
-    return build_snapshots(config, ts, okx_quotes, hl_quotes)
+    return build_snapshots(ts, coins, okx_quotes, hl_quotes)
+
+
+def _fetch_scan(
+    okx: OKXAdapter,
+    hyperliquid: HyperliquidAdapter,
+) -> tuple[dict[str, tuple[float, float]], dict[str, float]]:
+    okx_prices = okx.fetch_bids_asks()
+    hl_mids = hyperliquid.fetch_all_mids()
+    if not okx_prices or not hl_mids:
+        print(
+            f"scan unavailable: okx={okx.last_error or 'ok'} "
+            f"hyperliquid={hyperliquid.last_error or 'ok'}",
+            file=sys.stderr,
+        )
+    return okx_prices, hl_mids
+
+
+def _refresh_pool(
+    config: Config,
+    okx: OKXAdapter,
+    hyperliquid: HyperliquidAdapter,
+    okx_prices: Mapping[str, tuple[float, float]],
+    hl_mids: Mapping[str, float],
+) -> tuple[list[PoolCoin], list[tuple[str, float]]] | None:
+    """Rebuild the pool, or return None when either universe fetch failed."""
+    okx_ids = okx.fetch_universe()
+    hl_names = hyperliquid.fetch_universe()
+    if not okx_ids or not hl_names:
+        print(
+            f"pool refresh skipped: okx={okx.last_error or 'ok'} "
+            f"hyperliquid={hyperliquid.last_error or 'ok'}",
+            file=sys.stderr,
+        )
+        return None
+    pairs = pair_universe(okx_ids, hl_names)
+    return filter_pool(pairs, okx_prices, hl_mids, config.exclude, config.suspect_pct)
 
 
 def run_live(config: Config) -> None:
@@ -248,10 +372,47 @@ def run_live(config: Config) -> None:
     skipped_okx = 0
     skipped_hl = 0
     next_stats = time.monotonic() + STATS_INTERVAL_S
+    auto = config.universe == "auto"
+    pool: list[PoolCoin] = []
+    suspects: list[tuple[str, float]] = []
+    promotions_at_stats = 0
+    next_pool_refresh = 0.0
+    hot = HotSet(
+        enter_bps=config.scan_enter_bps,
+        max_hot=config.max_hot,
+        cooldown_s=config.hot_cooldown_s,
+        resident=[item.coin for item in config.coins],
+    )
+    scan_writer: ScanWriter | None = ScanWriter(config.out) if auto else None
     try:
         while not stop.is_set():
             started = time.monotonic()
-            for snapshot in _fetch_poll(config, okx, hyperliquid):
+            ts = int(time.time())
+            if auto:
+                assert scan_writer is not None
+                okx_prices, hl_mids = _fetch_scan(okx, hyperliquid)
+                if time.monotonic() >= next_pool_refresh:
+                    refreshed = _refresh_pool(config, okx, hyperliquid, okx_prices, hl_mids)
+                    if refreshed is not None:
+                        pool, suspects = refreshed
+                        engine.add_coins([item.coin for item in pool])
+                        print(
+                            f"pool: coins={len(pool)} suspects={len(suspects)}"
+                            + "".join(f" {coin}:{pct:.1f}%" for coin, pct in suspects),
+                            file=sys.stderr,
+                        )
+                        next_pool_refresh = time.monotonic() + POOL_REFRESH_S
+                    else:
+                        next_pool_refresh = time.monotonic() + POOL_REFRESH_RETRY_S
+                scan_values = scan_spreads(pool, okx_prices, hl_mids)
+                hot.update(ts, scan_values, engine.coins_with_open_or_pending())
+                scan_writer.write(ts, scan_values, hot.coins)
+                by_coin = {item.coin: item for item in pool}
+                poll_coins = [by_coin[coin] for coin in hot.coins if coin in by_coin]
+                snapshots = _fetch_poll(poll_coins, okx, hyperliquid, ts)
+            else:
+                snapshots = _fetch_poll(config.coins, okx, hyperliquid)
+            for snapshot in snapshots:
                 quotes.write(snapshot)
                 trades.write(engine.feed(snapshot))
             elapsed = time.monotonic() - started
@@ -260,16 +421,25 @@ def run_live(config: Config) -> None:
             skipped_okx += okx.skipped
             skipped_hl += hyperliquid.skipped
             if time.monotonic() >= next_stats:
-                print(
+                line = (
                     f"stats: polls={polls} avg_poll_s={poll_seconds / polls:.3f} "
-                    f"skipped_okx={skipped_okx} skipped_hl={skipped_hl}",
-                    file=sys.stderr,
+                    f"skipped_okx={skipped_okx} skipped_hl={skipped_hl}"
                 )
+                if auto:
+                    line += (
+                        f" pool={len(pool)} suspects={len(suspects)}"
+                        f" hot={','.join(hot.coins)}"
+                        f" promotions={hot.promotions - promotions_at_stats}"
+                    )
+                    promotions_at_stats = hot.promotions
+                print(line, file=sys.stderr)
                 next_stats = time.monotonic() + STATS_INTERVAL_S
             # An over-running poll starts the next one late instead of queueing.
             stop.wait(max(0.0, config.interval_s - elapsed))
     finally:
         trades.write(engine.finish())
+        if scan_writer is not None:
+            scan_writer.close()
         quotes.close()
         trades.close()
         signal.signal(signal.SIGINT, previous_int)

@@ -327,6 +327,14 @@ class SpreadPaperEngine:
     def open_positions(self) -> int:
         return len(self._positions)
 
+    def coins_with_open_or_pending(self) -> frozenset[str]:
+        """Coins that must stay hot: any open position or pending leg."""
+        return frozenset(key[0] for key in (*self._positions, *self._pending))
+
+    def add_coins(self, coins: Sequence[str]) -> None:
+        """Extend the accepted coin set without touching existing state."""
+        self._coins = tuple(dict.fromkeys((*self._coins, *coins)))
+
     def feed(self, snapshot: Snapshot) -> list[Trade]:
         """Process one snapshot and return trades closed by it."""
         if snapshot.coin not in self._coins:

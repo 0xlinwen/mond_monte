@@ -11,8 +11,16 @@ from typing import Any, Mapping, Protocol, Sequence
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
+from monte.spread_paper.scanner import (
+    parse_hl_all_mids,
+    parse_hl_universe,
+    parse_okx_swap_universe,
+    parse_okx_tickers,
+)
+
 OKX_BOOKS_URL = "https://www.okx.com/api/v5/market/books?instId={inst_id}&sz={depth}"
 OKX_INSTRUMENTS_URL = "https://www.okx.com/api/v5/public/instruments?instType=SWAP"
+OKX_TICKERS_URL = "https://www.okx.com/api/v5/market/tickers?instType=SWAP"
 OKX_FUNDING_URL = "https://www.okx.com/api/v5/public/funding-rate?instId={inst_id}"
 HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
 USER_AGENT = "market-data-client/1.0"
@@ -72,6 +80,25 @@ def _post_json(url: str, payload: Mapping[str, Any], timeout: float) -> Any:
     )
     with urlopen(request, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
+
+
+def scale_quote(quote: Quote, price_divisor: float, size_multiplier: float) -> Quote:
+    """Normalize a k-prefixed Hyperliquid book to the OKX base asset.
+
+    Prices are divided and coin sizes multiplied, which leaves USD notional
+    unchanged; the stored levels are already USD, so only their prices move.
+    """
+    if price_divisor == 1.0 and size_multiplier == 1.0:
+        return quote
+    return Quote(
+        bid=quote.bid / price_divisor,
+        ask=quote.ask / price_divisor,
+        bid_sz_usd=quote.bid_sz_usd,
+        ask_sz_usd=quote.ask_sz_usd,
+        fund_bph=quote.fund_bph,
+        bids=tuple((price / price_divisor, size_usd) for price, size_usd in quote.bids),
+        asks=tuple((price / price_divisor, size_usd) for price, size_usd in quote.asks),
+    )
 
 
 def _parse_okx_side(
@@ -277,6 +304,24 @@ class OKXAdapter:
             asks=asks,
         )
 
+    def fetch_bids_asks(self) -> dict[str, tuple[float, float]]:
+        """Return instId -> (bidPx, askPx) from the batch tickers endpoint."""
+        try:
+            payload = _get_json(OKX_TICKERS_URL, self._timeout)
+        except (OSError, URLError, ValueError) as exc:
+            self.last_error = f"OKX tickers: {exc}"
+            return {}
+        return parse_okx_tickers(payload)
+
+    def fetch_universe(self) -> list[str]:
+        """Return live USDT-margined swap instIds for the scan universe."""
+        try:
+            payload = _get_json(OKX_INSTRUMENTS_URL, self._timeout)
+        except (OSError, URLError, ValueError) as exc:
+            self.last_error = f"OKX instruments: {exc}"
+            return []
+        return parse_okx_swap_universe(payload)
+
     def fetch(self, coins: Sequence[str]) -> dict[str, Quote]:
         self.skipped = 0
         self.last_error = None
@@ -356,6 +401,32 @@ class HyperliquidAdapter:
             bids=bids,
             asks=asks,
         )
+
+    def fetch_all_mids(self) -> dict[str, float]:
+        """Return coin -> mid price from the batch allMids endpoint."""
+        try:
+            payload = _post_json(HYPERLIQUID_INFO_URL, {"type": "allMids"}, self._timeout)
+        except (OSError, URLError, ValueError) as exc:
+            self.last_error = f"Hyperliquid allMids: {exc}"
+            return {}
+        try:
+            return parse_hl_all_mids(payload)
+        except ValueError as exc:
+            self.last_error = f"Hyperliquid allMids: {exc}"
+            return {}
+
+    def fetch_universe(self) -> list[str]:
+        """Return non-delisted Hyperliquid perp names for the scan universe."""
+        try:
+            payload = _post_json(HYPERLIQUID_INFO_URL, {"type": "metaAndAssetCtxs"}, self._timeout)
+        except (OSError, URLError, ValueError) as exc:
+            self.last_error = f"Hyperliquid universe: {exc}"
+            return []
+        try:
+            return parse_hl_universe(payload)
+        except ValueError as exc:
+            self.last_error = f"Hyperliquid universe: {exc}"
+            return []
 
     def fetch(self, coins: Sequence[str]) -> dict[str, Quote]:
         self.skipped = 0
