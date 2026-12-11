@@ -58,7 +58,7 @@ devloop/bin/devctl memory consolidate [--runner '<命令>'] [--if-due]       # �
 - 计划（全文在 JSON，这里每步一句）：首条要求各步按轮合并——读齐材料、一次改完、一次跑测试、lean done 各一轮。
   1. 材料：跑 `memory digest` 读（有桥从 devhub 生成的就直接给那份，没有才按本机缓存现生成），不自己按路径找材料文件；没有要处理的内容就一个文件都不改。
   2. 只按材料里本轮任务的交接整理，不重扫仓库、不提以前提过的问题。
-  3. 踩坑：新坑或同因重复用 `pitfall add` / `update`（`add` 带 `--kinds`，如 `--kinds code,ops`；都带 `--task`），有检查兜住或被取代的 `retire`；动到的 module 是 global 的、能看出归属的顺手 `pitfall update --module` 补上（不专门全扫）。
+  3. 踩坑：新坑或同因重复用 `pitfall add` / `update`（`add` 带 `--kinds`，如 `--kinds code,ops`；都带 `--task`），有检查兜住或被取代的 `retire`；动到的 module 是 global 的、能看出归属的顺手 `pitfall update --module` 补上（不专门全扫）。share 字段只在框架源仓库用，项目里不标。
   4. 台账：材料里本轮新出现的待确认逐条 `devctl memory durable record`（键都在 `DURABLE.md`；能判定的记已落地 / 已过时 / 重复 / 不采纳并写去向或理由，拿不准的记待确认并写建议去向）；台账里仍待确认、能判定的改状态；要改偏好或约束的只记待确认。
   5. 冲突：和偏好、约束、ADR、现有踩坑对不上的，原文都不改，说明里写“冲突”一节（双方出处、哪边是所有者决定）。
   6. 固化：同一种手工流程出现 3 次以上，用 `lean done --durable` 提议，写次数和建议形式。
