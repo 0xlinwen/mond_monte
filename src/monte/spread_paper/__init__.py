@@ -9,6 +9,7 @@ from monte.spread_paper.engine import (
     Snapshot,
     SpreadPaperEngine,
     Trade,
+    fill_vwap,
     snapshot_from_csv_row,
 )
 from monte.spread_paper.venues import HyperliquidAdapter, OKXAdapter, Quote
@@ -22,5 +23,6 @@ __all__ = [
     "Snapshot",
     "SpreadPaperEngine",
     "Trade",
+    "fill_vwap",
     "snapshot_from_csv_row",
 ]

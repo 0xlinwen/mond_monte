@@ -6,8 +6,10 @@ import argparse
 import csv
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import gzip
 import json
 from pathlib import Path
+import shutil
 import signal
 import sys
 import threading
@@ -15,6 +17,7 @@ import time
 from typing import Any, Mapping, Sequence
 
 from monte.spread_paper.engine import (
+    FILL_PRICE_VWAP,
     QUOTE_COLUMNS,
     SCENARIOS,
     Snapshot,
@@ -24,6 +27,8 @@ from monte.spread_paper.engine import (
     sort_snapshots,
 )
 from monte.spread_paper.venues import HyperliquidAdapter, OKXAdapter, Quote
+
+STATS_INTERVAL_S = 600.0
 
 
 @dataclass(frozen=True)
@@ -51,6 +56,8 @@ class Config:
     spread_stop_bps: float = 100.0
     one_leg_delay_polls: int = 1
     notional_usd: float = 1_000.0
+    depth_levels: int = 5
+    fill_price: str = FILL_PRICE_VWAP
     fees: dict[str, dict[str, float]] = field(default_factory=_default_fees)
 
 
@@ -74,6 +81,8 @@ def load_config(path: Path) -> Config:
         spread_stop_bps=float(data.get("spread_stop_bps", 100.0)),
         one_leg_delay_polls=int(data.get("one_leg_delay_polls", 1)),
         notional_usd=float(data.get("notional_usd", 1_000.0)),
+        depth_levels=int(data.get("depth_levels", 5)),
+        fill_price=str(data.get("fill_price", FILL_PRICE_VWAP)),
         fees=(
             {
                 str(venue): {str(name): float(value) for name, value in values.items()}
@@ -95,6 +104,7 @@ def build_engine(config: Config) -> SpreadPaperEngine:
         spread_stop_bps=config.spread_stop_bps,
         one_leg_delay_polls=config.one_leg_delay_polls,
         notional_usd=config.notional_usd,
+        fill_price=config.fill_price,
         fees=config.fees,
     )
 
@@ -127,6 +137,10 @@ def build_snapshots(
                 bid_sz_usd_b=quote_b.bid_sz_usd,
                 ask_sz_usd_b=quote_b.ask_sz_usd,
                 fund_bph_b=quote_b.fund_bph,
+                bids_a=quote_a.bids,
+                asks_a=quote_a.asks,
+                bids_b=quote_b.bids,
+                asks_b=quote_b.asks,
             )
         )
     return snapshots
@@ -137,7 +151,11 @@ def _utc_day(ts: int) -> str:
 
 
 class QuoteWriter:
-    """Appends quote snapshots to one CSV per UTC date."""
+    """Appends quote snapshots to one CSV per UTC date.
+
+    When the date rolls to a newer day, older CSV files are compressed to
+    '.csv.gz' and the originals removed. Replay reads both forms.
+    """
 
     def __init__(self, out_dir: Path, append: bool = True) -> None:
         self._dir = out_dir / "quotes"
@@ -147,10 +165,20 @@ class QuoteWriter:
         self._file: Any = None
         self._writer: csv.DictWriter[str] | None = None
 
+    def _compress_older_days(self, day: str) -> None:
+        for path in sorted(self._dir.glob("*.csv")):
+            if path.stem >= day:
+                continue
+            gzip_path = path.with_suffix(".csv.gz")
+            with path.open("rb") as source, gzip.open(gzip_path, "wb") as target:
+                shutil.copyfileobj(source, target)
+            path.unlink()
+
     def write(self, snapshot: Snapshot) -> None:
         day = _utc_day(snapshot.ts)
         if day != self._day:
             self.close()
+            self._compress_older_days(day)
             mode = "a" if self._append else "w"
             self._file = (self._dir / f"{day}.csv").open(mode, encoding="utf-8", newline="")
             self._writer = csv.DictWriter(self._file, fieldnames=QUOTE_COLUMNS)
@@ -213,8 +241,13 @@ def run_live(config: Config) -> None:
 
     previous_int = signal.signal(signal.SIGINT, handle_signal)
     previous_term = signal.signal(signal.SIGTERM, handle_signal)
-    okx = OKXAdapter()
-    hyperliquid = HyperliquidAdapter()
+    okx = OKXAdapter(depth_levels=config.depth_levels)
+    hyperliquid = HyperliquidAdapter(depth_levels=config.depth_levels)
+    polls = 0
+    poll_seconds = 0.0
+    skipped_okx = 0
+    skipped_hl = 0
+    next_stats = time.monotonic() + STATS_INTERVAL_S
     try:
         while not stop.is_set():
             started = time.monotonic()
@@ -222,6 +255,18 @@ def run_live(config: Config) -> None:
                 quotes.write(snapshot)
                 trades.write(engine.feed(snapshot))
             elapsed = time.monotonic() - started
+            polls += 1
+            poll_seconds += elapsed
+            skipped_okx += okx.skipped
+            skipped_hl += hyperliquid.skipped
+            if time.monotonic() >= next_stats:
+                print(
+                    f"stats: polls={polls} avg_poll_s={poll_seconds / polls:.3f} "
+                    f"skipped_okx={skipped_okx} skipped_hl={skipped_hl}",
+                    file=sys.stderr,
+                )
+                next_stats = time.monotonic() + STATS_INTERVAL_S
+            # An over-running poll starts the next one late instead of queueing.
             stop.wait(max(0.0, config.interval_s - elapsed))
     finally:
         trades.write(engine.finish())
@@ -231,12 +276,20 @@ def run_live(config: Config) -> None:
         signal.signal(signal.SIGTERM, previous_term)
 
 
+def _read_quote_file(path: Path) -> list[dict[str, str]]:
+    if path.suffix == ".gz":
+        with gzip.open(path, mode="rt", encoding="utf-8", newline="") as handle:
+            return list(csv.DictReader(handle))
+    with path.open(encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
 def load_quote_dir(quotes_dir: Path) -> list[Snapshot]:
     snapshots: list[Snapshot] = []
-    for path in sorted(quotes_dir.glob("*.csv")):
-        with path.open(encoding="utf-8", newline="") as handle:
-            for row in csv.DictReader(handle):
-                snapshots.append(snapshot_from_csv_row(row))
+    paths = sorted(quotes_dir.glob("*.csv")) + sorted(quotes_dir.glob("*.csv.gz"))
+    for path in paths:
+        for row in _read_quote_file(path):
+            snapshots.append(snapshot_from_csv_row(row))
     return sort_snapshots(snapshots)
 
 

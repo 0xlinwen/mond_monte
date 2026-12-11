@@ -1,32 +1,41 @@
 from __future__ import annotations
 
 import csv
+import gzip
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, Sequence
 import unittest
 
+from monte.spread_paper import report as report_module
 from monte.spread_paper.engine import (
     BOTH_NEXT,
     BOTH_NOW,
     CONVERGED,
+    FILL_PRICE_TOP,
+    FILL_PRICE_VWAP,
     ONE_LEG,
     QUOTE_COLUMNS,
+    SELL_B_BUY_A,
     SPREAD_STOP,
     TIME_STOP,
     SCENARIOS,
     Snapshot,
     SpreadPaperEngine,
+    depth_ok,
+    entry_spread_bps,
+    fill_vwap,
+    snapshot_from_csv_row,
 )
 from monte.spread_paper.venues import (
     parse_hl_l2_book,
     parse_hl_meta_and_asset_ctxs,
+    parse_okx_books,
     parse_okx_funding,
     parse_okx_instruments,
-    parse_okx_tickers,
 )
-from monte.spread_paper.__main__ import load_config, run_replay
+from monte.spread_paper.__main__ import QuoteWriter, load_config, load_quote_dir, run_replay
 
 SIGNAL_BID_B = 101.0
 SIGNAL_ASK_B = 101.01
@@ -36,6 +45,8 @@ CLOSE_BID_A = 101.0
 CLOSE_ASK_A = 101.01
 CLOSE_BID_B = 100.99
 CLOSE_ASK_B = 101.0
+
+LEGACY_QUOTE_COLUMNS = QUOTE_COLUMNS[:14]
 
 
 def snapshot(
@@ -50,6 +61,10 @@ def snapshot(
     size_b: float = 100_000.0,
     fund_a: float = 0.0,
     fund_b: float = 0.0,
+    bids_a: tuple[tuple[float, float], ...] = (),
+    asks_a: tuple[tuple[float, float], ...] = (),
+    bids_b: tuple[tuple[float, float], ...] = (),
+    asks_b: tuple[tuple[float, float], ...] = (),
 ) -> Snapshot:
     return Snapshot(
         ts=ts,
@@ -66,6 +81,10 @@ def snapshot(
         bid_sz_usd_b=size_b,
         ask_sz_usd_b=size_b,
         fund_bph_b=fund_b,
+        bids_a=bids_a,
+        asks_a=asks_a,
+        bids_b=bids_b,
+        asks_b=asks_b,
     )
 
 
@@ -115,6 +134,7 @@ class SpreadPaperEngineTests(unittest.TestCase):
             self.assertAlmostEqual(trade.net_bps, 81.0)
             self.assertAlmostEqual(trade.net_usd, 8.1)
             self.assertTrue(trade.depth_ok)
+            self.assertEqual(trade.fill_price, FILL_PRICE_VWAP)
 
         by_scenario = {trade.scenario: trade for trade in trades}
         self.assertEqual(by_scenario[BOTH_NOW].t_open, 0)
@@ -199,6 +219,22 @@ class SpreadPaperEngineTests(unittest.TestCase):
         self.assertEqual(len(trades), 1)
         self.assertFalse(trades[0].depth_ok)
 
+    def test_depth_ok_uses_sum_of_all_stored_levels(self) -> None:
+        enough = snapshot(
+            0,
+            asks_a=((100.0, 300.0), (100.1, 800.0)),
+            bids_b=((101.0, 1_000.0),),
+            size_a=300.0,
+        )
+        thin = snapshot(
+            0,
+            asks_a=((100.0, 300.0), (100.1, 600.0)),
+            bids_b=((101.0, 1_000.0),),
+            size_a=300.0,
+        )
+        self.assertTrue(depth_ok(SELL_B_BUY_A, enough, 1_000.0))
+        self.assertFalse(depth_ok(SELL_B_BUY_A, thin, 1_000.0))
+
     def test_funding_is_credited_to_short_leg_over_holding_period(self) -> None:
         subject = engine(scenarios=(BOTH_NOW,))
         subject.feed(snapshot(0, fund_a=0.5, fund_b=2.0))
@@ -223,20 +259,84 @@ class SpreadPaperEngineTests(unittest.TestCase):
         self.assertAlmostEqual(trades[0].close_bps, (SIGNAL_ASK_B / SIGNAL_BID_A - 1.0) * 1e4)
 
 
+class FillVwapTests(unittest.TestCase):
+    def test_first_level_is_enough(self) -> None:
+        price, filled = fill_vwap(((100.0, 2_000.0), (101.0, 5_000.0)), 1_000.0)
+        self.assertAlmostEqual(price, 100.0)
+        self.assertAlmostEqual(filled, 1_000.0)
+
+    def test_second_level_completes_the_fill(self) -> None:
+        levels = ((100.0, 300.0), (100.5, 1_000.0))
+        price, filled = fill_vwap(levels, 1_000.0)
+        expected = (300.0 * 100.0 + 700.0 * 100.5) / 1_000.0
+        self.assertAlmostEqual(price, expected)
+        self.assertAlmostEqual(filled, 1_000.0)
+
+    def test_thin_book_returns_the_partial_fill(self) -> None:
+        price, filled = fill_vwap(((100.0, 300.0),), 1_000.0)
+        self.assertAlmostEqual(price, 100.0)
+        self.assertAlmostEqual(filled, 300.0)
+
+    def test_vwap_entry_is_more_conservative_than_top(self) -> None:
+        quote = snapshot(
+            0,
+            asks_a=((100.0, 300.0), (100.1, 10_000.0)),
+            bids_b=((101.0, 10_000.0),),
+        )
+        top_open = entry_spread_bps(SELL_B_BUY_A, quote, fill_price=FILL_PRICE_TOP)
+        vwap_open = entry_spread_bps(SELL_B_BUY_A, quote, fill_price=FILL_PRICE_VWAP)
+        buy_vwap = (300.0 * 100.0 + 700.0 * 100.1) / 1_000.0
+        expected = (101.0 / buy_vwap - 1.0) * 1e4
+
+        self.assertAlmostEqual(top_open, 100.0)
+        self.assertAlmostEqual(vwap_open, expected)
+        self.assertLess(vwap_open, top_open)
+
+        subject = engine(scenarios=(BOTH_NOW,))
+        subject.feed(quote)
+        trades = subject.feed(close_snapshot(1))
+        self.assertEqual(len(trades), 1)
+        self.assertAlmostEqual(trades[0].open_bps, expected)
+
+    def test_old_snapshot_without_levels_falls_back_to_top(self) -> None:
+        quote = snapshot(0)
+        for fill_price in (FILL_PRICE_VWAP, FILL_PRICE_TOP):
+            self.assertAlmostEqual(
+                entry_spread_bps(SELL_B_BUY_A, quote, fill_price=fill_price),
+                (SIGNAL_BID_B / SIGNAL_ASK_A - 1.0) * 1e4,
+            )
+
+
 class VenueParserTests(unittest.TestCase):
-    def test_parse_okx_tickers_and_instruments(self) -> None:
-        tickers = json.loads(
+    def assert_levels(self, actual: Sequence[tuple[float, float]], expected: Sequence[tuple[float, float]]) -> None:
+        self.assertEqual(len(actual), len(expected))
+        for (actual_px, actual_usd), (expected_px, expected_usd) in zip(actual, expected):
+            self.assertAlmostEqual(actual_px, expected_px)
+            self.assertAlmostEqual(actual_usd, expected_usd)
+
+    def test_parse_okx_books_and_instruments(self) -> None:
+        books = json.loads(
             """
             {
               "code": "0",
-              "data": [
-                {"instId": "INIT-USDT-SWAP", "bidPx": "1.5", "askPx": "1.6", "bidSz": "10", "askSz": "20"},
-                {"instId": "BROKEN-USDT-SWAP", "bidPx": "1.5"}
-              ]
+              "data": [{
+                "asks": [
+                  ["100.1", "10", "0", "2"],
+                  ["100.2", "5", "0", "1"],
+                  ["100.3", "1", "0", "1"]
+                ],
+                "bids": [
+                  ["100.0", "8", "0", "3"],
+                  ["99.9", "4", "0", "1"]
+                ]
+              }]
             }
             """
         )
-        self.assertEqual(parse_okx_tickers(tickers), {"INIT-USDT-SWAP": (1.5, 1.6, 10.0, 20.0)})
+        bids, asks = parse_okx_books(books, ct_val=2.0, depth_levels=2)
+        self.assert_levels(bids, ((100.0, 1_600.0), (99.9, 799.2)))
+        self.assert_levels(asks, ((100.1, 2_002.0), (100.2, 1_002.0)))
+        self.assertEqual(len(asks), 2)
 
         instruments = json.loads(
             """
@@ -277,13 +377,21 @@ class VenueParserTests(unittest.TestCase):
             {
               "coin": "INIT",
               "levels": [
-                [{"px": "1.50", "sz": "100", "n": 1}],
-                [{"px": "1.51", "sz": "200", "n": 2}]
+                [
+                  {"px": "1.50", "sz": "100", "n": 1},
+                  {"px": "1.49", "sz": "200", "n": 2}
+                ],
+                [
+                  {"px": "1.51", "sz": "200", "n": 2},
+                  {"px": "1.52", "sz": "300", "n": 3}
+                ]
               ]
             }
             """
         )
-        self.assertEqual(parse_hl_l2_book(book), (1.5, 1.51, 100.0, 200.0))
+        bids, asks = parse_hl_l2_book(book, depth_levels=2)
+        self.assert_levels(bids, ((1.5, 150.0), (1.49, 298.0)))
+        self.assert_levels(asks, ((1.51, 302.0), (1.52, 456.0)))
 
         contexts = json.loads(
             """
@@ -317,6 +425,34 @@ class ReplayTests(unittest.TestCase):
             for row in rows:
                 writer.writerow(row.to_csv_row())
 
+    def _write_legacy_quotes(self, quotes_dir: Path) -> None:
+        quotes_dir.mkdir(parents=True)
+        rows = [
+            snapshot(0),
+            snapshot(1),
+            close_snapshot(2),
+        ]
+        with (quotes_dir / "2026-12-11.csv").open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=LEGACY_QUOTE_COLUMNS)
+            writer.writeheader()
+            for row in rows:
+                data = row.to_csv_row()
+                writer.writerow({column: data[column] for column in LEGACY_QUOTE_COLUMNS})
+
+    def _config(self, root: Path, **overrides: Any) -> Any:
+        config_path = root / "config.json"
+        payload = {
+            "coins": [{"coin": "TEST", "okx_inst_id": "TEST-USDT-SWAP", "hl_coin": "TEST"}],
+            "enter_bps": [20],
+            "out": str(root / "unused"),
+        }
+        payload.update(overrides)
+        config_path.write_text(json.dumps(payload), encoding="utf-8")
+        return load_config(config_path)
+
+    def _load_trades(self, path: Path) -> list[dict[str, Any]]:
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
     def test_replay_is_deterministic_and_uses_trade_interface(self) -> None:
         expected_fields = {
             "coin",
@@ -337,23 +473,13 @@ class ReplayTests(unittest.TestCase):
             "notional_usd",
             "net_usd",
             "depth_ok",
+            "fill_price",
         }
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             quotes_dir = root / "quotes"
             self._write_quotes(quotes_dir)
-            config_path = root / "config.json"
-            config_path.write_text(
-                json.dumps(
-                    {
-                        "coins": [{"coin": "TEST", "okx_inst_id": "TEST-USDT-SWAP", "hl_coin": "TEST"}],
-                        "enter_bps": [20],
-                        "out": str(root / "unused"),
-                    }
-                ),
-                encoding="utf-8",
-            )
-            config = load_config(config_path)
+            config = self._config(root)
 
             out_one = root / "out-one"
             out_two = root / "out-two"
@@ -370,6 +496,7 @@ class ReplayTests(unittest.TestCase):
             for trade in trades:
                 self.assertEqual(set(trade), expected_fields)
                 self.assertEqual(trade["exit_reason"], CONVERGED)
+                self.assertEqual(trade["fill_price"], FILL_PRICE_VWAP)
             self.assertEqual(
                 sorted(trade["scenario"] for trade in trades),
                 sorted(SCENARIOS),
@@ -381,6 +508,107 @@ class ReplayTests(unittest.TestCase):
                 [path.read_bytes() for path in first_quotes],
                 [path.read_bytes() for path in second_quotes],
             )
+
+    def test_legacy_csv_without_level_columns_matches_top(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            quotes_dir = root / "quotes"
+            self._write_legacy_quotes(quotes_dir)
+
+            vwap_out = root / "vwap"
+            top_out = root / "top"
+            run_replay(self._config(root), quotes_dir, vwap_out)
+            run_replay(self._config(root, fill_price=FILL_PRICE_TOP), quotes_dir, top_out)
+
+            vwap_trades = self._load_trades(vwap_out / "trades.jsonl")
+            top_trades = self._load_trades(top_out / "trades.jsonl")
+            self.assertEqual(len(vwap_trades), 3)
+            for trade in vwap_trades:
+                self.assertEqual(trade["fill_price"], FILL_PRICE_VWAP)
+            for trade in vwap_trades:
+                trade.pop("fill_price")
+            for trade in top_trades:
+                trade.pop("fill_price")
+            self.assertEqual(vwap_trades, top_trades)
+
+    def test_gzip_quotes_are_read_back_with_levels(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            quotes_dir = root / "quotes"
+            quotes_dir.mkdir(parents=True)
+            rows = [
+                snapshot(
+                    0,
+                    asks_a=((100.0, 300.0), (100.1, 900.0)),
+                    bids_b=((101.0, 1_200.0),),
+                ),
+                close_snapshot(2),
+            ]
+            with gzip.open(
+                quotes_dir / "1970-01-01.csv.gz", mode="wt", encoding="utf-8", newline=""
+            ) as handle:
+                writer = csv.DictWriter(handle, fieldnames=QUOTE_COLUMNS)
+                writer.writeheader()
+                for row in rows:
+                    writer.writerow(row.to_csv_row())
+
+            loaded = load_quote_dir(quotes_dir)
+            self.assertEqual([item.ts for item in loaded], [0, 2])
+            self.assertEqual(loaded[0].asks_a, ((100.0, 300.0), (100.1, 900.0)))
+            self.assertEqual(loaded[0].bids_b, ((101.0, 1_200.0),))
+            self.assertEqual(loaded[1].asks_a, ())
+
+    def test_quote_writer_compresses_previous_day(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            writer = QuoteWriter(root, append=False)
+            writer.write(snapshot(0))
+            writer.write(snapshot(86_400))
+            writer.close()
+
+            quotes_dir = root / "quotes"
+            self.assertFalse((quotes_dir / "1970-01-01.csv").exists())
+            self.assertTrue((quotes_dir / "1970-01-01.csv.gz").exists())
+            self.assertTrue((quotes_dir / "1970-01-02.csv").exists())
+            self.assertEqual([item.ts for item in load_quote_dir(quotes_dir)], [0, 86_400])
+
+    def test_report_reads_trades_with_fill_price(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subject = engine(scenarios=(BOTH_NOW,))
+            subject.feed(snapshot(0))
+            trades = subject.feed(close_snapshot(1))
+            path = root / "trades.jsonl"
+            path.write_text(
+                "\n".join(json.dumps(trade.to_dict()) for trade in trades) + "\n",
+                encoding="utf-8",
+            )
+
+            loaded, skipped = report_module.load_trades(path)
+            report = report_module.build_report(loaded)
+            self.assertEqual(skipped, 0)
+            self.assertEqual(
+                sum(row.summary.trades for row in report.by_day),
+                len(trades),
+            )
+            self.assertIn("笔数", report_module.render_text(report))
+
+
+class QuoteRoundTripTests(unittest.TestCase):
+    def test_csv_row_round_trips_levels(self) -> None:
+        original = snapshot(
+            0,
+            bids_a=((99.99, 2_500.0),),
+            asks_a=((100.0, 300.0), (100.1, 900.0)),
+            bids_b=((101.0, 1_200.0),),
+            asks_b=((101.01, 500.0), (101.02, 600.0)),
+        )
+        row = {key: str(value) for key, value in original.to_csv_row().items()}
+        parsed = snapshot_from_csv_row(row)
+        self.assertEqual(parsed.bids_a, original.bids_a)
+        self.assertEqual(parsed.asks_a, original.asks_a)
+        self.assertEqual(parsed.bids_b, original.bids_b)
+        self.assertEqual(parsed.asks_b, original.asks_b)
 
 
 if __name__ == "__main__":
