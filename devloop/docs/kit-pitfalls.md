@@ -36,7 +36,7 @@
 - kinds: code,ops
 - symptom: 按 `git branch --list` 比对多出 `* main` 而失败；一次 fetch 多个分支后 FETCH_HEAD 是另一个分支。
 - cause: branch 的显示格式随配置和当前分支变；FETCH_HEAD 多分支时顺序不固定。
-- fix: 比对用 `git for-each-ref --format=%(refname:short)` 这类底层命令；取分支用 `origin/<分支>` 或提交号；换文件后用 git hash-object <文件> 对比 git rev-parse <提交>:<路径> 核对内容。
+- fix: 比对用 git for-each-ref --format=%(refname:short) 这类底层命令；取分支用 origin/<分支> 或提交号；目标分支/提交 fetch 报 not our ref 时先 git ls-remote 核对 origin，确实没有就交回派发方重推或给可取的提交号，不用本地过期跟踪 ref；换文件后用 git hash-object <文件> 对比 git rev-parse <提交>:<路径> 核对内容
 - guard: 脚本和测试里不解析 git 给人看的输出。
 
 ## K-140 Python 测试三坑
@@ -54,5 +54,5 @@
 - kinds: code,dispatch
 - symptom: 只改了主文件和主测试，另一个测试文件锁着旧行为而失败；计划点名的文件不在范围里，照做就越界。
 - cause: 没全仓搜被改的函数、消息、命令名，漏了锁旧行为的测试和其他调用方。
-- fix: 开工前全仓 grep 被改的函数名、消息前缀、写死的命令表；删接口或去参数时同时 grep 客户端副本和 mock 调用点；不在范围里的停下交回派发方。
+- fix: 开工前全仓 grep 被改的函数名、消息前缀、写死的命令表；改命令的必填参数或输出字段时，同样 grep 其它测试文件里的调用点；删接口或去参数时同时 grep 客户端副本和 mock 调用点；不在范围里的停下交回派发方
 - guard: 派任务和开工都按 grep 结果定范围，不凭印象挑文件。
