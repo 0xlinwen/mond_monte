@@ -66,7 +66,7 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 | `install_secret` | 远程配置令牌：`assignee`、`name` 必填，在任务线程发签名留言（正文即内容）；桥写进执行端 `~/.config/devloop/task-secrets/<名字>`，不建克隆（见设备桥“任务只读令牌”）。 |
 | `amend_task` | 改已派任务的已签字段（`plan`、`acceptance`、`scope`、`verify`、`title`、`summary`、`assignee` = 改派）：整份重签，执行端验签后按新内容继续（见框架仓库的[改已派任务](https://github.com/0xlinwen/devloop/blob/main/devloop/docs/specs/改已派任务.md)）。 |
 | `run_review` | 给送审任务开独立审查（原执行者新会话、只读、免审），结论发回任务线程只作参考；`branch`/`commit` 换分支，自记任务写 `reviewer`。 |
-| `audit` | 记审计 `approved` / `changes_requested`（带 `head_sha`），结论自动记进度。 |
+| `audit` | 记审计 `approved` / `changes_requested`（带 `head_sha`），结论自动记进度；返工意见点名的文件不在 scope 时返回 `warning`，提示用 `amend_task` 加进 scope（只警告，审计照常记）。意见里只写文件名（如 `runner.py`）也算点名：scope 里没有一项以 `/<文件名>` 结尾或等于它就警告。 |
 | `close_task` | 带合并提交号置 done；没有 approved 审计会被拒；`plan_step` 顺带勾规划步骤。 |
 | `ship` | 合并流水线（同 `devctl ship`），见下“合并”；`json` 给全文，`batch` 一起合，`ready` + `limit` 自动选。 |
 | `cancel_task` | 取消未结束任务（`id`、`reason` 必填）：最终决定，桥停执行者、先把未提交改动导出 `artifacts/<号>/uncommitted.patch`、没推送的提交导出 `unpushed-*.patch`，再删本地克隆和分支；导不出才保留副本。 |
