@@ -99,6 +99,15 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 - 改代码的任务 `scope` 要带 `devloop/architecture.json`：改了场景引用的函数名、文件搬家或删文件，`test_arch` 的 `test_architecture_up_to_date` 会挂。
 - 任务偏大是关卡：看代码文件数（去掉测试、文档、配置）、验收条数（含 `make verify`、`测试通过`、`verify 通过` 的条目不数）。代码文件超过 6 个或验收超过 3 条要 `split_reason`，为空拒派，填了照常派出、理由拼进 summary（进签名）并仍带一行偏大说明。模块数只提示：跨模块照常派出，结果带“涉及模块：…”一句（`arch.modules_of` 读 `devloop/architecture.json`），不拒派、不要理由。命令、免审、配置令牌任务不查。是否拆按是否互不依赖判断。
 
+## 开工分段与用时
+
+开工状态行里的“开工分段”（例如 `devctl T-x in_progress：…；开工分段：代码就绪 +Ns、领到 +Ns、已启动 +Ns`）从任务真正能开工的那一刻起算，起点取三者最晚：任务的 `created_at`、`deps_done_at`（最后一个依赖完成时 devhub 推的 `task.deps_ready`）、最近一条 `changes_requested` 审计的 `created_at`。这几项跟着事件记在本机，开工时不再回查 devhub；旧记录缺 `created_at` 才退回一次远程任务。
+
+- 有依赖时另列 `等依赖 N 分`（N = 依赖完成时间 − 任务 `created_at`），返工任务另列 `返工起点：审计后`。
+- 等依赖的命令任务收到 `task.deps_ready` 后直接用事件里的任务快照再领一次，依赖满足就执行；本机 entry 记 `deps_ready_at` 表示收到过（兼容轮询看到它就可以收掉）。没有任务快照才回查一次。
+- 缺这些字段的旧 devhub 仍照常开工：分段退回任务 `created_at`，不报错、不挡推 `in_progress`。
+- `[用时]` 里按起点算的等待用同一口径，不把等依赖和返工前的时间重复算进去。
+
 ## 监视（watch）
 
 等执行端用 `devloop/bin/hub watch --workspace <工作区> --task <任务号>`（后台跑，`> /tmp/watch.log 2>&1 &`，再 `tail -f` 看）：常驻逐行打新进度、送审、卡住、久没动静、待回复，以及和 MCP `pending` 同一批的补报异常（如已结束未收尾、待开始没人领）；`[心跳]`、`[用时]` 不输出（`[用时]` 一行带开工分段：拉到 / 排队 / 代码就绪 / 已启动；送审那行末尾带收尾分钟），推送立刻查，断线自动重连。
