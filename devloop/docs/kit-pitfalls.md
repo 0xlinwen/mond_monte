@@ -17,9 +17,9 @@
 - tags: sandbox,沙箱,权限,devctl
 - kinds: code,ops,curator
 - symptom: 写家目录、`git config --global`、sudo、ps、再起一层沙箱时报 Operation not permitted；devctl 写记忆报 `state/.lock` PermissionError。
-- cause: 执行者跑在只允许写本次工作目录的沙箱里，家目录、主仓库 state、系统能力都被拒。
-- fix: 只改工作目录里的文件；家目录配置改走桥读的仓库配置（devloop/config/network.json）；装工具、看进程的交所有者在终端做，或 blocked 写明缺什么；devctl 改记忆加 `--root "$PWD/devloop"`（绝对路径），`lean done` 不加 `--root`；常驻进程只用 devloop install（launchd）或终端起；codex 用可写 CODEX_HOME（软链 config.toml/auth.json，不读内容）加 --dangerously-bypass-approvals-and-sandbox；traceroute 改 ping -m TTL 逐跳；devctl 确实写不了时按原格式直接编辑 knowledge/PITFALLS.md（字段单行、更新 updated）再跑 devctl check。
-- guard: 报 Operation not permitted 就停，不换着法子重试。
+- cause: 执行者会话的 bash 沙箱是客户端的，只允许写本次工作目录，家目录、主仓库 state、系统能力都被拒；命令任务是桥的沙箱（本仓库配置），已放开读 ~/.devloop/logs。
+- fix: 只改工作目录里的文件；家目录配置改走桥读的仓库配置（devloop/config/network.json）；装工具、看进程的交所有者在终端做（命令任务里 ps 也被拒、pgrep 未测通：CLD-2298 的 PS_FAILED / PGREP_FAILED），或 blocked 写明缺什么；桥日志派发方用命令任务跑 `grep -h 主循环 ~/.devloop/logs/*/task.log` 或 `tail -n 40 ~/.devloop/logs/*/task.log`（CLD-2321 实测可读）；devctl 改记忆加 `--root "$PWD/devloop"`（绝对路径），`lean done` 不加 `--root`；常驻进程只用 devloop install（launchd）或终端起；codex 用可写 CODEX_HOME（软链 config.toml/auth.json，不读内容）加 --dangerously-bypass-approvals-and-sandbox；traceroute 改 ping -m TTL 逐跳；devctl 确实写不了时按原格式直接编辑 knowledge/PITFALLS.md（字段单行、更新 updated）再跑 devctl check。
+- guard: 报 Operation not permitted 就停，不换着法子重试；命令任务查桥日志用 grep / tail，看进程 ps 被拒、pgrep 未测通，仍交所有者终端。
 
 ## K-138 devctl 路径一律给绝对路径
 - module: global
