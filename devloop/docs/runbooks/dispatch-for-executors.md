@@ -110,14 +110,14 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 
 ## 监视（watch）
 
-等执行端用 `devloop/bin/hub watch --workspace <工作区> --task <任务号>`（后台跑，`> /tmp/watch.log 2>&1 &`，再 `tail -f` 看）：常驻逐行打新进度、送审、卡住、久没动静、待回复，以及和 MCP `pending` 同一批的补报异常（如已结束未收尾、待开始没人领）；`[心跳]`、`[用时]` 不输出（`[用时]` 一行带开工分段：拉到 / 排队 / 代码就绪 / 已启动；送审那行末尾带收尾分钟），推送立刻查，断线自动重连。
+派发方监视用 `devloop/bin/hub watch --workspace <工作区> --alerts`（后台跑，`> /tmp/watch.log 2>&1 &`，再 `tail -f` 看）：只打上报频道的留言（每个执行端一条线程都看）（`[桥告警]` 原样、其它“上报 …”）和任务转送审 / 卡住（“待审 …”“卡住 …”），启动时取一次基线，之后只按事件推送出行（不轮询列表，断线按游标回放），同一项只打一次，不读进度文字；断线自动重连，`--timeout S` 到点退出（一行都没输出时退出码 3）。要看某个任务的进度仍用 `--task <任务号>`（默认只推送审 / 卡住 / 失败 / 完成，进度加 `--only progress`；`[心跳]`、`[用时]` 不输出）。
 
 派发方按自己跑在哪挂监视（走 devhub 长连接推送，不用定时查）：
 - 本机常驻的派发方（自己的电脑、服务器上一直开着的会话）：`hub watch` 常驻跑着、逐行看就行，不用别的。
 - 云端会话派发方（会话不常驻、后台任务最长 2 小时、容器闲置会被回收）：`hub watch` 不会因为一件事就退出，接 `| tail` 放后台什么都收不到。要写成“收到第一条事件就退出”，靠后台任务结束唤醒会话；醒来先查看板补挂上之前已有的事、处理完再重挂：
 
   ```bash
-  coproc W { exec devloop/bin/hub watch --workspace <工作区> 2>&1; }
+  coproc W { exec devloop/bin/hub watch --workspace <工作区> --alerts 2>&1; }
   IFS= read -r line <&"${W[0]}" && echo "$line"; kill "$W_PID"
   ```
 
@@ -144,6 +144,8 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 - `ship --batch --merged` 要把 main 上这批之外新合并的任务一起写进 batch（有别的提交就停并列出）；全量没过时这批一个都不关（停在关任务之前），PR 已合不等于任务已关：事后按任务号 `get_task` / `pending` 核对云端状态再重跑。
 
 ## 发布后：不派金丝雀
+
+改了任务线或 devctl 的发布后，跑一次 `devloop/bin/hub selftest rework --workspace <工作区> --assignee <执行端>`：自动派文档探针、要求返工一轮、核对第 2 轮接原会话，再取消探针（退出码 0 通过 / 1 失败 / 4 超时）。
 
 发布后不派金丝雀；下一个真任务的开工行带 kit 版本（`devctl T-x in_progress：kit <版本> · 标题`），那个任务因框架问题失败就停止给这台派任务、先修框架。
 
