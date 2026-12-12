@@ -35,7 +35,7 @@
 **合并前**
 
 - 派发方代码落后：`devctl ship` 开头先同步 origin/main（fetch → 本地 main 只快进；本地 main 有 origin/main 上没有的提交、已分叉、快进不了就停，不自动 merge / reset，什么都不合）；MCP 的 `ship` 按进程加载时的 HEAD 判（不热加载），落后就停（“派发方代码落后 origin/main N 个提交：git merge origin/main（不是 --ff-only）后重连 MCP”）；合并后只差刚合的那几个 PR 不算落后。
-- 送审分支与提交：`branch` / `commit` 参数 > 自记任务（origin 上最新提交正好是唯一一条独立审计提交的那条分支）> 桥写的“分支 X 提交 Y” > `track` 关联的分支。
+- 送审分支与提交：`branch` / `commit` 参数 > 自记任务（origin 上最新提交正好是唯一一条独立审计提交的那条分支）> 桥写的“分支 X 提交 Y”里的分支 X（按 origin 当前头合，不用进度里的提交 Y：派发方之后可能补过提交）> `track` 关联的分支。
 - 独立审计只有一条规则（`ship.audit_gap`，ship、`ship --ready`、`devctl wip` 共用）：最新一条独立审计是通过，且审的就是要合的分支头。派发任务取 devhub 里执行者以外的人记的、id 最大的审计（自己排，不靠 devhub 给的顺序）；自记任务取进度里最新一条 `独立审计通过：<提交号 12–40 位>`（整条进度以它开头、前面只许空白，“未独立审计通过：…”、引述、句中提到都不算；带 `step` 记也不加前缀），ship 在仓库里解析成完整 40 位再比；devhub 审计的 `head_sha` 也只认 40 位全等。审计之后又有提交就停、重审新的头；面板状态不影响判定；`run_review` 审查任务本身不算。
 - 审查等级：任务 refs 里 `review_level`（缺省 medium）是声明等级，ship 按改动路径算实际等级（`actual_level`，只升不降）；实际为低（只改知识 / 文档 / 规划 / 测试）不查独立审计，输出“低：免审（全量随批）”，全量随批跑；中、高照旧。远程 ship 不跑 git、算不了改动路径，仍要审计。
 - 审查时 `get_task` 的 `changes`：`files` 最多 50 个（`files_total` 是总数）、`removed_tests` 每文件最多 30 个（`removed_tests_total` 是总数），拿不到送审分支时只给 `changes_note`。
