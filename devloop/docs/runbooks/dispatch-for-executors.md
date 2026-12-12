@@ -230,7 +230,7 @@ devloop/bin/hub call discussion '{"action": "archive", "id": "DSC-0001"}'       
 
 ## 执行者精简模式（唯一的执行方式）
 
-桥在每个任务的独立克隆里起执行者，执行端 MCP 只有 `report`、`peek`、`memory_context`。收尾核对用一条 `python3 tests/run.py`（自带 lint、按改动选测试、diff --stat），不用分几轮跑。执行者只改代码、只跑相关测试，做完 `devloop/bin/devctl lean done "<说明>" [--anomaly "…"] [--durable "…"] [--blocked "…"] [--kind input|failed]` 一条命令提交并写 summary；合 main、verify、勾验收、交接、送审由桥的程序收尾做；细节见设备桥“主管与更新”。
+桥在每个任务的独立克隆里起执行者，执行端 MCP 只有 `report`、`peek`、`memory_context`。收尾核对用一条 `python3 tests/run.py test_a test_b`（点名相关测试；自带改动文件的 lint、并上按改动选出的测试、最后打 diff --stat），不用分几轮跑；执行者任务里不带测试名会被拒（全量归派发方）。执行者只改代码、只跑相关测试，做完 `devloop/bin/devctl lean done "<说明>" [--anomaly "…"] [--durable "…"] [--blocked "…"] [--kind input|failed]` 一条命令提交并写 summary；合 main、verify、勾验收、交接、送审由桥的程序收尾做；细节见设备桥“主管与更新”。
 
 ## 本地派发方一次性配置（所有者在自己的普通终端里做；agent 不读、不转述私钥和令牌）
 
