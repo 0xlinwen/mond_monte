@@ -126,6 +126,32 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 
 巡检一条命令出结论：`devloop/bin/hub patrol [--workspace <工作区> ...] [--thread <工作区>#THR-xxxx ...] [--hours 4] [--json]`；每项一行“正常：…”/“要处理：…”，退出码 0 正常、1 要处理、2 连不上 devhub。
 
+## 每小时汇报（hub report）
+
+有任务在跑时每小时给所有者一条进度，没活动不打扰：
+
+```bash
+devloop/bin/hub report --workspace /acme/repo --since 1h
+devloop/bin/hub report --workspace /acme/repo --since 1h --proposals /tmp/report-proposals.md --send
+```
+
+固定内容：窗口内合并 / 关闭的任务（号、标题、合并提交）、进行中 / 待审 / 卡住、关键用时（派出→拉到、会话、收尾、返工轮，各列中位和最大，返工轮带是否接原会话）、待你定；有信号时再加“我想调整的”。窗口内没有任何任务在跑、没有合并、没有待审 / 卡住时不生成，退出码 3。
+
+信号（窗口内，按这个顺序）：同一返工标签 ≥2、同一慢步骤告警 ≥2、命令任务 blocked ≥2、上报线程有派发方没处理的留言、PR 标题含“撤回”/“Revert”、规划里能派没派。最后一条指：进行中的规划里有未勾步骤，没有未关闭任务挂着（按 `plan_step` 关联），依赖的步骤都已勾或已派，且规划文件 10 分钟没改；它读派发方本机的 `track-current` 状态和当前仓库检出的 `plans/`，在别的机器或没有本机状态时不会出这条。
+
+`--proposals` 每个信号一行：`<信号>：<问题>；<改法>；<代价>`，或 `<信号>：不提：<原因>`；“能派没派”只认 `已派 <任务号>` 或 `不派：<原因>`。六种写法（行首的 `·` 可留可去，草稿里的行可以直接粘回去）：
+
+```text
+返工标签 [做法不当]：同一原因返工两次；把规格里那段写清；多花 10 分钟
+慢步骤 runner：主循环每轮慢；把拉取拆出去；多一次往返
+命令任务 blocked：连续两条命令失败；补白名单；等一次配置
+上报线程待处理留言：执行端上报后没人回；排一次处理；占用一次会话
+PR 撤回：有人在撤回合并；先问原因；晚合并一轮
+能派没派 派发方工具与检查点#6：第 6 步一直没派；已派 CLD-2430
+```
+
+有信号缺条时 `--send` 不发、列出缺哪几条、退出码 2；不带 `--send` 只打印草稿和缺的信号。发送走 `notify_owner` 同一通道（Lark）。
+
 ## 合并（ship）
 
 核对规则（审计关、试合、全量、合并后证明）见 `docs/runbooks/closeout-gates.md`“合并关口”，这里只列怎么用。
@@ -240,6 +266,7 @@ devloop/bin/hub trust add mac.pub.pem --name mac --workspaces '/acme/*' --assign
 
 ## 出问题怎么查
 
+- 查任务为什么慢、两轮各多久：用 `run_command` 跑 `devloop/bin/devctl task trace <号>`（要机器读加 `--json`，桥日志只看最后 N 行加 `--log-lines N`），一条命令出进度、journal、桥日志、每轮分段和会话标签。
 - “没有派发方令牌”：设 `DEVHUB_TOKEN` 或写进 `dispatch.env`（不要打印内容）；连不上 devhub / `handshake_failed`：地址或令牌不对；同一工具连续失败 5 次暂停 10 分钟。
 - MCP 调用超时（连接断、等回复超时）：任务可能已经建好、改动已经落地，重试前先 `get_task` / `pending` 查一下再重派，别多出一条。
 - 看不到 `devloop` 工具：确认在仓库根目录打开、已同意加载，手动跑 `devloop/bin/hub mcp` 看 stderr。
