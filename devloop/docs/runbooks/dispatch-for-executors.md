@@ -57,7 +57,7 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 
 | 工具 | 做什么 / 非自明参数 |
 | --- | --- |
-| `pending` | 送审、卡住（`kind`）、久没动静（`why: quiet` 带 minutes，只报）、待回复；不填 `workspace` 列本会话范围。 |
+| `pending` | 送审、卡住（`kind`）、久没动静（`why: quiet` 带 minutes，只报）、待回复，以及补报的异常（如 `closeout_stuck` 已结束未收尾、`unclaimed` 待开始没人领）；不填 `workspace` 列本会话范围。 |
 | `set_scope` | 改本会话范围：`workspaces: ["/acme/a"]`，`["*"]` 恢复全部；不填返回当前范围。 |
 | `list_tasks` / `get_task` | 列表（可按状态筛）/ 详情（状态、进度、审计、送审分支和提交号、门禁）；送审任务另给 `changes`（`files`、`out_of_scope`、`removed_tests`）。 |
 | `dispatch_task` | 派任务：`title`、`plan`、`acceptance`、`scope`、`verify` 必填、自动签名；`assignee` 不填用项目默认设备；参数见下。 |
@@ -101,7 +101,7 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 
 ## 监视（watch）
 
-等执行端用 `devloop/bin/hub watch --workspace <工作区> --task <任务号>`（后台跑，`> /tmp/watch.log 2>&1 &`，再 `tail -f` 看）：常驻逐行打新进度、送审、卡住、久没动静、待回复；`[心跳]`、`[用时]` 不输出，推送立刻查，断线自动重连。
+等执行端用 `devloop/bin/hub watch --workspace <工作区> --task <任务号>`（后台跑，`> /tmp/watch.log 2>&1 &`，再 `tail -f` 看）：常驻逐行打新进度、送审、卡住、久没动静、待回复，以及和 MCP `pending` 同一批的补报异常（如已结束未收尾、待开始没人领）；`[心跳]`、`[用时]` 不输出，推送立刻查，断线自动重连。
 
 派发方按自己跑在哪挂监视（走 devhub 长连接推送，不用定时查）：
 - 本机常驻的派发方（自己的电脑、服务器上一直开着的会话）：`hub watch` 常驻跑着、逐行看就行，不用别的。
