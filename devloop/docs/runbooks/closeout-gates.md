@@ -122,7 +122,7 @@ git fetch origin && git merge origin/main
 
 - `close_task` 没有 approved 审计；`dispatch_task` 缺 title / plan / acceptance / scope / verify（命令任务 `run_command` 只要 title / assignee / verify）；`size: "large"` 没有存在的 `plan_step`
   （规划缺同名 `.svg`、普通任务的 `plan_step` 写错只提醒）。
-- `dispatch_task` / `amend_task` 的字段超 devhub 上限（title 200、summary 500、plan / acceptance / verify 每条 500 且最多 20 条、scope 每条 200）：签名前直接拒，报字段和实测字数。
+- `dispatch_task` / `amend_task` 的字段超 devhub 上限（title 200、summary 500、plan / acceptance / verify 每条 800 且最多 20 条、scope 每条 200）：签名前直接拒，报字段和实测字数。
 - `devctl check` 的错误与警告分级见 `PROTOCOL.md`“恢复”。
 - 删掉了基线已有的测试（`test*.py` 里的 `def test_` 或整个测试文件），而任务 scope 没有明确写出该测试文件：`task done` 拒绝并列出文件与测试名（`auto_scope` 的 `tests/` 不算授权）；scope 写明该文件就放行。
 - 交接文件里有像密钥/令牌的内容：`task handoff` 与 `task done` 都拒（绕过 handoff 直接写 `state/handoffs/` 也拦）。
