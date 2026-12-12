@@ -135,6 +135,7 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 1. `ship <任务>`（可带 `devhub: <devhub 分支>`）：先查派发方代码不落后 origin/main（MCP 不热加载，落后就停，`git merge origin/main` 后重连 MCP），再过独立审计关，试合进最新 main 并跑全量，过了推 `merge/<任务号小写>`，输出“可以开 PR：merge/<id> → main”。
 2. 开 PR `merge/<id>` → main，用 merge commit 合并（不 squash）。
 3. `ship <任务> merged: <合并提交或 PR 号>`（devhub 也合了带 `devhub_merged`）：核对只有审过的代码、查测过没有，再派部署 → 关任务 → 发 kit（内容变了才发）→ 不派金丝雀。
+- 试合和最新 main 冲突：分支上都是执行端的提交就自动退回执行端（`changes_requested`，意见第一行 `[合 main]`，只合 main、不算返工）；分支上有派发方补的提交（作者不是 `devctl` / `devloop-bridge`）不退回：执行端推不上远端头（CLD-2433），停在“分支上有派发方的提交 <提交号>”，派发方自己 `git merge origin/main`，推到自己的分支后用 `--branch` 重新 ship。
 - 只合了 devhub、没有 devloop 任务要合：`devctl ship --devhub-merged <devhub 的 40 位合并提交> --for-task <自记任务>` 只派部署（只改文档 / 测试不派；`--dry-run` 只说会派什么），不合 devloop、不跑全量、不关任务、不发 kit。MCP 的 `ship` 只给 `devhub_merged` 时走同一条路；远程模式仍拒绝它。
 
 `dry_run` 只说会做什么；批量 `ship batch: [A, B, C]` 只跑一次全量，之后 `ship batch: ["A=<PR>", "B=<PR>"]` 逐个关；`ready: true, limit: N` 自动选审过的。
