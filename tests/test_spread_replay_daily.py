@@ -19,6 +19,7 @@ from monte.spread_replay.archive import (
     ArchiveError,
     DayLayout,
     DaySeries,
+    Window,
     archive_day_dir,
     day_start_ns,
     load_day,
@@ -183,18 +184,91 @@ class ArchiveTests(unittest.TestCase):
             write_day_archive(root, NEXT_DAY, {("binance", "BTC"): make_series(200.0)}, LAYOUT)
             start = day_start_ns(DAY) + GRID_NS
             end = day_start_ns(NEXT_DAY) + 5 * GRID_NS
-            with mock.patch(
-                "monte.spread_replay.archive.load_day", wraps=load_day
-            ) as load, mock.patch(
+            from monte.spread_replay import archive
+
+            with mock.patch.object(
+                archive, "_read_npz", wraps=archive._read_npz
+            ) as read, mock.patch(
                 "monte.spread_replay.ingest.SignalSampling.run"
             ) as sampler:
                 window = load_window(root, start, end, LAYOUT, venues={"binance"}, coins={"BTC"})
-            self.assertEqual(load.call_count, 2)
+                self.assertEqual(read.call_count, 0)
+                self.assertEqual(len(window), (end - start) // GRID_NS + 1)
+                values = window.series[("binance", "BTC")]["pfn_bid"]
+            self.assertEqual(read.call_count, 2)
             sampler.assert_not_called()
-            self.assertEqual(len(window), (end - start) // GRID_NS + 1)
-            values = window.series[("binance", "BTC")]["pfn_bid"]
             self.assertEqual(values[0], np.float32(100.0))
             self.assertEqual(values[-1], np.float32(204.0))
+
+    def test_lazy_window_matches_materialized_report(self) -> None:
+        from monte.spread_replay import archive
+        from monte.spread_replay.analytics import ReplayConfig
+        from monte.spread_replay.report import build_report
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for day, base in ((DAY, 100.0), (NEXT_DAY, 300.0)):
+                write_day_archive(
+                    root,
+                    day,
+                    {
+                        ("binance", "BTC"): make_series(base),
+                        ("binance", "ETH"): make_series(base + 10.0),
+                        ("okx", "BTC"): make_series(base + 100.0),
+                        ("okx", "ETH"): make_series(base + 110.0),
+                        ("okx", "SOL"): make_series(base + 120.0),
+                    },
+                    LAYOUT,
+                )
+            start = day_start_ns(DAY) + GRID_NS
+            end = day_start_ns(NEXT_DAY) + 5 * GRID_NS
+            window = load_window(root, start, end, LAYOUT)
+            replay_config = ReplayConfig(
+                venues=("binance", "okx"),
+                min_common_coins=1,
+                taker_bps={"binance": 5.0, "okx": 5.0},
+                latency_ms={"binance": 100.0, "okx": 100.0},
+            )
+            lazy = window.series
+            eager = Window(
+                grid_ms=window.grid_ms,
+                ts_ns=window.ts_ns,
+                series={key: lazy[key] for key in lazy},
+            )
+            self.assertEqual(len(lazy), 5)
+            self.assertIn(("okx", "SOL"), lazy)
+            self.assertNotIn(("hl", "BTC"), lazy)
+            self.assertEqual(
+                build_report(window, replay_config).as_dict(),
+                build_report(eager, replay_config).as_dict(),
+            )
+            self.assertGreater(archive.WINDOW_CACHE_BYTES, 0)
+
+    def test_small_cache_evicts_entries_and_still_reads_correctly(self) -> None:
+        from monte.spread_replay import archive
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_day_archive(
+                root,
+                DAY,
+                {
+                    ("binance", "BTC"): make_series(100.0),
+                    ("binance", "ETH"): make_series(200.0),
+                },
+                LAYOUT,
+            )
+            start = day_start_ns(DAY) + GRID_NS
+            end = start + 5 * GRID_NS
+            window = load_window(root, start, end, LAYOUT, cache_bytes=1)
+            series = window.series
+            self.assertEqual(series[("binance", "BTC")]["pfn_bid"][0], np.float32(100.0))
+            self.assertEqual(series[("binance", "ETH")]["pfn_bid"][0], np.float32(200.0))
+            with mock.patch.object(
+                archive, "_read_npz", wraps=archive._read_npz
+            ) as read:
+                self.assertEqual(series[("binance", "BTC")]["pfn_bid"][0], np.float32(100.0))
+            self.assertEqual(read.call_count, 1)
 
     def test_unaligned_window_pads_nan_at_edges_and_chunk_gap(self) -> None:
         with TemporaryDirectory() as temporary:
