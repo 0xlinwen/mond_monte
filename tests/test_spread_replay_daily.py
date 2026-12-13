@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contextlib import redirect_stderr
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import io
 import json
@@ -37,6 +37,12 @@ NEXT_DAY = DAY + timedelta(days=1)
 GRID_NS = 50_000_000
 LAYOUT = DayLayout(chunks=2, samples_per_chunk=10, grid_ms=50)
 ROWS = LAYOUT.rows
+
+
+def iso(ts_ns: int) -> str:
+    return datetime.fromtimestamp(ts_ns / 1_000_000_000, tz=timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
 
 
 def make_series(value: float = 100.0) -> DaySeries:
@@ -344,6 +350,94 @@ class UniverseAndIngestTests(unittest.TestCase):
             self.assertEqual(
                 ingest_day(root, DAY, make_universe(), layout=LAYOUT, sampler=forbidden), marker
             )
+
+
+class ReportCommandTests(unittest.TestCase):
+    def _write_two_days(self, root: Path) -> None:
+        write_day_archive(
+            root,
+            DAY,
+            {
+                ("binance", "BTC"): make_series(100.0),
+                ("okx", "BTC"): make_series(200.0),
+            },
+            LAYOUT,
+        )
+        write_day_archive(
+            root,
+            NEXT_DAY,
+            {
+                ("binance", "BTC"): make_series(300.0),
+                ("okx", "BTC"): make_series(400.0),
+            },
+            LAYOUT,
+        )
+
+    def test_report_command_writes_text_and_json_without_sampling(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_two_days(root)
+            out = root / "reports" / "report.txt"
+            json_path = root / "reports" / "report.json"
+            start = day_start_ns(DAY)
+            end = start + ROWS * LAYOUT.grid_ns
+            from monte.spread_replay.__main__ import main
+
+            with mock.patch(
+                "monte.spread_replay.__main__.DayLayout", return_value=LAYOUT
+            ), mock.patch("monte.spread_replay.ingest.SignalSampling.run") as sampler:
+                code = main(
+                    [
+                        "report",
+                        "--start",
+                        iso(start),
+                        "--end",
+                        iso(end),
+                        "--root",
+                        str(root),
+                        "--out",
+                        str(out),
+                        "--json",
+                        str(json_path),
+                    ]
+                )
+            self.assertEqual(code, 0)
+            sampler.assert_not_called()
+            self.assertIn("表1", out.read_text(encoding="utf-8"))
+            payload = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertIn("coverage", payload)
+            self.assertEqual(payload["coverage"]["warmup_rows"], 0)
+
+    def test_report_reads_previous_day_for_roll_warmup(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_two_days(root)
+            out = root / "report.txt"
+            start = day_start_ns(NEXT_DAY) + 3600 * 1_000_000_000
+            end = start + 10 * LAYOUT.grid_ns
+            from monte.spread_replay.__main__ import main
+
+            with mock.patch(
+                "monte.spread_replay.__main__.DayLayout", return_value=LAYOUT
+            ), mock.patch(
+                "monte.spread_replay.__main__.load_window", wraps=load_window
+            ) as loader:
+                code = main(
+                    [
+                        "report",
+                        "--start",
+                        iso(start),
+                        "--end",
+                        iso(end),
+                        "--root",
+                        str(root),
+                        "--out",
+                        str(out),
+                    ]
+                )
+            self.assertEqual(code, 0)
+            self.assertEqual(loader.call_args.args[1], start - 70 * 60 * 1_000_000_000)
+            self.assertIn("预热 84000 点", out.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
