@@ -11,7 +11,7 @@
 ## C-003 关闭必须过门禁
 - scope: global
 - severity: hard
-- rule: `done` 前过门禁（`PROTOCOL.md`「门禁（done）」；执行者的任务由程序收尾过）；看到的异常都写进交接（执行者用 `lean done --anomaly` 写进 summary.json），只做不说不允许。
+- rule: `done` 前过门禁（执行者的任务由程序收尾过；链路与门禁见 `PROTOCOL.md`「循环」「门禁（done）」）；看到的异常都写进交接（执行者用 `lean done --anomaly` 写进 summary.json），只做不说不允许。
 
 ## C-004 不手改生成物
 - scope: global

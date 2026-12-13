@@ -1,6 +1,6 @@
 # 记忆：整理、版本与回滚
 
-长期记忆 = `ARCHITECTURE.md`、`CONSTRAINTS.md`、`knowledge/`、`docs/adr/`；`architecture.json` 和 `plans/` 是项目文档，不进记忆版本；`state/` 是本机过程记录。开关都用 `devctl policy --set`。
+长期记忆的范围和分工见 `PROTOCOL.md`「记忆」；开关都用 `devctl policy --set`。
 
 ## 自动做了什么
 
