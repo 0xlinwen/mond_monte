@@ -12,7 +12,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import json
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 import numpy as np
 
 from . import analytics
@@ -550,6 +550,16 @@ def _render_rank_table(title: str, rows: Sequence[RankRow], limit: int | None = 
     return lines
 
 
+def _full_rate(cells: Mapping[tuple[bool, float], FrequencyRow], filtered: bool, threshold: float) -> float:
+    row = cells.get((filtered, threshold))
+    return 0.0 if row is None else row.events_per_hour
+
+
+def _day_events(cells: Mapping[tuple[bool, float], FrequencyRow], filtered: bool, threshold: float) -> int:
+    row = cells.get((filtered, threshold))
+    return 0 if row is None else row.events
+
+
 def _render_freq(report: Report) -> list[str]:
     full = [row for row in report.freq if row.day is None]
     per_day = [row for row in report.freq if row.day is not None]
@@ -565,10 +575,10 @@ def _render_freq(report: Report) -> list[str]:
     for combo, cells in by_combo.items():
         any_row = next(iter(cells.values()))
         values = "".join(
-            f" {cells[(True, threshold)].events_per_hour:7.1f}" for threshold in thresholds
+            f" {_full_rate(cells, True, threshold):7.1f}" for threshold in thresholds
         )
         values += " |" + "".join(
-            f" {cells[(False, threshold)].events_per_hour:7.1f}" for threshold in thresholds
+            f" {_full_rate(cells, False, threshold):7.1f}" for threshold in thresholds
         )
         lines.append(
             "%-18s %3d %6.1f |%s" % (combo, any_row.n_coins, any_row.valid_ratio * 100.0, values)
@@ -585,8 +595,8 @@ def _render_freq(report: Report) -> list[str]:
         assert row.day is not None
         day_cells.setdefault((row.combo, row.day), {})[(row.filtered, row.threshold_bps)] = row
     for (combo, day), cells in day_cells.items():
-        values = "".join(f" {cells[(True, t)].events:7d}" for t in thresholds)
-        values += "".join(f" {cells[(False, t)].events:7d}" for t in thresholds)
+        values = "".join(f" {_day_events(cells, True, t):7d}" for t in thresholds)
+        values += "".join(f" {_day_events(cells, False, t):7d}" for t in thresholds)
         lines.append("%-18s %s %s" % (combo, day, values))
     lines.append("")
     return lines

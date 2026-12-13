@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 import hashlib
@@ -11,7 +13,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
-from typing import Any, Mapping
+from typing import Any
 import zipfile
 
 import numpy as np
@@ -23,6 +25,9 @@ PRICE_FIELDS = ("pfn_bid", "pfn_ask", "top_bid", "top_ask")
 SERIES_FIELDS = (*PRICE_FIELDS, "valid")
 DAY_NS = 86_400_000_000_000
 _EPOCH = date(1970, 1, 1)
+#: Byte budget of the lazy window series cache. A report walks one (venue, coin)
+#: at a time, so this bounds peak memory instead of holding every series at once.
+WINDOW_CACHE_BYTES = 512 * 1024 * 1024
 
 
 class ArchiveError(RuntimeError):
@@ -127,7 +132,7 @@ class DaySeries:
 class Window:
     grid_ms: int
     ts_ns: np.ndarray
-    series: dict[tuple[str, str], dict[str, np.ndarray]]
+    series: Mapping[tuple[str, str], dict[str, np.ndarray]]
 
     def __len__(self) -> int:
         return int(self.ts_ns.size)
@@ -196,10 +201,9 @@ def write_day_archive(
         shutil.rmtree(build, ignore_errors=True)
 
 
-def load_day(
-    root: str | Path, day: str | date | datetime, layout: DayLayout | None = None
-) -> dict[tuple[str, str], DaySeries]:
-    day = parse_date(day)
+def _day_manifest(
+    root: str | Path, day: date, layout: DayLayout | None
+) -> tuple[Path, Mapping[str, Any], DayLayout]:
     day_path = archive_day_dir(root, day)
     marker = success_marker(root, day)
     if not marker.is_file():
@@ -214,6 +218,14 @@ def load_day(
     files = payload.get("files")
     if not isinstance(files, Mapping):
         raise ArchiveError(f"archive day {day} has no file manifest")
+    return day_path, files, archived_layout
+
+
+def load_day(
+    root: str | Path, day: str | date | datetime, layout: DayLayout | None = None
+) -> dict[tuple[str, str], DaySeries]:
+    day = parse_date(day)
+    day_path, files, archived_layout = _day_manifest(root, day, layout)
     result: dict[tuple[str, str], DaySeries] = {}
     for relative in files:
         venue, name = str(relative).split("/", 1)
@@ -233,6 +245,89 @@ def load_day(
     return result
 
 
+class _LazyWindowSeries(Mapping[tuple[str, str], dict[str, np.ndarray]]):
+    """Window series stitched from the archive on first access, behind a byte-capped LRU."""
+
+    def __init__(
+        self,
+        days: list[tuple[date, Path, Mapping[str, Any]]],
+        keys: set[tuple[str, str]],
+        ts_ns: np.ndarray,
+        layout: DayLayout,
+        cache_bytes: int,
+    ) -> None:
+        self._days = days
+        self._keys = tuple(sorted(keys))
+        self._key_set = frozenset(keys)
+        self._ts_ns = ts_ns
+        self._layout = layout
+        self._cache_bytes = max(0, int(cache_bytes))
+        self._cache: OrderedDict[tuple[str, str], dict[str, np.ndarray]] = OrderedDict()
+        self._cache_used = 0
+
+    def __iter__(self):  # type: ignore[override]
+        return iter(self._keys)
+
+    def __len__(self) -> int:
+        return len(self._keys)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._key_set
+
+    def __getitem__(self, key: tuple[str, str]) -> dict[str, np.ndarray]:
+        if key not in self._key_set:
+            raise KeyError(key)
+        cached = self._cache.get(key)
+        if cached is not None:
+            self._cache.move_to_end(key)
+            return cached
+        arrays = self._read(key)
+        self._cache[key] = arrays
+        self._cache_used += _arrays_bytes(arrays)
+        while self._cache and self._cache_used > self._cache_bytes:
+            _, evicted = self._cache.popitem(last=False)
+            self._cache_used -= _arrays_bytes(evicted)
+        return arrays
+
+    def _read(self, key: tuple[str, str]) -> dict[str, np.ndarray]:
+        venue, coin = key
+        relative = f"{venue}/{coin}.npz"
+        arrays: dict[str, np.ndarray] = {
+            name: np.full(self._ts_ns.size, np.nan, dtype=np.float32) for name in PRICE_FIELDS
+        }
+        arrays["valid"] = np.zeros(self._ts_ns.size, dtype=np.uint8)
+        for day, day_path, files in self._days:
+            if relative not in files:
+                continue
+            path = day_path / relative
+            if not path.is_file():
+                raise ArchiveError(f"archive day {day} is missing {venue}/{coin}")
+            item = DaySeries(**_read_npz(path))
+            if len(item) != self._layout.rows:
+                raise ArchiveError(
+                    f"archive day {day} {venue}/{coin} has {len(item)} rows, "
+                    f"expected {self._layout.rows}"
+                )
+            day_start = day_start_ns(day)
+            lo = int(np.searchsorted(self._ts_ns, day_start, side="left"))
+            hi = int(np.searchsorted(self._ts_ns, day_start + DAY_NS, side="left"))
+            if lo >= hi:
+                continue
+            rows, ok = self._layout.rows_for_offsets(self._ts_ns[lo:hi] - day_start)
+            if not np.any(ok):
+                continue
+            positions = np.arange(lo, hi)[ok]
+            rows = rows[ok]
+            for name in PRICE_FIELDS:
+                arrays[name][positions] = getattr(item, name)[rows]
+            arrays["valid"][positions] = item.valid[rows]
+        return arrays
+
+
+def _arrays_bytes(arrays: Mapping[str, np.ndarray]) -> int:
+    return sum(int(values.nbytes) for values in arrays.values())
+
+
 def load_window(
     root: str | Path,
     start_ts_ns: int,
@@ -241,6 +336,7 @@ def load_window(
     *,
     venues: set[str] | None = None,
     coins: set[str] | None = None,
+    cache_bytes: int = WINDOW_CACHE_BYTES,
 ) -> Window:
     layout = layout or DayLayout()
     start = int(start_ts_ns)
@@ -248,16 +344,20 @@ def load_window(
     if end < start:
         raise ValueError("window end is before its start")
 
-    days: list[tuple[date, dict[tuple[str, str], DaySeries]]] = []
+    days: list[tuple[date, Path, Mapping[str, Any]]] = []
+    keys: set[tuple[str, str]] = set()
     day = date_from_ns(start)
     last_day = date_from_ns(end)
     while day <= last_day:
-        days.append((day, load_day(root, day, layout)))
+        day_path, files, _ = _day_manifest(root, day, layout)
+        for relative in files:
+            venue, name = str(relative).split("/", 1)
+            if not name.endswith(".npz"):
+                raise ArchiveError(f"archive day {day} has invalid file {relative}")
+            keys.add((venue, name[:-4]))
+        days.append((day, day_path, files))
         day += timedelta(days=1)
 
-    keys: set[tuple[str, str]] = set()
-    for _, day_series in days:
-        keys.update(day_series)
     if venues is not None:
         keys = {key for key in keys if key[0] in venues}
     if coins is not None:
@@ -271,30 +371,7 @@ def load_window(
     else:
         ts_ns = np.arange(first, last + grid, grid, dtype=np.int64)
 
-    series: dict[tuple[str, str], dict[str, np.ndarray]] = {}
-    for key in sorted(keys):
-        arrays: dict[str, np.ndarray] = {
-            name: np.full(ts_ns.size, np.nan, dtype=np.float32) for name in PRICE_FIELDS
-        }
-        arrays["valid"] = np.zeros(ts_ns.size, dtype=np.uint8)
-        for day, day_series in days:
-            item = day_series.get(key)
-            if item is None:
-                continue
-            day_start = day_start_ns(day)
-            lo = int(np.searchsorted(ts_ns, day_start, side="left"))
-            hi = int(np.searchsorted(ts_ns, day_start + DAY_NS, side="left"))
-            if lo >= hi:
-                continue
-            rows, ok = layout.rows_for_offsets(ts_ns[lo:hi] - day_start)
-            if not np.any(ok):
-                continue
-            positions = np.arange(lo, hi)[ok]
-            rows = rows[ok]
-            for name in PRICE_FIELDS:
-                arrays[name][positions] = getattr(item, name)[rows]
-            arrays["valid"][positions] = item.valid[rows]
-        series[key] = arrays
+    series = _LazyWindowSeries(days, keys, ts_ns, layout, cache_bytes)
     return Window(grid_ms=layout.grid_ms, ts_ns=ts_ns, series=series)
 
 
