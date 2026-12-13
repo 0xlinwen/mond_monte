@@ -221,6 +221,52 @@ class SimulationTest(unittest.TestCase):
         self.assertAlmostEqual(trades[0].cap_bps, 0.0, places=4)
         self.assertAlmostEqual(trades[0].hold_s, (29 - 2) * 0.05, places=6)
 
+    def test_fill_columns_match_old_script_mixed_legs(self) -> None:
+        # analyze2_np.py lines 137/139 and 158/160 fill with these mixed
+        # columns; this test locks that so a change to top/top is deliberate.
+        a = make_series([99.99] * 3, [100.05] * 3, top_bid=[100.0] * 3, top_ask=[100.01] * 3)
+        b = make_series([100.30] * 3, [100.45] * 3, top_bid=[100.40] * 3, top_ask=[100.41] * 3)
+        window = SimpleNamespace(
+            grid_ms=50,
+            ts_ns=BASE_NS + np.arange(3, dtype=np.int64) * 50_000_000,
+            series={("a", "X"): a, ("b", "X"): b},
+        )
+        cfg = config(latency_ms={"a": 100.0, "b": 100.0})
+        pair = prepare(window, cfg)
+        trades = analytics.simulate(pair, np.array([0]), np.array([1], dtype=np.int8), cfg)
+        self.assertEqual(len(trades), 1)
+        self.assertAlmostEqual(
+            trades[0].entry_bps,
+            (float(pair.b_top_bid[2]) / float(pair.a_pfn_ask[2]) - 1.0) * 1e4,
+            places=6,
+        )
+        self.assertAlmostEqual(
+            trades[0].exit_bps,
+            (float(pair.b_top_ask[2]) / float(pair.a_pfn_bid[2]) - 1.0) * 1e4,
+            places=6,
+        )
+
+        a2 = make_series([100.30] * 3, [100.45] * 3, top_bid=[100.40] * 3, top_ask=[100.41] * 3)
+        b2 = make_series([99.99] * 3, [100.05] * 3, top_bid=[100.0] * 3, top_ask=[100.01] * 3)
+        window2 = SimpleNamespace(
+            grid_ms=50,
+            ts_ns=BASE_NS + np.arange(3, dtype=np.int64) * 50_000_000,
+            series={("a", "X"): a2, ("b", "X"): b2},
+        )
+        pair2 = prepare(window2, cfg)
+        trades2 = analytics.simulate(pair2, np.array([0]), np.array([2], dtype=np.int8), cfg)
+        self.assertEqual(len(trades2), 1)
+        self.assertAlmostEqual(
+            trades2[0].entry_bps,
+            (float(pair2.a_top_bid[2]) / float(pair2.b_pfn_ask[2]) - 1.0) * 1e4,
+            places=6,
+        )
+        self.assertAlmostEqual(
+            trades2[0].exit_bps,
+            (float(pair2.a_pfn_ask[2]) / float(pair2.b_top_bid[2]) - 1.0) * 1e4,
+            places=6,
+        )
+
     def test_fee_tiers_and_notional(self) -> None:
         caps = [100.0, 50.0]
         self.assertAlmostEqual(analytics.net_usd(caps, 19.0, 1000.0), 11.2, places=6)
@@ -328,6 +374,30 @@ class ReportTest(unittest.TestCase):
         report = build_report(window, cfg)
         self.assertEqual(len(report.rank), 1)
         self.assertEqual(report.rank[0].n_coins, 10)
+
+    def test_warmup_rows_only_feed_roll_norm(self) -> None:
+        n = 20 * 1200
+        values = np.zeros(n)
+        values[: 10 * 1200] = 1000.0
+        start_ns = BASE_NS + 10 * 1200 * 50 * 1_000_000
+        window = pair_window(values)
+        cfg = config(trade_start_ns=start_ns)
+        rolling = analytics.roll_norm(prepare(window, cfg), cfg)
+        self.assertAlmostEqual(float(rolling[10 * 1200]), 1000.0, places=3)
+
+        report = build_report(window, cfg)
+        self.assertEqual(report.coverage.warmup_rows, 12000)
+        self.assertEqual(report.coverage.n_rows, 12000)
+        self.assertAlmostEqual(report.coverage.window_hours, 12000 * 0.05 / 3600.0, places=6)
+        self.assertEqual(
+            [(row.opens, row.take_profit, row.stop_loss, row.hold) for row in report.rank],
+            [(0, 0, 0, 0)],
+        )
+        full_freq = [row for row in report.freq if row.day is None]
+        self.assertEqual(len(full_freq), 4)
+        self.assertTrue(all(row.events == 0 for row in full_freq))
+        self.assertTrue(report.daily)
+        self.assertTrue(all(row.opens == 0 for row in report.daily))
 
     def test_rank_is_descending_and_stable_on_ties(self) -> None:
         def row(combo: str, net: float) -> RankRow:

@@ -128,6 +128,7 @@ class ExcludedCombo:
 @dataclass(frozen=True)
 class Coverage:
     n_rows: int
+    warmup_rows: int
     window_hours: float
     grid_ms: int
     notional_usd: float
@@ -150,6 +151,7 @@ class Coverage:
     def as_dict(self) -> dict[str, object]:
         return {
             "n_rows": self.n_rows,
+            "warmup_rows": self.warmup_rows,
             "window_hours": self.window_hours,
             "grid_ms": self.grid_ms,
             "notional_usd": self.notional_usd,
@@ -229,8 +231,8 @@ def _utc_iso(ts_ns: int) -> str:
     return datetime.fromtimestamp(int(ts_ns) // 1_000_000_000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _day_hours(window: Any) -> dict[str, float]:
-    ts = np.asarray(window.ts_ns, dtype=np.int64)
+def _day_hours(window: Any, start_index: int = 0) -> dict[str, float]:
+    ts = np.asarray(window.ts_ns, dtype=np.int64)[start_index:]
     if ts.size == 0:
         return {}
     day_index = ts // analytics.NS_PER_DAY
@@ -373,13 +375,15 @@ def _daily_rows(
 
 def build_report(window: Any, config: ReplayConfig | None = None) -> Report:
     config = ReplayConfig() if config is None else config
-    n_rows = int(np.asarray(window.ts_ns).size)
-    hours = analytics.window_hours(window)
+    total_rows = int(np.asarray(window.ts_ns).size)
+    start_index = analytics.trade_start_index(window, config)
+    n_rows = total_rows - start_index
+    hours = analytics.window_hours(window, start_index)
     series = window.series
     all_coins = sorted(
         {coin for (_, coin) in series if coin not in config.exclude_coins}
     )
-    day_hours = _day_hours(window)
+    day_hours = _day_hours(window, start_index)
     records: list[_ComboRecord] = []
     excluded: list[ExcludedCombo] = []
     rows_by_variant: dict[str, list[RankRow]] = {"base": [], "e12": [], "static": [], "roll": []}
@@ -403,9 +407,9 @@ def build_report(window: Any, config: ReplayConfig | None = None) -> Report:
         filtered_points = 0
         for coin in common:
             pair = analytics.prepare_pair(window, coin, a, b, config)
-            valid_points += int(pair.vv.sum())
-            filtered_points += int(pair.fl.sum())
-            static = analytics.static_norm(pair)
+            valid_points += int(pair.vv[start_index:].sum())
+            filtered_points += int(pair.fl[start_index:].sum())
+            static = analytics.static_norm(pair, start_index)
             rolling = analytics.roll_norm(pair, config)
             specs = (
                 ("base", config.entry_bps, None, config.take_profit_bps),
@@ -416,11 +420,12 @@ def build_report(window: Any, config: ReplayConfig | None = None) -> Report:
             for key, entry_bps, norm, take_profit in specs:
                 cond = analytics.entry_condition(pair, entry_bps, norm)
                 runs = analytics.event_runs(cond, pair.x, pair.y)
+                tradeable = runs.starts >= start_index
                 variants[key].extend(
                     analytics.simulate(
                         pair,
-                        runs.starts,
-                        runs.directions,
+                        runs.starts[tradeable],
+                        runs.directions[tradeable],
                         config,
                         take_profit_bps=take_profit,
                     )
@@ -429,6 +434,9 @@ def build_report(window: Any, config: ReplayConfig | None = None) -> Report:
                 base = pair.fl if filtered else pair.vv
                 for threshold in config.freq_bps:
                     starts, lengths = analytics.threshold_runs(base & (pair.s >= threshold))
+                    tradeable = starts >= start_index
+                    starts = starts[tradeable]
+                    lengths = lengths[tradeable]
                     acc = freq[(filtered, threshold)]
                     acc.events += int(starts.size)
                     for start, length in zip(starts, lengths):
@@ -480,6 +488,7 @@ def build_report(window: Any, config: ReplayConfig | None = None) -> Report:
 
     coverage = Coverage(
         n_rows=n_rows,
+        warmup_rows=start_index,
         window_hours=hours,
         grid_ms=int(window.grid_ms),
         notional_usd=config.notional_usd,
@@ -592,9 +601,10 @@ def render_text(report: Report) -> str:
             ",".join(coverage.excluded_coins) or "无",
             coverage.notional_usd,
         ),
-        "覆盖：%d 点，%.4f 小时，%d 个 UTC 日（%s .. %s），%d 个 (所,币)，%d 组合；网格 %d 毫秒"
+        "覆盖：%d 点（预热 %d 点），%.4f 小时，%d 个 UTC 日（%s .. %s），%d 个 (所,币)，%d 组合；网格 %d 毫秒"
         % (
             coverage.n_rows,
+            coverage.warmup_rows,
             coverage.window_hours,
             len(coverage.days),
             coverage.days[0] if coverage.days else "-",

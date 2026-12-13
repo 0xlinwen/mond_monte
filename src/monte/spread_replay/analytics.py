@@ -80,6 +80,7 @@ class ReplayConfig:
     latency_ms: Mapping[str, float] = field(default_factory=lambda: dict(LATENCY_MS))
     width_bps: float = 20.0
     entry_bps: float = 20.0
+    trade_start_ns: int | None = None
     take_profit_bps: float = 20.0
     stop_loss_bps: float = -100.0
     cooldown_s: float = 600.0
@@ -158,9 +159,17 @@ def utc_day(ts_ns: int) -> str:
     return datetime.fromtimestamp(int(ts_ns) // 1_000_000_000, tz=timezone.utc).strftime("%Y-%m-%d")
 
 
-def window_hours(window: Any) -> float:
-    n = int(np.asarray(window.ts_ns).size)
+def window_hours(window: Any, start_index: int = 0) -> float:
+    n = int(np.asarray(window.ts_ns).size) - start_index
     return n * float(window.grid_ms) / 1000.0 / 3600.0
+
+
+def trade_start_index(window: Any, config: ReplayConfig) -> int:
+    """First row that may trade; earlier rows are roll-norm preamble only."""
+    if config.trade_start_ns is None:
+        return 0
+    ts = np.asarray(window.ts_ns, dtype=np.int64)
+    return min(int(np.searchsorted(ts, config.trade_start_ns, side="left")), ts.size)
 
 
 def combo_fee_bps(config: ReplayConfig, a: str, b: str) -> float:
@@ -192,8 +201,12 @@ def prepare_pair(window: Any, coin: str, a: str, b: str, config: ReplayConfig) -
         y = (a_bid / b_ask - 1.0) * 1e4
         a_width = (a_top_ask - a_top_bid) / ((a_top_ask + a_top_bid) * 0.5) * 1e4
         b_width = (b_top_ask - b_top_bid) / ((b_top_ask + b_top_bid) * 0.5) * 1e4
+        # analyze2_np.py mixes PriceForNotional and the first level for fills:
+        # c1 uses B.top_ask / A.pfn_bid (line 95), c2 uses A.pfn_ask /
+        # B.top_bid (line 96). Keep those columns so report rows stay
+        # comparable with the old result.txt.
         exit_1 = (b_top_ask / a_bid - 1.0) * 1e4
-        exit_2 = (a_top_ask / b_bid - 1.0) * 1e4
+        exit_2 = (a_ask / b_top_bid - 1.0) * 1e4
 
     usable = (
         a_valid
@@ -316,6 +329,7 @@ def simulate(
             continue
         if not pair.fl[ent] or not pair.a_valid[ei] or not pair.b_valid[ej]:
             continue
+        # Same mixed columns as analyze2_np.py lines 137/139.
         if direction == 1:
             entry = (pair.b_top_bid[ej] / pair.a_pfn_ask[ei] - 1.0) * 1e4
         else:
@@ -337,10 +351,12 @@ def simulate(
         xj = fill_index(pair.b_valid, trig + oj, n)
         if xi < 0 or xj < 0:
             continue
+        # analyze2_np.py lines 158/160: direction 2 exits at A.pfn_ask /
+        # B.top_bid, not A.top_ask / B.pfn_bid.
         if direction == 1:
             exit_bps = (pair.b_top_ask[xj] / pair.a_pfn_bid[xi] - 1.0) * 1e4
         else:
-            exit_bps = (pair.a_top_ask[xi] / pair.b_pfn_bid[xj] - 1.0) * 1e4
+            exit_bps = (pair.a_pfn_ask[xi] / pair.b_top_bid[xj] - 1.0) * 1e4
         trades.append(
             Trade(
                 coin=pair.coin,
@@ -365,8 +381,8 @@ def net_usd(caps: Sequence[float], fee_bps: float, notional_usd: float) -> float
     return float(sum((cap - fee_bps) * notional_usd / 10_000.0 for cap in caps))
 
 
-def static_norm(pair: PreparedPair) -> float:
-    values = pair.s[pair.vv]
+def static_norm(pair: PreparedPair, start_index: int = 0) -> float:
+    values = pair.s[start_index:][pair.vv[start_index:]]
     if values.size == 0:
         return float("nan")
     return float(np.median(values))
