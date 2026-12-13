@@ -41,6 +41,10 @@ LABELS = {
     "okx": "OKX",
     "hl": "HL",
 }
+# Taker fees in bps, matching the perpetual rows of default_fee_bps in
+# crates/venues/src/fees.rs (binance 5, bybit 5.5, okx 5, bitget 6, gate 5,
+# kucoin 6, hl 4.5, lighter 2.8, cdc 4). Changing one place means changing the
+# other; tests/test_spread_replay.py parses fees.rs and fails when they drift.
 TAKER_BPS = {
     "okx": 5.0,
     "hl": 4.5,
@@ -49,8 +53,8 @@ TAKER_BPS = {
     "bitget": 6.0,
     "gate": 5.0,
     "kucoin": 6.0,
-    "lighter": 0.0,
-    "cdc": 5.0,
+    "lighter": 2.8,
+    "cdc": 4.0,
 }
 LATENCY_MS = {
     "binance": 86.7,
@@ -201,12 +205,10 @@ def prepare_pair(window: Any, coin: str, a: str, b: str, config: ReplayConfig) -
         y = (a_bid / b_ask - 1.0) * 1e4
         a_width = (a_top_ask - a_top_bid) / ((a_top_ask + a_top_bid) * 0.5) * 1e4
         b_width = (b_top_ask - b_top_bid) / ((b_top_ask + b_top_bid) * 0.5) * 1e4
-        # analyze2_np.py mixes PriceForNotional and the first level for fills:
-        # c1 uses B.top_ask / A.pfn_bid (line 95), c2 uses A.pfn_ask /
-        # B.top_bid (line 96). Keep those columns so report rows stay
-        # comparable with the old result.txt.
-        exit_1 = (b_top_ask / a_bid - 1.0) * 1e4
-        exit_2 = (a_ask / b_top_bid - 1.0) * 1e4
+        # Fills use two-leg PriceForNotional, like a real taker fill; the
+        # first level only feeds the width filter above.
+        exit_1 = (b_ask / a_bid - 1.0) * 1e4
+        exit_2 = (a_ask / b_bid - 1.0) * 1e4
 
     usable = (
         a_valid
@@ -329,11 +331,11 @@ def simulate(
             continue
         if not pair.fl[ent] or not pair.a_valid[ei] or not pair.b_valid[ej]:
             continue
-        # Same mixed columns as analyze2_np.py lines 137/139.
+        # Both legs fill at the delayed row's PriceForNotional.
         if direction == 1:
-            entry = (pair.b_top_bid[ej] / pair.a_pfn_ask[ei] - 1.0) * 1e4
+            entry = (pair.b_pfn_bid[ej] / pair.a_pfn_ask[ei] - 1.0) * 1e4
         else:
-            entry = (pair.a_top_bid[ei] / pair.b_pfn_ask[ej] - 1.0) * 1e4
+            entry = (pair.a_pfn_bid[ei] / pair.b_pfn_ask[ej] - 1.0) * 1e4
         if not np.isfinite(entry):
             continue
         seg = pair.exit_1[ent:] if direction == 1 else pair.exit_2[ent:]
@@ -351,12 +353,11 @@ def simulate(
         xj = fill_index(pair.b_valid, trig + oj, n)
         if xi < 0 or xj < 0:
             continue
-        # analyze2_np.py lines 158/160: direction 2 exits at A.pfn_ask /
-        # B.top_bid, not A.top_ask / B.pfn_bid.
+        # Exit on the opposite side of the same two PriceForNotional legs.
         if direction == 1:
-            exit_bps = (pair.b_top_ask[xj] / pair.a_pfn_bid[xi] - 1.0) * 1e4
+            exit_bps = (pair.b_pfn_ask[xj] / pair.a_pfn_bid[xi] - 1.0) * 1e4
         else:
-            exit_bps = (pair.a_pfn_ask[xi] / pair.b_top_bid[xj] - 1.0) * 1e4
+            exit_bps = (pair.a_pfn_ask[xi] / pair.b_pfn_bid[xj] - 1.0) * 1e4
         trades.append(
             Trade(
                 coin=pair.coin,

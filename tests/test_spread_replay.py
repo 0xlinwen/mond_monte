@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timezone
 import math
+from pathlib import Path
+import re
 from types import SimpleNamespace
 import unittest
 
@@ -221,9 +223,9 @@ class SimulationTest(unittest.TestCase):
         self.assertAlmostEqual(trades[0].cap_bps, 0.0, places=4)
         self.assertAlmostEqual(trades[0].hold_s, (29 - 2) * 0.05, places=6)
 
-    def test_fill_columns_match_old_script_mixed_legs(self) -> None:
-        # analyze2_np.py lines 137/139 and 158/160 fill with these mixed
-        # columns; this test locks that so a change to top/top is deliberate.
+    def test_fill_columns_use_two_leg_pfn(self) -> None:
+        # Top prices differ from PriceForNotional on purpose: entry, exit and
+        # the current spread used for TP/SL must all use the two PFN legs.
         a = make_series([99.99] * 3, [100.05] * 3, top_bid=[100.0] * 3, top_ask=[100.01] * 3)
         b = make_series([100.30] * 3, [100.45] * 3, top_bid=[100.40] * 3, top_ask=[100.41] * 3)
         window = SimpleNamespace(
@@ -237,12 +239,17 @@ class SimulationTest(unittest.TestCase):
         self.assertEqual(len(trades), 1)
         self.assertAlmostEqual(
             trades[0].entry_bps,
-            (float(pair.b_top_bid[2]) / float(pair.a_pfn_ask[2]) - 1.0) * 1e4,
+            (float(pair.b_pfn_bid[2]) / float(pair.a_pfn_ask[2]) - 1.0) * 1e4,
             places=6,
         )
         self.assertAlmostEqual(
             trades[0].exit_bps,
-            (float(pair.b_top_ask[2]) / float(pair.a_pfn_bid[2]) - 1.0) * 1e4,
+            (float(pair.b_pfn_ask[2]) / float(pair.a_pfn_bid[2]) - 1.0) * 1e4,
+            places=6,
+        )
+        self.assertAlmostEqual(
+            float(pair.exit_1[2]),
+            (float(pair.b_pfn_ask[2]) / float(pair.a_pfn_bid[2]) - 1.0) * 1e4,
             places=6,
         )
 
@@ -258,12 +265,17 @@ class SimulationTest(unittest.TestCase):
         self.assertEqual(len(trades2), 1)
         self.assertAlmostEqual(
             trades2[0].entry_bps,
-            (float(pair2.a_top_bid[2]) / float(pair2.b_pfn_ask[2]) - 1.0) * 1e4,
+            (float(pair2.a_pfn_bid[2]) / float(pair2.b_pfn_ask[2]) - 1.0) * 1e4,
             places=6,
         )
         self.assertAlmostEqual(
             trades2[0].exit_bps,
-            (float(pair2.a_pfn_ask[2]) / float(pair2.b_top_bid[2]) - 1.0) * 1e4,
+            (float(pair2.a_pfn_ask[2]) / float(pair2.b_pfn_bid[2]) - 1.0) * 1e4,
+            places=6,
+        )
+        self.assertAlmostEqual(
+            float(pair2.exit_2[2]),
+            (float(pair2.a_pfn_ask[2]) / float(pair2.b_pfn_bid[2]) - 1.0) * 1e4,
             places=6,
         )
 
@@ -275,6 +287,30 @@ class SimulationTest(unittest.TestCase):
         self.assertAlmostEqual(analytics.net_usd([100.0], 19.0, 1000.0), 8.1, places=6)
         cfg = config(taker_bps={"okx": 5.0, "hl": 4.5})
         self.assertAlmostEqual(analytics.combo_fee_bps(cfg, "okx", "hl"), 19.0, places=6)
+
+
+class FeeScheduleTest(unittest.TestCase):
+    def test_taker_bps_match_fees_rs_perpetuals(self) -> None:
+        fees_rs = (Path(__file__).resolve().parents[1] / "crates/venues/src/fees.rs").read_text()
+        perps = dict(
+            re.findall(
+                r"^\s*(\w+)::VENUE if perp => bps\([0-9.]+, ([0-9.]+)\)",
+                fees_rs,
+                re.MULTILINE,
+            )
+        )
+        lighter = re.search(r"^\s*lighter::VENUE => bps\([0-9.]+, ([0-9.]+)\)", fees_rs, re.MULTILINE)
+        hyperliquid = re.search(
+            r"^\s*\(true, false\) => bps\([0-9.]+, ([0-9.]+)\)", fees_rs, re.MULTILINE
+        )
+        self.assertIsNotNone(lighter)
+        self.assertIsNotNone(hyperliquid)
+        perps["lighter"] = lighter.group(1)
+        perps["hl"] = hyperliquid.group(1)
+        self.assertEqual(
+            {venue: float(bps) for venue, bps in perps.items()},
+            dict(analytics.TAKER_BPS),
+        )
 
 
 class NormalSpreadTest(unittest.TestCase):
