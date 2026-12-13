@@ -167,7 +167,7 @@ PR 撤回：有人在撤回合并；先问原因；晚合并一轮
 
 `dry_run` 只说会做什么；批量 `ship batch: [A, B, C]` 只跑一次全量，之后 `ship batch: ["A=<PR>", "B=<PR>"]` 逐个关；`ready: true, limit: N` 自动选审过的。
 
-- 改 vendored 客户端（devhub 的 `client.py` / `wslib.py` / `cron.py`）时上线顺序是：devhub 合并 → 在 devhub 跑 `make vendor` 同步到 devloop → 发 kit → 各端桥换版 → 才部署 devhub 服务端（新服务端要新客户端，旧桥没换版就部署会断；和“先部署 devhub 再发 kit”的常规顺序相反）。`ship --merged` 会逐字节比对最终 main 和本机 devhub，没同步就停。
+- 改 vendored 客户端（devhub 的 `client.py` / `wslib.py` / `cron.py`）时上线顺序是：devhub 合并 → 在 devhub 跑 `make vendor` 同步到 devloop → 发 kit → 各端桥换版 → 才部署 devhub 服务端（新服务端要新客户端，旧桥没换版就部署会断；和“先部署 devhub 再发 kit”的常规顺序相反）。`ship --merged` 会逐字节比对最终 main 和本机 devhub，没同步就停。ship 合并 devloop 任务前也按合并结果的 `devloop/lib/wsclient/VENDORED` 第一行读 devhub 提交号、逐字节比对三个副本：副本被直接改过、和 VENDORED 对不上就停（先 fetch 一次本机 devhub，还是没有那个提交也停），先在 devhub 改、`make vendor` 同步后再 ship。
 - `ship --batch --merged` 要把 main 上这批之外新合并的任务一起写进 batch（有别的提交就停并列出）；全量没过时这批一个都不关（停在关任务之前），PR 已合不等于任务已关：事后按任务号 `get_task` / `pending` 核对云端状态再重跑。
 
 ## 发布后：不派金丝雀
