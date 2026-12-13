@@ -130,7 +130,7 @@ git fetch origin && git merge origin/main
 ## 自记任务（track）与钩子
 
 - `status` = todo / doing / review / blocked / done / cancelled；review = 交独立审计（面板“待确认”）：只能从 doing 来，审计要改回 doing，通过并合并后 done；不进 `pending` 的送审队列，列在 `self_in_progress` 里标“独立审计中”，自动进度和久没进度提醒都跳过它。
-- 自动进度：doing 的任务是本机“当前工作”，之后派任务、审计、关闭、定时任务、通知所有者，以及本机 git 的合并 / 推送 / 提交都自动追加一条（执行端的 `task/*`、`dev/*` 分支不算）。MCP 每 5 分钟查一次并 fetch；`devloop/bin/hub track-check` 也查、不 fetch（Claude Code 在 `.claude/settings.json` 里当结束钩子调用）。有活动却没有没结束的自记任务时结果带 `hint`，钩子只提示、不拦。
+- 自动进度：doing 的任务是本机“当前工作”，之后派任务、审计、关闭、定时任务、通知所有者，以及本机 git 的合并 / 推送 / 提交都自动追加一条（执行端的 `task/*`、`dev/*` 分支不算）。MCP 每 5 分钟查一次并 fetch；`devloop/bin/hub track-check` 也查、不 fetch（Claude Code 在 `.claude/settings.json` 里当结束钩子调用）。没有进行中的自记任务时不记，结果带 `hint`（待开始、卡住的不记），钩子只提示、不拦。
 - `until`：填关联任务号，全部 done 后自动完成（有取消的只提醒）；同步写进 devhub 任务的 `depends_on`，面板卡片显示“等 CLD-xxxx”（`[]` 清掉；`dispatch_task` 的 `for_task` 也同步）；自动完成不经收尾关口，四项不再提醒补。
 - `branch`：关联分支（数组或逗号分隔；只剥 `origin/` 前缀）；同一分支只关联一个没结束的任务、后关联的覆盖；任务结束解除（在面板或别处结束的下次检测时解除，活动改记到当前工作）。分支上的提交、合并进主干、推送记到该任务（合并按 reflog 或合并标题里的分支名认：squash / rebase 合并的标题不带分支名，记到当前工作）。钩子还会给分支上有没记过的新提交的进行中任务补记一条（按提交哈希去重；rebase / amend / force-push 改写过的算新提交、会补记一次；分支头和关联都没变就不连 devhub）。
 - `plan`：`- `、`* `、`1. `、`1) `、`[ ] ` 开头的顶层行各算一步（缩进的子项并进上一步，第一个记号前以冒号结尾的引导语丢掉）；更新时传 plan 替换计划（devhub 不让改 plan：新计划记在本机、写一条进度，面板抽屉仍显示旧步骤，卡片“第 n/m 步”按新计划）；新建时计划里没有审查 / 审阅 / 合并 / 上线 / 部署 / 发布 / PR / CR 类步骤，末尾自动补“审查并合并上线”（`no_ship_steps: true` 不补）。
@@ -140,7 +140,7 @@ git fetch origin && git merge origin/main
 
 ## 结束钩子 `hub track-check`
 
-只拦两项：送审超过 10 分钟还没审计、本轮最后一条派发方回复提到“之后要做”却没调过 `track` / `track_done`（同一回复只拦一次）→ 退出 2。其余只打印一行提示、退出 0：git 有活动但没有没结束的自记任务、
+只拦两项：送审超过 10 分钟还没审计、本轮最后一条派发方回复提到“之后要做”却没调过 `track` / `track_done`（同一回复只拦一次）→ 退出 2。其余只打印一行提示、退出 0：git 有活动但没有进行中的自记任务、
 关联任务（`until`）、部署记到最后一步还是 doing、规划没人跟（进行中、有没勾的步骤、没有未结束任务关联）、久没记进度（10 分钟；只算进行中（doing）的自记任务，置 todo / blocked 后移出当前工作；任何自动进度都重置计时，和工具结果共用节流，合计只提醒一次）。
 承诺看 `transcript_path` 里本轮最后一条 `assistant` 文字块（`message.role=assistant`）；“这轮调过 `track` / `track_done`”看最后一条真正的用户输入（非 tool_result、非 isMeta）之后的 `tool_use`。超时、出错、读不到 transcript 放行。
 
