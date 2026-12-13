@@ -353,6 +353,20 @@ class ReportTest(unittest.TestCase):
             self.assertAlmostEqual(row.net_usd_12, 1.8, places=3)
             self.assertAlmostEqual(row.net_usd_6, 2.4, places=3)
 
+    def test_render_freq_shows_zero_for_day_without_filtered_events(self) -> None:
+        start_ns = int(datetime(2026, 12, 11, 23, 59, tzinfo=timezone.utc).timestamp() * 1e9)
+        values = np.zeros(2400)
+        values[:1200] = 100.0
+        wide_top = (np.full(2400, 100.0), np.full(2400, 300.0))
+        window = pair_window(values, start_ns=start_ns, top_a=wide_top)
+
+        text = render_text(build_report(window, config()))
+
+        lines = text.splitlines()
+        start = lines.index("按 UTC 日：")
+        day_line = next(line for line in lines[start + 1 :] if "2026-12-11" in line)
+        self.assertEqual(day_line.split()[-4:], ["0", "0", "1", "1"])
+
     def test_zeta_and_thin_common_coin_combos_are_removed(self) -> None:
         cfg = config(min_common_coins=10)
         coins = [f"C{index}" for index in range(9)] + ["ZETA"]

@@ -29,8 +29,7 @@ PYTHONPATH=src python3 -m monte.spread_replay report \
 可用 `load_window(..., cache_bytes=...)` 调整，超出淘汰最久未用的。缺文件或行数不符仍在取值时抛 `ArchiveError`。
 
 实测（CLD-0056，亚洲机，CLD-0042 窗口 2026-12-11T14:45:00Z .. 2026-12-12T02:29:50Z，9 所全量）：
-`/usr/bin/time -v` 峰值 925,580 KiB（约 904 MiB），用时 9:04.87。该次运行的文本输出在
-`report.py` 既有 `_render_freq` KeyError 处中止（与本改动无关，见任务说明），内存与计算部分已跑完。
+`/usr/bin/time -v` 峰值 923,308 KiB（约 902 MiB），用时 9:27.04，退出码 0。
 
 ## 口径
 
