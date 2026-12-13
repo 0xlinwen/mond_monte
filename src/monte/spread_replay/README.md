@@ -23,4 +23,7 @@ PYTHONPATH=src python3 -m monte.spread_replay report \
 ## 口径
 
 排名、常态修正、频率、费率与延迟的口径见仓库根 `devloop/plans/价差回放分析.md`。
-成交价目前沿用旧脚本的首档 / PriceForNotional 混用口径（仅为与旧结果对照），之后会统一。
+成交价两腿都用每腿 1000 美元的 PriceForNotional（与真实吃单一致）：方向 1 入场
+B.pfn_bid / A.pfn_ask、平仓 B.pfn_ask / A.pfn_bid，方向 2 对称；首档价只用于宽度过滤。
+吃单费率与仓库模拟器 `crates/venues/src/fees.rs` 的永续档一致（如 CDC 4 bps、Lighter 2.8 bps），
+两处改动要同步（测试会解析 fees.rs 锁住）。因此本报告不再与 CLD-0042/0044 的旧结果直接可比。
