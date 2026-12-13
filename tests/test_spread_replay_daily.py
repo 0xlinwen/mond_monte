@@ -13,6 +13,7 @@ from unittest import mock
 import numpy as np
 
 from monte.signal_sampling import SignalSamplingSpec
+from monte.signals import Signal
 from monte.spread_replay import config
 from monte.spread_replay.archive import (
     ArchiveError,
@@ -57,9 +58,19 @@ def make_universe() -> Universe:
     return Universe(
         coins=("BTC",),
         by_coin={
-            "BTC": (Instrument(venue="binance", instrument_id="BINANCE.BTCUSDTP", divisor=1.0),)
+            "BTC": (
+                Instrument(venue="binance", instrument_id="BINANCE.BTCUSDTP", divisor=1.0),
+                Instrument(venue="okx", instrument_id="OKX.BTCUSDTP", divisor=1.0),
+            )
         },
     )
+
+
+def csv_column(signal: Signal) -> str:
+    data = signal.to_json()
+    if data.get("type") == "BookField":
+        return f"best_{data['side']}_{data['field']}_{data['level']}"
+    return signal.id
 
 
 def write_universe_files(directory: Path) -> tuple[Path, Path]:
@@ -300,7 +311,7 @@ class UniverseAndIngestTests(unittest.TestCase):
                 header = ",".join(
                     ["timestamp"]
                     + [sampler.id for sampler in spec.samplers]
-                    + [signal.id for signal in spec.signals]
+                    + [csv_column(signal) for signal in spec.signals]
                 )
                 values = [str(10 + index) for index in range(len(spec.signals))]
                 with table.open("w", encoding="utf-8") as handle:
@@ -313,13 +324,19 @@ class UniverseAndIngestTests(unittest.TestCase):
             marker = ingest_day(root, DAY, make_universe(), layout=LAYOUT, sampler=sampler)
             self.assertTrue(marker.is_file())
             self.assertEqual(len(calls), LAYOUT.chunks)
-            loaded = load_day(root, DAY, LAYOUT)[("binance", "BTC")]
+            day = load_day(root, DAY, LAYOUT)
+            loaded = day[("binance", "BTC")]
             self.assertEqual(len(loaded), ROWS)
             np.testing.assert_allclose(loaded.pfn_bid, np.full(ROWS, 10.0, dtype=np.float32))
             np.testing.assert_allclose(loaded.pfn_ask, np.full(ROWS, 11.0, dtype=np.float32))
             np.testing.assert_allclose(loaded.top_bid, np.full(ROWS, 12.0, dtype=np.float32))
             np.testing.assert_allclose(loaded.top_ask, np.full(ROWS, 13.0, dtype=np.float32))
             np.testing.assert_array_equal(loaded.valid, np.ones(ROWS, dtype=np.uint8))
+            other = day[("okx", "BTC")]
+            np.testing.assert_allclose(other.pfn_bid, np.full(ROWS, 14.0, dtype=np.float32))
+            np.testing.assert_allclose(other.pfn_ask, np.full(ROWS, 15.0, dtype=np.float32))
+            np.testing.assert_allclose(other.top_bid, np.full(ROWS, 16.0, dtype=np.float32))
+            np.testing.assert_allclose(other.top_ask, np.full(ROWS, 17.0, dtype=np.float32))
 
             def forbidden(spec: SignalSamplingSpec, *, env: object) -> None:
                 raise AssertionError("sampler must not run for a complete day")

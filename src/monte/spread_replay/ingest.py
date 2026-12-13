@@ -107,7 +107,7 @@ def ingest_day(
                 _consume_table(
                     table,
                     groups,
-                    [signal.id for signal in signals],
+                    [_signal_column(signal) for signal in signals],
                     len(spec.samplers),
                     layout,
                     chunk_start,
@@ -139,10 +139,21 @@ def _signals_for(batch: Sequence[CoinTask]) -> tuple[list[Any], list[tuple[str, 
     return signals, groups
 
 
+def _signal_column(signal: Any) -> str:
+    data = signal.to_json()
+    if data.get("type") == "BookField":
+        side = data.get("side")
+        field = data.get("field")
+        level = data.get("level")
+        if side is not None and field is not None and level is not None:
+            return f"best_{side}_{field}_{level}"
+    return str(data.get("id") or signal.id)
+
+
 def _consume_table(
     path: Path,
     groups: Sequence[tuple[str, str, float, int]],
-    signal_ids: Sequence[str],
+    signal_columns: Sequence[str],
     sampler_count: int,
     layout: DayLayout,
     chunk_start: int,
@@ -159,23 +170,22 @@ def _consume_table(
     with path.open(newline="", encoding="utf-8") as handle:
         reader = csv.reader(handle)
         header = next(reader)
-        expected_columns = 1 + sampler_count + len(signal_ids)
+        expected_columns = 1 + sampler_count + len(signal_columns)
         if len(header) != expected_columns:
             raise ValueError(
                 f"{path.name} has {len(header)} columns, expected {expected_columns} "
-                f"(timestamp + {sampler_count} samplers + {len(signal_ids)} signals)"
+                f"(timestamp + {sampler_count} samplers + {len(signal_columns)} signals)"
             )
         if header[0] != "timestamp":
             raise ValueError(f"{path.name} first column is {header[0]!r}, expected 'timestamp'")
-        if len(signal_ids) != 4 * len(groups):
-            raise ValueError(f"{path.name} has {len(signal_ids)} signal ids for {len(groups)} groups")
-        index_by_id = {name: index for index, name in enumerate(header)}
-        signal_positions = []
-        for signal_id in signal_ids:
-            try:
-                signal_positions.append(index_by_id[signal_id])
-            except KeyError as error:
-                raise ValueError(f"{path.name} is missing signal column {signal_id}") from error
+        if len(signal_columns) != 4 * len(groups):
+            raise ValueError(f"{path.name} has {len(signal_columns)} signal columns for {len(groups)} groups")
+        for index, expected in enumerate(signal_columns):
+            position = 1 + sampler_count + index
+            if header[position] != expected:
+                raise ValueError(
+                    f"{path.name} column {position} is {header[position]!r}, expected {expected!r}"
+                )
         row_index = 0
         for row in reader:
             if row_index >= samples:
@@ -187,11 +197,10 @@ def _consume_table(
                 )
             for coin, venue, divisor, base in groups:
                 values = arrays[(venue, coin)]
-                columns = signal_positions[base : base + 4]
-                pfn_bid = _number(row[columns[0]])
-                pfn_ask = _number(row[columns[1]])
-                top_bid = _number(row[columns[2]])
-                top_ask = _number(row[columns[3]])
+                pfn_bid = _number(row[1 + sampler_count + base])
+                pfn_ask = _number(row[1 + sampler_count + base + 1])
+                top_bid = _number(row[1 + sampler_count + base + 2])
+                top_ask = _number(row[1 + sampler_count + base + 3])
                 values["pfn_bid"][row_index] = pfn_bid / divisor
                 values["pfn_ask"][row_index] = pfn_ask / divisor
                 values["top_bid"][row_index] = top_bid / divisor
