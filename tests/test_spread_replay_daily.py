@@ -265,6 +265,9 @@ class UniverseAndIngestTests(unittest.TestCase):
             with mock.patch(
                 "monte.spread_replay.ingest._free_bytes",
                 return_value=config.ARCHIVE_MIN_FREE_BYTES - 1,
+            ), mock.patch(
+                "monte.spread_replay.ingest.SignalSampling.run",
+                side_effect=AssertionError("sampling must not run when disk is low"),
             ):
                 from monte.spread_replay.__main__ import main
 
@@ -294,19 +297,29 @@ class UniverseAndIngestTests(unittest.TestCase):
                 calls.append(spec)
                 table = Path(spec.output_path)
                 table.parent.mkdir(parents=True, exist_ok=True)
-                header = "timestamp," + ",".join(signal.id for signal in spec.signals)
+                header = ",".join(
+                    ["timestamp"]
+                    + [sampler.id for sampler in spec.samplers]
+                    + [signal.id for signal in spec.signals]
+                )
+                values = [str(10 + index) for index in range(len(spec.signals))]
                 with table.open("w", encoding="utf-8") as handle:
                     handle.write(header + "\n")
                     for index in range(LAYOUT.samples_per_chunk):
                         timestamp = int(spec.start_ts) + (index + 1) * GRID_NS
-                        handle.write(str(timestamp) + "," + ",".join(["1"] * len(spec.signals)) + "\n")
+                        fired = ",".join(["1"] * len(spec.samplers))
+                        handle.write(str(timestamp) + "," + fired + "," + ",".join(values) + "\n")
 
             marker = ingest_day(root, DAY, make_universe(), layout=LAYOUT, sampler=sampler)
             self.assertTrue(marker.is_file())
             self.assertEqual(len(calls), LAYOUT.chunks)
             loaded = load_day(root, DAY, LAYOUT)[("binance", "BTC")]
             self.assertEqual(len(loaded), ROWS)
-            np.testing.assert_allclose(loaded.pfn_bid, np.ones(ROWS, dtype=np.float32))
+            np.testing.assert_allclose(loaded.pfn_bid, np.full(ROWS, 10.0, dtype=np.float32))
+            np.testing.assert_allclose(loaded.pfn_ask, np.full(ROWS, 11.0, dtype=np.float32))
+            np.testing.assert_allclose(loaded.top_bid, np.full(ROWS, 12.0, dtype=np.float32))
+            np.testing.assert_allclose(loaded.top_ask, np.full(ROWS, 13.0, dtype=np.float32))
+            np.testing.assert_array_equal(loaded.valid, np.ones(ROWS, dtype=np.uint8))
 
             def forbidden(spec: SignalSamplingSpec, *, env: object) -> None:
                 raise AssertionError("sampler must not run for a complete day")

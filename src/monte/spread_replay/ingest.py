@@ -57,7 +57,7 @@ def ingest_day(
     *,
     workers: int = 1,
     force: bool = False,
-    sampler: Callable[..., Any] = SignalSampling.run,
+    sampler: Callable[..., Any] | None = None,
     market_data_root: str | Path = config.DEFAULT_MARKET_DATA_ROOT,
     layout: DayLayout | None = None,
     batch_size: int = config.COIN_BATCH_SIZE,
@@ -78,6 +78,7 @@ def ingest_day(
     if marker.is_file() and not force:
         return marker
 
+    sample = sampler if sampler is not None else SignalSampling.run
     tasks = plan_day(day, universe)
     day_path = archive_day_dir(root, day)
     day_path.mkdir(parents=True, exist_ok=True)
@@ -100,10 +101,18 @@ def ingest_day(
                     output_path=table,
                     output_format="csv",
                 )
-                sampler(spec, env={"MARKET_DATA_ROOT": str(market_data_root)})
+                sample(spec, env={"MARKET_DATA_ROOT": str(market_data_root)})
                 if not table.is_file():
                     raise RuntimeError(f"sampler wrote no table for {day} chunk {chunk}")
-                _consume_table(table, groups, layout, chunk_start, build)
+                _consume_table(
+                    table,
+                    groups,
+                    [signal.id for signal in signals],
+                    len(spec.samplers),
+                    layout,
+                    chunk_start,
+                    build,
+                )
                 table.unlink()
 
         series = _read_build(build, tasks, layout)
@@ -133,6 +142,8 @@ def _signals_for(batch: Sequence[CoinTask]) -> tuple[list[Any], list[tuple[str, 
 def _consume_table(
     path: Path,
     groups: Sequence[tuple[str, str, float, int]],
+    signal_ids: Sequence[str],
+    sampler_count: int,
     layout: DayLayout,
     chunk_start: int,
     build: Path,
@@ -148,11 +159,23 @@ def _consume_table(
     with path.open(newline="", encoding="utf-8") as handle:
         reader = csv.reader(handle)
         header = next(reader)
-        expected_columns = 1 + 4 * len(groups)
+        expected_columns = 1 + sampler_count + len(signal_ids)
         if len(header) != expected_columns:
             raise ValueError(
-                f"{path.name} has {len(header)} columns, expected {expected_columns}"
+                f"{path.name} has {len(header)} columns, expected {expected_columns} "
+                f"(timestamp + {sampler_count} samplers + {len(signal_ids)} signals)"
             )
+        if header[0] != "timestamp":
+            raise ValueError(f"{path.name} first column is {header[0]!r}, expected 'timestamp'")
+        if len(signal_ids) != 4 * len(groups):
+            raise ValueError(f"{path.name} has {len(signal_ids)} signal ids for {len(groups)} groups")
+        index_by_id = {name: index for index, name in enumerate(header)}
+        signal_positions = []
+        for signal_id in signal_ids:
+            try:
+                signal_positions.append(index_by_id[signal_id])
+            except KeyError as error:
+                raise ValueError(f"{path.name} is missing signal column {signal_id}") from error
         row_index = 0
         for row in reader:
             if row_index >= samples:
@@ -164,10 +187,11 @@ def _consume_table(
                 )
             for coin, venue, divisor, base in groups:
                 values = arrays[(venue, coin)]
-                pfn_bid = _number(row[base + 1])
-                pfn_ask = _number(row[base + 2])
-                top_bid = _number(row[base + 3])
-                top_ask = _number(row[base + 4])
+                columns = signal_positions[base : base + 4]
+                pfn_bid = _number(row[columns[0]])
+                pfn_ask = _number(row[columns[1]])
+                top_bid = _number(row[columns[2]])
+                top_ask = _number(row[columns[3]])
                 values["pfn_bid"][row_index] = pfn_bid / divisor
                 values["pfn_ask"][row_index] = pfn_ask / divisor
                 values["top_bid"][row_index] = top_bid / divisor
