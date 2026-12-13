@@ -56,7 +56,7 @@
 ## C-016 大块工作先写规划，短小修复直接派任务
 - scope: global
 - severity: hard
-- rule: 要拆成多个任务、新增模块或功能、跨仓库的工作，先写规划 `devloop/plans/<名字>.md` + 同名架构图再派任务，任务标 size=large 并带 plan_step；单点修复、小调整直接派任务。规划完成后同步更新 `ARCHITECTURE.md` 的现状与下一步；缺同名 `.svg`、没同步 `ARCHITECTURE.md` 只提醒。
+- rule: 要拆成多个任务、新增模块或功能、跨仓库的工作，先写规划 `devloop/plans/<名字>.md` + 同名架构图再动手，规划里能派的步骤按派发方规则第 11 条一次全部派出（有依赖的带 depends_on）；单点修复、小调整直接做。算不算大块按客观指标判（动到的模块数、代码文件数），不靠自报，只能往大判。规划完成后同步更新 `ARCHITECTURE.md` 的现状与下一步；缺同名 `.svg`、没同步 `ARCHITECTURE.md` 只提醒。
 
 ## C-017 动手前先查现有实现
 - scope: global

@@ -89,7 +89,7 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 - `secrets` 任务只读令牌名；`model` 执行端 dsh 模型 `<路由>/<模型 id>`（协议 3）；`agent` 这次用的客户端 `dsh` / `claude` / `codex`（协议 4，走签名 refs，不填用本机默认；桥只在装了且沙箱一致时换，第一轮定下后返工 / 续跑不再变，做不到按默认并在进度说明）。
 - `expected_minutes` 预计分钟（1–1440，不签名，只算“久没动静”阈值；`from_task` 不能带）。
 - `for_task` 并进这个自记任务的 `until`（只认同一个工作区里本人记的、没结束的自记任务；devhub 工作区里派的任务带它会报“不在工作区 … 里”，这时单独 `track`）；`from_task` 把没结束的自记任务原地转成这个派出任务（同号，不和 `for_task`、`depends_on` 同用）。
-- `auto_close` 免审（没改代码自己关闭，改了照常送审；计划末尾自动追加免审步骤）；`size: "large"` 要配 `plan_step`。
+- `auto_close` 免审（没改代码自己关闭，改了照常送审；计划末尾自动追加免审步骤）；`size` 由程序按 scope 算（阈值见项目 policy 的 `large_modules` / `large_code_files`），只能往大标；算出或标了 `large` 都要配 `plan_step`，被拒时报错写明超了哪个阈值。
 - `plan_first` 先出方案：执行端不改文件，用 `devctl lean done "<说明>" --blocked "方案待确认：<做法、改哪些文件、风险和替代方案>"` 交方案，`pending` 标 `plan_review`。
 
 `dispatch_task` 的写法规则：
@@ -98,7 +98,7 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 - 只读 / 核对类任务让执行者把结果写进 `lean done` 的说明（可加 `--anomaly`），不改仓库文件的任务 `verify` 用 `git diff --quiet HEAD`；不要写“只写 devloop/state/artifacts/<号>/summary.md”（执行者 worktree 里没有这个目录，summary 由 `lean done` 写到主仓库）。只读调查类免审任务（`auto_close` 且不带 `for_task`）的 `plan` 也要有 `方法：…` 和带仓库路径的 `已查过：…` 或 `未查：…` 各一行（不要求行号、不要求测试档），例：`方法：写一个脚本一次跑完所有文件的计时，结果写成表（文件、用时、建议）`、`未查：在 devloop/tests/ 里找重复准备`；部署任务（带 `for_task`，或标题以“部署”开头）、命令、配置令牌任务不查。
 - `plan` / `summary` / `acceptance` / `title` 里点名的文件不在 `scope` 直接拒（测试、文档按 `auto_scope` 算；命令、免审、配置令牌任务不查文件），字段超 devhub 上限也直接拒并报字数（上限见 `docs/runbooks/closeout-gates.md`）；和跑着的任务范围重叠时结果带 warning，只提示、照常派出。
 - 改代码的任务 `scope` 要带 `devloop/architecture.json`：改了场景引用的函数名、文件搬家或删文件，`test_arch` 的 `test_architecture_up_to_date` 会挂。
-- 任务偏大是关卡：看代码文件数（去掉测试、文档、配置）、验收条数（含 `make verify`、`测试通过`、`verify 通过` 的条目不数）。代码文件超过 6 个或验收超过 3 条要 `split_reason`，为空拒派，填了照常派出、理由拼进 summary（进签名）并仍带一行偏大说明。模块数只提示：跨模块照常派出，结果带“涉及模块：…”一句（`arch.modules_of` 读 `devloop/architecture.json`），不拒派、不要理由。命令、免审、配置令牌任务不查。是否拆按是否互不依赖判断。
+- 任务偏大是关卡：看代码文件数（去掉测试、文档、配置）、验收条数（含 `make verify`、`测试通过`、`verify 通过` 的条目不数）。代码文件超过 6 个或验收超过 3 条要 `split_reason`，为空拒派，填了照常派出、理由拼进 summary（进签名）并仍带一行偏大说明。模块数不再只提示：按上面 `size` 的规则判，达到 `large_modules` 就要 `plan_step`（`arch.touched_module_names` 读 `devloop/architecture.json`）。命令、免审、配置令牌任务不查。是否拆按是否互不依赖判断。
 
 ## 开工分段与用时
 
@@ -138,7 +138,7 @@ devloop/bin/hub report --workspace /acme/repo --since 1h --proposals /tmp/report
 
 固定内容：窗口内合并 / 关闭的任务（号、标题、合并提交）、进行中 / 待审 / 卡住、关键用时（派出→拉到、会话、收尾、返工轮，各列中位和最大，返工轮带是否接原会话）、待你定；有信号时再加“我想调整的”。窗口内没有任何任务在跑、没有合并、没有待审 / 卡住时不生成，退出码 3。
 
-信号（窗口内，按这个顺序）：同一返工标签 ≥2、同一慢步骤告警 ≥2、命令任务 blocked ≥2、上报线程有派发方没处理的留言、PR 标题含“撤回”/“Revert”、规划里能派没派。最后一条指：进行中的规划里有未勾步骤，没有未关闭任务挂着（按 `plan_step` 关联），依赖的步骤都已勾或已派，且规划文件 10 分钟没改；它读派发方本机的 `track-current` 状态和当前仓库检出的 `plans/`，在别的机器或没有本机状态时不会出这条。没任务在跑、整点汇报不生成时，由执行端定时任务每小时跑 `devloop/bin/hub plan-watch --workspace <工作区>` 兜底：第一次看到能派没派就报派发方，1 小时还没处理再通知所有者一次（状态记在执行端本机）。定时任务的 gate 用 `devloop/bin/devctl plan idle`：没有进行中且还有未勾步骤的规划时退出 0，这次不用跑。
+信号（窗口内，按这个顺序）：同一返工标签 ≥2、同一慢步骤告警 ≥2、命令任务 blocked ≥2、上报线程有派发方没处理的留言、PR 标题含“撤回”/“Revert”、规划里能派没派。最后一条指：进行中的规划里有未勾步骤，没有未关闭任务挂着（按 `plan_step` 关联），依赖的步骤都已勾或已派，且规划文件 10 分钟没改；它读派发方本机的 `track-current` 状态和当前仓库检出的 `plans/`，在别的机器或没有本机状态时不会出这条。没任务在跑、整点汇报不生成时，由执行端的桥主管每小时跑兜底（没有进行中且还有未勾步骤的规划就跳过、不连 devhub）：第一次看到能派没派就报派发方，1 小时还没处理再通知所有者一次（状态记在执行端本机）。`devloop/bin/hub plan-watch --workspace <工作区>` 留作手动跑，跑前可以用 `devloop/bin/devctl plan idle` 判断（没有进行中且还有未勾步骤的规划时退出 0）。
 
 `--proposals` 每个信号一行：`<信号>：<问题>；<改法>；<代价>`，或 `<信号>：不提：<原因>`；“能派没派”只认 `已派 <任务号>` 或 `不派：<原因>`。六种写法（行首的 `·` 可留可去，草稿里的行可以直接粘回去）：
 
