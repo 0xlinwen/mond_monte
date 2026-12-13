@@ -9,19 +9,30 @@
 - 任务签 v2（含指派对象和整数 `proto`）；带 `cmd_timeout` 的命令任务签 5，带 `agent` 的签 4，只带 `model` 的签 3；桥比任务旧时先自更新，心跳报 `[桥协议] N`；派发时不再提示旧桥，看心跳的 `[桥协议] N` 判断（旧桥的任务会等它自更新后开工）。
 - 工作区：`pending` 不填只看本会话范围；其他工具依次用 `DEVLOOP_WORKSPACE`、`DEVHUB_WORKSPACE`、`devloop/state/project.json` 的 `workspace`，都没有报错。
 
+## Lark 地址（两个目标，不通用）
+
+- 账号级：`hub notify set` 写 devhub（面板「设置」也是这一份），服务端 `owner.notify` 用它转发；`hub notify get` 看配置状态，不显示地址。
+- 执行端直发：`remote_config` 的 `action=lark_webhook` 给执行端桥发签名指令，桥写 `device.env` 的 `DEVLOOP_LARK_WEBHOOK`；登记授权链接、新任务、冒用告警由桥直接发。
+
+两个地址互不影响：设一个不会改另一个；按“谁发这条通知”选。`hub notify send` 和 MCP `notify_owner` 是同一份实现（都走服务端 `owner.notify`）。
+
+## 设备登记：一条流程，三个入口
+
+网页聊天设备从上传公钥到本机认它，是一条流程的三步，三个入口各写一处、目标不同：
+
+1. `hub device register --name <设备名> --pem-file <公钥>`（面板「本设备」上传走同一个 `device.register`）——把 RSA-2048 公钥登记到 devhub 账号级，只说明“有这台设备”，本机还不信任。
+2. `hub trust device <设备名>`（在那台要接受它的 Mac 上）——从 devhub 取公钥、本地重算指纹、和面板核对后写本机信任名单 `~/.config/devloop/trusted/`（任务线和沟通线都认）。
+3. `remote_config` 的 `action=trust_device`（人不在 Mac 前，派发方远程做第 2 步）——签名 `device` 指令发给任务线的桥，桥验签后写同一份本机信任名单；`name` 用设备名，`fingerprint` 用面板显示的值，`perm` 选 `chat` / `task`。
+
+第 1 步必须先做；第 2、3 步目标相同（本机信任名单），选一个就行。删除用 `hub trust remove` 或 `remote_config` 的 `action=untrust_device`。
+
 ## 远程模式（`hub mcp --http`）
 
-云端会话直接连 `https://ws.lin-wen.com/mcp`（nginx 转到服务器上的 `hub mcp --http --listen 127.0.0.1:8770`，只听本机）。每个请求带 `Authorization: Bearer <devhub 令牌>`，按令牌角色给工具：dispatch 全套；view / audit 只读（`tools.py` 的 `READ_ONLY_TOOL_NAMES`）；其它（含 dev）为空并拒绝调用。服务器不存令牌、私钥和草稿；令牌只用于这一次请求。`memory_context` 没有本地仓库，读 devhub 上的项目文件，读不到会说明。
+云端会话直接连 `https://ws.lin-wen.com/mcp`（nginx 转到服务器上的 `hub mcp --http --listen 127.0.0.1:8770`，只听本机）。每个请求带 `Authorization: Bearer <devhub 令牌>`，按令牌角色给工具：dispatch 全套；view / audit 只读（`tools.py` 的 `READ_ONLY_TOOL_NAMES`）；其它（含 dev）为空并拒绝调用。服务器不存令牌、私钥和草稿；令牌只用于这一次请求。`memory_context` 没有本地仓库：读 devhub 上的项目文件，不读本机仓库和本机规划，读不到会说明。
 
 服务器代签（62 的 `devloop-mcp` 设了 `DEVLOOP_SERVER_SIGNING=1` 和 `DEVLOOP_SIGNING_KEY_FILE`）：写工具直接调用，一次完成，用服务器的 `ws-mcp` 钥匙签；新派发设备只要令牌。dev-1 和 repo-host 的信任名单里登记一次 `ws-mcp`（allow 含 merge）即可。没开代签时才走下面的两步签名。
 
-写工具两步签名（没开代签时）：第一步不带 `ts` / `signature` 调，返回 `{need_signature, ts, sign_payload, summary}`。先核对 `summary`（标题、工作区、指派对象、范围）和待签内容，再签（私钥只走管道，不落盘、不打印）：
-
-```bash
-printf %s "$payload" | openssl dgst -sha256 -sign <(printf %s "$DEVLOOP_SIGNING_KEY" | base64 -d) | base64 -w0
-```
-
-带同样参数 + `ts` + `signature` 再调一次即提交；参数被改过，签名在执行端验不过。`ts` 超过 10 分钟拒绝，重新第一步。一个工具要签多处时 `sign_payload` / `signature` 是同样顺序的列表。
+写工具两步签名（没开代签时）：见技能 `remote-sign`。
 
 远程 `ship` 不跑本机 git：签一条【合并任务】发到 `/acme/devloop` 的运维话题（令牌要有这个工作区的访问权），由 repo-host 合并。参数 `id`、`workspace`；`commit`（完整 40 位，默认取最新独立审计的 head）和 `repo`（默认 `0xlinwen/<项目名>`）可选；`batch` / `ready` / `merged` / `pr` 只在本机跑。第二步返回 `thread`、`result`（已发合并指令，等回执）和 `receipt`；回执看该运维话题：`【合并任务·回执】<任务号> ok <合并提交号>` 或 `fail <原因>`（面板或 `message.list`）。前提：repo-host 的信任名单给这把派发方钥匙 `allow` 含 `merge`。远程服务不改本机仓库和状态；`set_scope` 拒绝（每次调用带 `workspace`）；`close_task` / `track` 只改 devhub，规划勾步在本机做；`audit` 的 `head_sha` 只收完整 40 位。
 
@@ -37,6 +48,10 @@ devloop/bin/hub call --batch tasks.json                      # [[工具, 参数]
 ```
 
 `task.json` 就是 `dispatch_task` 的参数对象（`assignee`、`title`、`plan`、`acceptance`、`scope`、`verify` 等，字段见下面“工具”表）。输出每个工具一段：先一行 `--- <序号> OK|ERR <工具>`，再是工具返回的文本；`--json` 改输出 JSON 数组。任何一次返回错误退出 1，参数不是合法 JSON 退出 2。
+
+`hub audit` 和 `hub pending` 也走同一份：audit 的 `head_sha` 必填、`verdict` 只收 approved / changes_requested；pending 输出 MCP pending 的同一批条目（含补报异常），没有事项退出码 3。
+
+`hub create` 命令行派任务也走这个 `dispatch_task`（同样的规格行、scope 点名、大小、设计敏感路径检查）；`hub update --status done` / `--status cancelled` 分别走 `close_task` / `cancel_task` 的门禁（要 `--merge-commit` / `--reason`），不再直接改状态。
 
 `--batch` 中途出错不中断：后面的照常调，最后退出码 1（第 1 段就 ERR 也一样）。前后有依赖的调用要拆成单独命令，别塞进一个 `--batch`（比如先派任务再审计：派任务失败时审计没有任务号可审，照调也只会多报一个错）。
 
@@ -73,13 +88,15 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 | `post_message` | 在任务（`task`）或讨论线程（`thread`）发签名留言，`wake` 不填时任务线程叫醒；运行中的任务默认不打断（记进度，由执行端跑一轮只读讨论回答），`interrupt=true` 才打断执行者；外部原因修好后发一条签名叫醒即可恢复；未签名只记进度。 |
 | `reset_branch` | 重置分支：`id` 必填，在任务线程发签名的【重置分支】指令；桥先推备份标签 `backup/dev-…-<sha12>` 再删远端 `dev/<任务号>`（只删这一个分支，备份标签推不上去就不删）。信任名单里派发方 `allow` 含 `branch` 才认（缺省不含）；回执 `【重置分支·回执】` 在同一线程。 |
 | `notify_owner` | 给所有者发 Lark 通知（`text` ≤1000 字，不挡工作）；没配地址返回 `sent: false`。 |
+| `ask_owner` | 待所有者定：记一条待定项，`question`、`recommend`、`deadline`（YYYY-MM-DD）、`category` 必填，`options` 可省；`category` = 普通 / 设计 / 部署 / 密钥 / 生产配置 / 删数据。 |
+| `decisions` | 待你定：`action=list` 列出待定项（含过期）；`action=notify` 发一条通知。 |
 | `track` | 把派发方自己做的事记在面板上（自记任务），见下“track”。 |
 | `track_done` | 自记任务收尾：`id` 必填，`note`、`merge_commit`、`pr_url`、收尾四项可省；收尾字段只在这里收（四项与门禁见 `docs/runbooks/closeout-gates.md`）。 |
-| `note` | 账号级随记：`action` = create / update / get / board / list；见下“随记”。 |
+| `note` | 账号级随记：`action` = create / update / get / board / list / books / book_create；见下“随记”。 |
 | `schedule_create` / `schedule` | 建定时任务（`every` 或 `cron` 二选一）/ `action=list`、`action=set`（要 `id`、`status`：active / paused / cancelled）。 |
 | `discussion` | 讨论记录：`action=create` / `update` / `get` / `list` / `archive` / `delete`，见下“讨论记录”。 |
 | `memory_context` | 完整记忆包（按需）：手上的工作、硬约束、偏好全文、安全红线、相关踩坑、进行中的规划、最近讨论。 |
-| `remote_config` | `action=trust_device`（`name` + 面板“本设备”的 `fingerprint`，`perm`：chat / task）、`untrust_device`（`name`）、`lark_webhook`（`url`）；细节见设备桥“网页聊天：登记设备”。 |
+| `remote_config` | `action=trust_device`（`name` + 面板“本设备”的 `fingerprint`，`perm`：chat / task）、`untrust_device`（`name`）、`lark_webhook`（`url`）、`trust_dispatcher`（`name` + `public_key` 公钥 PEM，`allow` / `workspaces` 可省）；细节见设备桥“网页聊天：登记设备”。 |
 
 `dispatch_task` 的非自明参数：
 
@@ -89,13 +106,14 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 - `secrets` 任务只读令牌名；`model` 执行端 dsh 模型 `<路由>/<模型 id>`（协议 3）；`agent` 这次用的客户端 `dsh` / `claude` / `codex`（协议 4，走签名 refs，不填用本机默认；桥只在装了且沙箱一致时换，第一轮定下后返工 / 续跑不再变，做不到按默认并在进度说明）。
 - `expected_minutes` 预计分钟（1–1440，不签名，只算“久没动静”阈值；`from_task` 不能带）。
 - `for_task` 并进这个自记任务的 `until`（只认同一个工作区里本人记的、没结束的自记任务；devhub 工作区里派的任务带它会报“不在工作区 … 里”，这时单独 `track`）；`from_task` 把没结束的自记任务原地转成这个派出任务（同号，不和 `for_task`、`depends_on` 同用）。
-- `auto_close` 免审（没改代码自己关闭，改了照常送审；计划末尾自动追加免审步骤）；`size` 由程序按 scope 算（阈值见项目 policy 的 `large_modules` / `large_code_files`），只能往大标；算出或标了 `large` 都要配 `plan_step`，被拒时报错写明超了哪个阈值。
+- `auto_close` 免审（条件见派发方规则 3；计划末尾自动追加免审步骤）；`size` 由程序按 scope 算（阈值见项目 policy 的 `large_modules` / `large_code_files`），只能往大标；算出或标了 `large` 都要配 `plan_step`，被拒时报错写明超了哪个阈值。
+- `design` 设计敏感路径：`scope` 明写 `design_paths` 里的路径（默认 ARCHITECTURE、PROTOCOL、CONSTRAINTS、AGENTS、模板、knowledge、release.sh、install.sh）时要带已答的“设计”待定项编号（`ask_owner` 类别“设计”，答了它的状态是 done）；没带、还没答或被否决都拒，改 scope 同样重查。
 - `plan_first` 先出方案：执行端不改文件，用 `devctl lean done "<说明>" --blocked "方案待确认：<做法、改哪些文件、风险和替代方案>"` 交方案，`pending` 标 `plan_review`。
 
 `dispatch_task` 的写法规则：
 
 - `plan` 直接写“已查过：在 `文件` `函数`（行号），它现在做……，改这里”（行号写第 N 行 / L N / 文件:N 任一）；不熟、没深读的区域写“未查：在 `目录或文件` 里找什么”，至少带一个仓库路径或目录，例：`未查：在 devloop/lib/devbridge/ 里找收尾写进度的地方`。熟悉的写已查过、不熟的写未查，两者有其一即可；不为填已查过去深读。`verify` 只写一条（本框架仓库 `cd devloop && make verify`，装进项目写项目自己那条、只维护记忆写 `devloop/bin/devctl check`；要 macOS 能跑），全量由派发方合并前跑。
-- 只读 / 核对类任务让执行者把结果写进 `lean done` 的说明（可加 `--anomaly`），不改仓库文件的任务 `verify` 用 `git diff --quiet HEAD`；不要写“只写 devloop/state/artifacts/<号>/summary.md”（执行者 worktree 里没有这个目录，summary 由 `lean done` 写到主仓库）。只读调查类免审任务（`auto_close` 且不带 `for_task`）的 `plan` 也要有 `方法：…` 和带仓库路径的 `已查过：…` 或 `未查：…` 各一行（不要求行号、不要求测试档），例：`方法：写一个脚本一次跑完所有文件的计时，结果写成表（文件、用时、建议）`、`未查：在 devloop/tests/ 里找重复准备`；部署任务（带 `for_task`，或标题以“部署”开头）、命令、配置令牌任务不查。
+- 只读 / 核对类任务让执行者把结果写进 `lean done` 的说明（可加 `--anomaly`），不改仓库文件的任务 `verify` 用 `git diff --quiet HEAD`；不要写“只写 devloop/state/artifacts/<号>/summary.md”（执行者 worktree 里没有这个目录，summary 由 `lean done` 写到主仓库）。只读调查类免审任务（`auto_close` 且不带 `for_task`）的 `plan` 按派发方规则 3 写“方法：…”和带仓库路径的“已查过：…”或“未查：…”各一行（不要求行号、不要求测试档）；部署任务（带 `for_task`，或标题以“部署”开头）、命令、配置令牌任务不查。
 - `plan` / `summary` / `acceptance` / `title` 里点名的文件不在 `scope` 直接拒（测试、文档按 `auto_scope` 算；命令、免审、配置令牌任务不查文件），字段超 devhub 上限也直接拒并报字数（上限见 `docs/runbooks/closeout-gates.md`）；和跑着的任务范围重叠时结果带 warning，只提示、照常派出。
 - 改代码的任务 `scope` 要带 `devloop/architecture.json`：改了场景引用的函数名、文件搬家或删文件，`test_arch` 的 `test_architecture_up_to_date` 会挂。
 - 任务偏大是关卡：看代码文件数（去掉测试、文档、配置）、验收条数（含 `make verify`、`测试通过`、`verify 通过` 的条目不数）。代码文件超过 6 个或验收超过 3 条要 `split_reason`，为空拒派，填了照常派出、理由拼进 summary（进签名）并仍带一行偏大说明。模块数不再只提示：按上面 `size` 的规则判，达到 `large_modules` 就要 `plan_step`（`arch.touched_module_names` 读 `devloop/architecture.json`）。命令、免审、配置令牌任务不查。是否拆按是否互不依赖判断。
@@ -214,7 +232,7 @@ PR 撤回：有人在撤回合并；先问原因；晚合并一轮
 
 ## 讨论记录（discussion）
 
-何时写、写什么见 `knowledge/PREFERENCES.md`「跟所有者沟通」；之后任何会话按编号读：
+何时写、写什么见 `devloop/docs/kit-preferences.md`「跟所有者沟通」；之后任何会话按编号读：
 
 ```bash
 devloop/bin/hub call discussion '{"action": "create", "title": "讨论记录与看板", "summary": "定了做法", "conclusions": ["看板还是四列"]}'
@@ -230,7 +248,7 @@ devloop/bin/hub call discussion '{"action": "archive", "id": "DSC-0001"}'       
 
 ## 执行者精简模式（唯一的执行方式）
 
-桥在每个任务的独立克隆里起执行者，执行端 MCP 只有 `report`、`peek`、`memory_context`。收尾核对用一条 `python3 tests/run.py test_a test_b`（点名相关测试；自带改动文件的 lint、并上按改动选出的测试、最后打 diff --stat），不用分几轮跑；执行者任务里不带测试名会被拒（全量归派发方）。执行者只改代码、只跑相关测试，做完 `devloop/bin/devctl lean done "<说明>" [--anomaly "…"] [--durable "…"] [--blocked "…"] [--kind input|failed]` 一条命令提交并写 summary；合 main、verify、勾验收、交接、送审由桥的程序收尾做；细节见设备桥“主管与更新”。
+桥在每个任务的独立克隆里起执行者，执行端 MCP 只有 `report`、`peek`、`memory_context`。收尾核对用一条 `python3 tests/run.py test_a test_b`（点名相关测试；自带改动文件的 lint、并上按改动选出的测试、最后打 diff --stat），不用分几轮跑；执行者任务里不带测试名会被拒（全量归派发方）。执行者只改代码、只跑相关测试，做完 `devloop/bin/devctl lean done "<说明>" [--anomaly "…"] [--durable "…"] [--blocked "…"] [--kind input|failed]` 一条命令提交并写 summary；其余收尾由桥的程序做（见 C-003）；细节见设备桥“主管与更新”。
 
 ## 本地派发方一次性配置（所有者在自己的普通终端里做；agent 不读、不转述私钥和令牌）
 
@@ -258,12 +276,12 @@ devloop/bin/hub trust add mac.pub.pem --name mac --workspaces '/acme/*' --assign
 
 ## 定时任务
 
-`schedule_create`：固定间隔 `every: "10m"`（s/m/h/d）；日历时间 5 段 cron `cron: "0 9 * * 1"`，`tz` 默认 `+08:00`。可选 `gate`（退出码 0 就跳过这次；不在白名单 / 跑不了也算没通过、照常执行）、`until`（到期时间）、`start_now`。要改就取消后重建。
+`schedule_create`：固定间隔 `every: "10m"`（s/m/h/d）；日历时间 5 段 cron `cron: "0 9 * * 1"`，`tz` 默认 `+08:00`。必填同任务：`assignee`、`title`、`plan`、`acceptance`、`scope`、`verify`；没有派发方私钥直接拒绝。可选 `gate`（退出码 0 就跳过这次；不在白名单 / 跑不了也算没通过、照常执行）、`until`（到期时间）、`start_now`。要改就取消后重建；`hub schedule create` 走同一个工具、同一份检查。
 
 ## 安全规则（程序强制）
 
 - 执行端只执行信任名单里派发方签过名、在范围内的任务、叫醒和返工意见，其余拒绝并上报。
-- 私钥和令牌不读、不转述、不贴进对话，MCP 也不返回。
+- 私钥和令牌按 C-010 处理；MCP 也不返回。
 
 ## 出问题怎么查
 
