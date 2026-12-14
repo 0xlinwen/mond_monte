@@ -210,7 +210,7 @@ PR 撤回：有人在撤回合并；先问原因；晚合并一轮
 
 - 不填 `assignee` 用项目默认设备（`presence.list` 的 `default_device`）；没有默认设备、或 presence 取不到（还不知道承载）时拒派，要写 `assignee`。
 - 选执行端（如 `dev-1`）：要在 Mac 上跑、改代码多、能并行的活。
-- 选派发方自己（如 `cloud-1`）：执行端不在线、几行小改、或必须用派发方的连接；照常开分支、PR、全量，`audit` 后 `close_task`（不是 `track`）。
+- 选派发方自己（如 `cloud-1`）：执行端不在线、几行小改、或必须用派发方的连接；照常开分支、PR、全量，审查后走 `devctl ship` 合并关闭；不建派单、自己做的事用 `track` 记（派发方规则 5）。
 - 改派：`amend_task {id, assignee}`（签 v2）；执行中 / 卡住的回待开始，桥验签后停执行者、取消本地副本，回来重新拉取（本地号 `<号>-rN`）。
 - `amend_task` 只改已签字段、不改任务状态：blocked 的任务改 scope 后不会自己恢复，要再发一条签名叫醒（`post_message`）才接着做。
 - 一个任务一个号：先 `track` 的活交给执行端用 `dispatch_task` 带 `from_task`，不要另派 + `for_task`；拿回来做用 `amend_task` 改派给自己。
