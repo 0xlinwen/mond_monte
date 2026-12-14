@@ -116,7 +116,7 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 - 只读 / 核对类任务让执行者把结果写进 `lean done` 的说明（可加 `--anomaly`），不改仓库文件的任务 `verify` 用 `git diff --quiet HEAD`；不要写“只写 devloop/state/artifacts/<号>/summary.md”（执行者 worktree 里没有这个目录，summary 由 `lean done` 写到主仓库）。只读调查类免审任务（`auto_close` 且不带 `for_task`）的 `plan` 按派发方规则 3 写“方法：…”和带仓库路径的“已查过：…”或“未查：…”各一行（不要求行号、不要求测试档）；部署任务（带 `for_task`，或标题以“部署”开头）、命令、配置令牌任务不查。
 - `plan` / `summary` / `acceptance` / `title` 里点名的文件不在 `scope` 直接拒（测试、文档按 `auto_scope` 算；命令、免审、配置令牌任务不查文件），字段超 devhub 上限也直接拒并报字数（上限见 `docs/runbooks/closeout-gates.md`）；和跑着的任务范围重叠时结果带 warning，只提示、照常派出。
 - 改代码的任务 `scope` 要带 `devloop/architecture.json`：改了场景引用的函数名、文件搬家或删文件，`test_arch` 的 `test_architecture_up_to_date` 会挂。
-- 任务偏大是关卡：看代码文件数（去掉测试、文档、配置）、验收条数（含 `make verify`、`测试通过`、`verify 通过` 的条目不数）。代码文件超过 6 个或验收超过 3 条要 `split_reason`，为空拒派，填了照常派出、理由拼进 summary（进签名）并仍带一行偏大说明。模块数不再只提示：按上面 `size` 的规则判，达到 `large_modules` 就要 `plan_step`（`arch.touched_module_names` 读 `devloop/architecture.json`）。命令、免审、配置令牌任务不查。是否拆按是否互不依赖判断。
+- 任务偏大是关卡：看代码文件数（去掉测试、文档、配置）、验收条数（含 `make verify`、`测试通过`、`verify 通过` 的条目不数）。代码文件达到项目配置的 `large_code_files`（默认 4 个）或验收超过 3 条要 `split_reason`，为空拒派，填了照常派出、理由拼进 summary（进签名）并仍带一行偏大说明。模块数不再只提示：按上面 `size` 的规则判，达到 `large_modules` 就要 `plan_step`（`arch.touched_module_names` 读 `devloop/architecture.json`）。命令、免审、配置令牌任务不查。是否拆按是否互不依赖判断。
 
 ## 开工分段与用时
 
