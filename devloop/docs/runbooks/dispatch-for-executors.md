@@ -92,7 +92,7 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 | `decisions` | 待你定：`action=list` 列出待定项（含过期）；`action=notify` 发一条通知。 |
 | `track` | 把派发方自己做的事记在面板上（自记任务），见下“track”。 |
 | `track_done` | 自记任务收尾：`id` 必填，`note`、`merge_commit`、`pr_url`、收尾四项可省；收尾字段只在这里收（四项与门禁见 `docs/runbooks/closeout-gates.md`）。 |
-| `note` | 账号级随记：`action` = create / update / get / board / list / books / book_create；见下“随记”。 |
+| `note` | 账号级随记：`action` = create / update / get / board / list / books / book_create / handoff_append；见下“随记”“派发方交接”。 |
 | `schedule_create` / `schedule` | 建定时任务（`every` 或 `cron` 二选一）/ `action=list`、`action=set`（要 `id`、`status`：active / paused / cancelled）。 |
 | `discussion` | 讨论记录：`action=create` / `update` / `get` / `list` / `archive` / `delete`，见下“讨论记录”。 |
 | `memory_context` | 完整记忆包（按需）：手上的工作、硬约束、偏好全文、安全红线、相关踩坑、进行中的规划、最近讨论。 |
@@ -229,6 +229,16 @@ PR 撤回：有人在撤回合并；先问原因；晚合并一轮
 - `get`：按 `id` 读一条；`board` 回四列；`list` 按 `state_at` 倒序，可筛 `kind` / `q` / `month`（YYYY-MM）和 `limit`。`board` / `list` 的 `book` 给本子路径只看这个本子，给 `目录/*` 看目录下全部，不给看全部。
 - `books`：列本子（`{books: [{path, total, open}], unfiled}`）；`book_create`：建本子，`path` 如 `交易/套利`（最多两层，已有报 conflict）。
 - 只读令牌只能 `get` / `board` / `list` / `books`（不能 `book_create`）；记忆包“还开着的随记”列最近 5 条想法和待做，有本子的带本子名。
+
+## 派发方交接（handoff）
+
+派发方换容器不丢的交接存成账号级随记：标题固定 `派发方交接 <工作区>`，正文按 `## <UTC 时间> …` 分节追加。目录地图的“派发方交接”给这条 note 的最后一节（最多 `HANDOFF_NOTE_MAX` 字符）和更新时间；没有这条 note 时退回本机 `state/dispatcher-handoff.md` 的一行指针。
+
+```bash
+devloop/bin/hub handoff append --workspace /acme/repo --file handoff.md
+```
+
+文件内容原样作为这一节的正文，时间标题由命令写；没有这条 note 就新建。命令和 MCP `note` 工具是同一份实现（`action=handoff_append`）；正文像密钥会被 memcheck 拒绝。并发风险：两个会话同时追加会各自先 get 再 update，后写的覆盖先写的（可能丢一节），交接由派发方自己串行写，不另加锁。
 
 ## 讨论记录（discussion）
 
