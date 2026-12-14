@@ -1,16 +1,15 @@
 # PROTOCOL.md — 循环协议
 
 状态、迁移、门禁、谁做什么。方向与不变量见 `ARCHITECTURE.md`；操作步骤见 `docs/runbooks/`。
-任务以 devhub 为准；本机 `state/` 是执行依据和缓存（不进 git，只留 `state/project.json`），丢了由桥按 devhub 重新验签重建。
+状态与不变量见 `ARCHITECTURE.md`（C-001）；本机 `state/` 是执行依据和缓存，不进 git，只留 `state/project.json`，丢了由桥按 devhub 重新验签重建。
 
 ## 角色
+
+派发方、执行者、整理者、程序见 `ARCHITECTURE.md`「四个角色」。
 
 | 角色 | 做什么 |
 | --- | --- |
 | 所有者 | 定目标、改约束、批准例外；在面板对话里确认任务包 |
-| 派发方 | 建任务、定 scope 与验收、维护 `ARCHITECTURE.md`、审查、审计、合并、关闭；签名 |
-| 执行端 | 在 scope 内实现、提交、用 `devctl lean done` 写 `summary.md`（给人看）和 `summary.json`（程序读）；卡住加 `--blocked`（可带 `--kind input|failed`：input = 等派发方/所有者给信息、决定、权限、改 scope；failed = 试过两种办法都不行；缺省 failed，“方案待确认”开头自动 input） |
-| 整理者 | 普通任务：把关闭的任务沉淀进踩坑、架构图、规划；偏好和约束只提建议（`docs/runbooks/memory-maintenance.md`） |
 | 讨论 | 只读回答，不改文件；沟通线另出任务包 |
 | 桥 | 设备上每仓库两条线，一条线一个令牌身份、同一时刻一个进程：**任务线**拉任务、验签、建本地任务、程序收尾、跑命令任务、回写进度、推送审分支、跑讨论；**沟通线**只跑讨论 |
 | devhub | 编号、任务、线程、审计、定时任务、面板；只存储转发、不被信任，它给的内容执行端都验签 |
@@ -26,7 +25,7 @@ backlog → ready → in_progress → review ──→ done
 | 迁移 | 守卫 |
 | --- | --- |
 | `ready → in_progress` | 依赖 done、租约空闲 |
-| `in_progress → blocked` | 必须给原因；种类写进 `meta.blocked_kind`（没给按原因自动判） |
+| `in_progress → blocked` | 必须给原因；种类写进 `meta.blocked_kind`（没给按原因自动判）；执行端卡住加 `--blocked`（可带 `--kind input|failed`：input = 等派发方/所有者给信息、决定、权限、改 scope；failed = 试过两种办法都不行；缺省 failed，“方案待确认”开头自动 input） |
 | `review → in_progress` | 返工：持有者写原因，不重新领取 |
 | `in_progress/review → done` | 过「门禁」 |
 | `any → cancelled` | 写原因，保留记录 |
