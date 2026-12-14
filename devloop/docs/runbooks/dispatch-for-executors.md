@@ -109,6 +109,7 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 - `auto_close` 免审（条件见派发方规则 3；计划末尾自动追加免审步骤）；`size` 由程序按 scope 算（阈值见项目 policy 的 `large_modules` / `large_code_files`），只能往大标；算出或标了 `large` 都要配 `plan_step`，被拒时报错写明超了哪个阈值。
 - `design` 设计敏感路径：`scope` 明写 `design_paths` 里的路径（默认 ARCHITECTURE、PROTOCOL、CONSTRAINTS、AGENTS、模板、knowledge、release.sh、install.sh）时要带已答的“设计”待定项编号（`ask_owner` 类别“设计”，答了它的状态是 done）；没带、还没答或被否决都拒，改 scope 同样重查（编号在派任务时追加到 plan 末尾一条，改 plan 时补回；改 scope 时先从 plan 读，老任务再看 summary）。
 - `plan_first` 先出方案：执行端不改文件，用 `devctl lean done "<说明>" --blocked "方案待确认：<做法、改哪些文件、风险和替代方案>"` 交方案，`pending` 标 `plan_review`。
+- `check_only` 布尔：只跑门禁检查（设计、静态检查、scope 点名、规格行、大小 / 拆分、hosting），不签名、不派发、不改本机关联、不记规则事件；拦截照样报错，通过返回 `{check_only: true, ok: true}`（有提醒带 `warning`）。`run_command` 也有这个参数。派前自查用它，D-3 只统计真派出去时被拦。
 
 `dispatch_task` 的写法规则：
 
