@@ -131,7 +131,7 @@ git fetch origin && git merge origin/main
 
 - `status` = todo / doing / review / blocked / done / cancelled；review = 交独立审计（面板“待确认”）：只能从 doing 来，审计要改回 doing，通过并合并后 done；不进 `pending` 的送审队列，列在 `self_in_progress` 里标“独立审计中”，自动进度和久没进度提醒都跳过它。
 - 自动进度：doing 的任务是本机“当前工作”，之后派任务、审计、关闭、定时任务、通知所有者，以及本机 git 的合并 / 推送 / 提交都自动追加一条（执行端的 `task/*`、`dev/*` 分支不算）。MCP 每 5 分钟查一次并 fetch；`devloop/bin/hub track-check` 也查、不 fetch（Claude Code 在 `.claude/settings.json` 里当结束钩子调用）。没有进行中的自记任务时不记，结果带 `hint`（待开始、卡住的不记），钩子只提示、不拦。
-- `until`：填关联任务号，全部 done 后自动完成（有取消的只提醒）；同步写进 devhub 任务的 `depends_on`，面板卡片显示“等 CLD-xxxx”（`[]` 清掉；`dispatch_task` 的 `for_task` 也同步）；自动完成不经收尾关口，四项不再提醒补。
+- `until`：填关联任务号，全部 done 后自动完成（有取消的只提醒）；同步写进 devhub 任务的 `depends_on`，面板卡片显示“等 CLD-xxxx”（`[]` 清掉；`dispatch_task` 的 `for_task` 也同步）；自动完成前也走同一个 `closeout.check`（四项按任务推断），不通过就不关、把缺项记进任务进度（同一缺项只记一次），补齐后再自动完成。
 - `branch`：关联分支（数组或逗号分隔；只剥 `origin/` 前缀）；同一分支只关联一个没结束的任务、后关联的覆盖；任务结束解除（在面板或别处结束的下次检测时解除，活动改记到当前工作）。分支上的提交、合并进主干、推送记到该任务（合并按 reflog 或合并标题里的分支名认：squash / rebase 合并的标题不带分支名，记到当前工作）。钩子还会给分支上有没记过的新提交的进行中任务补记一条（按提交哈希去重；rebase / amend / force-push 改写过的算新提交、会补记一次；分支头和关联都没变就不连 devhub）。
 - `plan`：`- `、`* `、`1. `、`1) `、`[ ] ` 开头的顶层行各算一步（缩进的子项并进上一步，第一个记号前以冒号结尾的引导语丢掉）；更新时传 plan 替换计划（自记任务才同步到 devhub，面板抽屉跟着变；派出后又拿回来做的任务（review 为空）只记本机并提示面板不变；devhub 拒绝时只记 warning，本机照旧更新、卡片“第 n/m 步”按新计划）；新建时计划里没有审查 / 审阅 / 合并 / 上线 / 部署 / 发布 / PR / CR 类步骤，末尾自动补“审查并合并上线”（`no_ship_steps: true` 不补）。
 - `plan_file`：关联规划文件（可带 `plans/` 前缀和 `.md`、不带 `#`）：步骤和当前步以规划为准（已勾数 = 当前步），手写的 `plan` 忽略；之后每次 track 都重读，步骤或勾选变了才同步一条 `[n/m]` 进度，只勾选变了不重发计划（首次关联或步骤文字变了才同步 devhub）；文件不存在直接报错。
