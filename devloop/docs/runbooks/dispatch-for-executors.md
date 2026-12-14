@@ -107,7 +107,7 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 - `expected_minutes` 预计分钟（1–1440，不签名，只算“久没动静”阈值；`from_task` 不能带）。
 - `for_task` 并进这个自记任务的 `until`（只认同一个工作区里本人记的、没结束的自记任务；devhub 工作区里派的任务带它会报“不在工作区 … 里”，这时单独 `track`）；`from_task` 把没结束的自记任务原地转成这个派出任务（同号，不和 `for_task`、`depends_on` 同用）。
 - `auto_close` 免审（条件见派发方规则 3；计划末尾自动追加免审步骤）；`size` 由程序按 scope 算（阈值见项目 policy 的 `large_modules` / `large_code_files`），只能往大标；算出或标了 `large` 都要配 `plan_step`，被拒时报错写明超了哪个阈值。
-- `design` 设计敏感路径：`scope` 明写 `design_paths` 里的路径（默认 ARCHITECTURE、PROTOCOL、CONSTRAINTS、AGENTS、模板、knowledge、release.sh、install.sh）时要带已答的“设计”待定项编号（`ask_owner` 类别“设计”，答了它的状态是 done）；没带、还没答或被否决都拒，改 scope 同样重查。
+- `design` 设计敏感路径：`scope` 明写 `design_paths` 里的路径（默认 ARCHITECTURE、PROTOCOL、CONSTRAINTS、AGENTS、模板、knowledge、release.sh、install.sh）时要带已答的“设计”待定项编号（`ask_owner` 类别“设计”，答了它的状态是 done）；没带、还没答或被否决都拒，改 scope 同样重查（编号在派任务时追加到 plan 末尾一条，改 plan 时补回；改 scope 时先从 plan 读，老任务再看 summary）。
 - `plan_first` 先出方案：执行端不改文件，用 `devctl lean done "<说明>" --blocked "方案待确认：<做法、改哪些文件、风险和替代方案>"` 交方案，`pending` 标 `plan_review`。
 
 `dispatch_task` 的写法规则：
