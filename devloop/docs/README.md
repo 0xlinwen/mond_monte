@@ -25,7 +25,7 @@
 - [规格怎么写](https://github.com/0xlinwen/devloop/blob/main/devloop/docs/specs/README.md)
 - [devhub 与本地任务的同步](https://github.com/0xlinwen/devloop/blob/main/devloop/docs/specs/ws-task-center.md)：分工、上下行映射、鉴权
 - [改已派任务](https://github.com/0xlinwen/devloop/blob/main/devloop/docs/specs/改已派任务.md)：`amend_task` 的签名、devhub 检查、执行端落地与防重放
-- [规则地图](https://github.com/0xlinwen/devloop/blob/main/devloop/docs/specs/规则地图.md)：面板「记忆 → 规则」的数据接口与效果图对应
+- [规则地图](https://github.com/0xlinwen/devloop/blob/main/devloop/docs/规则地图.md)：按类别列出规则原文、出处、适用范围与检查点（由规则清单生成，随 kit 发布）；末尾是面板「记忆 → 规则」的数据接口
 - [架构图说明](https://github.com/0xlinwen/devloop/blob/main/devloop/docs/diagrams/README.md)
 - [ADR 索引](https://github.com/0xlinwen/devloop/blob/main/devloop/docs/adr/README.md)：被取代 / 过时的在 `adr/archive/`
 - [复盘报告](https://github.com/0xlinwen/devloop/blob/main/devloop/docs/reports/README.md)：一个问题牵涉多个任务时的复盘写法
