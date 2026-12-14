@@ -16,11 +16,11 @@ D-2 检查点仍在（派发方工具边界），本周无越界命令
 D-4 检查点仍在（close_task 要 approved），本周无跳过审计的合并
 D-8 检查点仍在（新项目接入依赖登记），本周无新项目接入
 D-11 检查点仍在（派任务并行提示），本周无违反事件
-P-review-10min 检查点仍在（送审超时提醒），本周无超 10 分钟未审
-P-promise-track 检查点仍在（说了就 track 提醒），本周无漏记
-P-split 检查点仍在（派任务拆分提示），本周无拆分问题
-P-proactive-improve 检查点仍在（汇报里主动提改进），本周无触发
-P-dispatch-all 检查点仍在（规划步骤派发提示），本周无遗漏
+PF-review-10min 检查点仍在（送审超时提醒），本周无超 10 分钟未审
+PF-promise-track 检查点仍在（说了就 track 提醒），本周无漏记
+PF-split 检查点仍在（派任务拆分提示），本周无拆分问题
+PF-proactive-improve 检查点仍在（汇报里主动提改进），本周无触发
+PF-dispatch-all 检查点仍在（规划步骤派发提示），本周无遗漏
 G-vendor-pin 检查点仍在（ship 前比对 lib/wsclient 三个副本与 VENDORED），本周无发布
 G-cancel-deps 检查点仍在（devhub 取消任务查依赖），本周无取消带依赖的任务
 G-test-names 检查点仍在（执行者任务 verify 要单文件点名），本周无全量跑
