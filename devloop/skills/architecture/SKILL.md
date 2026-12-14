@@ -1,6 +1,6 @@
 ---
 name: architecture
-description: 仓库还没有 devloop/architecture.json、devctl arch check 报错或提示目录没登记、做了结构性改动（新模块、拆分、搬家、改调用链），或要按职责划分角色和程序分工（不按模型分）时，用来写或更新全局架构图；收尾时提醒“这次改动涉及模块 X，看看场景是否还对”。
+description: 仓库还没有 devloop/architecture.json、devctl arch check 报错或提示代码文件没被任何模块的 paths 覆盖、做了结构性改动（新模块、拆分、搬家、改调用链），或要按职责划分角色和程序分工（不按模型分）时，用来写或更新全局架构图；收尾时提醒“这次改动涉及模块 X，看看场景是否还对”。
 ---
 
 # Skill: architecture
@@ -13,7 +13,7 @@ description: 仓库还没有 devloop/architecture.json、devctl arch check 报�
 3. 分层 `layers`：从左到右按“谁先发起 → 谁最后落地”或部署位置排（如 用户 / 云端 / 服务器 / 本机），名字项目自定。
 4. 连线 `edges`：谁调谁、谁推给谁；`label` 写带过去的东西（“签名任务”），不写函数名。
 5. 场景 `flows` 3–6 个，挑最常发生、最容易出事的：每步写 `from`→`to`、`text`（做什么，一句）、`detail`（失败怎么办，可选）、`data`（带什么）、`code`（`"路径"` 或 `"路径 符号"`，符号要在文件里能搜到）。
-6. `devloop/bin/devctl arch check` 0 错误；提示没登记的目录要么登记进某个模块的 `paths`，要么确认是工具 / 样例可不管。
+6. `devloop/bin/devctl arch check` 0 错误；提示没登记的代码文件要么登记进某个模块的 `paths`，要么确认是工具 / 样例可不管；同一个文件归两个模块时只留一个。
 7. 和代码改动一起提交。
 
 ## 格式
@@ -21,7 +21,7 @@ description: 仓库还没有 devloop/architecture.json、devctl arch check 报�
 {"version": 1,
  "layers": ["用户", "服务器", "本机"],
  "modules": [{"id": "api", "name": "接口层", "layer": "服务器", "summary": "一句话职责",
-              "paths": ["src/api/", "src/main.py"], "refs": ["ADR-0000", "P-000", "C-000"]}],
+              "paths": ["src/api/", "src/main.py"], "refs": ["ADR-xxxx", "P-xxxx", "C-xxxx"]}],
  "edges": [{"from": "user", "to": "api", "label": "HTTP 请求"}],
  "flows": [{"id": "login", "name": "登录",
             "steps": [{"from": "user", "to": "api", "text": "提交账号密码", "data": "账号、密码",
