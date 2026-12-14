@@ -64,6 +64,7 @@ backlog → ready → in_progress → review ──→ done
 久没动静的项是 `why: quiet`（带 minutes，只报不改状态）。
 人工收尾（程序收尾修不了时）用 devctl 分步 `task verify → task accept → task handoff → task done`。
 `task verify` 按顺序跑，一条失败就停，后面的记“跳过”（静态检查排第一条，不过就不跑测试）；有跳过的不做下面的基线判断，照旧退回。
+验证以 `task verify` 的结果为准（程序收尾跑的就是它）；`devctl check` 只查记账一致性。
 verify 只挂了与本任务无关（`tests/run.py` 按本任务改动选不中、也没改到）、在合入的 main 基线上只重跑一次、同样失败的测试：不叫回执行者，交接记“main 上本来就挂：…”、上报派发方，程序收尾用 `done --waive-verify --reason`（只豁免验证一项，其余门禁照查；`lib/devbridge/basefail.py`）。
 
 ## 门禁（done）
