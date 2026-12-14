@@ -1,11 +1,10 @@
 ---
 name: architecture
-description: 仓库还没有 devloop/architecture.json、devctl arch check 报错或提示目录没登记、做了结构性改动（新模块、拆分、搬家、改调用链），或要按职责划分角色和程序分工（不按模型分）时，用来写或更新全局架构图。
+description: 仓库还没有 devloop/architecture.json、devctl arch check 报错或提示目录没登记、做了结构性改动（新模块、拆分、搬家、改调用链），或要按职责划分角色和程序分工（不按模型分）时，用来写或更新全局架构图；收尾时提醒“这次改动涉及模块 X，看看场景是否还对”。
 ---
 
 # Skill: architecture
 
-**何时用**：仓库还没有 `devloop/architecture.json`；`devctl arch check` 失败或提示有目录没登记；做了结构性改动（新模块、拆分、搬家、改调用链）；收尾时提醒“这次改动涉及模块 X，看看场景是否还对”。
 **产物**：只有一个数据文件 `devloop/architecture.json`，面板「规划 → 架构」按它画图。不手画图，不写配置。
 
 ## 步骤

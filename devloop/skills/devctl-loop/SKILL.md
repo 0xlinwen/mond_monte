@@ -5,7 +5,6 @@ description: 在本仓库做任何开发（领任务、改代码、按调用链�
 
 # Skill: devctl-loop
 
-**何时用**：在本仓库做任何开发。
 **前提**：`devloop/bin/devctl` 可用；读 `AGENTS.md`。
 
 ## 默认：精简模式（桥起的执行者）
