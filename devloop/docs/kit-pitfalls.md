@@ -77,16 +77,6 @@
 - guard: 启动同步汇总行某个子步骤占大头或远程次数和任务总数同量级，就是又在全量核对；只对开着的 / 本机有副本的做。
 - trace: 汇总行“关联核对 0.0（远程 0 次）、旧副本 307.1”直接定位到旧副本；副本只有 6 个却 307 秒，说明在翻整张已关闭列表。
 
-## K-160 派发方 MCP 调用工作区名少前导斜杠，签名验不过
-- module: devloop/lib/devmcp
-- tags: 签名,派发,工作区
-- kinds: dispatch
-- symptom: 命令任务和留言被执行端拒收（“签名不对”），任务像是没人领；派发方误判成沟通线吞事件。
-- cause: devsig 签的是原样的 workspace，devhub 存的是 /acme/devloop；派发方写成 acme/devloop，执行端按 devhub 的写法验签不通过。桥已在上报线程 THR-0555 报过，派发方没看。
-- fix: MCP 签名前统一成 devhub 规范写法（canonical_workspace，CLD-2384）；派发方 workspace 一律写带前导斜杠的全名。
-- guard: 执行端“不领 / 没反应”先看桥的上报线程和 task.log 里的拒收原因，再判断是不是派发方这边的问题。
-- trace: 所有者 grep talk.log“沟通线不处理任务事件”为 0 条，task.log 里 CLD-2381 被任务线以签名不对拒收，推翻了“沟通线吞事件”的推断。
-
 ## K-161 返工接原会话：测试用假 devctl，测不出持有者约束
 - module: devloop/lib/devbridge
 - tags: 返工,会话,测试
