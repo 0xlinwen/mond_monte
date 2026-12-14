@@ -21,3 +21,12 @@ P-promise-track 检查点仍在（说了就 track 提醒），本周无漏记
 P-split 检查点仍在（派任务拆分提示），本周无拆分问题
 P-proactive-improve 检查点仍在（汇报里主动提改进），本周无触发
 P-dispatch-all 检查点仍在（规划步骤派发提示），本周无遗漏
+G-vendor-pin 检查点仍在（ship 前比对 lib/wsclient 三个副本与 VENDORED），本周无发布
+G-cancel-deps 检查点仍在（devhub 取消任务查依赖），本周无取消带依赖的任务
+G-test-names 检查点仍在（执行者任务 verify 要单文件点名），本周无全量跑
+G-design-merge 检查点仍在（合并信息要写已答设计编号），本周派发方无设计敏感合并
+G-deleted-tests 检查点仍在（收尾删基线测试要 scope 写明），本周新增后无删测试
+G-sync-main 检查点仍在（收尾前合最新 main），本周无未合 main 的收尾
+G-hosting 检查点仍在（派任务核对承载设备），本周无缺设备拒派
+G-duplicate-verify 检查点仍在（verify 重复跑提醒），本周无重复 verify
+G-self-task 检查点仍在（from_task/for_task 合法性），本周无自记任务复用

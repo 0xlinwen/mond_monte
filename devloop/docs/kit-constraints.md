@@ -41,7 +41,7 @@
 ## C-012 范围与方向由派发方定
 - scope: global
 - severity: hard
-- rule: 任务 scope、`ARCHITECTURE.md`、受保护路径、规则与框架只由人或派发方改；执行者只改 scope 内的路径与自己的任务 / 交接，跨范围先拆任务。测试与文档目录（策略 auto_scope）自动在范围内，受保护路径仍要明确授权。
+- rule: 任务 scope、`ARCHITECTURE.md`、受保护路径、规则与框架只由人或派发方改；执行者只改 scope 内的路径与自己的任务 / 交接，跨范围先拆任务。测试与文档目录（策略 auto_scope）自动在范围内，受保护路径仍要明确授权；删掉基线已有的测试例外，要 scope 明写那个测试文件。
 
 ## C-013 卡住就停，不猜着做完
 - scope: global

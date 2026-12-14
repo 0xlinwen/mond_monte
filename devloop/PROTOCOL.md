@@ -43,7 +43,6 @@ backlog → ready → in_progress → review ──→ done
 ## 领取、租约、并行
 
 - `task claim` 在 `state/.lock` 内原子完成；工作区有未提交改动领取不了。租约默认 7200s；`devctl loop` 等执行者时按租约一半自动续租，手工直跑 runner 用 `task heartbeat`，过期可被接管；`task release` 回 `ready`。
-- 每 agent 进行中任务建议 ≤2，超了只提示。
 - 默认并行：桥给每个任务建一份桥检出（主仓库的 worktree，`state/loop/checkouts/<号>`）并并入最新 `origin/main`，再从它建执行者的独立克隆
   （`state/loop/tasks/<号>`，自己的 `.git`，CLD-0732）；范围重叠不排队，只受并发上限 `max_agents` 限制；
   简报列出改同样文件的在跑 / 未合并任务。手工并行用 `devctl worktree create`。
