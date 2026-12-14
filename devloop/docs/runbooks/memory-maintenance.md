@@ -87,7 +87,9 @@ devloop/bin/devctl memory consolidate [--runner '<命令>'] [--if-due]       # �
 
 ## 架构对账（每周）
 
-原件是 `devloop/docs/runbooks/arch-review-schedule.json`，每周一 `41 4 * * 1`（+08:00），gate `devloop/bin/devctl arch due`（reviewed 之后第一父链上改到代码目录的合并提交满 10 个、或这些目录新增了文件才开），只读核对、不改文件。
+原件是 `devloop/docs/runbooks/arch-review-schedule.json`，每周一 `41 4 * * 1`（+08:00），gate `devloop/bin/devctl arch due`（reviewed 之后第一父链上改到代码目录的合并提交满 10 个、这些目录新增了文件、或总图落后 ARCHITECTURE.md 超过阈值才开），只读核对、不改文件。
+
+对账时总图和 ARCHITECTURE 一起对：`devloop/docs/diagrams/framework-flow.svg` 的最后更新是手工提交、不做自动生成；它最后一次提交之后 `devloop/ARCHITECTURE.md` 改了超过阈值（`devloop/lib/devctl/arch.py` 里的 DIAGRAM_DRIFT），due 就报“总图落后 N 次”，这次对账把它一起改到当前架构。
 
 ## 规则日报（每天）
 
