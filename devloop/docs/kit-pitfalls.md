@@ -14,7 +14,7 @@
 
 ## K-137 执行端沙箱限制
 - module: global
-- tags: sandbox,沙箱,权限,devctl
+- tags: 沙箱,权限,devctl
 - kinds: code,ops,curator
 - symptom: 写家目录、`git config --global`、sudo、ps、再起一层沙箱时报 Operation not permitted；devctl 写记忆报 `state/.lock` PermissionError。
 - cause: 执行者会话的 bash 沙箱是客户端的，只允许写本次工作目录，家目录、主仓库 state、系统能力都被拒；命令任务是桥的沙箱（本仓库配置），已放开读 ~/.devloop/logs。
@@ -41,7 +41,7 @@
 
 ## K-140 Python 测试三坑
 - module: devloop/lib/devbridge,devloop/tests
-- tags: test,测试,mock,thread,subprocess
+- tags: 测试,mock,thread,子进程
 - kinds: code
 - symptom: mock 了却真调用外部命令；负载高时偶发 `NoneType has no attribute join`；读子进程输出漏行、固定 sleep 偶发失败。
 - cause: patch 只打在定义名字的模块；后台线程结束时把共享属性置空；子进程输出有缓冲。
@@ -50,7 +50,7 @@
 
 ## K-141 任务范围漏掉被波及的文件
 - module: devloop/lib/devbridge,devloop/tests
-- tags: scope,范围,grep,测试
+- tags: 范围,grep,测试
 - kinds: code,dispatch
 - symptom: 只改了主文件和主测试，另一个测试文件锁着旧行为而失败；计划点名的文件不在范围里，照做就越界。
 - cause: 没全仓搜被改的函数、消息、命令名，漏了锁旧行为的测试和其他调用方。
