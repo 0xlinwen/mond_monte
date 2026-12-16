@@ -73,6 +73,7 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 | 工具 | 做什么 / 非自明参数 |
 | --- | --- |
 | `pending` | 送审、卡住（`kind`）、久没动静（`why: quiet` 带 minutes，只报）、待回复，以及补报的异常（如 `closeout_stuck` 已结束未收尾、`unclaimed` 待开始没人领）；不填 `workspace` 列本会话范围。 |
+| `wait_event` | 只读：阻塞等待新待处理项（送审、卡住、待回复、讨论），收到推送立即返回；`seconds` 默认 30、范围 1–120，`skip` 忽略已有项（任务号 / 讨论编号）；返回 `workspace`、`items`、`count`、`timed_out`（超时为 true）、`untrusted_content: true`。只读令牌可调。 |
 | `set_scope` | 改本会话范围：`workspaces: ["/acme/a"]`，`["*"]` 恢复全部；不填返回当前范围。 |
 | `list_tasks` / `get_task` | 列表（可按状态筛）/ 详情（状态、进度、审计、送审分支和提交号、门禁）；送审任务另给 `changes`（`files`、`out_of_scope`、`removed_tests`）。 |
 | `dispatch_task` | 派任务：`title`、`plan`、`acceptance`、`scope`、`verify` 必填、自动签名；`assignee` 不填用项目默认设备；参数见下。 |
@@ -86,6 +87,7 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 | `ship` | 合并流水线（同 `devctl ship`），见下“合并”；`json` 给全文，`batch` 一起合，`ready` + `limit` 自动选。 |
 | `cancel_task` | 取消未结束任务（`id`、`reason` 必填）：最终决定，桥停执行者、先把未提交改动导出 `artifacts/<号>/uncommitted.patch`、没推送的提交导出 `unpushed-*.patch`，再删本地克隆和分支；导不出才保留副本。 |
 | `post_message` | 在任务（`task`）或讨论线程（`thread`）发签名留言，`wake` 不填时任务线程叫醒；运行中的任务默认不打断（记进度，由执行端跑一轮只读讨论回答），`interrupt=true` 才打断执行者；外部原因修好后发一条签名叫醒即可恢复；未签名只记进度。 |
+| `read_messages` | 只读：按任务（`task`）或话题（`thread`）读完整留言历史，二选一；`since` 默认 0、`limit` 默认 50（最大 200）；返回 `messages`、`count`、`untrusted_content: true`。只读令牌可调。 |
 | `reset_branch` | 重置分支：`id` 必填，在任务线程发签名的【重置分支】指令；桥先推备份标签 `backup/dev-…-<sha12>` 再删远端 `dev/<任务号>`（只删这一个分支，备份标签推不上去就不删）。信任名单里派发方 `allow` 含 `branch` 才认（缺省不含）；回执 `【重置分支·回执】` 在同一线程。 |
 | `notify_owner` | 给所有者发 Lark 通知（`text` ≤1000 字，不挡工作）；没配地址返回 `sent: false`。 |
 | `ask_owner` | 待所有者定：记一条待定项，`question`、`recommend`、`deadline`（YYYY-MM-DD）、`category` 必填，`options` 可省；`category` = 普通 / 设计 / 部署 / 密钥 / 生产配置 / 删数据。 |
