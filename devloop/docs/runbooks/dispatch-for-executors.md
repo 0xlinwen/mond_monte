@@ -73,7 +73,7 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 | 工具 | 做什么 / 非自明参数 |
 | --- | --- |
 | `pending` | 送审、卡住（`kind`）、久没动静（`why: quiet` 带 minutes，只报）、待回复，以及补报的异常（如 `closeout_stuck` 已结束未收尾、`unclaimed` 待开始没人领）；不填 `workspace` 列本会话范围。 |
-| `wait_event` | 只读：阻塞等待新待处理项（送审、卡住、待回复、讨论），收到推送立即返回；`seconds` 默认 30、范围 1–120，`skip` 忽略已有项（任务号 / 讨论编号）；返回 `workspace`、`items`、`count`、`timed_out`（超时为 true）、`untrusted_content: true`。只读令牌可调。 |
+| `wait_event` | 只读：阻塞等待新待处理项（送审、卡住、待回复、讨论），收到推送立即返回；`seconds` 默认 30、范围 1–120，`skip` 忽略已有项（任务号 / 讨论编号）；返回 `workspace`、`items`、`count`、`timed_out`（超时为 true）、`untrusted_content: true`。只读令牌可调。仅用于无 shell 的纯远程 MCP 客户端或单次 ≤30 秒短等；有本机 shell 一律后台挂 `hub watch`，禁止循环调它或设高频 schedule。 |
 | `set_scope` | 改本会话范围：`workspaces: ["/acme/a"]`，`["*"]` 恢复全部；不填返回当前范围。 |
 | `list_tasks` / `get_task` | 列表（可按状态筛）/ 详情（状态、进度、审计、送审分支和提交号、门禁）；送审任务另给 `changes`（`files`、`out_of_scope`、`removed_tests`）。 |
 | `dispatch_task` | 派任务：`title`、`plan`、`acceptance`、`scope`、`verify` 必填、自动签名；`assignee` 不填用项目默认设备；参数见下。 |
@@ -135,13 +135,17 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 
 派发方监视用 `devloop/bin/hub watch --workspace <工作区> --alerts`（后台跑，`> /tmp/watch.log 2>&1 &`，再 `tail -f` 看）：只打上报频道的留言（每个执行端一条线程都看）（`[桥告警]` 原样、其它“上报 …”）和任务转送审 / 卡住（“待审 …”“卡住 …”），启动时取一次基线，之后只按事件推送出行（不轮询列表，断线按游标回放），同一项只打一次，不读进度文字；也会报待开始超过 5 分钟没人领的任务（每 60 秒查一次，同一任务只报一次）。断线自动重连，`--timeout S` 到点退出（一行都没输出时退出码 3）。要看某个任务的进度仍用 `--task <任务号>`（默认只推送审 / 卡住 / 失败 / 完成，进度加 `--only progress`；`[心跳]`、`[用时]` 不输出）。
 
-派发方按自己跑在哪挂监视（走 devhub 长连接推送，不用定时查）：
+派发方按自己跑在哪挂监视（走 devhub 长连接推送，不用定时查）：有本机 shell 时一律后台挂 `hub watch`，禁止循环调 `wait_event` 或设高频 schedule 轮询 pending / get_task（连续调用会触发 G-poll-loop 提醒并记规则事件）；`wait_event` 仅用于无 shell 的纯远程 MCP 客户端或单次 ≤30 秒短等。
 - 本机常驻的派发方（自己的电脑、服务器上一直开着的会话）：`hub watch` 常驻跑着、逐行看就行，不用别的。
-- 云端会话派发方（会话不常驻、后台任务最长 2 小时、容器闲置会被回收）：`hub watch` 不会因为一件事就退出，接 `| tail` 放后台什么都收不到。要写成“收到第一条事件就退出”，靠后台任务结束唤醒会话；醒来先查看板补挂上之前已有的事、处理完再重挂：
+- 云端会话派发方（会话不常驻、后台任务最长 2 小时、容器闲置会被回收）：`hub watch` 不会因为一件事就退出，接 `| tail` 放后台什么都收不到。要写成“收到第一条事件就退出”，用 macOS / Linux 通用的 Python 逐行读 stdout，靠后台任务结束唤醒会话；醒来先查看板补挂上之前已有的事、处理完再重挂：
 
-  ```bash
-  coproc W { exec devloop/bin/hub watch --workspace <工作区> --alerts 2>&1; }
-  IFS= read -r line <&"${W[0]}" && echo "$line"; kill "$W_PID"
+  ```python
+  import subprocess
+  proc = subprocess.Popen(["devloop/bin/hub", "watch", "--workspace", "<工作区>", "--alerts"],
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+  line = proc.stdout.readline()
+  print(line, end="", flush=True)
+  proc.terminate()
   ```
 
   容器被回收时监视跟着断、也叫不醒会话，另配一个定时叫醒（如每 2 小时）兜底：醒来补查待审 / 卡住 / 待回复，并重挂监视。
