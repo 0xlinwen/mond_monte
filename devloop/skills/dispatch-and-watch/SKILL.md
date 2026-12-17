@@ -32,7 +32,7 @@ description: 派任务给执行端（MCP dispatch_task / run_command 或 hub cal
 - 取消或改派一个任务前，先查有没有任务的 `depends_on` 指向它（`list_tasks` / `get_task`），有就同时改它们的依赖（`amend_task`）或一起取消，不留永远等着的任务。
 - 规划中途改了：还在待开始的下游任务按新规划 amend 或取消重派。
 
-## 常驻派发线（ADR-0068）
+## 常驻派发线
 - 仅在所有者显式配置 `DEVHUB_DISPATCH_TOKEN` 的本机设备运行；只认信任名单里验过设备签名且 `perm=task` 的所有者消息，未验签降级只读、不派单。
 - 程序硬拦截 `ship`、`close_task`、`cancel_task`、`reset_branch`、`install_secret`、`run_command`、`schedule_create`、`schedule`、`remote_config` 与受保护架构文档派单（不自动合并 / 改架构 / 部署）；只放行只读工具、`dispatch_task`（非部署、非受保护架构文档）、`amend_task`、`post_message`、`note`、`discussion`。
 - 派发线自己发出的回复不触发下一轮唤醒；合并、关闭、改架构、部署仍由所有者在交互会话或面板签名完成。
