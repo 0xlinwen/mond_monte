@@ -40,7 +40,7 @@
 - 审查等级：任务 refs 里 `review_level`（缺省 medium）是声明等级，ship 按改动路径算实际等级（`actual_level`，只升不降）；实际为低（只改知识 / 文档 / 规划 / 配置值 / 白名单测试文件，细则见 `devloop/docs/runbooks/dispatch-for-executors.md` 审查等级“低”）不查独立审计，输出“低：免审（全量随批）”，全量随批跑；中、高照旧。远程 ship 不跑 git、算不了改动路径，仍要审计。
 - 审查时 `get_task` 的 `changes`：`files` 最多 50 个（`files_total` 是总数）、`removed_tests` 每文件最多 30 个（`removed_tests_total` 是总数），拿不到送审分支时只给 `changes_note`。
 - 审计简报的分级默认 `auto`，路径规则可配：`config/audit.json` 的 `deep_paths`（`{类别: [通配]}`，整体替换默认关键词）、`deep_paths_extra`（追加）、`ignore_paths`（替换默认忽略）。
-- 审不审、怎么抽查见 `devloop/docs/kit-preferences.md`「审查与合并」；`audit-brief` 标“轻审查”的按那一条，`audit_gap` 不变。
+- 审不审、怎么抽查见 `devloop/docs/kit-preferences.md`「审查与合并」；`audit-brief` 标“轻审查”的按那一条，`ship.audit_gap` 不变。
 - 试合：临时 worktree 里 `--no-ff` 合进最新 origin/main（踩坑走 origin/main 上的合并驱动），冲突就停、列文件；和最新 main 冲突时把已审过的任务自动退回（`changes_requested`），退回意见第一行以 `[合 main]` 开头：只合 main，不算审查轮数、不算返工率（所有者 2026-12-12 定）；分支上有派发方补的提交（作者不是执行端）时不退回、不写审计，停在“分支上有派发方的提交 <提交号>”，派发方自己合 main 后用 `--branch` 重新 ship（CLD-2433）。
 - 全量（`config/ship.json` 的 `test`）：带对应 devhub 跑；环境只留白名单（PATH、语言、临时目录、代理 / CA、`DEVHUB_SRC`），HOME、`DEVLOOP_CONFIG_DIR`、`XDG_CACHE_HOME` 换成空目录，git 不读全局 / 系统配置；测试缓存经 `DEVLOOP_TEST_CACHE` 指到本机那份（和执行端验证共用钥匙池、`tests/run.py` 用时记录）。没过就停、列失败的测试文件、按基线、同一份白名单环境跑一次 `tests/run.py --changed` 的选测试比对（挂了却没被选中的报“相关测试没选中：<文件>”）和完整日志位置。“测过没有”只看按（合并树, devhub 提交, 测试命令, 配置）记在本机的那份通过记录，合并前后都一样。
 - 通过后推 `merge/<任务号小写>`，输出“可以开 PR：merge/<id> → main”（`dry_run` 不推）。

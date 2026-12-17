@@ -78,9 +78,9 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 | `list_tasks` / `get_task` | 列表（可按状态筛）/ 详情（状态、进度、审计、送审分支和提交号、门禁）；送审任务另给 `changes`（`files`、`out_of_scope`、`removed_tests`）。 |
 | `dispatch_task` | 派任务：`title`、`plan`、`acceptance`、`scope`、`verify` 必填、自动签名；`assignee` 不填用项目默认设备；参数见下。 |
 | `run_command` | 命令任务（不起模型）：`assignee`、`title`、`verify` 必填，命令逐条写 `verify`，不写 `plan`；`cmd_timeout` 每条上限（1–3600 秒，签进签名）、`wait` 等结果（0–120 秒）；见下“命令任务”。 |
-| `command_output` | 命令任务的完整输出：`id` 必填；不给 `index` 列各条大小，给了取一段（`offset`/`limit` 字节，默认最后 64KB）；见下“命令任务”。 |
+| `command_output` | 命令任务的完整输出：`id` 必填；不给 `index` 列各条大小，给了取一段：`offset` 从第几字节起（≥0，省略 = 末尾往前）、`limit` 字节数（默认 64KB、最大 256KB），返回 `next_offset` 可翻页；见下“命令任务”。 |
 | `install_secret` | 远程配置令牌：`assignee`、`name` 必填，在任务线程发签名留言（正文即内容）；桥写进执行端 `~/.config/devloop/task-secrets/<名字>`，不建克隆（见设备桥“任务只读令牌”）。 |
-| `amend_task` | 改已派任务的已签字段（`plan`、`acceptance`、`scope`、`verify`、`title`、`summary`、`assignee` = 改派）：整份重签，执行端验签后按新内容继续（见框架仓库的[改已派任务](https://github.com/0xlinwen/devloop/blob/main/devloop/docs/specs/改已派任务.md)）。 |
+| `amend_task` | 改已派任务的已签字段（`plan`、`acceptance`、`scope`、`verify`、`title`、`summary`、`assignee` = 改派），可同时带 `status`（`ready` / `in_progress` / `blocked` / `review`）：整份重签，执行端验签后按新内容继续（见框架仓库的[改已派任务](https://github.com/0xlinwen/devloop/blob/main/devloop/docs/specs/改已派任务.md)）。 |
 | `run_review` | 给送审任务开独立审查（原执行者新会话、只读、免审），结论发回任务线程只作参考；`branch`/`commit` 换分支，自记任务写 `reviewer`。 |
 | `audit` | 记审计 `approved` / `changes_requested`（带 `head_sha`），结论自动记进度；返工意见点名的文件不在 scope 时返回 `warning`，提示用 `amend_task` 加进 scope（只警告，审计照常记）。意见里只写文件名（如 `runner.py`）也算点名：scope 里没有一项以 `/<文件名>` 结尾或等于它就警告。 |
 | `close_task` | 带合并提交号置 done；没有 approved 审计会被拒；`plan_step` 顺带勾规划步骤。 |
@@ -88,17 +88,18 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 | `cancel_task` | 取消未结束任务（`id`、`reason` 必填）：最终决定，桥停执行者、先把未提交改动导出 `artifacts/<号>/uncommitted.patch`、没推送的提交导出 `unpushed-*.patch`，再删本地克隆和分支；导不出才保留副本。 |
 | `post_message` | 在任务（`task`）或讨论线程（`thread`）发签名留言，`wake` 不填时任务线程叫醒；运行中的任务默认不打断（记进度，由执行端跑一轮只读讨论回答），`interrupt=true` 才打断执行者；外部原因修好后发一条签名叫醒即可恢复；未签名只记进度。 |
 | `read_messages` | 只读：按任务（`task`）或话题（`thread`）读完整留言历史，二选一；`since` 默认 0、`limit` 默认 50（最大 200）；返回 `messages`、`count`、`untrusted_content: true`。只读令牌可调。 |
+| `audit_brief` | 只读：取任务标准审查等级与审查简报 `markdown`（`id` 必填、`workspace` 可选）；返回 `review_level`、`changed_files`、`scope`、`acceptance`、`verify` 等。远程可用，不依赖本地 git。只读令牌可调。 |
 | `reset_branch` | 重置分支：`id` 必填，在任务线程发签名的【重置分支】指令；桥先推备份标签 `backup/dev-…-<sha12>` 再删远端 `dev/<任务号>`（只删这一个分支，备份标签推不上去就不删）。信任名单里派发方 `allow` 含 `branch` 才认（缺省不含）；回执 `【重置分支·回执】` 在同一线程。 |
 | `notify_owner` | 给所有者发 Lark 通知（`text` ≤1000 字，不挡工作）；没配地址返回 `sent: false`。 |
 | `ask_owner` | 待所有者定：记一条待定项，`question`、`recommend`、`deadline`（YYYY-MM-DD）、`category` 必填，`options` 可省；`category` = 普通 / 设计 / 部署 / 密钥 / 生产配置 / 删数据。 |
 | `decisions` | 待你定：`action=list` 列出待定项（含过期）；`action=notify` 发一条通知。 |
 | `track` | 把派发方自己做的事记在面板上（自记任务），见下“track”。 |
-| `track_done` | 自记任务收尾：`id` 必填，`note`、`merge_commit`、`pr_url`、收尾四项可省；收尾字段只在这里收（四项与门禁见 `docs/runbooks/closeout-gates.md`）。 |
+| `track_done` | 自记任务收尾（`id` 必填）：`note`、`merge_commit`、`pr_url`、收尾四项可省；收尾四项（`docs` / `pitfalls` / `rules` / `plan_step`）`track_done` 与 `close_task` 都能填，省略时按任务推断（四项与门禁见 `docs/runbooks/closeout-gates.md`）。 |
 | `note` | 账号级随记：`action` = create / update / get / board / list / books / book_create / handoff_append；见下“随记”“派发方交接”。 |
 | `schedule_create` / `schedule` | 建定时任务（`every` 或 `cron` 二选一）/ `action=list`、`action=set`（要 `id`、`status`：active / paused / cancelled）。 |
-| `discussion` | 讨论记录：`action=create` / `update` / `get` / `list` / `archive` / `delete`，见下“讨论记录”。 |
+| `discussion` | 讨论记录：`action=create` / `update` / `get` / `list` / `archive` / `delete`；`list` 可过滤 `task`（任务号）、`q`（关键词）、`archived`（true 只看归档 / false 只看未归档）、`limit`，见下“讨论记录”。 |
 | `memory_context` | 完整记忆包（按需）：手上的工作、硬约束、偏好全文、安全红线、相关踩坑、进行中的规划、最近讨论。 |
-| `remote_config` | `action=trust_device`（`name` + 面板“本设备”的 `fingerprint`，`perm`：chat / task）、`untrust_device`（`name`）、`lark_webhook`（`url`）、`trust_dispatcher`（`name` + `public_key` 公钥 PEM，`allow` / `workspaces` 可省）；细节见设备桥“网页聊天：登记设备”。 |
+| `remote_config` | `action=trust_device`（`name` + 面板“本设备”的 `fingerprint`，`perm`：chat / task）、`untrust_device`（`name`）、`lark_webhook`（`url`）、`trust_dispatcher`（`name` + `public_key` 公钥 PEM，`allow` / `workspaces` 可省）；`executor` 指定任务线执行者（不填 = 工作区里唯一在线的 dev，四个 action 都收）；细节见设备桥“网页聊天：登记设备”。 |
 
 `dispatch_task` 的非自明参数：
 
@@ -203,7 +204,7 @@ PR 撤回：有人在撤回合并；先问原因；晚合并一轮
 
 ## 审计简报（`devctl audit-brief`）
 
-派审查前用它生成简报：`devctl audit-brief <任务> [--base <ref>] [--since <sha>] [--ref <分支|提交>]`。任务、验收、范围从 devhub 取，分支按 `wip` 同一套找；等级按任务签的 review_level 和实际改动算（只升不降，`--tier` 只保留兼容）：
+派审查前用它生成简报：`devctl audit-brief <任务> [--base <ref>] [--since <sha>] [--ref <分支|提交>]`。任务、验收、范围从 devhub 取，分支按 `wip` 同一套找；等级按任务签的 review_level 和实际改动算（只升不降，`--tier` 只保留兼容）。远程派发方也可用 MCP 只读工具 `audit_brief`（`id` 必填、`workspace` 可选）：从 devhub `get_task` 取任务与 `changes.files`，不依赖本地 git，返回同样的等级和标准简报 markdown。
 - 低：只改知识 / 文档 / 规划 / 配置值 / 白名单测试文件（受保护路径、`.claude/`、测试运行器 / 辅助 / 配置永远不算低），免审随批合并。
 - 中：一个审查员只做三件事——改动对照验收、跑一遍任务的验收场景、最多改坏 3 处确认测试是真的，只报挡合并的问题。
 - 高：中的三件事 + 查改动函数的所有调用方。
@@ -215,7 +216,7 @@ PR 撤回：有人在撤回合并；先问原因；晚合并一轮
 - 选执行端（如 `dev-1`）：要在 Mac 上跑、改代码多、能并行的活。
 - 选派发方自己（如 `cloud-1`）：执行端不在线、几行小改、或必须用派发方的连接；照常开分支、PR、全量，审查后走 `devctl ship` 合并关闭；不建派单、自己做的事用 `track` 记（派发方规则 5）。
 - 改派：`amend_task {id, assignee}`（签 v2）；执行中 / 卡住的回待开始，桥验签后停执行者、取消本地副本，回来重新拉取（本地号 `<号>-rN`）。
-- `amend_task` 只改已签字段、不改任务状态：blocked 的任务改 scope 后不会自己恢复，要再发一条签名叫醒（`post_message`）才接着做。
+- `amend_task` 可同时带 `status`（`ready` / `in_progress` / `blocked` / `review`，不能改成 done / cancelled）：blocked 的任务改完 scope 可带 `status: in_progress`；不带 `status` 时，改过的已签字段验签落地后桥也会叫醒执行者按新内容继续（见改已派任务）；只是补留言用 `post_message`。
 - 一个任务一个号：先 `track` 的活交给执行端用 `dispatch_task` 带 `from_task`，不要另派 + `for_task`；拿回来做用 `amend_task` 改派给自己。
 
 ## track

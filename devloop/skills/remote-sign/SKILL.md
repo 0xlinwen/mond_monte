@@ -1,12 +1,12 @@
 ---
 name: remote-sign
-description: 远程派发接口（https://ws.lin-wen.com/mcp）的写工具返回 need_signature（62 没开服务器代签）时用：两步签名，签前核对待签内容。开了服务器代签时写工具一次就完成，不用本技能。会话里的 devloop 工具来自远程连接器（不是本地 hub mcp），调用要签名的工具（派任务、改任务、要求修改的审计、留言、取消、命令任务、定时、ship 合并）时；只读工具（看板、任务详情、待处理、待你定、记忆包）一步返回，不用本技能。
+description: 远程派发接口（https://ws.lin-wen.com/mcp）的写工具返回 need_signature（62 没开服务器代签）时用：两步签名，签前核对待签内容。开了服务器代签时写工具一次就完成，不用本技能。
 ---
 
 # Skill: remote-sign
 
 ## 步骤
-1. **第一步：不带签名调用**。工具返回 `need_signature`、`ts`（整数）、`sign_payload`（待签内容原文，可读 JSON；要签多处时是列表）、一行 `summary` 和 `how`（签名做法提示）。此时什么都没提交。
+1. **第一步：不带签名调用**。会话里的 devloop 工具来自远程连接器（不是本地 hub mcp）；要两步签名的写工具：`dispatch_task`、`run_command`、`install_secret`、`amend_task`、`run_review`、`audit`、`post_message`、`reset_branch`、`schedule_create`、`schedule`（`action=set`）、`remote_config`、`ship`；只读工具（`pending`、`wait_event`、`list_tasks`、`get_task`、`read_messages`、`audit_brief`、`decisions`、`discussion`、`note`、`memory_context`）一步返回，不用本技能。工具返回 `need_signature`、`ts`（整数）、`sign_payload`（待签内容原文，可读 JSON；要签多处时是列表）、一行 `summary` 和 `how`（签名做法提示）。此时什么都没提交。
 2. **核对**：逐项对照自己要做的事看 `sign_payload` 原文（不是只看 summary）：工作区、任务号、指派对象、标题、范围（scope）、验证命令、合并的分支头（40 位）。有一项对不上就停：不签，报告所有者（可能是服务器被改）。
 3. **签名**：每段待签内容各签一次（列表按顺序）：
    ```bash
@@ -15,7 +15,7 @@ description: 远程派发接口（https://ws.lin-wen.com/mcp）的写工具返�
    - `$payload` 原样放待签内容（不改空白、不加换行）；用变量或 heredoc 传，不在命令行里拼私钥。
    - 私钥只经管道：不写文件、不 echo、不进对话和任务；命令输出里只有签名。
 4. **第二步：带同样参数 + `ts`（原样整数）+ `signature`（多处时按同样顺序的列表）再调**。参数和第一步必须一字不差；服务器按参数重算待签内容，改过参数签名会在执行端验不过。`ts` 超过 10 分钟要从第一步重来。
-5. 合并（ship）：第二步发出的是【合并任务】，由 62 上的 repo-host 验签后合并；看运维话题里的【合并任务·回执】确认 ok 和合并提交号，再按 closeout-gates 收尾。
+5. 合并（ship）：第二步发出的是【合并任务】，由 62 上的 repo-host 验签后合并；直接看返回的 `receipt` / `ok` / `result`（`ok` 为 true 即合上，`fail` 原因见 `receipt`），`result` 是“回执还没到”时查 `get_task` 的 `merge_commit`，别重复发同一条合并任务，再按 closeout-gates 收尾。
 
 ## 判据
 - 每次签名前都核对过 `sign_payload` 原文的关键字段。
