@@ -122,6 +122,24 @@ export DEVLOOP_WORKSPACES=/acme/tools/*    # 可选默认范围，逗号分隔�
 - 改代码的任务 `scope` 要带 `devloop/architecture.json`：改了场景引用的函数名、文件搬家或删文件，`test_arch` 的 `test_architecture_up_to_date` 会挂。
 - 任务偏大是关卡：看代码文件数（去掉测试、文档、配置）、验收条数（含 `make verify`、`测试通过`、`verify 通过` 的条目不数）。代码文件达到项目配置的 `large_code_files`（默认 4 个）或验收超过 3 条要 `split_reason`，为空拒派，填了照常派出、理由拼进 summary（进签名）并仍带一行偏大说明。模块数不再只提示：按上面 `size` 的规则判，达到 `large_modules` 就要 `plan_step`（`arch.touched_module_names` 读 `devloop/architecture.json`）。命令、免审、配置令牌任务不查。是否拆按是否互不依赖判断。
 
+## 环境与静态检查
+
+新项目接入后，先在主仓库根按 `devloop/knowledge/ENVIRONMENTS.md` 装好本机依赖（`.venv`、`node_modules` 这类），并按主语言装好静态检查（lint + 类型检查，默认建议见该文件），实跑通过后把命令登记进「静态检查」一行。
+
+每个任务都要用、执行端 worktree 里装不了的工具（静态检查、类型检查、格式化这类，任何语言）不装进项目，在执行端机器全局安装：
+
+- 派发方一发现缺（新项目接入、`devctl env check` 报、执行者 `--blocked` 交回缺工具）就当轮主动发给所有者——`notify_owner` 发可直接粘贴的安装命令和核对命令，同时用 `ask_owner` 记一条待装（回复末尾「待你定」也列上），不等所有者问。
+- 先用 `run_command` 或只读任务确认执行端实际用的解释器 / 路径，再给装到该解释器 / 路径上的命令。
+- 所有者装好后派发方实跑确认再派依赖它的任务。
+- 项目自己的依赖（`.venv`、`node_modules`、cargo 依赖）仍按项目装。
+- 没跑通前不派依赖这套环境的改代码任务。
+
+登记与首跑：
+
+- 空仓先记“待定”，出现语言清单文件（`pyproject.toml`、`package.json` 等）后的第一个任务里补齐；没有合适工具写“无（原因）”。
+- 没登记时目录地图会提醒、桥也会报给派发方（`devctl env check`）：收到就当轮派安装任务（按语言加配置、装工具，先全仓跑一遍：真 bug——未定义名字、语法错误、类型错位——本任务修掉或拆成修复任务，风格类和误报记进基线；命令登记进 `ENVIRONMENTS.md`，送审），装好登记前不派这个仓库改代码的任务。
+- 之后门禁拦新增，改到哪个文件就连带修掉它的存量问题，基线只减不增。
+
 ## 开工分段与用时
 
 开工状态行里的“开工分段”（例如 `devctl T-x in_progress：…；开工分段：代码就绪 +Ns、领到 +Ns、已启动 +Ns`）从任务真正能开工的那一刻起算，起点取三者最晚：任务的 `created_at`、`deps_done_at`（最后一个依赖完成时 devhub 推的 `task.deps_ready`）、最近一条 `changes_requested` 审计的 `created_at`。这几项跟着事件记在本机，开工时不再回查 devhub；旧记录缺 `created_at` 才退回一次远程任务。
