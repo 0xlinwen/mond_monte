@@ -32,3 +32,5 @@ G-duplicate-verify 检查点仍在（verify 重复跑提醒），本周无重复
 G-self-task 检查点仍在（from_task/for_task 合法性），本周无自记任务复用
 D-7 检查点仍在（同 S-2/C-010 的 memcheck / 桥拒收），与 S-2 同义不单独记事件，本周无密钥读取事件
 PF-report-1h 检查点仍在（notify.py 1 小时兜底 ACTION 通知并记 PF-report-1h 事件），本周无超 1 小时未处理的 ACTION
+G-low-review-level 检查点仍在（tool_dispatch_task 低审查路径漏标 low 提醒），本周无触发事件
+G-poll-loop 检查点仍在（_check_poll_loop 高频轮询检查），本周无触发事件
