@@ -1,0 +1,14 @@
+{
+  "workspace": "/acme/mond_monte",
+  "kit": "coding",
+  "policy": {
+    "protected_paths": [
+      "AGENTS.md",
+      "ARCHITECTURE.md",
+      "CONSTRAINTS.md",
+      "REVIEW.md",
+      ".devstack.json",
+      "rules-kit/"
+    ]
+  }
+}

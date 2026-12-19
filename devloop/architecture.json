@@ -1,0 +1,139 @@
+{
+  "version": 1,
+  "layers": [
+    "应用与交互",
+    "Python 研究与编排",
+    "Rust 核心引擎"
+  ],
+  "modules": [
+    {
+      "id": "apps",
+      "name": "前端应用与文档站",
+      "layer": "应用与交互",
+      "summary": "LiveViewer 实时监控前端、VitePress 文档站与数据看板",
+      "paths": [
+        "apps/live-viewer",
+        "apps/docs",
+        "data-dashboard"
+      ]
+    },
+    {
+      "id": "python-monte",
+      "name": "Python 配置与研究框架",
+      "layer": "Python 研究与编排",
+      "summary": "生成确定性 JSON 配置、驱动 Rust 采样与仿真二进制、盘后分析",
+      "paths": [
+        "src/monte",
+        "scripts"
+      ]
+    },
+    {
+      "id": "tests",
+      "name": "回放与仿真测试套件",
+      "layer": "Python 研究与编排",
+      "summary": "Python 信号采样与策略仿真夹具测试",
+      "paths": [
+        "tests"
+      ]
+    },
+    {
+      "id": "rust-core",
+      "name": "基础类型与配置",
+      "layer": "Rust 核心引擎",
+      "summary": "共享领域类型、时间/价格精度与配置 schema",
+      "paths": [
+        "crates/core",
+        "crates/config"
+      ]
+    },
+    {
+      "id": "rust-market-data",
+      "name": "行情录制与交易所适配",
+      "layer": "Rust 核心引擎",
+      "summary": "CEX/DEX/AMM 行情接入、录制、回补与统一订单簿",
+      "paths": [
+        "crates/feed",
+        "crates/market_data",
+        "crates/market_data_recorder",
+        "crates/market_data_backfill",
+        "crates/venues"
+      ]
+    },
+    {
+      "id": "rust-signals",
+      "name": "信号图与采样",
+      "layer": "Rust 核心引擎",
+      "summary": "实时与离线一致的 SignalGraph 与信号采样二进制",
+      "paths": [
+        "crates/signals",
+        "crates/signal_sampling"
+      ]
+    },
+    {
+      "id": "rust-strategy",
+      "name": "策略与执行引擎",
+      "layer": "Rust 核心引擎",
+      "summary": "Actors、策略状态机、风控、下单执行与运行时主循环",
+      "paths": [
+        "crates/actors",
+        "crates/strategy",
+        "crates/engine",
+        "crates/execution",
+        "crates/runtime"
+      ]
+    },
+    {
+      "id": "rust-sim-monitor",
+      "name": "仿真、盘后与监控后端",
+      "layer": "Rust 核心引擎",
+      "summary": "队列精确仿真器、盘后分析与 LiveViewer 后端服务",
+      "paths": [
+        "crates/simulator",
+        "crates/post_trade",
+        "crates/live_viewer"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "apps",
+      "to": "rust-sim-monitor",
+      "label": "实时监控与控制 API"
+    },
+    {
+      "from": "python-monte",
+      "to": "rust-signals",
+      "label": "配置与离线信号采样"
+    },
+    {
+      "from": "python-monte",
+      "to": "rust-sim-monitor",
+      "label": "策略仿真与盘后分析"
+    },
+    {
+      "from": "tests",
+      "to": "python-monte",
+      "label": "回放与夹具验证"
+    },
+    {
+      "from": "rust-market-data",
+      "to": "rust-core",
+      "label": "共享类型与配置"
+    },
+    {
+      "from": "rust-signals",
+      "to": "rust-market-data",
+      "label": "标准化行情与订单簿"
+    },
+    {
+      "from": "rust-strategy",
+      "to": "rust-signals",
+      "label": "信号输出"
+    },
+    {
+      "from": "rust-sim-monitor",
+      "to": "rust-strategy",
+      "label": "同路径仿真与监控"
+    }
+  ]
+}

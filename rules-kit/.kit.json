@@ -1,0 +1,27 @@
+{
+  "kit_repo": "builtin",
+  "kit": "coding",
+  "version": "6c11660af070",
+  "capabilities": {
+    "code_branch_review": true,
+    "require_verify": true,
+    "allow_quiet_close": false,
+    "review_file": "REVIEW.md"
+  },
+  "check": {
+    "secret_scan": true,
+    "required_files": [
+      "ARCHITECTURE.md",
+      "CONSTRAINTS.md",
+      "REVIEW.md"
+    ],
+    "rule_prefixes": [
+      "B-",
+      "C-",
+      "PC-",
+      "K-",
+      "P-"
+    ]
+  },
+  "synced_at": "2026-12-19T09:44:25Z"
+}

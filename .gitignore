@@ -46,7 +46,6 @@ apps/live-viewer/config.js
 local_*.txt
 .env*
 
-# devloop 运行期状态：本机缓存，只有 project.json 进 git（令牌不在仓库里：在设备上的 ~/.config/devloop/）
-__pycache__/
-devloop/state/*
-!devloop/state/project.json
+# devstack 运行期临时文件
+.devstack-brief.md
+.devstack-summary.json
