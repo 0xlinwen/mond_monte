@@ -1,25 +1,26 @@
 {
+  "action": "create",
   "assignee": "dev-1",
   "title": "架构对账",
   "cron": "41 4 * * 1",
   "tz": "+08:00",
   "gate": "devstack arch due",
-  "summary": "只读核对 reviewed 之后改过的模块和架构图、架构文字是否还对得上；结论写进说明，不改文件。",
+  "summary": "只读核对上次审查之后改过的模块与 architecture.json、ARCHITECTURE.md 是否一致；结论写进 .devstack-summary.json，不改文件。",
   "plan": [
-    "读触发原因和改过的模块：cd devloop && devstack arch due（退出 1 才是这一轮；第一行是原因，之后每行一个模块 id）",
-    "只读核对：读 devloop/architecture.json 里这些模块的 paths、场景和 refs，对照 devloop/ARCHITECTURE.md 的模块描述和这些 paths 下现在的代码，看模块职责、场景步骤、连线是否还对得上",
-    "发现对不上（模块职责变了、场景步骤引用的函数搬了或改了、连线过时）：只写进说明，不改 architecture.json、不改文字、不动代码",
-    "说明里写一行“架构：不受影响”或“架构：需要改 <模块/场景>：<原因>”，给出对应的文件或步骤；派发方核实后自己改 json，架构文字交所有者确认，改完更新 reviewed",
-    "说明里附上触发原因和核对过的模块 id，够派发方判断要不要细看"
+    "读触发原因和模块状态：devstack arch due --json（退出 1 表示需要本轮核对）与 devstack arch check",
+    "只读核对：读 architecture.json 里各模块的 paths、场景和 refs，对照 ARCHITECTURE.md 的模块描述与当前真实源码，确认模块职责、场景步骤和连线是否一致",
+    "发现漂移（职责变化、引用路径或符号失效、连线过时）：只写进 .devstack-summary.json 说明，不修改代码和文档",
+    "说明里写一行“架构：不受影响”或“架构：需要改 <模块/场景>：<原因>”，给出对应的文件或步骤供派发方核实处理"
   ],
   "acceptance": [
-    "没有改动任何文件",
-    "每条触发原因都核对过，说明里写了核对过的模块 id",
+    "没有改动任何仓库文件",
+    "已核对 arch due 触发原因并列出核对过的模块 id",
     "说明里有以“架构：”开头的一行",
-    "对不上的写了需要改哪个模块 / 场景和原因"
+    "存在漂移时写明了需要改哪个模块或场景以及原因"
   ],
   "scope": [
-    "devloop/"
+    "ARCHITECTURE.md",
+    "architecture.json"
   ],
   "verify": [
     "git diff --quiet HEAD"

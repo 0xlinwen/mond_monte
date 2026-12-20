@@ -1,7 +1,7 @@
 {
   "kit_repo": "builtin",
   "kit": "coding",
-  "version": "6c11660af070",
+  "version": "0e3b3687e2d3",
   "capabilities": {
     "code_branch_review": true,
     "require_verify": true,
@@ -21,7 +21,21 @@
       "PC-",
       "K-",
       "P-"
+    ],
+    "forbidden_patterns": [
+      "devloop/lib/",
+      "src/devhub/",
+      "tests/run\\.py",
+      "config/ship\\.json",
+      "state/handoffs",
+      "state/project\\.json",
+      "~/\\.devloop",
+      "~/\\.config/devloop",
+      "/acme/devloop",
+      "\\bDEVHUB_",
+      "\\bDEVLOOP_",
+      "\\bdevctl\\b"
     ]
   },
-  "synced_at": "2026-12-19T09:44:25Z"
+  "synced_at": "2026-12-20T15:07:40Z"
 }

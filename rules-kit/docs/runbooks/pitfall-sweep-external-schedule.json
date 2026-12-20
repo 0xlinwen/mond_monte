@@ -1,31 +1,30 @@
 {
+  "action": "create",
   "assignee": "dev-1",
   "title": "踩坑核对（仓库外，每周）",
   "cron": "17 4 * * 0",
   "tz": "+08:00",
   "gate": "devstack pitfall due external",
-  "summary": "每周核对 where 含 mac/server/devhub 且 checked 早于 7 天前的生效踩坑：只读核对本机、服务器和 devhub 上的副本，核过写 checked，拿不准的不动。",
+  "summary": "每周只读核对外部环境类（mac/server/外部服务）到期踩坑：核过用 devstack pitfall update 刷新日期，拿不准的不动，严禁修改任何外部配置。",
   "plan": [
-    "做法：各步按轮合并，不要一条一轮：第 1 轮一个脚本读齐——候选编号（devstack pitfall list --where mac,server,devhub 一次给全部，挑 checked 早于 7 天前或没写 checked 的）、这些编号的全文（devstack pitfall show 一次给多个编号）、每台机器上要跑的那一条合并命令；第 2 轮一次跑完各机器的核对；第 3 轮一次写回 checked；第 4 轮 lean done。所有 devstack 命令加 --root \"$PWD/devloop\" 指本 worktree（P-105）；lean done 不加 --root，它写桥收尾读的主仓库 state/artifacts/。",
-    "范围：只读核对。不改仓库代码和服务器上的配置、文件，不往工作区外写任何东西；唯一的写入是经 devstack 改 devloop/knowledge/PITFALLS.md 的 checked。",
-    "ssh：每台机器只连一次，把所有要核对的命令合并成一条串行跑；多台机器之间串行，相邻两台间隔 ≥25 秒（P-050：62 服务器并行或连续建连会被 kex_exchange_identification reset）。命令加 BatchMode=yes 和连接超时；连不上就记拿不准，不当场重试。",
-    "凭据：不读、不转述密钥类内容（~/.ssh、钥匙串、~/.config/devloop/、环境变量里的令牌）；用机器上已有的登录方式，不复制私钥、不把令牌写进命令，不新增免密配置。",
-    "devhub：只用 gh api 读取仓库里的文件页（只读）；不改分支、不提交、不下载大文件。踢到权限不够或文件不在的记拿不准。",
-    "写回：核过的条目 devstack pitfall update <编号> --checked <当天日期> --root \"$PWD/devloop\"，只改这一个字段；拿不准的不改，说明里写清缺什么。改完跑 devstack check --root \"$PWD/devloop\"。",
-    "说明：lean done 说明写三张表——已核对（编号、在哪台机器或哪个仓库看的、结论）、拿不准（编号、缺什么）、跳过（编号、为什么这周没核）。判据同每晚模板：有证据才 retire，拿不准的不动；retire 也只在确有证据时做。"
+    "做法：第 1 轮跑 devstack pitfall due external --json 与 devstack pitfall show <P-NNN> 读齐候选条目；第 2 轮按主机合并只读检查命令串行执行；第 3 轮对已核实条目跑 devstack pitfall update <P-NNN> --note \"外部环境已复核\"；第 4 轮跑 devstack rules check . 并写 .devstack-summary.json。",
+    "范围：严格只读核对外部环境，不改仓库代码与服务器配置，不向工作区外写入任何文件；唯一允许的仓库改动是经 devstack pitfall 更新 knowledge/PITFALLS.md。",
+    "SSH 纪律：每台主机只建连一次、命令合并串行执行，相邻主机间隔 ≥25 秒，命令加 BatchMode=yes 与连接超时；连不上记拿不准，不当场重试。",
+    "凭据红线：严禁读取或转述 ~/.ssh、钥匙串、~/.config/devstack/ 或环境变量中的令牌与私钥。",
+    "外部仓库只读：仅用 gh api 只读查看远端状态，不改分支、不提交、不下载大文件。",
+    "摘要：在 .devstack-summary.json 中按三张表汇报——已核对（编号/目标主机/结论）、拿不准（编号/缺什么）、跳过（编号/原因）。"
   ],
   "acceptance": [
-    "只读：没有改服务器配置、仓库代码或工作区外文件",
-    "每台机器只连一次、命令合并串行；相邻两台间隔 ≥25 秒",
-    "没有读或转述密钥、凭据类内容",
-    "devhub 只用 gh api 只读，没有写分支或提交",
-    "核过的条目都写了当天 checked，且只经 devstack 改 PITFALLS.md",
-    "说明里有已核对、拿不准、跳过三张表"
+    "严格只读，未修改任何服务器配置、代码或工作区外文件",
+    "每台主机仅建连一次且串行间隔 ≥25 秒",
+    "未读取或转述任何密钥与凭据",
+    "仅经 devstack pitfall 更新 knowledge/PITFALLS.md 且 devstack rules check . 通过",
+    "摘要包含已核对、拿不准、跳过三张表"
   ],
   "scope": [
-    "devloop/knowledge/PITFALLS.md"
+    "knowledge/PITFALLS.md"
   ],
   "verify": [
-    "cd devloop && make verify"
+    "devstack rules check ."
   ]
 }

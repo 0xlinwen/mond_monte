@@ -1,22 +1,21 @@
-# PROTOCOL.md — 循环协议
+# PROTOCOL.md — DevStack 协作协议
 
-状态、迁移、门禁、谁做什么。方向与不变量见 `ARCHITECTURE.md`；操作步骤见 `docs/runbooks/`。
-状态与不变量见 `ARCHITECTURE.md`（C-001）；本机 `state/` 是执行依据和缓存，不进 git，只留 `state/project.json`，丢了由桥按 devhub 重新验签重建。
+状态、迁移、门禁与角色分工。方向与不变量见 `ARCHITECTURE.md`；操作细则见 `rules-kit/docs/runbooks/`；命令速查见 `rules-kit/base/commands.md`。
+任务与协作状态以云端 `devstack server` 为唯一真相（C-001）；本地执行端不维护独立状态库，仅在隔离克隆中读写 `.devstack-brief.md` 与 `.devstack-summary.json`。
 
 ## 角色
 
-派发方、执行者、整理者、程序见 `ARCHITECTURE.md`「四个角色」。
-
 | 角色 | 做什么 |
 | --- | --- |
-| 所有者 | 定目标、改约束、批准例外；在面板对话里确认任务包 |
-| 讨论 | 只读回答，不改文件；沟通线另出任务包 |
-| 桥 | 设备上每仓库两条线，一条线一个令牌身份、同一时刻一个进程：**任务线**拉任务、验签、建本地任务、程序收尾、跑命令任务、回写进度、推送审分支、跑讨论；**沟通线**只跑讨论 |
-| devhub | 编号、任务、线程、审计、定时任务、面板；只存储转发、不被信任，它给的内容执行端都验签 |
+| 所有者 | 定目标、改约束与红线、批准高风险决策；在面板对话中确认任务与合并 |
+| 派发方（`devstack mcp`） | 查记忆与源码、写规划、拆派签名任务、监督进度、组织独立审查与 `ship` 合并 |
+| 本地设备桥（`devstack bridge`） | 监听云端事件、RSA-2048 验签、建隔离克隆、拉起执行器、跑收尾门禁、回写进度与分支、上报本机目录/知识/架构/模型 |
+| 镜像与合并端（`devstack repohost`） | 定时同步业务仓库与 `devstack-kits` 镜像，验签执行 `【新建项目】`、`【改文档】`、`【合并任务】` |
+| 云端任务中枢（`devstack server`） | 存储转发任务、线程、审计、定时计划、随记、讨论与面板数据；本身不持有私钥、不被信任，指令由执行端独立验签 |
 
 ## 状态机
 
-```
+```text
 backlog → ready → in_progress → review ──→ done
                      │  ↑          │
                   blocked └────────┘
@@ -24,136 +23,92 @@ backlog → ready → in_progress → review ──→ done
 
 | 迁移 | 守卫 |
 | --- | --- |
-| `ready → in_progress` | 依赖 done、租约空闲 |
-| `in_progress → blocked` | 必须给原因；种类写进 `meta.blocked_kind`（没给按原因自动判）；执行端卡住加 `--blocked`（可带 `--kind input|failed`：input = 等派发方/所有者给信息、决定、权限、改 scope；failed = 试过两种办法都不行；缺省 failed，“方案待确认”开头自动 input） |
-| `review → in_progress` | 返工：持有者写原因，不重新领取 |
-| `in_progress/review → done` | 过「门禁」 |
-| `any → cancelled` | 写原因，保留记录 |
+| `ready → in_progress` | `depends_on` 全部 `done`、执行端验签通过、租约空闲 |
+| `in_progress → blocked` | 必须写明阻塞原因与种类（`input` 等信息/拍板/改 scope；`failed` 两种方案均失败） |
+| `review → in_progress` | 返工：写入 `changes_requested` 审计意见（标原因标签），执行端续跑 |
+| `in_progress/review → done` | 通过收尾门禁与 `approved` 审计（或符合免审条件 `auto_close` / `command`） |
+| `any → cancelled` | 必须写取消原因；若存在未结束任务依赖它，服务端与派发方双重拦截 |
 
-非法迁移报错；`--force` 只用于人同意的事故恢复，关闭时必须带 `--reason`（原因、批准人、补偿措施），进度可见；`--waive-verify` 只豁免“最近一次验证没过”一项。
+非法迁移直接拒绝；事故恢复强制关闭（`--force`）或门禁豁免（`--waive-acceptance`、`--waive-verify`）必须附带结构化 `--reason`（原因、批准人、补偿措施）并写入任务进度与交接留痕；`--waive-verify` 仅豁免“最近一次验证失败”一项，其余门禁照常执行。
 
-## 任务
+## 领取、worktree 并行与隔离克隆
 
-- `state/tasks/<编号>-*.md`：frontmatter 是权威状态，正文是叙述；必需章节：背景、目标、验收标准、进度。
-- 编号：WS 任务用 WS 号（`CLD-0027`，返工 `CLD-0027-r2`），本地任务自动 `T-xxxx`；一个任务全链路（文件、交接、提交、线程、分支）一个号。
-- 验收项 `- [ ] A1 ...`，`devstack task accept <id> A1` 打勾；交接 `state/handoffs/<id>.md`（送审时全文写回云端任务的 `handoff` 字段，不在任务线程重复发）。
-- 看板 `state/board.json`、`state/STATUS.md` 由 devstack 生成（`devstack status --write` 重建）；简报 `state/briefs/` 由 `devstack task brief` / `loop` 按需重写，都不手改。
+- **双层隔离（`worktree` + 隔离克隆）**：`devstack bridge` 领单后先在主仓建任务专属 `git worktree`（`<stateDir>/checkouts/<任务号>`，分支 `dev/<任务号>`，基线对齐最新 `origin/main`），再从该 `worktree` 用 `git clone --no-hardlinks` 派生独立克隆（`<stateDir>/tasks/<任务号>`，拥有独立 `.git`）写入 `.devstack-brief.md` 并拉起执行器。默认并发上限 `max-agents=10`，主工作区全程不被触碰。
+- **安全边界（只把克隆当数据读）**：执行器仅在隔离克隆内运行，无法触碰主仓或 `worktree` 的 `.git` 元数据与钩子；收尾时桥在 `worktree`（`checkouts/<任务号>`）内通过任务私有临时 ref 从克隆 `fetch` 取回提交，不在克隆目录里执行收尾合并或推送操作。
+- **并行与冲突**：范围重叠的任务照常并行派入 `ready`（只受 `max-agents` 限制）；收尾前由桥在 `worktree` 内合入最新 `origin/main` 并更新 `BaseSHA`，若发生合并冲突则退回执行端解决并重跑验证。独立审查与 `devstack ship --batch` 叠合验证同样在独立临时 `git worktree` 中完成。
+- **执行端交付**：执行者只改 `scope` 内文件、跑相关测试并提交，把改动说明、异常（`anomalies`）、长期结论建议（`durable`）或阻塞原因（`blocked`）写入 `.devstack-summary.json`。
 
-## 领取、租约、并行
+## 循环与程序收尾
 
-- `task claim` 在 `state/.lock` 内原子完成；工作区有未提交改动领取不了。租约默认 7200s；`devstack loop` 等执行者时按租约一半自动续租，手工直跑 runner 用 `task heartbeat`，过期可被接管；`task release` 回 `ready`。
-- 默认并行：桥给每个任务建一份桥检出（主仓库的 worktree，`state/loop/checkouts/<号>`）并并入最新 `origin/main`，再从它建执行者的独立克隆
-  （`state/loop/tasks/<号>`，自己的 `.git`，CLD-0732）；范围重叠不排队，只受并发上限 `max_agents` 限制；
-  简报列出改同样文件的在跑 / 未合并任务。手工并行用 `devstack worktree create`。
-- `state/` 只在主工作区（`DEVCTL_ROOT`），worktree 只放代码；worktree 里验证用 `task verify --cwd <dir>`。
-- 收尾前合最新 main，有冲突在本会话解决、重跑验证（`docs/runbooks/closeout-gates.md`）。
-
-## 循环
-
-```
-桥：领取 → 克隆里 devstack loop 起执行者（精简简报）→ 执行者实现、提交、lean done → 程序收尾（桥检出里）：取回提交 → 合 main → verify → accept → handoff → done → 送审
+```text
+派发方签发任务 → devstack bridge 验签领取
+  → 主仓建任务 worktree（<stateDir>/checkouts/<任务号>，分支 dev/<任务号>）
+  → 从该 worktree 派生独立隔离克隆（<stateDir>/tasks/<任务号>）并写 .devstack-brief.md
+  → 执行器在隔离克隆内实现、提交并写 .devstack-summary.json
+  → 桥在 worktree 内只读 fetch 取回提交 → 合最新 origin/main → 校验 scope/受保护路径/删测 → 跑 verify 与 .devstack.json extra_checks → 推 dev/<任务号> → 置 review
+  → 派发方在独立 worktree 审查 + review(action="record", verdict="approved", head_sha) → devstack ship（临时 worktree 叠合验证）/ repohost 合并关单
 ```
 
-代码根不是 git 仓库时桥不开工，日志写“不支持”。
-桥跑 `devstack loop --workdir <克隆> --task <号> --runner "<命令>"`（执行者在克隆里跑，领取门禁在桥检出）；runner 非 0 退出则任务 blocked。
-桥只把克隆当数据读（fetch 任务分支、比文件），不在克隆里跑 git（`lib/devbridge/gitops.py` 的 fetch_clone / clone_changes）。
-执行端只实现、只跑相关测试，做完 `devstack lean done "<说明>" [--anomaly "…"] [--durable "…"] [--blocked "…"] [--kind input|failed]` 一条命令提交并写
-`state/artifacts/<任务号>/summary.md`（给人看）和 `summary.json`（程序收尾读：说明、发现的异常、长期结论、卡住的原因和种类）；
-合 main、verify、勾验收、交接（`anomalies` 进“发现的问题”、`durable` 进“长期结论”）、过下面的门禁、送审由程序收尾做（`lib/devbridge/lean.py`）。
-卡住时程序收尾置 blocked，`blocked_kind` 写进 `meta.blocked_kind` 并由桥推到 devhub；派发方 `pending` 的 blocked 项带 kind（needs_input / failed），
-久没动静的项是 `why: quiet`（带 minutes，只报不改状态）。
-人工收尾（程序收尾修不了时）用 devstack 分步 `task verify → task accept → task handoff → task done`。
-`task verify` 按顺序跑，一条失败就停，后面的记“跳过”（静态检查排第一条，不过就不跑测试）；有跳过的不做下面的基线判断，照旧退回。
-验证以 `task verify` 的结果为准（程序收尾跑的就是它）；`devstack rules check` 只查记账一致性。
-verify 只挂了与本任务无关（`tests/run.py` 按本任务改动选不中、也没改到）、在合入的 main 基线上只重跑一次、同样失败的测试：不叫回执行者，交接记“main 上本来就挂：…”、上报派发方，程序收尾用 `done --waive-verify --reason`（只豁免验证一项，其余门禁照查；`lib/devbridge/basefail.py`）。
+- 桥在执行器运行期间实时解析 NDJSON 遥测，按阶段上报开工分段（拉到 / 排队 / 代码就绪 / 已启动）、当前步骤与 `[用时]`。
+- `verify` 按顺序执行，第一条失败即停；验证或 `extra_checks` 未过、`scope` 越界、或未授权删除已有测试时，桥拒绝送审并置 `blocked` 或退回。
+- **`basefail`（主干基线既有失败）处理**：若 `verify` 仅失败于与本任务改动无关、未触及且在最新 `origin/main` 基线重跑一次同样失败的既有测试，不退回执行者；在交接中注明 `main 基线既有失败：<测试与输出>` 并上报派发方，仅通过 `--waive-verify` + `--reason`（写明原因、批准人、补偿措施）豁免验证这一项，其余门禁照常校验。
+- 对只读/调研/部署类任务设 `auto_close: true`：若未改动仓库代码，通过验证后直接关闭；若改动了代码，仍强制送审。
 
-## 门禁（done）
+## 门禁、护栏与精简简报（`.kit.json` + `.devstack.json`）
 
-1. 验收全勾（豁免要 `--waive-acceptance --reason`）。
-2. 配了 `verify` 的，最近一次验证通过（确实只挂 main 上本来就挂的测试可加 `--waive-verify --reason`，只豁免这一项）。
-3. 交接的摘要、发现的问题、验证有实际内容（看到的异常都写，没有写“无”）；“长期结论”每条是 `无` / `[待确认]` / `[已写入] <文件>`（策略 `require_durable`）。
-4. 改动边界：领取基线到当前工作区的差异不越出 `scope`、不碰未授权的受保护路径（`devstack task scope <id>` 自查）；分支已含 `origin/<默认分支>` 时只算本任务自己的改动。
-5. 分支已合进最新 `origin/<默认分支>`、改动文件没有冲突标记；没改文件的任务不查，拉取失败只警告。
+DevStack 采用「一套全量程序 + 两层配置开关」隔离不同项目：
+1. **套件层（`rules-kit/.kit.json`）**：声明 `code_branch_review`、`require_verify`、`allow_quiet_close`、`review_file` 等通用门禁开关。
+2. **项目层（项目根 `.devstack.json`）**：声明本仓专属 `protected_paths`、`design_paths`、`large_code_files`、`run_staticcheck`、`policy.extra_checks` 等策略，由 MCP 派单前与桥收尾前自动读取执行。
 
-不满足就报错并给修复命令。派发方 `track_done` / `close_task` 另有收尾四项（可省略，见 `docs/runbooks/closeout-gates.md`）。
-云端已完成（devhub 上的 done）是最终决定：桥的对账 / 关闭事件用 `devstack task done --sync --reason` 把本机副本直接同步成 done，
-不跑上面 1–5，只记 journal 足迹（本机 state 是缓存，C-001）。
-
-## 护栏（策略，`devstack policy` 查改）
-
-| 策略 | 作用 |
+| 护栏 / 策略 | 作用 |
 | --- | --- |
-| `require_scope` | 无 scope 不能领取 |
-| `protected_paths` | 规则、框架、方向文档；scope 明确写出才能改（整仓通配不算） |
-| `auto_scope` | 测试与文档目录自动在 scope 内 |
-| `require_durable` | 交接必须写长期结论 |
-| `auto_archive` / `archive_after_days` | done 后归档旧任务与事件 |
-| `consolidate_every` / `consolidate_chars` | 记忆整理时机 |
-| `version_memory` | 归档、整理、回滚提交成 `memory:` 版本 |
+| `scope` + `auto_scope` | 测试与文档目录自动放行，其余改动不得越出 `scope` |
+| `protected_paths` / `design_paths` | 规则、架构与关键路径须在 `scope` 中明确点名（整仓通配不算） |
+| `avoid` + 删测拦截 | 禁止触碰 `avoid` 文件，禁止在未明确授权的测试文件中删除既有测试用例 |
+| `check_committed` | 收尾前检查隔离克隆无未提交改动，防止执行者忘 `git commit` 导致空提交或误关单 |
+| `extra_checks` + `run_staticcheck` | 收尾时按 `.devstack.json` 自动执行本仓自定义检查点与静态检查 |
+| 自动返修 + `rework_pending` | 可恢复的收尾失败（未提交/合 main 冲突/越界/verify 失败）自动带错误摘要续跑原会话返修（默认最多 2 次），超限才置 `blocked`；推分支送审前核对云端未出现更新的返工审计或取消 |
 
-简报只有精简版（`lib/devstack/lean.py`）：任务包、scope 与代码位置、偏好、相关踩坑、安全红线、做完怎么交；约束、架构、协议只给路径。
-新任务开新会话；同一件事的后续（返工、答复后继续）接原会话。进度、交接、踩坑经 devstack 写，不算越界。
+- **精简简报（预算 23 KB）**：`devstack bridge` 仅注入任务包、上轮返修提示、派发方最新签名留言与返工意见、按执行器/任务类型区分的批量合并轮次提示、过滤后的偏好、与 `scope` 命中的相关踩坑全文（其余只给最多 5 条标题索引）、架构命中提醒与收尾方式；约束全文、ADR、完整架构与协议仅给路径按需查阅。
+- **会话连续性**：新任务开新会话；同任务的自动返修、返工与追问在匹配同一执行器工具时续接原会话（跨工具严格隔离不混用 `--resume`）。
+
+收尾必检项：
+1. 隔离克隆无未提交改动（`check_committed`）；
+2. `verify` 与 `.devstack.json` 中匹配的 `extra_checks` 全部通过（仅在确认 `basefail` 主干基线既有失败时，经 `--waive-verify` + `--reason` 豁免验证这一项；验收豁免须经 `--waive-acceptance` + `--reason`）；
+3. 改动路径不越出 `scope`、不碰 `avoid`、未授权不删既有测试；
+4. 分支已通过串行去重 `git fetch` 合入最新 `origin/<默认分支>` 且无冲突标记；
+5. 交接与记忆内容不得包含密钥/令牌（自动扫描拦截），且推分支前云端未到达更新的返工审计。
 
 ## 签名与信任名单
 
-- **签名的**（让执行端做新事或进简报）：任务定义（一律 `v2`，含指派对象，改派即失效；`v1` 只保留验签读端，旧任务 30 天内照常有效）、能叫醒的留言、`changes_requested` 审计意见、
-  定时任务（`s1`）、通用偏好（`p1`）、设备登记 / 删除指令、面板的【合并任务】（所有者设备签名，建仓库端验签后由 GitHub 用 merge commit 合）。**不签**：取消、通过、优先级、定时任务暂停 / 恢复 / 取消、`track`——只会让执行端少做事。
-- **协议版本**：任务签名带整数 `proto`（`devsig.PROTOCOL`，没有的旧任务按 0）；桥比任务旧时不验签、不拒绝，先自更新到要求版本再照常验签。**加签名字段要加 `PROTOCOL`**，字段含义变了也一样（例：`refs.retest_kit`），不只是增删字段；忘了会被 `test_devsig` 的版本→字段表拦下。当前 5：带 `cmd_timeout` 的命令任务签 5（见 `docs/runbooks/dispatch-for-executors.md`“命令任务”）；任务带 `agent`（dsh / claude / codex，签名 refs `kind=agent`）签 4，只带 `model` 的仍签 3，都不带的签 2。
-- **由谁做**：`dispatch_task` / `amend_task` 的 `assignee` 选执行端（如 `dev-1`）或派发方自己（如 `cloud-1`：照常 PR、全量测试、审计，不是 `track` 自记任务）。
-  改派签 `v2`（`v1` 任务随之升级）；桥验签通过才停执行者、取消本地副本，没签名或伪造的照常做；改派回来重新验签拉取。
-- **信任名单** `~/.config/devloop/trusted/`：每个签名者 `<名字>.pub.pem` + 可选 `<名字>.json` 范围。名单为空 = 任务和指令一律不执行（CLD-1215）；留言只记录不叫醒（任务线程只记本机日志）、远程登记拒绝。
-- **范围**（缺 = 不限，空列表 = 全不允许）：`workspaces`（`*`、`/acme/*` 或相等；限了工作区的签不了通用偏好）；
-  `assignees`（任务只认签给这些执行端的 `v2`；定时任务、设备指令看目标执行端）；`allow`（`task` `message` `audit` `schedule` `prefs` `device`）；
-  `lines`（`task` / `talk`）。字段写错整项不认。
-- **验签失败**：任务不建、记为已拒绝并告诉派发方；留言照记、不叫醒，标“·未签名”或“·设备未登记”；返工意见只记进度；`[结束]` 不生效。新拉的任务还必须指派给本执行端或未指派。
-- **防重放**：签名绑定工作区（`p1` 除外）；普通签名 30 天有效；换到别的任务 / 消息上拒绝；留言、返工意见、设备指令一个签名只用一次；
-  【合并任务】的签名 15 分钟内有效（一次性动作，不用 30 天），同一条消息重投只补回执；
-  `s1` 按定时任务记账、不过期，`p1` 按版本号防回滚。账本在 `~/.local/state/devloop/`，执行端写不了。
-- **网页设备（`web-<名>`）**：范围固定 `allow=message`、`lines=talk`；签的留言只在讨论里叫醒（沟通线、任务线的话题线程），且讨论命令必须只读；
-  `perm=task` 的设备在任务线还可签一种审计：`changes_requested`（面板「退回修改」；`approved` / `blocked` 照旧不认）；签不了任务、定时任务、偏好、设备指令。
-  登记：本机 `devstack trust device`，或派发方 MCP `remote_config`（`action=trust_device`）签 `device` 指令、由任务线从 devhub 取公钥重算哈希后写入。面板“已信任”只是展示，不作授权依据。
-  细节见框架仓库的[设备桥 runbook](https://github.com/0xlinwen/devloop/blob/main/rules-kit/docs/runbooks/device-bridge.md)。
+- **需签名动作**：任务定义（`v2`，绑定 `assignee` 与 `proto` 版本）、唤醒留言、`changes_requested` 审计意见、定时任务（`s1`）、全局偏好（`p1`）、设备信任指令、面板与远程 `【合并任务】`/`【改文档】`/`【新建项目】`。
+- **信任名单**：默认存放于 `~/.config/devstack/trusted/`（每个签名者 `<名字>.pub.pem` + 可选 `<名字>.json` 权限范围：`workspaces`、`assignees`、`allow`、`lines`）。名单为空时拒绝执行任何任务与敏感指令。
+- **防重放**：签名绑定工作区与有效期（普通指令 30 天、`【合并任务】` 15 分钟，`s1` 按定时任务去重，`p1` 按版本号单调递增），防重放账本落在受保护状态目录，执行者沙箱不可写。
+- **网页设备（`web-<名>`）**：通过面板「设置 → 本浏览器」一键生成 RSA-2048 公钥上传并发起登记；经 Lark 确认或本机 `devstack trust device` / 远程 `remote_config` 写入信任名单后生效（`perm=chat` 仅聊天，`perm=task` 可在面板退回修改或发运维指令）。
 
-## 讨论
+## 讨论与命令任务
 
-- **任务线程**挂在任务上，**话题线程**（`THR-`）不挂。叫醒看消息的 `wake`，还要验签通过（名单为空时一律不叫醒）；自动回复不叫醒。
-- **任务线**：本地进行中的任务收到叫醒默认不打断执行者：记一条进度，由执行端身份的只读讨论在任务线程回答；留言签了 `interrupt`（勾“让执行者照这个改”）才停当前会话、带留言续跑。卡住的任务照旧恢复；其它状态的任务或话题 → 开讨论会话；本地没有的任务 → 自动回复请对方派任务。
-- **沟通线**：只讨论，不接着、不新建任务。例外：沟通线回复末尾附 `任务包`，所有者（设备签名、权限 task）确认后沟通线写 `【安排】`，桥按任务包建设备任务派给同机任务线；任务线重新验签并核对内容与任务包一字不差。
-- 讨论会话只读（`DEVTASK_MODE=discuss`，MCP 只给只读工具），在讨论副本里跑、每轮还原，主工作区不碰；一个线程一个会话；记录只经 `devstack discuss` 写。
-- 要改东西就派任务；结论由派发方转成任务、ADR 或长期结论。签过名的 `[结束] 结论` 关闭话题，再被叫醒自动重开。
+- **任务线程与话题线程**：任务线程挂在任务下，话题线程（`THR-`）用于讨论；运行中的任务收到普通唤醒留言时默认由只读讨论回答、不打断执行者，仅带 `interrupt=true` 时才中断并带新要求续跑。
+- **命令任务（`command(action="run")`）**：不拉起模型、不建克隆，在白名单与超时保护下逐条执行 `verify` 命令，完整输出（≤1MB）通过 `task.output.put` 上传并由 MCP `command(action="output")` 分页读取，全部退出码 0 自动关闭，任一失败置 `blocked`。
+- **计划关口（`plan_first`）**：执行端先不改代码，在 `.devstack-summary.json` 写明 `blocked: "方案待确认：..."` 提交方案，派发方在任务线程确认唤醒后再开工。
 
-## 计划关口、审查、关闭
+## 定时任务与记忆
 
-- `plan_first`：执行端第一步不改文件，用 `devstack lean done "<说明>" --blocked "方案待确认：<做法、改哪些文件、风险和替代方案>"` 交方案，随后由程序收尾置 blocked；派发方在任务线程答复叫醒后接着做。`pending` 标 `plan_review`。
-- `auto_close`（免审）：做完没改代码直接关闭；改了照常送审。
-- `command`（命令任务，`review: "cmd"`，签进签名；一律签 v2、必须写 assignee，桥只执行签给自己的，执行记录在家目录、只跑一次）：不带 plan，命令写在 verify；每条命令的超时走 refs.kind=cmd_timeout（1–3600 秒，由 `task_fields` 签进 `cmd_timeout` 字段；带它的任务协议 5，不带的任务签名字节不变）；桥验签后不建 worktree、不起执行者，在仓库主目录逐条执行（白名单 + macOS 沙箱，见 `lib/devbridge/cmdtask.py`），全部退出码 0 置 done，有一条非 0、不在白名单，或没给 cmd_timeout 的任务 300 秒没有新输出置 blocked（给了 cmd_timeout 的只按它停）；每条完整输出（≤1MB）在置状态前用 `task.output.put` 传上 devhub（`command_output` 取）；设备任务不能是命令任务。
-- `run_review`：给送审任务（分支 `dev/<任务号小写>` + 提交号）派签名、免审、只读的审查任务给原执行者新会话；必查文档一致、该记的踩坑、新规矩是否入约束 / 偏好；结论只作参考。
-- 关闭送审任务要有 `approved` 审计；合并、关闭由派发方 / 所有者决定。收尾四项与结束钩子见 `docs/runbooks/closeout-gates.md`。
-- 合并走 `ship`（`devstack ship` / MCP `ship`）：合并前试合、全量、独立审计、推 `merge/<id>`；合并后派 devhub 部署（在关任务前）、关任务、发 kit（`docs/runbooks/dispatch-for-executors.md`）。
+- **定时任务**：通过 `devstack schedule create` 或 MCP `schedule(action="create")` 创建（支持 `every` 或 5 段 `cron`+`tz`，整体 `s1` 签名），可选配 `gate`（如 `devstack memory due`、`devstack pitfall due repo`、`devstack health due`、`devstack arch due`）：`gate` 返回退出码 0 时跳过本轮静默关闭，非 0 才唤醒执行器。
+- **记忆分工**：
+  - `ARCHITECTURE.md`（方向与目录地图）、`CONSTRAINTS.md`（私有红线）、`REVIEW.md`（主分支审查红线）、`knowledge/ENVIRONMENTS.md`（依赖与静态检查）、`docs/adr/`（有取舍的决策）；
+  - `knowledge/PREFERENCES.md`（习惯与纠正：`## 给所有 AI` 进执行端与讨论简报，`## 只给派发方` 自动屏蔽不进执行端）；
+  - `knowledge/PITFALLS.md`（踩坑库，经 `devstack pitfall` 增改退役；按 `scope` 命中注入全文，其余给标题索引）；
+  - `architecture.json` 与 `plans/`（模块场景与规划，由 `devstack arch check` 校验并由桥同步至面板）；
+  - 跨项目通用偏好由派发方 `p1` 签名存于云端 `devstack server`，桥拉取后与本项目偏好一并按需送达。
+- **送达与过期过滤**：派发方/远程会话通过 `memory_context` 获取目录地图与按需摘要，执行端以精简简报（23 KB 预算）为首条输入；踩坑 `expires: YYYY-MM-DD` 与偏好行末 `（到期 YYYY-MM-DD）` 过期后自动不进简报。
+- **整理与写入防泄漏**：`devstack memory due` 判断整理时机并驱动「整理者」定时任务（模板见 `rules-kit/docs/runbooks/memory-maintenance.md`）；`[待确认]` 条目交派发方/所有者定夺；所有记忆与交接写入均触发密钥防泄漏扫描拦截。服务端无快照时可从实时只读镜像回退展示。
 
-## 定时任务
+## 恢复速查
 
-- 派发方 `devstack schedule create`（或 MCP `schedule_create`）：`every`（≥60 秒）或 `cron`+`tz`，加指派对象、任务模板、可选 `gate`、`until`，整体签 `s1`；模板不能改，要改就取消重建。
-- devhub 每次运行按模板生成普通任务；上一次没结束就跳过、不补跑；执行端按签名的触发方式限速。
-- 有 `gate` 先在仓库主目录跑（≤120 秒）：退出 0 直接置 done、不叫 agent。没改代码直接 done；改了照常送审。操作见框架仓库的[设备桥 runbook](https://github.com/0xlinwen/devloop/blob/main/rules-kit/docs/runbooks/device-bridge.md)。
-
-## 记忆
-
-- **分工**：`ARCHITECTURE.md` 方向与不变量；`CONSTRAINTS.md` 红线；`knowledge/PREFERENCES.md` 习惯与纠正（`## 给所有 AI` 进执行端与讨论简报，`## 只给派发方` 不进）；
-  `knowledge/PITFALLS.md` 踩坑（改写 `pitfall update`、过时 `pitfall retire`）；`knowledge/ENVIRONMENTS.md` 构建 / 测试 / 启动；`docs/adr/` 有取舍的决策；
-  `architecture.json` 模块与场景（按 `skills/architecture` 写，`devstack arch check` 校验，桥推给面板）；它和 `plans/` 是项目文档，不进记忆版本。
-  跨项目通用偏好由派发方签名存在 devhub，桥验签后缓存。`state/` 是过程记录，不是长期记忆。
-- **送达**：会话开始和压缩后只给目录地图（`hub memory-context --hook`），细节按需读；执行端 / 讨论的首条提示就是简报，压缩后只提示重读简报。简报知识段受 `brief_knowledge_budget` 限制，装不下给索引。
-- **过期**：踩坑 `--expires`、偏好行末“（到期 YYYY-MM-DD）”；过期条目不进简报。
-- **整理**：`devstack memory due` 判断时机（按数量触发的定时任务 `gate`），到了才把「整理者 #n」任务交给执行者（材料由桥从 devhub 取，模板见 `docs/runbooks/memory-maintenance.md`）；`[待确认]` 由派发方定。
-- **写入检查**：像密钥的内容直接拒绝（记忆写入、`task handoff`，以及 `task done` 对已落盘的交接文件）。版本与回滚见 `docs/runbooks/memory-maintenance.md`。
-
-## 恢复
-
-| 症状 | 处理 |
+| 症状 | 处理方式 |
 | --- | --- |
-| 领取者失联 / 卡在 in_progress | `devstack loop` 起的执行者由 loop 自动续租；loop 已停或手工直跑用 `task heartbeat`，否则等租约过期 `claim` 接管 |
-| 误关任务 | `task status <id> --status review --force --reason ...` |
-| 代码已合并、主干前进，边界把别人的改动算进来 | 派发方 `devstack task scope <id> --until <本任务最后的提交>` |
-| 看板不一致 | `devstack status --write`；以任务文件为准 |
-| `devstack rules check` 报错 | 按提示修；记账类问题（缺章节、blocked 无原因、依赖未完成）只算警告 |
+| 任务卡在 `in_progress` 或久无进度 | 运行 `devstack patrol` / `devstack wip` 查分支与心跳，必要时通过 `task_manage(action="amend")` 重开或改派 |
+| 合并冲突导致 `ship` 中止 | 分支仅有执行端提交时记 `changes_requested` 退回重合 `origin/main`；含派发方提交时由派发方合入主干后重跑 `devstack ship` |
+| `devstack arch check` 报死路径 | 对照真实文件结构更新 `architecture.json` 与 `ARCHITECTURE.md` |
+| `devstack rules check .` 报错 | 按输出补齐必填文件、清理重复编号或移除疑似密钥内容 |
