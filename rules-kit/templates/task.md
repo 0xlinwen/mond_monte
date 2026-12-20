@@ -2,7 +2,7 @@
 id: T-0000
 title: 一句话说明要做什么（动词开头）
 module: platform
-devhub_task: ""
+server_task: ""
 status: ready
 priority: P2
 owner: ""
@@ -54,7 +54,7 @@ reviewer: ""
 
 ## 验证 Verification
 
-- 由 `devstack bridge` 在收尾门禁中执行并回写结果，完整输出可通过 MCP `command_output` 或任务详情查看。
+- 由 `devstack bridge` 在收尾门禁中执行并回写结果，完整输出可通过 MCP `command(action="output")` 或任务详情查看。
 
 ## 交付物 Artifacts
 

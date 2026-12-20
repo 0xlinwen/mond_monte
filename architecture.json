@@ -24,7 +24,9 @@
       "summary": "生成确定性 JSON 配置、驱动 Rust 采样与仿真二进制、盘后分析",
       "paths": [
         "src/monte",
-        "scripts"
+        "scripts",
+        ".claude/hooks",
+        "examples"
       ]
     },
     {
@@ -43,7 +45,8 @@
       "summary": "共享领域类型、时间/价格精度与配置 schema",
       "paths": [
         "crates/core",
-        "crates/config"
+        "crates/config",
+        "crates/build_git_commit.rs"
       ]
     },
     {

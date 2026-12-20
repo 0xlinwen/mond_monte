@@ -1,11 +1,11 @@
 ---
 name: architecture
-description: 仓库还没有 devloop/architecture.json、做了结构性改动（新模块、拆分、搬家、改调用链），或要按职责划分角色和程序分工（不按模型分）时，用来写或更新全局架构图；收尾时提醒“这次改动涉及模块 X，看看场景是否还对”。
+description: 仓库还没有 architecture.json、做了结构性改动（新模块、拆分、搬家、改调用链），或要按职责划分角色和程序分工（不按模型分）时，用来写或更新全局架构图；收尾时提醒“这次改动涉及模块 X，看看场景是否还对”。
 ---
 
 # Skill: architecture
 
-**产物**：只有一个数据文件 `devloop/architecture.json`，面板「规划 → 架构」按它画图。不手画图，不写配置。
+**产物**：只有一个数据文件 `architecture.json`，面板「规划 → 架构」按它画图。不手画图，不写配置。
 
 ## 步骤
 1. 读结构，别猜：`git ls-files`、目录文件数与行数统计、入口、README、依赖清单、`ARCHITECTURE.md`、ADR。
@@ -13,7 +13,7 @@ description: 仓库还没有 devloop/architecture.json、做了结构性改动�
 3. 分层 `layers`：从左到右按“谁先发起 → 谁最后落地”或部署位置排（如 用户 / 云端 / 服务器 / 本机），名字项目自定。
 4. 连线 `edges`：谁调谁、谁推给谁；`label` 写带过去的东西（“签名任务”），不写函数名。
 5. 场景 `flows` 3–6 个，挑最常发生、最容易出事的：每步写 `from`→`to`、`text`（做什么，一句）、`detail`（失败怎么办，可选）、`data`（带什么）、`code`（`"路径"` 或 `"路径 符号"`，符号要在文件里能搜到）。
-6. 校验 `devloop/architecture.json` 为合法 JSON 且 `paths`/`code` 路径全部存在，并跑 `devstack rules check` 确认 0 错误；同一个文件归两个模块时只留一个。
+6. 校验 `architecture.json` 为合法 JSON 且 `paths`/`code` 路径全部存在，并跑 `devstack arch check` 与 `devstack rules check .` 确认 0 错误；同一个文件归两个模块时只留一个。
 7. 和代码改动一起提交。
 
 ## 格式
