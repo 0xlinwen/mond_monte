@@ -18,7 +18,7 @@ description: 派任务给执行端（MCP dispatch_task / command(action="run") �
    - **3 档（核心安全红线专项）**：涉及鉴权、验签、权限边界、沙箱或合并关口，保留独立边界用例。
 7. **盯进度与本机命令优先**：有本机 shell 挂 `devstack watch --alerts`，纯远程用 MCP `wait_event` 短等（≤30s，传 `cursor` + 已知陈旧项 `skip`，严禁用 `schedule` 定时轮询替代 WS）；查本机状态/日志优先 `command(action="run")`，超出白名单派只读免审任务，仅需签名/重启/私钥操作时通知所有者并附直接可执行命令。
 8. **派出后调整**：送审前改方向或范围先 `task_manage(action="amend")` 重签再 `message(action="post", interrupt=true)` 打断续跑；取消任务前先核对下游 `depends_on`（程序亦双重拦截）。
-9. **收尾与审合**：送审后按 `independent-review` 审；派发方自改同样须经独立审查再走 `devstack ship`，绝不自审自批。常驻派发线边界见 `PROTOCOL.md`「签名、信任名单与常驻派发线」。
+9. **收尾、审合与规划结项复盘**：送审后按 `independent-review` 审；派发方自改同样须经独立审查再走 `devstack ship`，绝不自审自批。规划完成最后一步准备归档前，须派独立只读子代理对照原始 `.md`/`.svg` 与全量代码做整盘结项复盘，输出三段式结论（逐条对照表 / 拿得准的偏离与权衡披露 / 拿不准或遗漏项）；存在遗漏或拿不准项先交所有者拍板，确认后带 `--audit-summary` 写入 `## 结项复盘` 归档再关总控单。常驻派发线边界见 `PROTOCOL.md`「签名、信任名单与常驻派发线」。
 
 ## 派前自查判据
 - `plan` 首条有已核实的「已查过」或明确「未查」，范围由全仓 `git grep` 定出且与 `avoid` 不重叠。

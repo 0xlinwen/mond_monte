@@ -67,7 +67,7 @@
 ### 3. 本地规划、踩坑、架构与巡检门禁
 | 意图 | 准确命令 |
 | --- | --- |
-| 列出/勾选规划步骤（全勾自动连同 `.svg` 归档）/ 空闲门禁 | `devstack plan list` / `devstack plan tick <规划名>#<序号>` / `devstack plan idle` |
+| 列出/勾选规划步骤（末步归档须带 `--audit-summary` 写入独立复盘）/ 空闲门禁 | `devstack plan list` / `devstack plan tick <规划名>#<序号> [--audit-summary "<复盘结论>"]` / `devstack plan idle` |
 | 踩坑库查/增/改/退役 与到期复核门禁 | `devstack pitfall <list\|show\|add\|update\|retire\|due> [repo\|external]` |
 | 校验 `architecture.json`、统计、过期门禁与快速检索模块/调用链 | `devstack arch <check\|stats\|due\|map\|flow> [关键词] [--strict]` |
 | 本地知识库到期门禁、摘要与 `memory:` 版本管理 | `devstack memory <due\|digest\|commit\|log\|diff\|rollback> [--days 30] [--message <说明>]` |

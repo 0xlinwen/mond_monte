@@ -42,6 +42,8 @@ review(action="brief") 或 devstack audit-brief <任务ID>
        ──→ 独立审查（读主分支 REVIEW.md 红线 + 完整 diff，最多 2 轮，两轮未决交所有者）
        ──→ review(action="record", verdict="approved", head_sha=<40位SHA>)
   ──→ devstack ship 或 MCP ship 验签无冲突合入 main 并关单、勾选规划步骤
+  ──→ 规划最后一步归档前：独立只读子代理整盘结项复盘（逐条对照目标/接口 + 披露偏离 + 拿不准项交所有者拍板）
+  ──→ devstack plan tick <规划>#<末步> --audit-summary "<复盘结论>" 写入「结项复盘」并归档 → track(done) 关总控单
 ```
 
 ### 5. 记忆沉淀、规则回流与防老化清理（`B-007` / `C-021`）
