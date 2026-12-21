@@ -2,6 +2,8 @@
 
 > 任务简报只给本文件的路径；它回答“要去哪、不去哪、哪些结构不能动”。
 > 只有所有者或派发方能改（受保护路径）；执行者发现冲突时停手并标记 `blocked`。
+>
+> 机器可读的模块与调用链地图见 [`architecture.json`](architecture.json)；可用 `devstack arch map` / `devstack arch flow` 查询。
 
 ## 目标
 

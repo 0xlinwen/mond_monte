@@ -1,11 +1,34 @@
 {
   "version": 1,
   "layers": [
+    "外部行情源",
     "应用与交互",
     "Python 研究与编排",
-    "Rust 核心引擎"
+    "Rust 核心引擎",
+    "开发支持"
   ],
   "modules": [
+    {
+      "id": "market-sources",
+      "name": "交易所与链上行情源",
+      "layer": "外部行情源",
+      "summary": "提供实时行情、历史数据与链上事件",
+      "paths": []
+    },
+    {
+      "id": "researcher",
+      "name": "研究者",
+      "layer": "应用与交互",
+      "summary": "定义信号、策略并运行采样与仿真实验",
+      "paths": []
+    },
+    {
+      "id": "operator",
+      "name": "交易操作员",
+      "layer": "应用与交互",
+      "summary": "启动、监控和停止实盘策略",
+      "paths": []
+    },
     {
       "id": "apps",
       "name": "前端应用与文档站",
@@ -24,9 +47,7 @@
       "summary": "生成确定性 JSON 配置、驱动 Rust 采样与仿真二进制、盘后分析",
       "paths": [
         "src/monte",
-        "scripts",
-        ".claude/hooks",
-        "examples"
+        "scripts"
       ]
     },
     {
@@ -45,8 +66,7 @@
       "summary": "共享领域类型、时间/价格精度与配置 schema",
       "paths": [
         "crates/core",
-        "crates/config",
-        "crates/build_git_commit.rs"
+        "crates/config"
       ]
     },
     {
@@ -95,6 +115,33 @@
         "crates/post_trade",
         "crates/live_viewer"
       ]
+    },
+    {
+      "id": "examples",
+      "name": "示例与扩展模板",
+      "layer": "应用与交互",
+      "summary": "快速上手实验、采样与仿真示例及私有扩展模板",
+      "paths": [
+        "examples"
+      ]
+    },
+    {
+      "id": "agent-hooks",
+      "name": "会话防护钩子",
+      "layer": "开发支持",
+      "summary": "Claude 会话的命令与磁盘保护钩子",
+      "paths": [
+        ".claude/hooks/"
+      ]
+    },
+    {
+      "id": "build-info",
+      "name": "构建版本标识",
+      "layer": "Rust 核心引擎",
+      "summary": "构建时为二进制写入仓库提交版本标识",
+      "paths": [
+        "crates/build_git_commit.rs"
+      ]
     }
   ],
   "edges": [
@@ -137,6 +184,240 @@
       "from": "rust-sim-monitor",
       "to": "rust-strategy",
       "label": "同路径仿真与监控"
+    },
+    {
+      "from": "researcher",
+      "to": "python-monte",
+      "label": "研究实验配置"
+    },
+    {
+      "from": "operator",
+      "to": "rust-strategy",
+      "label": "启停交易机器人"
+    },
+    {
+      "from": "market-sources",
+      "to": "rust-market-data",
+      "label": "实时行情与历史数据"
+    },
+    {
+      "from": "examples",
+      "to": "python-monte",
+      "label": "示例调用"
+    },
+    {
+      "from": "python-monte",
+      "to": "rust-strategy",
+      "label": "启动策略仿真"
+    }
+  ],
+  "flows": [
+    {
+      "id": "signal-sampling",
+      "name": "离线信号采样",
+      "steps": [
+        {
+          "from": "researcher",
+          "to": "python-monte",
+          "label": "定义采样",
+          "text": "选定信号与采样窗口",
+          "data": "信号定义、采样窗口",
+          "code": [
+            "src/monte/signal_sampling/sampling.py SignalSamplingSpec"
+          ]
+        },
+        {
+          "from": "python-monte",
+          "to": "rust-signals",
+          "label": "启动采样",
+          "text": "写入配置并启动采样程序",
+          "data": "采样配置 JSON、行情目录",
+          "code": [
+            "src/monte/signal_sampling/sampling.py SignalSampling",
+            "crates/signal_sampling/src/lib.rs run_cli"
+          ]
+        },
+        {
+          "from": "rust-signals",
+          "to": "rust-strategy",
+          "label": "回放行情",
+          "text": "逐包应用行情并计算信号",
+          "data": "行情包、信号图",
+          "code": [
+            "crates/engine/src/market_data_engine.rs MarketDataEngine"
+          ]
+        },
+        {
+          "from": "rust-strategy",
+          "to": "rust-signals",
+          "label": "采集样本",
+          "text": "采样点读取已结算信号",
+          "data": "信号值、前瞻窗口",
+          "code": [
+            "crates/signal_sampling/src/process.rs SignalSamplingProcess"
+          ]
+        },
+        {
+          "from": "rust-signals",
+          "to": "python-monte",
+          "label": "输出样本",
+          "text": "写出样本表或追踪文件",
+          "data": "samples.csv、追踪 JSON",
+          "code": [
+            "crates/signal_sampling/src/run.rs HistoricalSignalSamplingRun"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "strategy-simulation",
+      "name": "策略仿真",
+      "steps": [
+        {
+          "from": "researcher",
+          "to": "python-monte",
+          "label": "定义仿真",
+          "text": "组合策略与仿真参数",
+          "data": "策略配置、仿真配置",
+          "code": [
+            "src/monte/strategy/simulation.py SimulationCase"
+          ]
+        },
+        {
+          "from": "python-monte",
+          "to": "rust-strategy",
+          "label": "启动仿真",
+          "text": "启动策略仿真二进制",
+          "data": "策略与仿真 JSON、行情分段",
+          "code": [
+            "crates/runtime/src/strategy_simulation/run.rs run_simulation",
+            "src/monte/strategy/simulation.py StrategySimulationBatch"
+          ]
+        },
+        {
+          "from": "rust-strategy",
+          "to": "rust-signals",
+          "label": "计算信号",
+          "text": "引擎逐包计算行情信号",
+          "data": "行情包、信号图",
+          "code": [
+            "crates/signals/src/lib.rs SignalGraph"
+          ]
+        },
+        {
+          "from": "rust-strategy",
+          "to": "rust-sim-monitor",
+          "label": "仿真撮合",
+          "text": "订单送进队列精确仿真器",
+          "data": "订单请求、延迟参数",
+          "code": [
+            "crates/simulator/src/multi.rs MultiInstrumentOrderBookExchangeSimulator"
+          ]
+        },
+        {
+          "from": "rust-sim-monitor",
+          "to": "rust-strategy",
+          "label": "回传成交",
+          "text": "按延迟回传成交与拒单",
+          "data": "订单事件、成交回报",
+          "code": [
+            "crates/runtime/src/strategy_simulation/handler.rs SimulationReplayHandler"
+          ]
+        },
+        {
+          "from": "rust-strategy",
+          "to": "python-monte",
+          "label": "汇总输出",
+          "text": "输出汇总与明细结果",
+          "data": "summary JSON、明细 CSV",
+          "code": [
+            "crates/runtime/src/strategy_simulation/summary.rs SimulationSummary"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "market-recording",
+      "name": "行情录制",
+      "steps": [
+        {
+          "from": "market-sources",
+          "to": "rust-market-data",
+          "label": "订阅行情",
+          "text": "连接行情源并接收增量",
+          "data": "WebSocket、RPC 或链上事件",
+          "code": [
+            "crates/market_data/src/coinbase.rs run_from_env"
+          ]
+        },
+        {
+          "from": "rust-market-data",
+          "to": "rust-signals",
+          "label": "输出行情",
+          "text": "规范化并写入分段和实时流",
+          "data": "行情包、Avro 分段、实时流",
+          "code": [
+            "crates/market_data/src/feed_thread.rs run",
+            "crates/market_data/src/background_avro_writer.rs BackgroundAvroWriter"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "live-trading",
+      "name": "实时做市",
+      "steps": [
+        {
+          "from": "operator",
+          "to": "rust-strategy",
+          "label": "启动机器人",
+          "text": "加载配置并启动交易机器人",
+          "data": "运行时配置、策略配置",
+          "code": [
+            "crates/runtime/src/bot/mod.rs run_cli"
+          ]
+        },
+        {
+          "from": "rust-strategy",
+          "to": "rust-signals",
+          "label": "逐包更新",
+          "text": "事件循环逐包驱动引擎与信号",
+          "data": "实时行情包、时钟",
+          "code": [
+            "crates/engine/src/event_loop.rs VenueEventLoop"
+          ]
+        },
+        {
+          "from": "rust-signals",
+          "to": "rust-strategy",
+          "label": "策略决策",
+          "text": "信号驱动策略与风控生成订单",
+          "data": "信号值、持仓与风控状态",
+          "code": [
+            "crates/strategy/src/engine.rs StrategyEngine"
+          ]
+        },
+        {
+          "from": "rust-strategy",
+          "to": "rust-market-data",
+          "label": "提交订单",
+          "text": "向交易所适配器发送订单",
+          "data": "订单请求",
+          "code": [
+            "crates/runtime/src/bot/multi_venue.rs MultiLiveVenue"
+          ]
+        },
+        {
+          "from": "rust-market-data",
+          "to": "rust-strategy",
+          "label": "回报成交",
+          "text": "回传订单与成交事件",
+          "data": "订单事件、成交回报",
+          "code": [
+            "crates/execution/src/venue.rs ExecutionVenue"
+          ]
+        }
+      ]
     }
   ]
 }
