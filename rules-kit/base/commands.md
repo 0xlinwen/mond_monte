@@ -31,9 +31,9 @@
 | --- | --- |
 | 查看模板库可用模板 | `devstack rules list --kit-repo 0xlinwen/devstack-kits` |
 | 首次安装或切换套件（不覆盖私有文档） | `devstack rules sync --kit <coding\|general\|自定义> --kit-repo 0xlinwen/devstack-kits <仓库路径>` |
-| 按已绑定 `.kit.json` 升级（可选幂等装 Claude 钩子） | `devstack rules sync [--install-hooks] <仓库路径>` |
-| 规则体检（必填文件、密钥扫描、重复/重叠、引用真伪、防私有泄漏） | `devstack rules check <仓库路径>` |
-| 规则事件、24h 阈值、`outcome` 分布、7 天僵尸与高噪音体检 | `devstack rules report [--workspace /acme/xxx] [--since 7d] [--rule PF-rework-tags] [--json]` |
+| 按已绑定 `.kit.json` 升级（可选幂等装钩子或安全分支建 PR，支持多仓） | `devstack rules sync [--install-hooks] [--pr] <仓库路径>...` |
+| 规则体检（必填文件、密钥扫描、重复/重叠、引用真伪、硬预算与防私有泄漏） | `devstack rules check <仓库路径>` |
+| 规则事件、24h 阈值、`outcome` 分布、7 天僵尸/高噪音与淘汰候选表 | `devstack rules report [--workspace /acme/xxx] [--since 7d] [--rule PF-rework-tags] [--json]` |
 | 把仓库私有规则/踩坑查重脱敏回流到模板库并提 PR | `devstack rules promote <仓库路径> <规则ID> --to coding --kit-repo 0xlinwen/devstack-kits` |
 | 新建自定义场景模板骨架 | `devstack rules new-kit <模板名> --out <kits目录> --extends base` |
 
