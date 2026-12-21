@@ -9,7 +9,7 @@
 | --- | --- |
 | [doc-style](doc-style/SKILL.md) | 写文档/提示词时保持简短 |
 | [map-and-checkpoints](map-and-checkpoints/SKILL.md) | 主动查「模块目录 + 调用链」双地图（`memory_context`/`peek`/`devstack arch map`/`devstack arch flow`）、改完同更地图并配套 `.devstack.json`/门禁检查点（`B-005`） |
-| [rewrite-and-parity](rewrite-and-parity/SKILL.md) | 大模块重写、跨语言迁移或核心链路重构前：立五张能力基线表、守单一契约与异常矩阵、跑无 mock 真实链条、零覆盖清零与干净环境冷启动验收（`B-009` / `C-020`） |
+| [rewrite-and-parity](rewrite-and-parity/SKILL.md) | 大模块重写、跨语言迁移或核心链路重构前：立五张能力基线表、守单一契约与异常矩阵、跑无 mock 真实链条、关键入口覆盖与干净环境冷启动验收（`C-020`） |
 | [architecture](architecture/SKILL.md) | 写 / 更新全局架构图 `architecture.json`（还没有或做了结构性改动） |
 | [independent-review](independent-review/SKILL.md) | 审送审任务：先跑 `review(action="brief")` / `devstack audit-brief` 取等级和简报，按低 / 中 / 高审查，复跑复现后再 `review(action="record")`，走 `ship` 合并 |
 | [dispatch-and-watch](dispatch-and-watch/SKILL.md) | 写规划、拆任务、派任务给执行端：写规格、调 MCP `dispatch_task` 派单、用 `wait_event` / `message(action="read")` 盯进度 |

@@ -1,6 +1,6 @@
 # 记忆维护：踩坑、整理、巡检与回流
 
-长期记忆分工见 `PROTOCOL.md`「定时任务与记忆」；通用命令速查见 `rules-kit/base/commands.md`。
+长期记忆分工见 `PROTOCOL.md`「讨论、命令任务与定时记忆」；通用命令速查见 `rules-kit/base/commands.md`。
 
 ## 一、核心记忆文件分工（项目私有，升级永不覆盖）
 

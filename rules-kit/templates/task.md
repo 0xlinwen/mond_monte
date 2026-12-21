@@ -1,69 +1,41 @@
----
-id: T-0000
-title: 一句话说明要做什么（动词开头）
-module: platform
-server_task: ""
-status: ready
-priority: P2
-owner: ""
-assignee: ""
-lease_until: ""
-depends_on: []
-scope: []
-verify: ["<按 knowledge/ENVIRONMENTS.md 填写本项目验证命令>"]
-artifacts: []
-base_commit: ""
-end_commit: ""
-verify_failures: 0
-created_at: "2026-01-01T00:00:00+08:00"
-updated_at: "2026-01-01T00:00:00+08:00"
-created_by: lead
-blocked_reason: ""
-blocked_kind: ""
-reviewer: ""
----
+# 任务规格参考模板（MCP `dispatch_task`）
 
-# T-0000 标题
+> 实际任务统一经 MCP `dispatch_task` 或 `devstack call dispatch_task --file task.json` 创建（以云端 `devstack server` 为唯一真相，`B-002`），不手写本地状态文件。
 
-> 本文件是**格式参考**。实际任务通过 MCP `dispatch_task` / `track` 或 `devstack call task.create` 生成，避免手写出错。
-> 规则：frontmatter 值只能单行；数组用 JSON；长文本写进正文。
+```json
+{
+  "workspace": "/acme/<repo>",
+  "assignee": "dev-1",
+  "title": "动词开头的一句话目标",
+  "plan": [
+    "已查过：在 <文件> <函数>（行号），当前行为是……，这里改为……",
+    "补齐异常与边界路径单测，确认无回归",
+    "测试：2 档（跨边界真实回归 + 异常路径单测）"
+  ],
+  "acceptance": [
+    "A1 可观察、可执行的业务结果与边界行为",
+    "A2 目标文件与受影响测试/文档同步更新，无越界改动",
+    "A3 verify 命令全绿，零新增静态检查警告"
+  ],
+  "scope": [
+    "src/<module>/<file>",
+    "src/<module>/<file>.test"
+  ],
+  "avoid": [
+    "无关高危路径（如有）"
+  ],
+  "verify": [
+    "<项目静态检查命令> && <受影响测试命令>"
+  ],
+  "plan_step": "<规划名>#<序号>",
+  "review_level": "medium",
+  "retest": "改规则/约束/门禁时必填（C-021）：1 负（故意违规确认拦停+留痕）+ 1 正（合规放行）实效验证步骤",
+  "depends_on": []
+}
+```
 
-## 背景 Context
-
-为什么做这件事：现状、痛点、相关链接（issue/ADR/规格）。
-
-## 目标 Goal
-
-可验证的一句话目标。不要写“优化一下”这种无法验收的目标。
-
-## 计划 Plan
-
-1. 先做什么
-2. 再做什么
-3.（建议 3-7 步；执行中可调整，但调整要写进进度）
-
-## 验收标准 Acceptance
-
-- [ ] A1 可执行、可观察的判据（例：测试命令通过）
-- [ ] A2 代码/文档位置明确（写具体路径）
-- [ ] A3 没有回归（例：现有测试全绿）
-
-## 进度 Progress
-
-- 由执行端 `report` 工具或服务端任务进度接口自动追加，不要手工整理成流水账。
-
-## 验证 Verification
-
-- 由 `devstack bridge` 在收尾门禁中执行并回写结果，完整输出可通过 MCP `command(action="output")` 或任务详情查看。
-
-## 交付物 Artifacts
-
-- 产物路径（截图、导出文件、构建包），没有就写“无”。
-
-## 踩坑 Pitfalls
-
-- 本次踩到的坑与已记录的 P-xxx 编号；没有就写“无”。
-
-## 备注 Notes
-
-- 给下一个 agent 的额外上下文、未决问题、需要人类决定的事项。
+## 填写要点
+- **代码位置先核实**：派前先用 `memory_context` / `devstack arch map|flow` + `peek` 确认真实路径与函数名。
+- **范围按 `git grep` 定**：把锁旧行为的测试、调用方与受影响文档一并列进 `scope`。
+- **免审条件**：仅不改代码的只读调查/运维部署任务可设 `"auto_close": true`。
+- **规则/门禁变更（`C-021`）**：触碰约束、红线、检查点或门禁时必填 `retest`，合并部署后完成正反实效验证并清理探针。

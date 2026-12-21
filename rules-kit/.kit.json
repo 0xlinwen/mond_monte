@@ -1,7 +1,8 @@
 {
-  "kit_repo": "builtin",
+  "kit_repo": "0xlinwen/devstack-kits",
   "kit": "coding",
-  "version": "0e3b3687e2d3",
+  "kit_commit": "83c3a532b67f460e998693cb0e9d094fedd56003",
+  "version": "f42f385f1943",
   "capabilities": {
     "code_branch_review": true,
     "require_verify": true,
@@ -21,21 +22,7 @@
       "PC-",
       "K-",
       "P-"
-    ],
-    "forbidden_patterns": [
-      "devloop/lib/",
-      "src/devhub/",
-      "tests/run\\.py",
-      "config/ship\\.json",
-      "state/handoffs",
-      "state/project\\.json",
-      "~/\\.devloop",
-      "~/\\.config/devloop",
-      "/acme/devloop",
-      "\\bDEVHUB_",
-      "\\bDEVLOOP_",
-      "\\bdevctl\\b"
     ]
   },
-  "synced_at": "2026-12-20T15:07:40Z"
+  "synced_at": "2026-12-21T01:34:30Z"
 }
