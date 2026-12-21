@@ -31,9 +31,9 @@
 | --- | --- |
 | 查看模板库可用模板 | `devstack rules list --kit-repo 0xlinwen/devstack-kits` |
 | 首次安装或切换套件（不覆盖私有文档） | `devstack rules sync --kit <coding\|general\|自定义> --kit-repo 0xlinwen/devstack-kits <仓库路径>` |
-| 按已绑定 `.kit.json` 升级（可选幂等装 Claude 钩子） | `devstack rules sync [--install-hooks] <仓库路径>` |
-| 规则体检（必填文件、密钥扫描、重复/重叠、引用真伪、防私有泄漏） | `devstack rules check <仓库路径>` |
-| 规则事件、24h 阈值、`outcome` 分布、7 天僵尸与高噪音体检 | `devstack rules report [--workspace /acme/xxx] [--since 7d] [--rule PF-rework-tags] [--json]` |
+| 按已绑定 `.kit.json` 升级（可选幂等装钩子或安全分支建 PR，支持多仓） | `devstack rules sync [--install-hooks] [--pr] <仓库路径>...` |
+| 规则体检（必填文件、密钥扫描、重复/重叠、引用真伪、硬预算与防私有泄漏） | `devstack rules check <仓库路径>` |
+| 规则事件、24h 阈值、`outcome` 分布、7 天僵尸/高噪音与淘汰候选表 | `devstack rules report [--workspace /acme/xxx] [--since 7d] [--rule PF-rework-tags] [--json]` |
 | 把仓库私有规则/踩坑查重脱敏回流到模板库并提 PR | `devstack rules promote <仓库路径> <规则ID> --to coding --kit-repo 0xlinwen/devstack-kits` |
 | 新建自定义场景模板骨架 | `devstack rules new-kit <模板名> --out <kits目录> --extends base` |
 
@@ -67,10 +67,10 @@
 ### 3. 本地规划、踩坑、架构与巡检门禁
 | 意图 | 准确命令 |
 | --- | --- |
-| 列出/勾选规划步骤（全勾自动连同 `.svg` 归档）/ 空闲门禁 | `devstack plan list` / `devstack plan tick <规划名>#<序号>` / `devstack plan idle` |
+| 列出/勾选规划步骤（末步归档可选 `--audit-summary` 写入结项复盘）/ 空闲门禁 | `devstack plan list` / `devstack plan tick <规划名>#<序号> [--audit-summary "<复盘结论>"]` / `devstack plan idle` |
 | 踩坑库查/增/改/退役 与到期复核门禁 | `devstack pitfall <list\|show\|add\|update\|retire\|due> [repo\|external]` |
 | 校验 `architecture.json`、统计、过期门禁与快速检索模块/调用链 | `devstack arch <check\|stats\|due\|map\|flow> [关键词] [--strict]` |
-| 本地知识库到期门禁、摘要与 `memory:` 版本管理 | `devstack memory <due\|digest\|commit\|log\|diff\|rollback> [--days 30] [--message <说明>]` |
+| 本地知识库到期门禁、摘要与 `memory:` 版本管理 | `devstack memory <due\|digest\|commit\|log\|diff\|rollback> [--days N] [--message <说明>]` |
 | 仓库文档/架构/踩坑综合健康巡检门禁 | `devstack health due [--json]` |
 | 识别仓库语言并检查静态检查是否已在 `ENVIRONMENTS.md` 登记 | `devstack env check [--dir .] [--json]` |
 | 配置本仓专属检查点与受保护路径 | 仓库根 `.devstack.json`（`policy.extra_checks`、`protected_paths`、`forbidden_patterns`、`run_staticcheck`） |

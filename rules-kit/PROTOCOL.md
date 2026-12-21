@@ -36,7 +36,7 @@ backlog → ready → in_progress → review ──→ done
 - **双层隔离（`worktree` + 隔离克隆）**：`devstack bridge` 领单后在主仓建任务专属 `git worktree`（`<stateDir>/checkouts/<任务号>`，分支 `dev/<任务号>`，基线对齐最新 `origin/main`），再以 `git clone --no-hardlinks` 派生独立克隆（`<stateDir>/tasks/<任务号>`）写入 `.devstack-brief.md` 拉起执行器。默认并发上限 `max-agents=10`，主工作区全程不被触碰。
 - **安全边界（只把克隆当数据读）**：执行器仅在隔离克隆内运行；收尾时桥在 `worktree` 内通过私有临时 ref 只读 `fetch` 取回提交，不在克隆目录里合并或推送。
 - **并行与冲突**：互不依赖任务并行派入 `ready`；若 `scope` 与在途任务重叠，派单门禁会记录 `G-scope-overlap` 提醒冲突风险但不阻塞派发，收尾前由桥合入最新 `origin/main` 并刷新 `BaseSHA`，有冲突则退回执行端解决并重跑验证。
-- **执行端交付**：只改 `scope` 内文件、跑相关测试并提交，把改动说明、`anomalies`、`durable` 或 `blocked` 写入 `.devstack-summary.json`。
+- **执行端交付**：只改 `scope` 内文件、跑相关测试并提交，把改动说明、`anomalies`、`durable`、`rework_addressed`（编号返工逐条对账）或 `blocked` 写入 `.devstack-summary.json`。
 
 ## 循环与程序收尾
 
@@ -66,7 +66,7 @@ DevStack 采用「一套全量程序 + 两层配置开关」隔离不同项目�
 | `avoid` + 删测拦截 | 禁止触碰 `avoid` 文件，禁止未授权删除基线已有测试 |
 | `check_committed` | 收尾前拦截未提交改动，防空提交或误关单 |
 | `extra_checks` + `run_staticcheck` | 收尾自动执行本仓自定义检查点与静态检查 |
-| 自动返修 + `rework_pending` | 可恢复收尾失败自动续跑原会话返修（最多 2 次）；推分支前核对云端无更新返工或取消 |
+| 自动返修 + `rework_pending` | 可恢复收尾失败或编号返工项漏填 `rework_addressed` 时自动续跑原会话返修（最多 2 次）；推分支前核对云端无更新返工或取消 |
 
 - **精简简报（预算 23 KB）**：仅注入任务包、返修/返工输入、过滤后偏好、与 `scope` 命中的踩坑全文（其余最多 5 条标题）、架构命中提醒与收尾方式；其余长文档仅给路径按需查阅。
 - **会话连续性**：新任务开新会话；同任务的自动返修、返工与追问在匹配同一执行器时续接原会话（跨工具隔离）。

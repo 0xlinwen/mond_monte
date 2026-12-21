@@ -18,12 +18,13 @@
 ### 2. 规划与拆派任务（派发方）
 ```text
 单点小修 ──→ 直接 MCP dispatch_task / command(action="run") 派单
-大块工作（多模块 / ≥4 文件 / 跨仓库）
+大块工作（多模块 / 代码文件达 .devstack.json large_code_files / 跨仓库）
   ──→ 先写 plans/<名字>.md（目标 / 参考 / 依赖与并行含接口 / 步骤 / 已定的决定）+ 同名竖排 plans/<名字>.svg（data-step="N"）
   ──→ 互不依赖步骤同批全派（绑定 plan_step，有依赖填 depends_on）
   ──→ 自办记 track(action="upsert")，需拍板用 owner(action="ask")
 ```
-- 派前先查项目双地图（`memory_context` / `devstack arch map` / `devstack arch flow` + `peek`），多个独立只读查询走 `batch`（`B-008`）；提规则/流程/架构/限制变动前先列「现在 / 改后」对比表（`base/preferences.md`）。
+- 派前先走 **L0 → L1 → L2 分层按需读取**：先用 `memory_context`（L0 紧凑目录 + 最新交接 + 异常轻提示）定位，再按需 `memory_context(section="arch"|"rules"|"pitfalls", query=...)` 钻取 L1 切片，最后 `peek(items=[...])` 精准读源码；多个独立只读查询走 `batch`（`B-008`）；提规则/流程/架构/限制变动前先列「现在 / 改后」表与事前纠偏 4 问（`D-12`）。
+- 长会话压缩前用 `note(action="handoff_append", title="派发方交接 <ws>")` 写 4 段短交接（≤800 字：`当前基线` / `未决讨论与待拍板` / `已否决方案及原因` / `压缩后第一步`），新会话 L0 自动接回最新一节。
 
 ### 3. 执行与收尾门禁（`devstack bridge`）
 ```text
@@ -41,6 +42,7 @@ review(action="brief") 或 devstack audit-brief <任务ID>
        ──→ 独立审查（读主分支 REVIEW.md 红线 + 完整 diff，最多 2 轮，两轮未决交所有者）
        ──→ review(action="record", verdict="approved", head_sha=<40位SHA>)
   ──→ devstack ship 或 MCP ship 验签无冲突合入 main 并关单、勾选规划步骤
+  ──→ devstack plan tick <规划>#<末步> [--audit-summary "<复盘结论>"] 归档（未附时输出 C-016 非阻塞提示）→ track(done) 关总控单
 ```
 
 ### 5. 记忆沉淀、规则回流与防老化清理（`B-007` / `C-021`）
@@ -50,10 +52,9 @@ review(action="brief") 或 devstack audit-brief <任务ID>
 devstack rules promote <仓库路径> <规则ID> --to <套件名|base> --kit-repo 0xlinwen/devstack-kits
   → 自动查重、扫描密钥、分配新编号、向模板库提 PR，并自动标记源条目 status: retired
   → 合并后云端 repohost 60 秒内自动拉取镜像 → 其他项目 devstack rules sync 一键获取
-  ↓（coding 套件改规则/约束/门禁时按 C-021 走正反实效验证）
-派单必填 retest → 合并部署后完成 1 负（故意违规确认拦停+留痕）+ 1 正（合规放行/产物注入核对）探针 → 取消清理不污染主干
+  ↓（coding 套件改规则/约束/门禁时按 rules-kit/constraints.md C-021 必填 retest 并做 1 负 + 1 正实效验证）
 ```
-- **规则防老化（写入防重 + 指标触发）**：每次 `devstack rules check` 自动校验同层/跨层重叠与模板防私有泄漏；当存在重叠、到期条目、超 90 天未复核或 7 天僵尸/高噪音门禁时，`memory_context` 与 `devstack patrol` 输出单行轻提示，经所有者确认后集中淘汰或 N→1 合并。
+- **规则防老化（写入硬预算 + 7 天数据驱动）**：每次 `devstack rules check` 自动校验同层/跨层重叠、模板防私有泄漏与套件体积/条目硬预算；当存在重叠、到期、超 7 天未复核踩坑、7 天僵尸/高噪音门禁或下游套件落后时，`memory_context` 与 `devstack patrol` 输出单行轻提示，由 `devstack rules report` 生成可勾选「淘汰 / 合并 / 豁免候选表」，经所有者确认后清理；下游仓可用 `devstack rules sync --pr <仓库路径>...` 在独立分支建 PR 升级。
 
 ### 6. 创建自定义新套件（零改程序代码）
 ```text

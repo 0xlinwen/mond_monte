@@ -33,30 +33,40 @@ devstack pitfall update <P-NNN> [--status "<状态>"] [--note "<复核说明>"]
 # 有代码/单测/门禁证据兜住或流程已废止时退役
 devstack pitfall retire <P-NNN> --reason "<文件:函数或测试名>"
 
-# 到期复核门禁（无到期退出 0，有到期退出 1）
-devstack pitfall due repo [--days 90] [--json]
-devstack pitfall due external [--days 90] [--json]
+# 到期复核门禁（无到期退出 0，有到期退出 1；周期默认由命令内置，可按需传 --days N）
+devstack pitfall due repo [--days N] [--json]
+devstack pitfall due external [--days N] [--json]
 ```
 
 - 跨项目通用的好规则或踩坑，用 `devstack rules promote <仓库路径> <ID> --to coding --kit-repo 0xlinwen/devstack-kits` 自动脱敏提 PR 回流模板库。
 
-## 三、定期记忆整理与巡检（定时任务模板）
+## 三、按需创建定时巡检（经所有者授权）
 
-所有定期维护模板均位于 `rules-kit/docs/runbooks/*-schedule.json`，通过 `devstack call schedule --file <模板路径>`（JSON 内含 `"action": "create"`，需设置 `DEVSTACK_WORKSPACE` 或在参数中指定 `workspace`）创建，取消旧定时任务用 `devstack call schedule '{"action":"set","id":"SCH-…","status":"cancelled"}'`：
+不再维护写死时间的定时模板文件；确需定期巡检时，先获所有者明确授权，再直接调 MCP `schedule(action="create")` 或 `devstack schedule create` 现建（`gate` 可指向 `devstack memory due` / `devstack pitfall due repo` / `devstack health due` / `devstack arch due`，全绿静默跳过）：
 
-| 定期任务 | 模板文件 | `gate` 门禁命令 | 职责说明 |
-| --- | --- | --- | --- |
-| 每日记忆整理 | `curator-schedule.json` | `devstack memory due` | 读 `devstack memory digest`，更新踩坑、`DURABLE.md`、`architecture.json` 与已有合并证据的规划步骤；冲突与偏好/约束修改只记待确认建议 |
-| 每晚仓内踩坑核对 | `pitfall-sweep-schedule.json` | `devstack pitfall due repo` | 对照源码/单测/门禁复核本仓踩坑，有确凿证据才 `retire`，仍成立的 `update` 刷新日期 |
-| 每周外部踩坑核对 | `pitfall-sweep-external-schedule.json` | `devstack pitfall due external` | 只读核对本机/服务器外部环境类踩坑，严禁改配置或碰密钥，核过写 `update` |
-| 每日代码库体检 | `health-schedule.json` | `devstack health due` | 只读统计代码/测试/文档增幅、防御写法增量、大文件与返工信号，全绿静默跳过 |
-| 每周架构对账 | `arch-review-schedule.json` | `devstack arch due` | 只读核对 `architecture.json`、`ARCHITECTURE.md` 与源码一致性，发现漂移写入摘要交派发方处理 |
+```json
+{
+  "action": "create",
+  "workspace": "/acme/<repo>",
+  "assignee": "dev-1",
+  "title": "定期只读巡检",
+  "cron": "0 4 * * 1",
+  "tz": "+08:00",
+  "gate": "devstack health due",
+  "plan": ["执行只读巡检并汇报异常"],
+  "acceptance": ["输出巡检摘要，不改代码"],
+  "scope": [],
+  "verify": ["git diff --quiet HEAD"]
+}
+```
+
+取消或暂停定时任务：`schedule(action="set", id="SCH-…", status="paused"|"cancelled")`。
 
 ## 四、本地快速巡检与报告
 
 ```bash
 # 查看知识库是否到期需要整理（退出 0 无需整理，1 需整理）
-devstack memory due [--dir .] [--days 30] [--json]
+devstack memory due [--dir .] [--days N] [--json]
 
 # 输出当前知识库摘要（供整理者或人工复盘）
 devstack memory digest [--dir .] [--json]

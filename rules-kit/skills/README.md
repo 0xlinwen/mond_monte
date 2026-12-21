@@ -15,7 +15,6 @@
 | [dispatch-and-watch](dispatch-and-watch/SKILL.md) | 写规划、拆任务、派任务给执行端：写规格、调 MCP `dispatch_task` 派单、用 `wait_event` / `message(action="read")` 盯进度 |
 | [ui-mockup-first](ui-mockup-first/SKILL.md) | 改所有者看得到的界面前：划范围、真实渲染出前后对比图等确认 |
 | [perf-measure](perf-measure/SKILL.md) | 优化速度、测性能时：按真实任务分阶段计时、先量再改，模拟延迟再真实网络实测 |
-| [curator-conflicts](curator-conflicts/SKILL.md) | 审整理者任务里的“冲突”：先跑 `review(action="brief")`，逐条核实出处，误报写 `review(action="record")`，真冲突交所有者 |
 | [remote-sign](remote-sign/SKILL.md) | 用远程连接器调要签名的工具：两步签名，签前核对待签内容 |
 
 所有 CLI / MCP 命令速查见 `rules-kit/base/commands.md`。
