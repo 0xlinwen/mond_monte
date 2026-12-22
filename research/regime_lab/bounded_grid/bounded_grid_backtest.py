@@ -93,6 +93,7 @@ def simulate(df: pd.DataFrame, symbol: str, period: str, start: int, end: int,
                 "pnl_pct_margin": net / (lot["notional"] / LEVERAGE) * 100.0,
                 "exit_reason": reason, "bars_held": bar_i - lot["entry_i"],
             })
+            ep["trade_ids"].append(len(trades) - 1)
             ep["held"][j] = None
         cash = ep["cash"]
         ep["exit_reason"] = reason
@@ -169,7 +170,6 @@ def simulate(df: pd.DataFrame, symbol: str, period: str, start: int, end: int,
                             "entry_i": bar_i, "entry_exec": exec_price, "qty": ep["q"],
                             "notional": notional, "fee_buy": fee_buy, "funding": 0.0,
                         }
-                        ep["trade_ids"].append(len(ep["trade_ids"]))
                         if check_at(ep, lv, bar_i):
                             return True
                     cur = lv
@@ -200,7 +200,7 @@ def simulate(df: pd.DataFrame, symbol: str, period: str, start: int, end: int,
                         "pnl_pct_margin": net / (lot["notional"] / LEVERAGE) * 100.0,
                         "exit_reason": "grid_take_profit", "bars_held": bar_i - lot["entry_i"],
                     })
-                    ep["trade_ids"].append(len(ep["trade_ids"]))
+                    ep["trade_ids"].append(len(trades) - 1)
                     ep["held"][j] = None
                     if check_at(ep, lv, bar_i):
                         return True
@@ -222,13 +222,16 @@ def simulate(df: pd.DataFrame, symbol: str, period: str, start: int, end: int,
                     lot["funding"] += per_lot
             ep["funding_total"] += total_funding
 
+        stopped_at_open = False
         if ep is not None and open_lots(ep) > 0:
             # Gap at bar open can jump straight through the stop / maintenance threshold.
             if check_at(ep, float(o[i]), i):
                 ep = None
+                stopped_at_open = True
 
         # Start a new episode at this bar open if flat and open is inside the known range.
-        if ep is None:
+        # Do not re-open on the same bar right after an open-gap stop.
+        if ep is None and not stopped_at_open:
             lo = lower_arr[i]; hi = upper_arr[i]
             if np.isfinite(lo) and np.isfinite(hi) and hi > lo and lo < o[i] < hi:
                 ep_id += 1
@@ -271,7 +274,7 @@ def simulate(df: pd.DataFrame, symbol: str, period: str, start: int, end: int,
                             "lower": ep["lower"], "upper": ep["upper"], "width_pct": ep["width_pct"],
                             "equity0": ep["equity0"], "final_equity": ep["cash"],
                             "net_pnl_pct": (ep["cash"] / ep["equity0"] - 1.0) * 100.0,
-                            "n_trades": 0, "exit_reason": "range_break",
+                            "n_trades": len(ep["trade_ids"]), "exit_reason": "range_break",
                             "fees_total": ep["fees_total"], "funding_total": ep["funding_total"],
                         })
                     ep = None
@@ -298,7 +301,7 @@ def simulate(df: pd.DataFrame, symbol: str, period: str, start: int, end: int,
                 "lower": ep["lower"], "upper": ep["upper"], "width_pct": ep["width_pct"],
                 "equity0": ep["equity0"], "final_equity": ep["cash"],
                 "net_pnl_pct": (ep["cash"] / ep["equity0"] - 1.0) * 100.0,
-                "n_trades": 0, "exit_reason": "period_end",
+                "n_trades": len(ep["trade_ids"]), "exit_reason": "period_end",
                 "fees_total": ep["fees_total"], "funding_total": ep["funding_total"],
             })
         ep = None
@@ -452,7 +455,7 @@ def write_outputs(result: dict) -> None:
         all_episodes.extend(run["grid"]["episodes"])
         m = run["grid"]
         symbol, period = m["symbol"], m["period"]
-        worst = sorted(m["trades"], key=lambda t: t["net_pnl"])[:3]
+        worst = sorted(m["trades"], key=lambda t: t["pnl_pct_episode_equity"])[:3]
         for rank, t in enumerate(worst, 1):
             worst_rows.append({"symbol": symbol, "period": period, "rank": rank, **t})
         if period == "test":
@@ -578,7 +581,24 @@ def self_check() -> None:
     syn_sim = simulate(syn, "SYN", "test", 0, 1, np.array([90.0]), np.array([110.0]))
     assert syn_sim["episodes"] and syn_sim["episodes"][0]["exit_reason"] == "stop_loss", syn_sim["episodes"]
     assert 0.60 < syn_sim["equity"][-1] < 0.75, syn_sim["equity"][-1]
+    # Gap stop at bar open must not re-open a new episode on the same bar.
+    syn2 = pd.DataFrame({
+        "open": [109.0, 80.0], "high": [109.5, 85.0], "low": [107.5, 79.0], "close": [107.6, 84.0],
+        "ts": [pd.Timestamp("2026-01-01", tz="UTC"), pd.Timestamp("2026-01-01 00:05", tz="UTC")],
+    })
+    syn2_sim = simulate(syn2, "SYN2", "test", 0, 2, np.array([90.0, 70.0]), np.array([110.0, 95.0]))
+    assert len(syn2_sim["episodes"]) == 1 and syn2_sim["episodes"][0]["exit_reason"] == "stop_loss", syn2_sim["episodes"]
+    assert syn2_sim["episodes"][0]["n_trades"] == len(syn2_sim["trades"]) == 1, syn2_sim["trades"]
     res = run_all()
+    for run in res["runs"]:
+        eps = run["grid"]["episodes"]
+        trd = run["grid"]["trades"]
+        for e in eps:
+            et = [t for t in trd if t["episode_id"] == e["episode_id"]]
+            assert len(et) == e["n_trades"], (e["symbol"], e["period"], e["episode_id"], len(et), e["n_trades"])
+            assert abs(sum(t["net_pnl"] for t in et) - (e["final_equity"] - e["equity0"])) < 1e-9, e["episode_id"]
+        worst_pct = sorted(t["pnl_pct_episode_equity"] for t in trd)[:3]
+        assert abs(sum(worst_pct) - run["grid"]["worst3_sum_pct"]) < 1e-9
     out1 = json.dumps([{k: {kk: vv for kk, vv in r[k].items() if kk not in ("equity", "trades", "episodes")} for k in ("grid", "buy_hold")} for r in res["runs"]], sort_keys=True, default=str)
     res2 = run_all()
     out2 = json.dumps([{k: {kk: vv for kk, vv in r[k].items() if kk not in ("equity", "trades", "episodes")} for k in ("grid", "buy_hold")} for r in res2["runs"]], sort_keys=True, default=str)
