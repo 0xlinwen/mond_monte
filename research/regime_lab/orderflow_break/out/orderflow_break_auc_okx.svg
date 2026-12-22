@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="402" viewBox="0 0 900 402">
+<rect width="900" height="402" fill="white"/>
+<text x="16" y="24" font-family="sans-serif" font-size="14">okx test AUC (P(feature higher in breakout vs contained)), W=30m, future 60m</text>
+<line x1="210" y1="34" x2="210" y2="354" stroke="#ccc"/>
+<line x1="540.0" y1="34" x2="540.0" y2="354" stroke="#888" stroke-dasharray="4,4"/>
+<text x="540.0" y="30" font-family="sans-serif" font-size="10" text-anchor="middle" fill="#555">0.5</text>
+<text x="202" y="57" font-family="sans-serif" font-size="10" text-anchor="end">range_width_pct</text>
+<rect x="420.5" y="47" width="119.5" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="416.5" y="57" font-family="sans-serif" font-size="10" text-anchor="end">0.319</text>
+<text x="202" y="81" font-family="sans-serif" font-size="10" text-anchor="end">range_position</text>
+<rect x="519.6" y="71" width="20.4" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="515.6" y="81" font-family="sans-serif" font-size="10" text-anchor="end">0.469</text>
+<text x="202" y="105" font-family="sans-serif" font-size="10" text-anchor="end">dist_upper_bps</text>
+<rect x="487.1" y="95" width="52.9" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="483.1" y="105" font-family="sans-serif" font-size="10" text-anchor="end">0.420</text>
+<text x="202" y="129" font-family="sans-serif" font-size="10" text-anchor="end">dist_lower_bps</text>
+<rect x="463.1" y="119" width="76.9" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="459.1" y="129" font-family="sans-serif" font-size="10" text-anchor="end">0.384</text>
+<text x="202" y="153" font-family="sans-serif" font-size="10" text-anchor="end">trades_per_min</text>
+<rect x="433.8" y="143" width="106.2" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="429.8" y="153" font-family="sans-serif" font-size="10" text-anchor="end">0.339</text>
+<text x="202" y="177" font-family="sans-serif" font-size="10" text-anchor="end">volume_per_min</text>
+<rect x="404.3" y="167" width="135.7" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="400.3" y="177" font-family="sans-serif" font-size="10" text-anchor="end">0.294</text>
+<text x="202" y="201" font-family="sans-serif" font-size="10" text-anchor="end">imbalance_w</text>
+<rect x="540.0" y="191" width="23.4" height="12" fill="#d62728" opacity="0.8"/>
+<text x="567.4" y="201" font-family="sans-serif" font-size="10" text-anchor="start">0.535</text>
+<text x="202" y="225" font-family="sans-serif" font-size="10" text-anchor="end">trades_5_ratio</text>
+<rect x="540.0" y="215" width="32.9" height="12" fill="#d62728" opacity="0.8"/>
+<text x="576.9" y="225" font-family="sans-serif" font-size="10" text-anchor="start">0.550</text>
+<text x="202" y="249" font-family="sans-serif" font-size="10" text-anchor="end">volume_5_ratio</text>
+<rect x="540.0" y="239" width="17.1" height="12" fill="#d62728" opacity="0.8"/>
+<text x="561.1" y="249" font-family="sans-serif" font-size="10" text-anchor="start">0.526</text>
+<text x="202" y="273" font-family="sans-serif" font-size="10" text-anchor="end">imbalance_5</text>
+<rect x="540.0" y="263" width="21.0" height="12" fill="#d62728" opacity="0.8"/>
+<text x="565.0" y="273" font-family="sans-serif" font-size="10" text-anchor="start">0.532</text>
+<text x="202" y="297" font-family="sans-serif" font-size="10" text-anchor="end">grid_fills</text>
+<rect x="392.8" y="287" width="147.2" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="388.8" y="297" font-family="sans-serif" font-size="10" text-anchor="end">0.277</text>
+<text x="202" y="321" font-family="sans-serif" font-size="10" text-anchor="end">grid_purity</text>
+<rect x="448.8" y="311" width="91.2" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="444.8" y="321" font-family="sans-serif" font-size="10" text-anchor="end">0.362</text>
+<text x="202" y="345" font-family="sans-serif" font-size="10" text-anchor="end">grid_fills_per_1k_trades</text>
+<rect x="384.0" y="335" width="156.0" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="380.0" y="345" font-family="sans-serif" font-size="10" text-anchor="end">0.264</text>
+</svg>

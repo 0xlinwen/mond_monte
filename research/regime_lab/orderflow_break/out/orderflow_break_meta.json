@@ -1,0 +1,58 @@
+{
+  "input": "out/tick_grid_minute_bars.csv",
+  "source_note": "tick_grid_minute_bars.csv only (tick-trade aggregated 1m bars); order-book snapshots/imbalance not included",
+  "grid_step_pct": 0.15,
+  "windows": [
+    30,
+    60
+  ],
+  "horizons": [
+    15,
+    60
+  ],
+  "train_frac": 0.7,
+  "features": {
+    "range_width_pct": "past-W high/low range width / close * 100",
+    "range_position": "(close - range_lower) / (range_upper - range_lower)",
+    "dist_upper_bps": "(range_upper / close - 1) * 1e4",
+    "dist_lower_bps": "(1 - range_lower / close) * 1e4",
+    "trades_per_min": "mean trades per minute over past W",
+    "volume_per_min": "mean volume per minute over past W",
+    "imbalance_w": "(buy_volume - sell_volume) / volume over past W",
+    "trades_5_ratio": "mean trades/min in last 5m / mean trades/min over past W",
+    "volume_5_ratio": "mean volume/min in last 5m / mean volume/min over past W",
+    "imbalance_5": "(buy_volume - sell_volume) / volume over last 5m",
+    "grid_fills": "sum(up_015 + down_015) over past W",
+    "grid_purity": "1 - |up_015 - down_015| / (up_015 + down_015) over past W",
+    "grid_fills_per_1k_trades": "grid_fills / sum(trades) * 1000 over past W"
+  },
+  "venues": {
+    "okx": {
+      "venue": "okx",
+      "minute_rows": 4647,
+      "minute_start": 29960835,
+      "minute_end": 29965481,
+      "minute_start_utc": "2026-12-19 03:15",
+      "minute_end_utc": "2026-12-22 08:41",
+      "grid_minutes": 4647,
+      "missing_minutes": 0,
+      "split_idx": 3252,
+      "split_minute": 29964087,
+      "split_utc": "2026-12-21 09:27"
+    },
+    "hyperliquid": {
+      "venue": "hyperliquid",
+      "minute_rows": 4644,
+      "minute_start": 29960835,
+      "minute_end": 29965480,
+      "minute_start_utc": "2026-12-19 03:15",
+      "minute_end_utc": "2026-12-22 08:40",
+      "grid_minutes": 4646,
+      "missing_minutes": 2,
+      "split_idx": 3252,
+      "split_minute": 29964087,
+      "split_utc": "2026-12-21 09:27"
+    }
+  },
+  "self_check": "run --self-check"
+}
