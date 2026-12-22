@@ -3,6 +3,8 @@
 
 All range bounds at bar t use only bars <= t (causal). Evaluation looks at
 future 5m/15m/1h/4h windows (1/3/12/48 5m bars) with a strict 70/30 time split.
+Train labels are purged: a train sample requires t + H < split_idx so its
+future window never crosses into the test segment.
 Thresholds (width terciles) are fitted on the train segment only.
 """
 from __future__ import annotations
@@ -21,7 +23,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 SYMBOLS = ['BTCUSDT', 'NVDAUSDT']
 HORIZONS = {'5m': 1, '15m': 3, '1h': 12, '4h': 48}
 TRAIN_FRAC = 0.70
-MAX_GAP = pd.Timedelta(minutes=15)  # reject future windows crossing data/session gaps
+MAX_GAP = pd.Timedelta(minutes=15)  # reject future windows crossing data gaps > 15m
 
 METHODS = [
     ('rolling_hl_24', 'past 24 bars (2h) high/low'),
@@ -81,8 +83,13 @@ def build_candidates(df: pd.DataFrame, symbol: str) -> pd.DataFrame:
     return pd.concat(out, ignore_index=True)
 
 
-def evaluate(df: pd.DataFrame, cand: pd.DataFrame, horizon: int) -> pd.DataFrame:
-    """Per-row forward metrics for one horizon (bars after t)."""
+def evaluate(df: pd.DataFrame, cand: pd.DataFrame, horizon: int, split_idx: int) -> tuple[pd.DataFrame, dict]:
+    """Per-row forward metrics for one horizon (bars after t).
+
+    Train rows require t + horizon < split_idx (label fully before the test
+    segment); rows whose label would cross split_idx are marked purged and
+    excluded from both train and test.
+    """
     n = len(df)
     ts = df['ts']
     gap = ts.shift(-1).sub(ts) > MAX_GAP
@@ -94,6 +101,8 @@ def evaluate(df: pd.DataFrame, cand: pd.DataFrame, horizon: int) -> pd.DataFrame
     c_arr = df['close'].to_numpy()
 
     rows = []
+    n_gap_excluded = 0
+    n_purged = 0
     # index candidates back to original bar positions via ts merge
     pos = pd.Series(np.arange(n), index=ts)
     t_idx = cand['ts'].map(pos).to_numpy()
@@ -104,7 +113,15 @@ def evaluate(df: pd.DataFrame, cand: pd.DataFrame, horizon: int) -> pd.DataFrame
             continue
         # gap between bars t..end (inclusive transitions)
         if gap_cum[end] - gap_cum[t] > 0:
+            n_gap_excluded += 1
             continue
+        if end < split_idx:
+            segment = 'train'
+        elif t >= split_idx:
+            segment = 'test'
+        else:
+            segment = 'purged'
+            n_purged += 1
         lo, up = row['lower'], row['upper']
         fh = h_arr[t + 1:end + 1]
         fl = l_arr[t + 1:end + 1]
@@ -130,7 +147,7 @@ def evaluate(df: pd.DataFrame, cand: pd.DataFrame, horizon: int) -> pd.DataFrame
                 mag = (1.0 - fl[first_idx:].min() / lo) * 100.0
         rows.append({
             'ts': row['ts'],
-            'train': bool(t < split_idx),
+            'segment': segment,
             'width_pct': row['width_pct'],
             'stay_in': int(not (brk_up or brk_dn)),
             'bar_contain_frac': float(np.mean((fh <= up) & (fl >= lo))),
@@ -143,7 +160,7 @@ def evaluate(df: pd.DataFrame, cand: pd.DataFrame, horizon: int) -> pd.DataFrame
             'brk_any': int(brk_up or brk_dn),
             'post_break_mag_pct': mag,
         })
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows), {'n_gap_excluded': n_gap_excluded, 'n_purged': n_purged}
 
 
 def summarize(ev: pd.DataFrame) -> dict:
@@ -266,11 +283,7 @@ def fmt(v, pct: bool = False, digits: int = 2) -> str:
     return f'{v:.{digits}f}'
 
 
-split_idx = 0  # set per symbol in main loop
-
-
 def main() -> None:
-    global split_idx
     all_cands = []
     results = {}
     bucket_rows = []
@@ -280,6 +293,7 @@ def main() -> None:
         df = load(symbol)
         split_idx = int(len(df) * TRAIN_FRAC)
         split_ts = df['ts'].iloc[split_idx]
+        diffs = df['ts'].diff()
         meta[symbol] = {
             'rows': int(len(df)),
             'first_ts': df['ts'].iloc[0].isoformat(),
@@ -287,23 +301,29 @@ def main() -> None:
             'split_ts': split_ts.isoformat(),
             'train_rows': int(split_idx),
             'test_rows': int(len(df) - split_idx),
+            'gaps_gt15m': int((diffs > MAX_GAP).sum()),
+            'max_gap_min': float(diffs.max().total_seconds() / 60.0),
         }
         cand = build_candidates(df, symbol)
         all_cands.append(cand)
+        pos_all = pd.Series(np.arange(len(df)), index=df['ts'])
         results[symbol] = {}
         for method, _ in METHODS:
             cm = cand[cand['method'] == method]
             results[symbol][method] = {}
-            # width terciles from train segment only
-            train_w = cm[cm['ts'] < split_ts]['width_pct']
+            # width terciles from purged train segment only (t + max horizon < split_idx)
+            bar_idx = cm['ts'].map(pos_all)
+            train_w = cm[bar_idx < split_idx - max(HORIZONS.values())]['width_pct']
             q1, q2 = train_w.quantile(1 / 3), train_w.quantile(2 / 3)
             for hname, hbars in HORIZONS.items():
-                ev = evaluate(df, cm, hbars)
-                tr = ev[ev['train']]
-                te = ev[~ev['train']]
+                ev, info = evaluate(df, cm, hbars, split_idx)
+                tr = ev[ev['segment'] == 'train']
+                te = ev[ev['segment'] == 'test']
                 results[symbol][method][hname] = {
                     'train': summarize(tr),
                     'test': summarize(te),
+                    'n_purged': info['n_purged'],
+                    'n_gap_excluded': info['n_gap_excluded'],
                 }
                 # width buckets applied to test using train thresholds
                 if hname in ('15m', '1h', '4h'):
@@ -368,6 +388,10 @@ def write_report(meta, results, summary_df, bucket_df, n_cands) -> None:
     a('')
     a(f'候选区间行数（两品种 × 4 方法）：{n_cands}，写入 `out/range_candidates.csv`。')
     a('')
+    a('相邻 5m 时间戳缺口（实测）：' + '；'.join(
+        f"{s} 共 {meta[s]['gaps_gt15m']} 处 >15 分钟（最大缺口 {meta[s]['max_gap_min']:.0f} 分钟）" for s in SYMBOLS
+    ) + '；均为缺失 bar，无跨交易时段长缺口。')
+    a('')
     a('## 区间候选（只用 t 及之前 K 线，无未来函数）')
     a('')
     a('| method | 定义 |')
@@ -381,12 +405,22 @@ def write_report(meta, results, summary_df, bucket_df, n_cands) -> None:
     a('## 评估口径')
     a('')
     a('- 对 t 时刻的区间，观察未来 H 根 5m K 线（`5m`=1、`15m`=3、`1h`=12、`4h`=48 根），不含 t 本身。')
-    a('- 未来窗口内若存在 >15 分钟的时间戳缺口（数据缺口或 NVDA 交易时段缺口），该样本剔除，不跨缺口统计。')
+    a('- 切分与 purge：`split_idx = floor(0.70 * n)`，`split_idx` 为第一根测试 bar。训练样本要求 `t + H < split_idx`（未来标签完全落在测试段之前）；标签跨过切分点的最后 H 根训练 bar 标记为 purged，既不计入训练也不计入测试。测试样本为 `t >= split_idx`。')
+    a('- 未来窗口内若存在 >15 分钟的时间戳缺口，该样本剔除，不跨缺口统计（各 horizon 剔除数见下表）。')
     a('- `stay_in`：未来 H 根**收盘价**全部在 `[lower, upper]` 内的比例；`bar_contain`：未来单根 high/low 完全在区间内的平均比例。')
     a('- `touch_up/down`：未来 H 根中 high ≥ upper / low ≤ lower 的样本比例（影线触及）；`touch_*_n` 为窗口内平均触及根数。')
     a('- `break_up/down`：未来 H 根中出现收盘价 > upper / < lower 的样本比例；`break_any` 为任一方向破位比例。')
     a('- `post_break_mag`：首次收盘破位后、到窗口结束前，沿破位方向超出边界的最远幅度（向上：`max(high)/upper - 1`；向下：`1 - min(low)/lower`），仅对破位样本统计。')
-    a('- 区间宽度三分位阈值（T1/T2）只在训练段计算，再应用到测试段。')
+    a('- 区间宽度三分位阈值（T1/T2）只在 purged 训练段（`t + 48 < split_idx`）计算，再应用到测试段。')
+    a('')
+    a('### 切分样本数（以 `rolling_hl_24` 为例；purged 与 gap 剔除数各方法相同，训练 n 因各方法预热期不同略有差异，见下方全量统计）')
+    a('')
+    a('| 品种 | horizon | 训练 n | purged（跨切分剔除） | gap 剔除 | 测试 n |')
+    a('| --- | --- | ---: | ---: | ---: | ---: |')
+    for s in SYMBOLS:
+        for hname in HORIZONS:
+            x = results[s]['rolling_hl_24'][hname]
+            a(f"| {s} | {hname} | {x['train']['n']} | {x['n_purged']} | {x['n_gap_excluded']} | {x['test']['n']} |")
     a('')
 
     # headline findings computed from test results
@@ -444,8 +478,22 @@ def write_report(meta, results, summary_df, bucket_df, n_cands) -> None:
     a('')
     a('- 只有 5m OHLC K 线，无盘口/逐笔；区间触及用 high/low 近似，无法区分影线先后顺序与同根 K 线内先触上还是先触下。')
     a('- 破位用收盘价确认，盘中假突破不计入破位，但会计入 touch；破位后幅度从首次收盘破位那根的 high/low 起算，可能包含该根盘中已走出的部分。')
-    a('- 样本仅覆盖约 2.5 个月（BTC/NVDA 同源 5m，NVDA 为 Binance us_equity 永续，存在交易时段缺口，已剔除跨缺口窗口）；结论是描述性样本外统计，不构成可直接上线的参数。')
-    a('- 宽度分桶阈值来自各品种各方法的训练段三分位，方法之间宽度不可直接横向比较。测试段波动明显高于训练段（测试段均值宽度约为训练段的 1.8–2.0 倍），因此测试段 narrow 桶样本很少（BTC 部分方法 1h/4h 仅约 80–180 个），该桶统计置信度较低；宽桶结论更可靠。')
+    gap_desc = '；'.join(f"{s} {meta[s]['gaps_gt15m']} 处 >15 分钟缺口（最大 {meta[s]['max_gap_min']:.0f} 分钟）" for s in SYMBOLS)
+    a(f'- 样本仅覆盖约 2.5 个月（BTC/NVDA 同源 5m，NVDA 为 Binance us_equity 永续）；5m 数据时间戳缺口实测为 {gap_desc}，无跨交易时段长缺口，已剔除跨 >15 分钟缺口的未来窗口；结论是描述性样本外统计，不构成可直接上线的参数。')
+    ratios = {}
+    for s in SYMBOLS:
+        vals = []
+        for method, _ in METHODS:
+            tr_w = results[s][method]['5m']['train']['mean_width_pct']
+            te_w = results[s][method]['5m']['test']['mean_width_pct']
+            vals.append(te_w / tr_w)
+        ratios[s] = (min(vals), max(vals))
+    ratio_desc = '；'.join(f'{s} {ratios[s][0]:.2f}–{ratios[s][1]:.2f}×' for s in SYMBOLS)
+    narrow = bucket_df[(bucket_df['horizon'].isin(['1h', '4h'])) & (bucket_df['bucket'] == 'narrow (<=T1)')]
+    narrow_desc = '；'.join(
+        f"{s} {int(narrow[narrow['symbol'] == s]['n'].min())}–{int(narrow[narrow['symbol'] == s]['n'].max())} 个" for s in SYMBOLS
+    )
+    a(f'- 宽度分桶阈值来自各品种各方法的 purged 训练段三分位，方法之间宽度不可直接横向比较。测试/训练均值宽度比（5m，实测）：{ratio_desc}；测试段波动高于训练段，1h/4h narrow 桶测试样本偏少（{narrow_desc}，见分桶表），该桶统计置信度较低；宽桶结论更可靠。')
     a('')
     (OUT / 'range_shape_report.md').write_text('\n'.join(lines))
 
