@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="500" viewBox="0 0 460 500">
+  <rect width="460" height="500" fill="#fff"/>
+  <text x="20" y="30" font-family="sans-serif" font-size="18" font-weight="bold">网格区间形态与风控研究</text>
+  <rect x="30" y="60" width="400" height="100" rx="8" fill="#e8f1ff" stroke="#4a78b5" data-step="1"/>
+  <text x="50" y="88" font-family="sans-serif" font-size="15">1. K线形态 → 上下区间</text>
+  <text x="50" y="112" font-family="sans-serif" font-size="13">过去 N 根高低点 / 波动带</text>
+  <text x="50" y="136" font-family="sans-serif" font-size="13">区间留存、破位概率</text>
+  <line x1="230" y1="160" x2="230" y2="195" stroke="#4a78b5" stroke-width="2"/>
+  <rect x="30" y="195" width="400" height="100" rx="8" fill="#fff3e0" stroke="#b58a4a" data-step="2"/>
+  <text x="50" y="223" font-family="sans-serif" font-size="15">2. 有界网格回测</text>
+  <text x="50" y="247" font-family="sans-serif" font-size="13">10x 杠杆 · 本金 25% 止损</text>
+  <text x="50" y="271" font-family="sans-serif" font-size="13">费用 / 滑点 / 回撤</text>
+  <line x1="230" y1="295" x2="230" y2="330" stroke="#4a78b5" stroke-width="2"/>
+  <rect x="30" y="330" width="400" height="100" rx="8" fill="#eef7ea" stroke="#5a9a5a" data-step="3"/>
+  <text x="50" y="358" font-family="sans-serif" font-size="15">3. 盘口 / 逐笔高频预警</text>
+  <text x="50" y="382" font-family="sans-serif" font-size="13">破位前 vs 未破位</text>
+  <text x="50" y="406" font-family="sans-serif" font-size="13">成交频率、OFI、盘口不平衡</text>
+  <text x="30" y="470" font-family="sans-serif" font-size="12" fill="#666">三个独立任务可并行；只研究，不实盘</text>
+</svg>
