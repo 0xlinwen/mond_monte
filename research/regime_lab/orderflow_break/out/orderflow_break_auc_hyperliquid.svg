@@ -5,42 +5,42 @@
 <line x1="540.0" y1="34" x2="540.0" y2="354" stroke="#888" stroke-dasharray="4,4"/>
 <text x="540.0" y="30" font-family="sans-serif" font-size="10" text-anchor="middle" fill="#555">0.5</text>
 <text x="202" y="57" font-family="sans-serif" font-size="10" text-anchor="end">range_width_pct</text>
-<rect x="387.9" y="47" width="152.1" height="12" fill="#1f77b4" opacity="0.8"/>
-<text x="383.9" y="57" font-family="sans-serif" font-size="10" text-anchor="end">0.269</text>
+<rect x="387.4" y="47" width="152.6" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="383.4" y="57" font-family="sans-serif" font-size="10" text-anchor="end">0.269</text>
 <text x="202" y="81" font-family="sans-serif" font-size="10" text-anchor="end">range_position</text>
-<rect x="538.4" y="71" width="1.6" height="12" fill="#1f77b4" opacity="0.8"/>
-<text x="534.4" y="81" font-family="sans-serif" font-size="10" text-anchor="end">0.498</text>
+<rect x="537.7" y="71" width="2.3" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="533.7" y="81" font-family="sans-serif" font-size="10" text-anchor="end">0.497</text>
 <text x="202" y="105" font-family="sans-serif" font-size="10" text-anchor="end">dist_upper_bps</text>
-<rect x="452.9" y="95" width="87.1" height="12" fill="#1f77b4" opacity="0.8"/>
-<text x="448.9" y="105" font-family="sans-serif" font-size="10" text-anchor="end">0.368</text>
+<rect x="452.8" y="95" width="87.2" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="448.8" y="105" font-family="sans-serif" font-size="10" text-anchor="end">0.368</text>
 <text x="202" y="129" font-family="sans-serif" font-size="10" text-anchor="end">dist_lower_bps</text>
-<rect x="456.6" y="119" width="83.4" height="12" fill="#1f77b4" opacity="0.8"/>
-<text x="452.6" y="129" font-family="sans-serif" font-size="10" text-anchor="end">0.374</text>
+<rect x="456.0" y="119" width="84.0" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="452.0" y="129" font-family="sans-serif" font-size="10" text-anchor="end">0.373</text>
 <text x="202" y="153" font-family="sans-serif" font-size="10" text-anchor="end">trades_per_min</text>
-<rect x="377.3" y="143" width="162.7" height="12" fill="#1f77b4" opacity="0.8"/>
-<text x="373.3" y="153" font-family="sans-serif" font-size="10" text-anchor="end">0.253</text>
+<rect x="376.9" y="143" width="163.1" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="372.9" y="153" font-family="sans-serif" font-size="10" text-anchor="end">0.253</text>
 <text x="202" y="177" font-family="sans-serif" font-size="10" text-anchor="end">volume_per_min</text>
-<rect x="364.9" y="167" width="175.1" height="12" fill="#1f77b4" opacity="0.8"/>
-<text x="360.9" y="177" font-family="sans-serif" font-size="10" text-anchor="end">0.235</text>
+<rect x="364.5" y="167" width="175.5" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="360.5" y="177" font-family="sans-serif" font-size="10" text-anchor="end">0.234</text>
 <text x="202" y="201" font-family="sans-serif" font-size="10" text-anchor="end">imbalance_w</text>
-<rect x="540.0" y="191" width="28.7" height="12" fill="#d62728" opacity="0.8"/>
-<text x="572.7" y="201" font-family="sans-serif" font-size="10" text-anchor="start">0.544</text>
+<rect x="540.0" y="191" width="28.6" height="12" fill="#d62728" opacity="0.8"/>
+<text x="572.6" y="201" font-family="sans-serif" font-size="10" text-anchor="start">0.543</text>
 <text x="202" y="225" font-family="sans-serif" font-size="10" text-anchor="end">trades_5_ratio</text>
-<rect x="540.0" y="215" width="31.1" height="12" fill="#d62728" opacity="0.8"/>
-<text x="575.1" y="225" font-family="sans-serif" font-size="10" text-anchor="start">0.547</text>
+<rect x="540.0" y="215" width="31.3" height="12" fill="#d62728" opacity="0.8"/>
+<text x="575.3" y="225" font-family="sans-serif" font-size="10" text-anchor="start">0.547</text>
 <text x="202" y="249" font-family="sans-serif" font-size="10" text-anchor="end">volume_5_ratio</text>
-<rect x="540.0" y="239" width="7.6" height="12" fill="#d62728" opacity="0.8"/>
-<text x="551.6" y="249" font-family="sans-serif" font-size="10" text-anchor="start">0.512</text>
+<rect x="540.0" y="239" width="7.9" height="12" fill="#d62728" opacity="0.8"/>
+<text x="551.9" y="249" font-family="sans-serif" font-size="10" text-anchor="start">0.512</text>
 <text x="202" y="273" font-family="sans-serif" font-size="10" text-anchor="end">imbalance_5</text>
-<rect x="532.7" y="263" width="7.3" height="12" fill="#1f77b4" opacity="0.8"/>
-<text x="528.7" y="273" font-family="sans-serif" font-size="10" text-anchor="end">0.489</text>
+<rect x="532.3" y="263" width="7.7" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="528.3" y="273" font-family="sans-serif" font-size="10" text-anchor="end">0.488</text>
 <text x="202" y="297" font-family="sans-serif" font-size="10" text-anchor="end">grid_fills</text>
-<rect x="372.7" y="287" width="167.3" height="12" fill="#1f77b4" opacity="0.8"/>
-<text x="368.7" y="297" font-family="sans-serif" font-size="10" text-anchor="end">0.247</text>
+<rect x="372.3" y="287" width="167.7" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="368.3" y="297" font-family="sans-serif" font-size="10" text-anchor="end">0.246</text>
 <text x="202" y="321" font-family="sans-serif" font-size="10" text-anchor="end">grid_purity</text>
-<rect x="446.5" y="311" width="93.5" height="12" fill="#1f77b4" opacity="0.8"/>
-<text x="442.5" y="321" font-family="sans-serif" font-size="10" text-anchor="end">0.358</text>
+<rect x="447.4" y="311" width="92.6" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="443.4" y="321" font-family="sans-serif" font-size="10" text-anchor="end">0.360</text>
 <text x="202" y="345" font-family="sans-serif" font-size="10" text-anchor="end">grid_fills_per_1k_trades</text>
-<rect x="406.1" y="335" width="133.9" height="12" fill="#1f77b4" opacity="0.8"/>
-<text x="402.1" y="345" font-family="sans-serif" font-size="10" text-anchor="end">0.297</text>
+<rect x="405.6" y="335" width="134.4" height="12" fill="#1f77b4" opacity="0.8"/>
+<text x="401.6" y="345" font-family="sans-serif" font-size="10" text-anchor="end">0.296</text>
 </svg>

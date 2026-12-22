@@ -58,7 +58,7 @@ FEATURE_DESCRIPTIONS = {
     "volume_5_ratio": "mean volume/min in last 5m / mean volume/min over past W",
     "imbalance_5": "(buy_volume - sell_volume) / volume over last 5m",
     "grid_fills": "sum(up_015 + down_015) over past W",
-    "grid_purity": "1 - |up_015 - down_015| / (up_015 + down_015) over past W",
+    "grid_purity": "1 - |up_015 - down_015| / (up_015 + down_015) over past W; 1.0 when fills == 0",
     "grid_fills_per_1k_trades": "grid_fills / sum(trades) * 1000 over past W",
 }
 
@@ -105,7 +105,10 @@ def _rolling_hl_features(df: pd.DataFrame, window: int) -> pd.DataFrame:
     out["volume_5_ratio"] = volume_5 / volume_per_min.replace(0.0, np.nan)
     out["imbalance_5"] = (buy_5 - sell_5) / volume_5_sum.replace(0.0, np.nan)
     out["grid_fills"] = fills
-    out["grid_purity"] = 1.0 - (up_sum - down_sum).abs() / fills.replace(0.0, np.nan)
+    # No crossings means no one-sided grid drift; define purity=1.0 instead of NaN
+    # so low-activity rows stay in the sample instead of being silently dropped.
+    purity = 1.0 - (up_sum - down_sum).abs() / fills.where(fills > 0.0)
+    out["grid_purity"] = purity.where(fills > 0.0, 1.0)
     out["grid_fills_per_1k_trades"] = fills / trades_sum.replace(0.0, np.nan) * 1000.0
     valid = high.notna() & low.notna() & close.notna() & (width > 0.0)
     out.loc[~valid, FEATURE_COLS] = np.nan
@@ -211,13 +214,13 @@ def summarize_features(features: pd.DataFrame) -> pd.DataFrame:
                 ]
                 for split in ("train", "test"):
                     sub = base[base[f"segment_{horizon}m"] == split].dropna(
-                        subset=[f"brk_{horizon}m"] + FEATURE_COLS
+                        subset=[f"brk_{horizon}m"]
                     )
                     b = sub[sub[f"brk_{horizon}m"] == 1.0]
                     c = sub[sub[f"brk_{horizon}m"] == 0.0]
                     for col in FEATURE_COLS:
-                        xb = b[col].to_numpy(dtype=float)
-                        xc = c[col].to_numpy(dtype=float)
+                        xb = b[col].dropna().to_numpy(dtype=float)
+                        xc = c[col].dropna().to_numpy(dtype=float)
                         mb = float(np.mean(xb)) if len(xb) else float("nan")
                         mc = float(np.mean(xc)) if len(xc) else float("nan")
                         rows.append({
@@ -228,6 +231,7 @@ def summarize_features(features: pd.DataFrame) -> pd.DataFrame:
                             "feature": col,
                             "n_break": int(len(xb)),
                             "n_contain": int(len(xc)),
+                            "n_zero_fills": int((sub["grid_fills"] == 0.0).sum()),
                             "break_rate": float(len(xb) / len(sub)) if len(sub) else float("nan"),
                             "mean_break": mb,
                             "mean_contain": mc,
@@ -250,15 +254,17 @@ def threshold_table(features: pd.DataFrame) -> pd.DataFrame:
                     & (features["window_min"] == window)
                 ]
                 train = base[base[f"segment_{horizon}m"] == "train"].dropna(
-                    subset=[f"brk_{horizon}m"] + FEATURE_COLS
+                    subset=[f"brk_{horizon}m"]
                 )
                 test = base[base[f"segment_{horizon}m"] == "test"].dropna(
-                    subset=[f"brk_{horizon}m"] + FEATURE_COLS
+                    subset=[f"brk_{horizon}m"]
                 )
                 for col in FEATURE_COLS:
-                    q_low, q_high = train[col].quantile(1.0 / 3.0), train[col].quantile(2.0 / 3.0)
-                    low = test[test[col] <= q_low]
-                    high = test[test[col] >= q_high]
+                    tr_col = train[col].dropna()
+                    te_col = test[col].dropna()
+                    q_low, q_high = tr_col.quantile(1.0 / 3.0), tr_col.quantile(2.0 / 3.0)
+                    low = test[test[col].notna() & (test[col] <= q_low)]
+                    high = test[test[col].notna() & (test[col] >= q_high)]
                     rows.append({
                         "venue": venue,
                         "window_min": window,
@@ -425,6 +431,7 @@ def write_report(meta: dict, features: pd.DataFrame, summary: pd.DataFrame, thre
     a("- 区间：对窗口 `W=30/60m`，`range_upper = max(high[t-W+1..t])`、`range_lower = min(low[t-W+1..t])`；只用 t 及之前的分钟桶，缺失分钟不填充。")
     a("- 未来标签：只用 `t+1..t+H`（`H=15/60m`），要求窗口内分钟完整。`brk` = 任一未来分钟 `close > range_upper` 或 `close < range_lower`（收盘破位）；`contain` = 未来 H 分钟收盘全部落在 `[range_lower, range_upper]` 内。`touch`（影线触及）另存于 CSV。")
     a("- 切分：每个 venue 按完整分钟轴 70/30；训练样本要求 `t + H < split_idx`，测试样本 `t >= split_idx`，跨切分点的标签窗口剔除（purged）。")
+    a("- 样本与缺失：只剔除 W 窗口或未来 H 窗口不完整的分钟；`grid_fills == 0` 的行**不会**因 `grid_purity` 被剔除，它们保留在所有特征的样本/均值/AUC/阈值分桶中。无穿格时按约定 `grid_purity = 1.0`（没有单向穿格漂移），并在下表单列零穿格行数。")
     a("- 阈值：所有三分位阈值只在对应 `venue×W×H` 的训练段拟合，再应用到测试段；特征差异表分别给出训练/测试（报告正文展示测试段，完整训练+测试见 CSV）。")
     a("")
     a("### 特征")
@@ -436,8 +443,8 @@ def write_report(meta: dict, features: pd.DataFrame, summary: pd.DataFrame, thre
     a("")
     a("## 破位 vs 未破位：样本与基线比例")
     a("")
-    a("| venue | W | H | 段 | n | 破位 n | 破位率 | 上破率 | 下破率 | 影线触及率 |")
-    a("| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    a("| venue | W | H | 段 | n | 其中零穿格 n | 破位 n | 破位率 | 上破率 | 下破率 | 影线触及率 |")
+    a("| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for venue in VENUES:
         for window in WINDOWS:
             for horizon in HORIZONS:
@@ -449,7 +456,8 @@ def write_report(meta: dict, features: pd.DataFrame, summary: pd.DataFrame, thre
                     dn = sub[f"brk_down_{horizon}m"].mean() if len(sub) else float("nan")
                     touch = sub[f"touch_{horizon}m"].mean() if len(sub) else float("nan")
                     rate = nb / len(sub) if len(sub) else float("nan")
-                    a(f"| {venue} | {window} | {horizon}m | {split} | {len(sub)} | {nb} | {pct(rate)} | {pct(up)} | {pct(dn)} | {pct(touch)} |")
+                    n_zero = int((sub["grid_fills"] == 0.0).sum()) if len(sub) else 0
+                    a(f"| {venue} | {window} | {horizon}m | {split} | {len(sub)} | {n_zero} | {nb} | {pct(rate)} | {pct(up)} | {pct(dn)} | {pct(touch)} |")
     a("")
     a("## 特征差异（测试段，均值与 AUC）")
     a("")
@@ -587,6 +595,13 @@ def self_check(bars: pd.DataFrame) -> None:
             bv = merged[f"{col}_trunc"].to_numpy(dtype=float)
             if not np.allclose(av, bv, rtol=0.0, atol=1e-12, equal_nan=True):
                 raise AssertionError(f"causal feature mismatch: {venue} {col}")
+        if not (full_feat["grid_purity"].isna() == full_feat["grid_fills"].isna()).all():
+            raise AssertionError(f"grid_purity missingness differs from grid_fills: {venue}")
+        zero_rows = full_feat[full_feat["grid_fills"] == 0.0]
+        if not (zero_rows["grid_purity"] == 1.0).all():
+            raise AssertionError(f"zero-fill grid_purity is not 1.0: {venue}")
+        if full_feat.dropna(subset=["grid_fills"])[FEATURE_COLS].isna().any().any():
+            raise AssertionError(f"valid grid rows have missing features: {venue}")
         for horizon in HORIZONS:
             safe = merged[merged["minute"] + horizon <= cutoff]
             for col in (f"brk_{horizon}m", f"brk_up_{horizon}m", f"brk_down_{horizon}m", f"touch_{horizon}m"):
@@ -652,6 +667,7 @@ def main() -> None:
         "windows": list(WINDOWS),
         "horizons": list(HORIZONS),
         "train_frac": TRAIN_FRAC,
+        "missing_policy": "exclude only incomplete W/future-H windows; grid_fills==0 rows are retained with grid_purity=1.0",
         "features": FEATURE_DESCRIPTIONS,
         "venues": meta,
         "self_check": "run --self-check",

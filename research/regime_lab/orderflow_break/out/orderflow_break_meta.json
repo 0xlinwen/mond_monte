@@ -11,6 +11,7 @@
     60
   ],
   "train_frac": 0.7,
+  "missing_policy": "exclude only incomplete W/future-H windows; grid_fills==0 rows are retained with grid_purity=1.0",
   "features": {
     "range_width_pct": "past-W high/low range width / close * 100",
     "range_position": "(close - range_lower) / (range_upper - range_lower)",
@@ -23,7 +24,7 @@
     "volume_5_ratio": "mean volume/min in last 5m / mean volume/min over past W",
     "imbalance_5": "(buy_volume - sell_volume) / volume over last 5m",
     "grid_fills": "sum(up_015 + down_015) over past W",
-    "grid_purity": "1 - |up_015 - down_015| / (up_015 + down_015) over past W",
+    "grid_purity": "1 - |up_015 - down_015| / (up_015 + down_015) over past W; 1.0 when fills == 0",
     "grid_fills_per_1k_trades": "grid_fills / sum(trades) * 1000 over past W"
   },
   "venues": {
