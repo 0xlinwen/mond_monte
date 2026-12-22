@@ -25,3 +25,16 @@
 - task:
 - author: lead
 - date: 2026-11-15
+
+## P-010 新推送的规划未同步到派发镜像就调用 dispatch_task
+- module: dispatch
+- status: active
+- kinds: ops,dispatch
+- tags: 派发,plan,mirror,devstack
+- symptom: git push 新规划后立即 dispatch_task，报 plan_step 校验失败：找不到规划文件 plans/<name>.md（C-016）；等镜像同步后同参数重试才成功创建单个任务。
+- cause: dispatch_task 的 plan_step 校验读取服务端仓库镜像（devhub-repos），devstack-repohost 约每 55-60 秒才 fetch origin；刚 push 的新规划尚未进入镜像。
+- fix: 推送新规划后先等服务端镜像 HEAD 追上本地 HEAD（通常 <=60 秒）再调用 dispatch_task；若已在任务创建前报找不到规划，只等镜像同步再重试一次，避免盲目重复提交。
+- guard: 推送新规划后先检查服务端镜像 HEAD；这是派发端与服务端镜像的时序竞态，需在 dispatch 前预检（或由 devstack 在校验前同步/重试）。
+- updated: 2026-12-22
+- checked: 2026-12-22
+- where: repo
