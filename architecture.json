@@ -47,7 +47,8 @@
       "summary": "生成确定性 JSON 配置、驱动 Rust 采样与仿真二进制、盘后分析",
       "paths": [
         "src/monte",
-        "scripts"
+        "scripts",
+        "research/regime_lab"
       ]
     },
     {
