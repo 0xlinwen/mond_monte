@@ -1,0 +1,178 @@
+{
+  "collector_added_fields": {
+    "recv_ms": "number",
+    "recv_utc": "string"
+  },
+  "message_types": [
+    "hello",
+    "snapshot",
+    "pong",
+    "error"
+  ],
+  "observed_types": {
+    "alerts": [
+      "array"
+    ],
+    "book": {
+      "ask": "number",
+      "ask_levels": [
+        [
+          "number"
+        ]
+      ],
+      "ask_usd_10": "number",
+      "ask_usd_20": "number",
+      "ask_usd_5": "number",
+      "bid": "number",
+      "bid_levels": [
+        [
+          "number"
+        ]
+      ],
+      "bid_usd_10": "number",
+      "bid_usd_20": "number",
+      "bid_usd_5": "number",
+      "imbalance_10": "number",
+      "imbalance_20": "number",
+      "imbalance_5": "number",
+      "microprice": "number",
+      "microprice_bias_bps": "number",
+      "mid": "number",
+      "spread_bps": "number"
+    },
+    "grid": {
+      "anchor_lvl": "number",
+      "p0": "number",
+      "step_pct": "number"
+    },
+    "last_trade": {
+      "event_ms": "number",
+      "price": "number",
+      "side": "string",
+      "size": "number",
+      "trade_id": "number",
+      "trade_ms": "number"
+    },
+    "server_ms": "number",
+    "server_utc": "string",
+    "symbol": "string",
+    "tick_age_ms": "number",
+    "type": "string",
+    "windows": {
+      "15s": {
+        "buy_btc": "number",
+        "er": "number",
+        "grid_fills": "number",
+        "grid_net_drift": "number",
+        "grid_purity": "null",
+        "large_buy_btc": "number",
+        "large_imbalance": "null",
+        "large_sell_btc": "number",
+        "mid_ret_bps": "number",
+        "ofi": "number",
+        "path_bps": "number",
+        "range_bps": "number",
+        "ret_bps": "number",
+        "sell_btc": "number",
+        "trades": "number",
+        "trades_per_sec": "number",
+        "volume_btc": "number",
+        "volume_usd": "number"
+      },
+      "1s": {
+        "buy_btc": "number",
+        "er": "number",
+        "grid_fills": "number",
+        "grid_net_drift": "number",
+        "grid_purity": "null",
+        "large_buy_btc": "number",
+        "large_imbalance": "null",
+        "large_sell_btc": "number",
+        "mid_ret_bps": "number",
+        "ofi": "number",
+        "path_bps": "number",
+        "range_bps": "number",
+        "ret_bps": "number",
+        "sell_btc": "number",
+        "trades": "number",
+        "trades_per_sec": "number",
+        "volume_btc": "number",
+        "volume_usd": "number"
+      },
+      "5s": {
+        "buy_btc": "number",
+        "er": "number",
+        "grid_fills": "number",
+        "grid_net_drift": "number",
+        "grid_purity": "null",
+        "large_buy_btc": "number",
+        "large_imbalance": "null",
+        "large_sell_btc": "number",
+        "mid_ret_bps": "number",
+        "ofi": "number",
+        "path_bps": "number",
+        "range_bps": "number",
+        "ret_bps": "number",
+        "sell_btc": "number",
+        "trades": "number",
+        "trades_per_sec": "number",
+        "volume_btc": "number",
+        "volume_usd": "number"
+      },
+      "60s": {
+        "buy_btc": "number",
+        "er": "number",
+        "grid_fills": "number",
+        "grid_net_drift": "number",
+        "grid_purity": "null",
+        "large_buy_btc": "number",
+        "large_imbalance": "null",
+        "large_sell_btc": "number",
+        "mid_ret_bps": "number",
+        "ofi": "number",
+        "path_bps": "number",
+        "range_bps": "number",
+        "ret_bps": "number",
+        "sell_btc": "number",
+        "trades": "number",
+        "trades_per_sec": "number",
+        "volume_btc": "number",
+        "volume_usd": "number"
+      }
+    }
+  },
+  "required_snapshot_fields": {
+    "grid": [
+      "step_pct",
+      "p0",
+      "anchor_lvl"
+    ],
+    "last_trade": [
+      "price",
+      "size",
+      "side",
+      "event_ms",
+      "trade_ms",
+      "trade_id"
+    ],
+    "top": [
+      "type",
+      "server_ms",
+      "server_utc",
+      "symbol",
+      "tick_age_ms",
+      "last_trade",
+      "book",
+      "windows",
+      "grid",
+      "alerts"
+    ],
+    "windows": [
+      "1s",
+      "5s",
+      "15s",
+      "60s"
+    ]
+  },
+  "source": "observed from regime-lab-ws snapshot during 60s smoke"
+}

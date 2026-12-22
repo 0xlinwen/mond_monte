@@ -1,0 +1,359 @@
+{
+  "connection_errors": [],
+  "connections": 1,
+  "duration_seconds": 60.0,
+  "elapsed_seconds": 61.39,
+  "files": {
+    "bytes": 39688,
+    "current_file": null,
+    "file_count": 1,
+    "files": [
+      "snapshots_20261222T142837Z.jsonl.gz"
+    ],
+    "snapshot_count": 113
+  },
+  "first_snapshot_recv_ms": 1797949717357,
+  "hello": {
+    "push_ms": 500,
+    "server_ms": 1797949717213,
+    "symbols": [
+      "BTCUSDT"
+    ],
+    "type": "hello",
+    "windows": [
+      "1s",
+      "5s",
+      "15s",
+      "60s"
+    ]
+  },
+  "hello_count": 1,
+  "intervals": {
+    "count": 112,
+    "max": 775,
+    "mean": 520.79,
+    "median": 516.0,
+    "min": 273,
+    "p95": 613
+  },
+  "invalid_count": 0,
+  "last_snapshot_recv_ms": 1797949775687,
+  "max_messages": 0,
+  "max_tick_age_ms": 668,
+  "ping_seconds": 10,
+  "pings_sent": 5,
+  "pongs": 5,
+  "reconnects": 0,
+  "rotate_seconds": 900,
+  "samples": [
+    {
+      "alerts": [],
+      "book": {
+        "ask": 45312.2,
+        "ask_usd_5": 122841.49,
+        "bid": 45312.1,
+        "bid_usd_5": 322078.38,
+        "imbalance_10": 0.4737,
+        "imbalance_20": 0.42321,
+        "imbalance_5": 0.4478,
+        "microprice": 45312.1732,
+        "microprice_bias_bps": 0.005,
+        "mid": 45312.15,
+        "spread_bps": 0.022
+      },
+      "grid": {
+        "anchor_lvl": -3,
+        "p0": 45511.6,
+        "step_pct": 0.15
+      },
+      "last_trade": {
+        "event_ms": 1797949716987,
+        "price": 45312.2,
+        "side": "buy",
+        "size": 0.054,
+        "trade_id": 8566724625,
+        "trade_ms": 1797949716987
+      },
+      "recv_ms": 1797949717357,
+      "server_ms": 1797949717214,
+      "server_utc": "2026-12-22T14:28:37.214Z",
+      "symbol": "BTCUSDT",
+      "tick_age_ms": 149,
+      "windows": {
+        "15s": {
+          "er": 0.5299,
+          "grid_fills": 0,
+          "grid_net_drift": 0,
+          "grid_purity": null,
+          "ofi": -0.28292,
+          "range_bps": 4.456,
+          "ret_bps": -4.081,
+          "trades": 722,
+          "trades_per_sec": 48.133,
+          "volume_btc": 23.233
+        },
+        "1s": {
+          "er": 0.2,
+          "grid_fills": 0,
+          "grid_net_drift": 0,
+          "grid_purity": null,
+          "ofi": 0.65774,
+          "range_bps": 0.022,
+          "ret_bps": 0.022,
+          "trades": 21,
+          "trades_per_sec": 21.0,
+          "volume_btc": 0.859
+        },
+        "5s": {
+          "er": 0.3424,
+          "grid_fills": 0,
+          "grid_net_drift": 0,
+          "grid_purity": null,
+          "ofi": -0.57296,
+          "range_bps": 0.949,
+          "ret_bps": -0.552,
+          "trades": 169,
+          "trades_per_sec": 33.8,
+          "volume_btc": 5.592
+        },
+        "60s": {
+          "er": 0.0288,
+          "grid_fills": 0,
+          "grid_net_drift": 0,
+          "grid_purity": null,
+          "ofi": -0.02095,
+          "range_bps": 7.615,
+          "ret_bps": 1.015,
+          "trades": 2963,
+          "trades_per_sec": 49.383,
+          "volume_btc": 87.787
+        }
+      }
+    },
+    {
+      "alerts": [
+        "book_imbalance_5lvl"
+      ],
+      "book": {
+        "ask": 45312.2,
+        "ask_usd_5": 88947.96,
+        "bid": 45312.1,
+        "bid_usd_5": 322440.88,
+        "imbalance_10": 0.58869,
+        "imbalance_20": 0.53016,
+        "imbalance_5": 0.56757,
+        "microprice": 45312.1793,
+        "microprice_bias_bps": 0.006,
+        "mid": 45312.15,
+        "spread_bps": 0.022
+      },
+      "grid": {
+        "anchor_lvl": -3,
+        "p0": 45511.6,
+        "step_pct": 0.15
+      },
+      "last_trade": {
+        "event_ms": 1797949717441,
+        "price": 45312.1,
+        "side": "sell",
+        "size": 0.01,
+        "trade_id": 8566724627,
+        "trade_ms": 1797949717441
+      },
+      "recv_ms": 1797949717830,
+      "server_ms": 1797949717677,
+      "server_utc": "2026-12-22T14:28:37.677Z",
+      "symbol": "BTCUSDT",
+      "tick_age_ms": 159,
+      "windows": {
+        "15s": {
+          "er": 0.5014,
+          "grid_fills": 0,
+          "grid_net_drift": 0,
+          "grid_purity": null,
+          "ofi": -0.28234,
+          "range_bps": 4.015,
+          "ret_bps": -3.64,
+          "trades": 684,
+          "trades_per_sec": 45.6,
+          "volume_btc": 21.949
+        },
+        "1s": {
+          "er": 0.0,
+          "grid_fills": 0,
+          "grid_net_drift": 0,
+          "grid_purity": null,
+          "ofi": 0.63678,
+          "range_bps": 0.022,
+          "ret_bps": 0.0,
+          "trades": 23,
+          "trades_per_sec": 23.0,
+          "volume_btc": 0.87
+        },
+        "5s": {
+          "er": 0.3513,
+          "grid_fills": 0,
+          "grid_net_drift": 0,
+          "grid_purity": null,
+          "ofi": -0.5738,
+          "range_bps": 0.949,
+          "ret_bps": -0.574,
+          "trades": 171,
+          "trades_per_sec": 34.2,
+          "volume_btc": 5.603
+        },
+        "60s": {
+          "er": 0.0275,
+          "grid_fills": 0,
+          "grid_net_drift": 0,
+          "grid_purity": null,
+          "ofi": -0.05726,
+          "range_bps": 7.615,
+          "ret_bps": 0.971,
+          "trades": 2945,
+          "trades_per_sec": 49.083,
+          "volume_btc": 84.793
+        }
+      }
+    }
+  ],
+  "snapshot_count": 113,
+  "snapshot_schema": {
+    "alerts": [
+      "array"
+    ],
+    "book": {
+      "ask": "number",
+      "ask_levels": [
+        [
+          "number"
+        ]
+      ],
+      "ask_usd_10": "number",
+      "ask_usd_20": "number",
+      "ask_usd_5": "number",
+      "bid": "number",
+      "bid_levels": [
+        [
+          "number"
+        ]
+      ],
+      "bid_usd_10": "number",
+      "bid_usd_20": "number",
+      "bid_usd_5": "number",
+      "imbalance_10": "number",
+      "imbalance_20": "number",
+      "imbalance_5": "number",
+      "microprice": "number",
+      "microprice_bias_bps": "number",
+      "mid": "number",
+      "spread_bps": "number"
+    },
+    "grid": {
+      "anchor_lvl": "number",
+      "p0": "number",
+      "step_pct": "number"
+    },
+    "last_trade": {
+      "event_ms": "number",
+      "price": "number",
+      "side": "string",
+      "size": "number",
+      "trade_id": "number",
+      "trade_ms": "number"
+    },
+    "server_ms": "number",
+    "server_utc": "string",
+    "symbol": "string",
+    "tick_age_ms": "number",
+    "type": "string",
+    "windows": {
+      "15s": {
+        "buy_btc": "number",
+        "er": "number",
+        "grid_fills": "number",
+        "grid_net_drift": "number",
+        "grid_purity": "null",
+        "large_buy_btc": "number",
+        "large_imbalance": "null",
+        "large_sell_btc": "number",
+        "mid_ret_bps": "number",
+        "ofi": "number",
+        "path_bps": "number",
+        "range_bps": "number",
+        "ret_bps": "number",
+        "sell_btc": "number",
+        "trades": "number",
+        "trades_per_sec": "number",
+        "volume_btc": "number",
+        "volume_usd": "number"
+      },
+      "1s": {
+        "buy_btc": "number",
+        "er": "number",
+        "grid_fills": "number",
+        "grid_net_drift": "number",
+        "grid_purity": "null",
+        "large_buy_btc": "number",
+        "large_imbalance": "null",
+        "large_sell_btc": "number",
+        "mid_ret_bps": "number",
+        "ofi": "number",
+        "path_bps": "number",
+        "range_bps": "number",
+        "ret_bps": "number",
+        "sell_btc": "number",
+        "trades": "number",
+        "trades_per_sec": "number",
+        "volume_btc": "number",
+        "volume_usd": "number"
+      },
+      "5s": {
+        "buy_btc": "number",
+        "er": "number",
+        "grid_fills": "number",
+        "grid_net_drift": "number",
+        "grid_purity": "null",
+        "large_buy_btc": "number",
+        "large_imbalance": "null",
+        "large_sell_btc": "number",
+        "mid_ret_bps": "number",
+        "ofi": "number",
+        "path_bps": "number",
+        "range_bps": "number",
+        "ret_bps": "number",
+        "sell_btc": "number",
+        "trades": "number",
+        "trades_per_sec": "number",
+        "volume_btc": "number",
+        "volume_usd": "number"
+      },
+      "60s": {
+        "buy_btc": "number",
+        "er": "number",
+        "grid_fills": "number",
+        "grid_net_drift": "number",
+        "grid_purity": "null",
+        "large_buy_btc": "number",
+        "large_imbalance": "null",
+        "large_sell_btc": "number",
+        "mid_ret_bps": "number",
+        "ofi": "number",
+        "path_bps": "number",
+        "range_bps": "number",
+        "ret_bps": "number",
+        "sell_btc": "number",
+        "trades": "number",
+        "trades_per_sec": "number",
+        "volume_btc": "number",
+        "volume_usd": "number"
+      }
+    }
+  },
+  "stale_alert_snapshots": 0,
+  "stale_ms": 5000,
+  "stale_reconnects": 0,
+  "stale_tick_snapshots": 0,
+  "started_ms": 1797949716202,
+  "url": "ws://46.250.225.193:8788/"
+}

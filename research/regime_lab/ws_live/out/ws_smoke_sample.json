@@ -1,0 +1,190 @@
+{
+  "hello": {
+    "push_ms": 500,
+    "server_ms": 1797949717213,
+    "symbols": [
+      "BTCUSDT"
+    ],
+    "type": "hello",
+    "windows": [
+      "1s",
+      "5s",
+      "15s",
+      "60s"
+    ]
+  },
+  "note": "Credential-free smoke sample: first two snapshots summarized from the 60s WS run.",
+  "snapshot_count_total": 113,
+  "snapshots": [
+    {
+      "alerts": [],
+      "book": {
+        "ask": 45312.2,
+        "ask_usd_5": 122841.49,
+        "bid": 45312.1,
+        "bid_usd_5": 322078.38,
+        "imbalance_10": 0.4737,
+        "imbalance_20": 0.42321,
+        "imbalance_5": 0.4478,
+        "microprice": 45312.1732,
+        "microprice_bias_bps": 0.005,
+        "mid": 45312.15,
+        "spread_bps": 0.022
+      },
+      "grid": {
+        "anchor_lvl": -3,
+        "p0": 45511.6,
+        "step_pct": 0.15
+      },
+      "last_trade": {
+        "event_ms": 1797949716987,
+        "price": 45312.2,
+        "side": "buy",
+        "size": 0.054,
+        "trade_id": 8566724625,
+        "trade_ms": 1797949716987
+      },
+      "recv_ms": 1797949717357,
+      "server_ms": 1797949717214,
+      "server_utc": "2026-12-22T14:28:37.214Z",
+      "symbol": "BTCUSDT",
+      "tick_age_ms": 149,
+      "windows": {
+        "15s": {
+          "er": 0.5299,
+          "grid_fills": 0,
+          "grid_net_drift": 0,
+          "grid_purity": null,
+          "ofi": -0.28292,
+          "range_bps": 4.456,
+          "ret_bps": -4.081,
+          "trades": 722,
+          "trades_per_sec": 48.133,
+          "volume_btc": 23.233
+        },
+        "1s": {
+          "er": 0.2,
+          "grid_fills": 0,
+          "grid_net_drift": 0,
+          "grid_purity": null,
+          "ofi": 0.65774,
+          "range_bps": 0.022,
+          "ret_bps": 0.022,
+          "trades": 21,
+          "trades_per_sec": 21.0,
+          "volume_btc": 0.859
+        },
+        "5s": {
+          "er": 0.3424,
+          "grid_fills": 0,
+          "grid_net_drift": 0,
+          "grid_purity": null,
+          "ofi": -0.57296,
+          "range_bps": 0.949,
+          "ret_bps": -0.552,
+          "trades": 169,
+          "trades_per_sec": 33.8,
+          "volume_btc": 5.592
+        },
+        "60s": {
+          "er": 0.0288,
+          "grid_fills": 0,
+          "grid_net_drift": 0,
+          "grid_purity": null,
+          "ofi": -0.02095,
+          "range_bps": 7.615,
+          "ret_bps": 1.015,
+          "trades": 2963,
+          "trades_per_sec": 49.383,
+          "volume_btc": 87.787
+        }
+      }
+    },
+    {
+      "alerts": [
+        "book_imbalance_5lvl"
+      ],
+      "book": {
+        "ask": 45312.2,
+        "ask_usd_5": 88947.96,
+        "bid": 45312.1,
+        "bid_usd_5": 322440.88,
+        "imbalance_10": 0.58869,
+        "imbalance_20": 0.53016,
+        "imbalance_5": 0.56757,
+        "microprice": 45312.1793,
+        "microprice_bias_bps": 0.006,
+        "mid": 45312.15,
+        "spread_bps": 0.022
+      },
+      "grid": {
+        "anchor_lvl": -3,
+        "p0": 45511.6,
+        "step_pct": 0.15
+      },
+      "last_trade": {
+        "event_ms": 1797949717441,
+        "price": 45312.1,
+        "side": "sell",
+        "size": 0.01,
+        "trade_id": 8566724627,
+        "trade_ms": 1797949717441
+      },
+      "recv_ms": 1797949717830,
+      "server_ms": 1797949717677,
+      "server_utc": "2026-12-22T14:28:37.677Z",
+      "symbol": "BTCUSDT",
+      "tick_age_ms": 159,
+      "windows": {
+        "15s": {
+          "er": 0.5014,
+          "grid_fills": 0,
+          "grid_net_drift": 0,
+          "grid_purity": null,
+          "ofi": -0.28234,
+          "range_bps": 4.015,
+          "ret_bps": -3.64,
+          "trades": 684,
+          "trades_per_sec": 45.6,
+          "volume_btc": 21.949
+        },
+        "1s": {
+          "er": 0.0,
+          "grid_fills": 0,
+          "grid_net_drift": 0,
+          "grid_purity": null,
+          "ofi": 0.63678,
+          "range_bps": 0.022,
+          "ret_bps": 0.0,
+          "trades": 23,
+          "trades_per_sec": 23.0,
+          "volume_btc": 0.87
+        },
+        "5s": {
+          "er": 0.3513,
+          "grid_fills": 0,
+          "grid_net_drift": 0,
+          "grid_purity": null,
+          "ofi": -0.5738,
+          "range_bps": 0.949,
+          "ret_bps": -0.574,
+          "trades": 171,
+          "trades_per_sec": 34.2,
+          "volume_btc": 5.603
+        },
+        "60s": {
+          "er": 0.0275,
+          "grid_fills": 0,
+          "grid_net_drift": 0,
+          "grid_purity": null,
+          "ofi": -0.05726,
+          "range_bps": 7.615,
+          "ret_bps": 0.971,
+          "trades": 2945,
+          "trades_per_sec": 49.083,
+          "volume_btc": 84.793
+        }
+      }
+    }
+  ]
+}
