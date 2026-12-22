@@ -1,0 +1,4 @@
+venue,files,events,snapshots,l2updates,trades,bbo_events,rts_decreases,skipped_files,crossed,bad_book_minutes,first_minute,last_minute
+okx,331,9283350,10,2864852,6418488,0,0,1,0,0,29960835,29965634
+hyperliquid,349,1258616,15739,0,1242877,1213891,0,1,0,0,29960835,29965634
+binance,321,17775853,4800,2823224,14947829,0,0,1,0,0,29960835,29965634

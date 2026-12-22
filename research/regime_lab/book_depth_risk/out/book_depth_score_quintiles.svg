@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="520" font-family="sans-serif">
+<rect width="1000" height="520" fill="white"/>
+<text x="40" y="24" font-size="16" fill="#111">Test score quintiles: mean_zret (5m) and mean_zdd (5m)</text>
+<text x="60" y="50" font-size="13" fill="#333">mean_zret_5m</text>
+<line x1="60" y1="70" x2="460" y2="70" stroke="#999"/>
+<line x1="60" y1="390" x2="60" y2="390" stroke="#999"/>
+<line x1="60" y1="272.7" x2="460" y2="272.7" stroke="#ddd"/>
+<text x="92" y="408" font-size="11" fill="#333">Q1</text>
+<circle cx="100" cy="215.6" r="5" fill="#2563eb"/>
+<circle cx="100" cy="261.0" r="5" fill="#7c3aed"/>
+<circle cx="100" cy="313.4" r="5" fill="#ea580c"/>
+<text x="172" y="408" font-size="11" fill="#333">Q2</text>
+<circle cx="180" cy="266.9" r="5" fill="#2563eb"/>
+<circle cx="180" cy="70.0" r="5" fill="#7c3aed"/>
+<circle cx="180" cy="241.1" r="5" fill="#ea580c"/>
+<text x="252" y="408" font-size="11" fill="#333">Q3</text>
+<circle cx="260" cy="288.2" r="5" fill="#2563eb"/>
+<circle cx="260" cy="183.0" r="5" fill="#7c3aed"/>
+<circle cx="260" cy="96.3" r="5" fill="#ea580c"/>
+<text x="332" y="408" font-size="11" fill="#333">Q4</text>
+<circle cx="340" cy="269.0" r="5" fill="#2563eb"/>
+<circle cx="340" cy="287.0" r="5" fill="#7c3aed"/>
+<circle cx="340" cy="370.3" r="5" fill="#ea580c"/>
+<text x="412" y="408" font-size="11" fill="#333">Q5</text>
+<circle cx="420" cy="197.7" r="5" fill="#2563eb"/>
+<circle cx="420" cy="390.0" r="5" fill="#7c3aed"/>
+<circle cx="420" cy="198.4" r="5" fill="#ea580c"/>
+<text x="70" y="440" font-size="11" fill="#2563eb">okx</text>
+<text x="190" y="440" font-size="11" fill="#7c3aed">hyperliquid</text>
+<text x="310" y="440" font-size="11" fill="#ea580c">binance</text>
+<text x="540" y="50" font-size="13" fill="#333">mean_zdd_5m</text>
+<line x1="540" y1="70" x2="940" y2="70" stroke="#999"/>
+<line x1="540" y1="390" x2="540" y2="390" stroke="#999"/>
+<line x1="540" y1="1287.2" x2="940" y2="1287.2" stroke="#ddd"/>
+<text x="572" y="408" font-size="11" fill="#333">Q1</text>
+<circle cx="580" cy="293.9" r="5" fill="#2563eb"/>
+<circle cx="580" cy="233.9" r="5" fill="#7c3aed"/>
+<circle cx="580" cy="205.6" r="5" fill="#ea580c"/>
+<text x="652" y="408" font-size="11" fill="#333">Q2</text>
+<circle cx="660" cy="244.5" r="5" fill="#2563eb"/>
+<circle cx="660" cy="385.3" r="5" fill="#7c3aed"/>
+<circle cx="660" cy="246.8" r="5" fill="#ea580c"/>
+<text x="732" y="408" font-size="11" fill="#333">Q3</text>
+<circle cx="740" cy="266.2" r="5" fill="#2563eb"/>
+<circle cx="740" cy="230.7" r="5" fill="#7c3aed"/>
+<circle cx="740" cy="390.0" r="5" fill="#ea580c"/>
+<text x="812" y="408" font-size="11" fill="#333">Q4</text>
+<circle cx="820" cy="203.7" r="5" fill="#2563eb"/>
+<circle cx="820" cy="235.4" r="5" fill="#7c3aed"/>
+<circle cx="820" cy="88.1" r="5" fill="#ea580c"/>
+<text x="892" y="408" font-size="11" fill="#333">Q5</text>
+<circle cx="900" cy="132.3" r="5" fill="#2563eb"/>
+<circle cx="900" cy="70.0" r="5" fill="#7c3aed"/>
+<circle cx="900" cy="291.5" r="5" fill="#ea580c"/>
+<text x="550" y="440" font-size="11" fill="#2563eb">okx</text>
+<text x="670" y="440" font-size="11" fill="#7c3aed">hyperliquid</text>
+<text x="790" y="440" font-size="11" fill="#ea580c">binance</text>
+</svg>
