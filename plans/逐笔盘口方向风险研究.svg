@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="500" viewBox="0 0 460 500">
+  <rect width="460" height="500" fill="#fff"/>
+  <text x="20" y="30" font-family="sans-serif" font-size="18" font-weight="bold">逐笔盘口方向风险研究</text>
+  <rect x="30" y="60" width="400" height="100" rx="8" fill="#e8f1ff" stroke="#4a78b5" data-step="1"/>
+  <text x="50" y="88" font-family="sans-serif" font-size="15">1. 逐笔订单流</text>
+  <text x="50" y="112" font-family="sans-serif" font-size="13">主动买卖突增 / 同秒爆发</text>
+  <text x="50" y="136" font-family="sans-serif" font-size="13">方向、破位、最大不利波动</text>
+  <line x1="230" y1="160" x2="230" y2="195" stroke="#4a78b5" stroke-width="2"/>
+  <rect x="30" y="195" width="400" height="100" rx="8" fill="#fff3e0" stroke="#b58a4a" data-step="2"/>
+  <text x="50" y="223" font-family="sans-serif" font-size="15">2. 盘口深度 / 流动性</text>
+  <text x="50" y="247" font-family="sans-serif" font-size="13">价差、深度、microprice、不平衡</text>
+  <text x="50" y="271" font-family="sans-serif" font-size="13">风险灯 / 破位预警</text>
+  <line x1="230" y1="295" x2="230" y2="330" stroke="#4a78b5" stroke-width="2"/>
+  <rect x="30" y="330" width="400" height="95" rx="8" fill="#eef7ea" stroke="#5a9a5a" data-step="3"/>
+  <text x="50" y="358" font-family="sans-serif" font-size="15">3. 动态加权组合（待1/2）</text>
+  <text x="50" y="382" font-family="sans-serif" font-size="13">方向偏斜 + 风险分数 + 区间</text>
+  <text x="30" y="470" font-family="sans-serif" font-size="12" fill="#666">动态阈值 · 不用本金/杠杆阈值 · 结果先留任务分支</text>
+</svg>
