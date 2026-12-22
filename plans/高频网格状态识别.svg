@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="520" viewBox="0 0 460 520">
+  <rect width="460" height="520" fill="#ffffff"/>
+  <text x="20" y="30" font-family="sans-serif" font-size="18" font-weight="bold">高频网格状态识别</text>
+  <rect x="30" y="60" width="400" height="110" rx="8" fill="#e8f1ff" stroke="#4a78b5" data-step="1"/>
+  <text x="50" y="90" font-family="sans-serif" font-size="15">1. tick 级迟滞网格特征</text>
+  <text x="50" y="115" font-family="sans-serif" font-size="13">逐笔 fills / drift / purity</text>
+  <text x="50" y="138" font-family="sans-serif" font-size="13">70/30 验证未来振幅与状态</text>
+  <line x1="230" y1="170" x2="230" y2="200" stroke="#4a78b5" stroke-width="2"/>
+  <rect x="30" y="200" width="400" height="95" rx="8" fill="#fff3e0" stroke="#b58a4a" data-step="2"/>
+  <text x="50" y="230" font-family="sans-serif" font-size="15">2. 趋势 / 破位顺势（待审）</text>
+  <text x="50" y="256" font-family="sans-serif" font-size="13">样本外收益、回撤、成本 vs Buy&amp;Hold</text>
+  <line x1="230" y1="295" x2="230" y2="325" stroke="#4a78b5" stroke-width="2"/>
+  <rect x="30" y="325" width="400" height="95" rx="8" fill="#eef7ea" stroke="#5a9a5a" data-step="3"/>
+  <text x="50" y="355" font-family="sans-serif" font-size="15">3. 良性震荡网格（待审）</text>
+  <text x="50" y="381" font-family="sans-serif" font-size="13">区间 / step / 破网风控</text>
+  <text x="30" y="470" font-family="sans-serif" font-size="12" fill="#666">先派第 1 步；第 2/3 步等第 1 步审阅后决定</text>
+</svg>
