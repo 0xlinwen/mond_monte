@@ -1,0 +1,2 @@
+venue,files,skipped_files,event_rows,snapshot_rows,book_rows,trade_rows,reserved_rows,trades,maker_mismatch,rts_order_decreases,active_10s_buckets,first_trade_utc,first_ts_utc,last_ts_utc
+hyperliquid,347,1,2466864,15690,1210325,1240849,0,1240849,0,0,28687,2026-12-19 03:15:00,2026-12-19 03:15:00,2026-12-22 11:00:00

@@ -1,0 +1,2 @@
+venue,files,skipped_files,event_rows,snapshot_rows,book_rows,trade_rows,reserved_rows,trades,maker_mismatch,rts_order_decreases,active_10s_buckets,first_trade_utc,first_ts_utc,last_ts_utc
+okx,330,0,9276036,10,2860986,6415040,0,6415040,0,0,28764,2026-12-19 03:15:00,2026-12-19 03:15:00,2026-12-22 11:08:40
