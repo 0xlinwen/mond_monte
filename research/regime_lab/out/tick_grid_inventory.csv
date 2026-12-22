@@ -1,0 +1,3 @@
+venue,source_path,files,event_rows,snapshot_rows,book_rows,trade_rows,reserved_rows,trades,rts_order_decreases,window_start_ns,window_end_ns,trade_first_ns,trade_last_ns,first_minute_utc,last_minute_utc,covered_minutes,active_minutes,missing_minutes,gap_count
+okx,/root/market_data/okx/swap/events/BTC-USDT-SWAP,317,8975853,7,2773287,6202559,0,6202559,0,1797650100000000000,1797929100000000000,1797650100952642689,1797928903945481273,2026-12-19 03:15,2026-12-22 08:41,4647,4647,0,0
+hyperliquid,/root/market_data/hyperliquid/events/BTC,338,2391030,15233,1173648,1202149,0,1202149,0,1797650100000000000,1797929100000000000,1797650100437873830,1797928828424239725,2026-12-19 03:15,2026-12-22 08:40,4646,4644,2,2
