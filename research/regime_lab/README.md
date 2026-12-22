@@ -40,6 +40,13 @@
 `volume_tick_bar_check.py` 用 1m 的 volume / trades 聚合近似 Volume Bar / Tick Bar；
 与固定时间 bar 相比，ER 与 grid_chop_purity 更一致，但对未来振幅/方向的相关性没有提升。
 
+## Tick 级迟滞网格（OKX / Hyperliquid BTC，真实逐笔）
+
+`tick_grid_study.py` 直接只读 62 服务器 `/root/market_data` 的原始 Avro 逐笔（`ssh asia-server`，不落原始数据进仓库），按 `receivedTimestampNs` 重放、不使用 OHLC 路径假设重算带迟滞网格，并对照 ATR%(14) / ER：
+
+- 数据：OKX `BTC-USDT-SWAP` 317 文件/8,975,853 事件/6,202,559 笔，2026-12-19 03:15Z→2026-12-22 08:41:43Z；Hyperliquid `BTC` 338 文件/2,391,030 事件/1,202,149 笔，2026-12-19 03:15Z→2026-12-22 08:40:28Z。Hyperliquid 有 2 个无成交分钟（2026-12-19 09:34–09:35），其余分钟连续。
+- 扫描：`W=15/30/60m`、`step=0.05/0.10/0.15/0.25/0.50%`、未来 `5m/15m/1h/4h`；时间 70/30 切分，阈值与回归只用训练段；`--self-check` 用截断历史验证特征/未来标签无未来函数。
+- 结论：网格 `grid_fills` 能描述未来振幅（与 ATR% 训练中位 Spearman 约 0.77），但样本外 IC 与 ATR% 同量级且略低；在 ATR% 之上加入网格特征的测试集 ΔR² 大多数为负，未见稳定增量预测力；方向延续贴近 0.5，不支持用网格方向单独做趋势开关。详见 `out/tick_grid_report.md`。
 ## 文件
 
 - `analyze_atr_er.py` — 读取 data、计算指标、写报告和 JSON
@@ -55,6 +62,15 @@
 - `out/grid_backtest_trades.csv` — 全部交易明细
 - `out/grid_state_buckets.csv` — 状态桶 × 未来 5m/15m/1h/4h
 - `out/volume_tick_bar_check.csv` — Volume/Tick Bar 对照
+- `tick_grid_study.py` — tick 级迟滞网格、ATR%/ER 对照与 70/30 样本外验证
+- `out/tick_grid_report.md` — tick 网格完整报告与结论
+- `out/tick_grid_inventory.csv` — tick 数据文件数/行数/范围/缺口
+- `out/tick_grid_gaps.csv` — tick 无成交分钟缺口
+- `out/tick_grid_minute_bars.csv` — 逐笔接收时钟聚合的 1m 桶与各 step 穿格计数
+- `out/tick_grid_forward_stats.csv` — 未来 5m/15m/1h/4h 振幅/收益/方向延续分布
+- `out/tick_grid_sensitivity.csv` — step×W×horizon 敏感性
+- `out/tick_grid_state_buckets.csv` — 状态桶明细（fills/drift/purity/ER/ATR）
+- `out/tick_grid_baseline_compare.csv` — 网格 vs ATR%/ER 的 IC 与样本外 R² 增量
 
 ## 运行
 
@@ -73,3 +89,15 @@ python3.12 -m venv .venv312
 ```
 
 `data/` 里的 CSV 来自 62 服务器；脚本不会自动下载。
+
+tick 脚本使用现有 `.venv`（Python 3.11 + numpy/pandas，不需要 pandas_ta），另外需要本机 `ssh asia-server` 只读权限和 `zstd`：
+
+```bash
+cd research/regime_lab
+# 从 62 原始 Avro 逐笔重算（只读；约数分钟），再写全部 CSV 与报告
+../../.venv/bin/python tick_grid_study.py
+# 复用 out/tick_grid_minute_bars.csv 只重跑分析/报告
+../../.venv/bin/python tick_grid_study.py --reuse-minute-bars
+# 样本外无未来函数自检
+../../.venv/bin/python tick_grid_study.py --self-check
+```
