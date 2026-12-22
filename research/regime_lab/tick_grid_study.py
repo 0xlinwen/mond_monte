@@ -531,6 +531,11 @@ def build_venue_frame(bars: pd.DataFrame, venue: str):
     return frame, start, split_min
 
 
+def train_label_mask(index, split_min: int, horizon_min: int) -> pd.Series:
+    """Training samples whose full future label window ends at/before split_min."""
+    return pd.Series(index <= split_min - horizon_min, index=index)
+
+
 def analyze(args: argparse.Namespace) -> None:
     bars = pd.read_csv(OUT / "tick_grid_minute_bars.csv")
     inv = pd.read_csv(OUT / "tick_grid_inventory.csv")
@@ -575,7 +580,7 @@ def analyze(args: argparse.Namespace) -> None:
                 cont = pd.Series(np.where(ok_dir, (future_dir == past_dir).astype(float), np.nan),
                                  index=frame.index)
                 valid_h = valid_all & future_valid & ret_bps.notna() & rng_pct.notna()
-                tr_h = valid_h & train_time
+                tr_h = valid_h & train_label_mask(frame.index, split_min, H)
                 te_h = valid_h & test_time
                 for period, mask in [("train", tr_h), ("test", te_h)]:
                     if mask.sum() > 0:
@@ -635,7 +640,7 @@ def analyze(args: argparse.Namespace) -> None:
                     grid_cont = pd.Series(np.where(ok_gdir, (future_dir == grid_dir).astype(float), np.nan),
                                           index=frame.index)
                     valid_h = base_mask & future_valid & ret_bps.notna() & rng_pct.notna()
-                    tr_h = valid_h & train_time
+                    tr_h = valid_h & train_label_mask(frame.index, split_min, H)
                     te_h = valid_h & test_time
                     high_mask = fills >= fills_q70
                     low_mask = fills <= fills_q30
@@ -681,8 +686,9 @@ def analyze(args: argparse.Namespace) -> None:
                         ("atr_low", valid_feat & atr_series.notna() & (atr_series <= atr_q30)),
                         ("atr_high", valid_feat & atr_series.notna() & (atr_series >= atr_q70)),
                     ]
+                    train_H = train_label_mask(frame.index, split_min, H)
                     for state_name, smask in states:
-                        for period, tmask in [("train", train_time), ("test", test_time)]:
+                        for period, tmask in [("train", train_H), ("test", test_time)]:
                             mask = smask & tmask & future_valid & ret_bps.notna() & rng_pct.notna()
                             if state_name not in ("er_low", "er_high", "atr_low", "atr_high"):
                                 mask &= base_mask
@@ -709,7 +715,7 @@ def analyze(args: argparse.Namespace) -> None:
                                 "grid_dir_cont": float(gd.mean()) if gd.notna().any() else np.nan,
                             })
                     common = valid_feat & fills.notna() & drift.notna() & purity.notna() & atr_series.notna() & er.notna() & future_valid & ret_bps.notna() & rng_pct.notna()
-                    tr_c = common & train_time
+                    tr_c = common & train_label_mask(frame.index, split_min, H)
                     te_c = common & test_time
                     fdf = pd.DataFrame(index=frame.index)
                     fdf["atr_pct"] = atr_series
@@ -847,7 +853,7 @@ def write_report(inv, gaps, sens, states, base, fwd) -> None:
     lines.append("- 窗口 `W=15/30/60m`：`fills=up+down`，`net_drift=|up-down|`，`pairs=(fills-net_drift)/2`，`chop_purity=2*pairs/fills`。")
     lines.append("- 对照：`ATR%(14)` 用 1m 逐笔 OHLC 的 Wilder ATR/close；`ER_W` 用同一 `W` 分钟逐笔路径 `|close[t]-close[t-W]| / sum|逐笔价格变化|`。")
     lines.append("- 未来标签：只用 `t+1..t+H` 分钟（`H=5/15/60/240`）：`ret=(close[t+H]/close[t]-1)*1e4`，`range=(max high - min low)/close[t]*100`，方向延续 `sign(ret)==sign(close[t]-close[t-W])`。")
-    lines.append("- 训练/测试：每品种按完整分钟时间轴 70/30 切分（`index <= split_min` 为训练，之后为测试）；所有分位阈值和回归系数只用训练段，测试段只做样本外评估。")
+    lines.append("- 训练/测试：每品种按完整分钟时间轴 70/30 切分；训练样本要求完整未来标签窗口落在切分点前（`t+H <= split_min`，按 horizon purge H 分钟），测试样本从 `t > split_min` 开始，训练/测试标签窗口不重叠；所有分位阈值和回归系数只用训练段，测试段只做样本外评估。")
     lines.append("")
     split_df = sens.drop_duplicates("venue")[["venue", "split_utc"]]
     lines.append("切分时间点：" + "；".join("%s = %s UTC" % (r["venue"], r["split_utc"]) for _, r in split_df.iterrows()) + "。")
@@ -975,6 +981,10 @@ def self_check() -> None:
         test_idx = frame.index[frame.index > split_min]
         if len(train_idx) == 0 or len(test_idx) == 0 or train_idx.max() >= test_idx.min():
             raise AssertionError("bad chronological split for " + venue)
+        for _name, H in HORIZONS:
+            tr_purged = frame.index[frame.index + H <= split_min]
+            if len(tr_purged) == 0 or tr_purged.max() + H > split_min or tr_purged.max() >= test_idx.min():
+                raise AssertionError(f"bad purged split for {venue} H={H}")
         cutoff = split_min
         trunc_bars = bars[(bars.venue == venue) & (bars.minute <= cutoff)]
         frame2, _, _ = build_venue_frame(trunc_bars, venue)
@@ -1007,6 +1017,44 @@ def self_check() -> None:
                      / frame2["close"] * 100.0).loc[limit]
             if not np.allclose(rng_a.to_numpy(), rng_b.to_numpy(), equal_nan=True):
                 raise AssertionError(f"forward range leak {venue} H={H}")
+        sens_path = OUT / "tick_grid_sensitivity.csv"
+        if sens_path.exists():
+            sens = pd.read_csv(sens_path)
+            hv = frame["has_trade"].astype(float)
+            W0 = 30
+            lab0 = "015"
+            valid_feat = (
+                (hv.rolling(W0, min_periods=W0).min() == 1)
+                & frame["close"].shift(W0).notna()
+                & frame["close"].notna()
+            )
+            up = frame["up_" + lab0].rolling(W0, min_periods=W0).sum()
+            down = frame["down_" + lab0].rolling(W0, min_periods=W0).sum()
+            fills = up + down
+            drift = (up - down).abs()
+            pairs = (fills - drift) / 2.0
+            purity = 2.0 * pairs / fills.where(fills > 0)
+            base_mask = valid_feat & fills.notna() & drift.notna() & purity.notna()
+            for name, H in HORIZONS:
+                close_fwd = frame["close"].shift(-H)
+                max_fwd = frame["high"].rolling(H, min_periods=H).max().shift(-H)
+                min_fwd = frame["low"].rolling(H, min_periods=H).min().shift(-H)
+                future_valid = hv.rolling(H, min_periods=H).min().shift(-H) == 1
+                ret_bps = (close_fwd / frame["close"] - 1.0) * 1e4
+                rng_pct = (max_fwd - min_fwd) / frame["close"] * 100.0
+                valid_h = base_mask & future_valid & ret_bps.notna() & rng_pct.notna()
+                expected = int((valid_h & train_label_mask(frame.index, split_min, H)).sum())
+                old_style = int((valid_h & (frame.index <= split_min)).sum())
+                row = sens[
+                    (sens["venue"] == venue) & (sens["window_min"] == W0)
+                    & (sens["horizon"] == name) & ((sens["step_pct"] - 0.0015).abs() < 1e-12)
+                ]
+                if len(row) != 1:
+                    raise AssertionError(f"missing sensitivity row {venue} {name}")
+                if int(row["n_train"].iloc[0]) != expected:
+                    raise AssertionError(f"purged training count mismatch {venue} {name}: csv={int(row['n_train'].iloc[0])} expected={expected}")
+                if old_style <= expected:
+                    raise AssertionError(f"purge boundary has no excluded samples {venue} {name}: old={old_style} expected={expected}")
         checked += 1
     print(f"SELF_CHECK_OK venues={checked} minute_rows={len(bars)}")
 def main() -> None:
