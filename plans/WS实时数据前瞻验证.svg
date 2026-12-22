@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="380" viewBox="0 0 460 380">
+  <rect width="460" height="380" fill="#fff"/>
+  <text x="20" y="30" font-family="sans-serif" font-size="18" font-weight="bold">WS 实时数据前瞻验证</text>
+  <rect x="30" y="60" width="400" height="110" rx="8" fill="#e8f1ff" stroke="#4a78b5" data-step="1"/>
+  <text x="50" y="90" font-family="sans-serif" font-size="15">1. WS 采集与落盘</text>
+  <text x="50" y="116" font-family="sans-serif" font-size="13">hello / snapshot 500ms</text>
+  <text x="50" y="142" font-family="sans-serif" font-size="13">断线重连 · token 不入仓库</text>
+  <line x1="230" y1="170" x2="230" y2="205" stroke="#4a78b5" stroke-width="2"/>
+  <rect x="30" y="205" width="400" height="105" rx="8" fill="#eef7ea" stroke="#5a9a5a" data-step="2"/>
+  <text x="50" y="235" font-family="sans-serif" font-size="15">2. 前瞻评分</text>
+  <text x="50" y="261" font-family="sans-serif" font-size="13">5m / 15m / 1h 方向与风险</text>
+  <text x="50" y="287" font-family="sans-serif" font-size="13">到期用后续 snapshot 自动核对</text>
+  <text x="30" y="350" font-family="sans-serif" font-size="12" fill="#666">不再 SSH 拉实时行情 · 仅研究</text>
+</svg>
