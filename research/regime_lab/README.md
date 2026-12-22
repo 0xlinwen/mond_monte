@@ -1,4 +1,4 @@
-# regime_lab — pandas_ta ATR / ER 行情识别实验
+# regime_lab — pandas_ta ATR / ER 与网格状态研究
 
 目的：用 pandas_ta 的 **ATR(14)** 和 **Kaufman ER(10)** 检验能不能分辨「波动」和「趋势」。
 这是独立研究脚本，不下单，不改 monte 的核心策略代码。
@@ -27,13 +27,34 @@
 - **ER 不能单独当趋势开关**：5m / 15m 的 ER 与未来 ER 的 Spearman 约 -0.003 / -0.019；ER≥0.45 的方向延续命中率与 ER≤0.15 几乎一样（5m: 47.9% vs 48.6%）。
 - **组合象限**也没有出现稳定的「高 ER 高 ATR 才有趋势收益」；高 ATR 主要解释的是未来波动，不是方向。
 
+## 网格状态 + 中频回测（BTCUSDT / NVDAUSDT，5m）
+
+`grid_strategy_study.py` 实现带迟滞的网格穿越、ER、ATR%、主动买卖量和 z-score，按时间 70/30 切分并测试两套原型：
+
+1. 反网格 / 破位顺势（breakout）；
+2. 良性高频震荡均值回归（range，带破网风控开关）。
+
+本轮样本外没有稳定优势：只有 BTC range + maker 微正 +1.35%（taker −2.23%，训练 −6.91%）；其余组合均为负。
+网格状态能稳定预测未来振幅，但对未来收益/方向延续不稳定。详见 `out/grid_regime_report.md`。
+
+`volume_tick_bar_check.py` 用 1m 的 volume / trades 聚合近似 Volume Bar / Tick Bar；
+与固定时间 bar 相比，ER 与 grid_chop_purity 更一致，但对未来振幅/方向的相关性没有提升。
+
 ## 文件
 
 - `analyze_atr_er.py` — 读取 data、计算指标、写报告和 JSON
 - `plot_atr_er.py` — 最近 30 天价格 / ER / NATR 图
+- `grid_strategy_study.py` — 网格特征、状态桶、两套原型回测
+- `summarize_grid_outputs.py` — 状态桶稳定性与最差 3 笔交易
+- `volume_tick_bar_check.py` — Volume / Tick Bar 采样对照
 - `out/atr_er_report.md` — 完整表格与结论
 - `out/atr_er_results.json` — 机器可读结果
 - `out/atr_er_5m_last30d.png` — 图表
+- `out/grid_regime_report.md` — 本轮网格研究完整报告
+- `out/grid_backtest_summary.csv` — 全部回测指标
+- `out/grid_backtest_trades.csv` — 全部交易明细
+- `out/grid_state_buckets.csv` — 状态桶 × 未来 5m/15m/1h/4h
+- `out/volume_tick_bar_check.csv` — Volume/Tick Bar 对照
 
 ## 运行
 
@@ -41,10 +62,14 @@ pandas_ta 0.4.71b0 要求 Python >= 3.12；本仓库现有的 `.venv` 是 Python
 本次用临时 Python 3.12 环境运行，没有改动仓库的 `.venv`。
 
 ```bash
+cd research/regime_lab
 python3.12 -m venv .venv312
 .venv312/bin/pip install -r requirements.txt
 .venv312/bin/python analyze_atr_er.py
 .venv312/bin/python plot_atr_er.py
+.venv312/bin/python grid_strategy_study.py
+.venv312/bin/python summarize_grid_outputs.py
+.venv312/bin/python volume_tick_bar_check.py
 ```
 
 `data/` 里的 CSV 来自 62 服务器；脚本不会自动下载。
