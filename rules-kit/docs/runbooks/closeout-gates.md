@@ -2,7 +2,7 @@
 
 > 状态机与程序收尾机制见 `rules-kit/PROTOCOL.md`；完整 CLI 参数见 `rules-kit/base/commands.md`。
 
-## 一、收尾关口（`track(action="done")` / `task_manage(action="close")`）
+## 一、收尾关口（`track(action="done")` / `ship(merged=...)`）
 
 派发方关单时可附收尾四项（省略时按改动自动推断）：
 
@@ -51,6 +51,7 @@
 - 风控配置缺失时默认 fail-closed 拒绝下单。
 ```
 
-## 四、自记任务（`track`）与独立审查
+## 四、自记任务、持续脚本（`track`）与独立审查
 - 派发方自办事一律用 `track(action="upsert")` 记在面板，`until` 仅在关联任务全部 `done` 时自动结单（有取消项需手工 `track(action="done")`）。
+- 后台持续运行脚本用 `track(action="upsert", kind="script", host=...)` 挂在「执行中」持续跟踪，不走代码审合，停机/跑完后经 `track(action="done")` 或面板抽屉快捷按钮结单。
 - 派发方自己的代码改动同样须经独立审查（审查子代理或 `review(action="spawn")`），通过后再走 `ship` 合并，绝不自审自批。

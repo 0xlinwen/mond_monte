@@ -41,7 +41,7 @@
 | 意图 | 准确命令 |
 | --- | --- |
 | 查看本机在途分支 / worktree、未提交改动与审计差距 | `devstack wip [--fetch] [--json]` |
-| 单条 WS 长连接实时监听事件（自动复用本机 `watchd`） | `devstack watch [--workspace /acme/xxx] [--alerts] [--once] [--consumer <名>] [--timeout 600]` |
+| 单条 WS 长连接实时监听事件（自动复用本机 `watchd`；`--wait-all` 并发多任务汇聚退出） | `devstack watch [--workspace /acme/xxx] [--alerts] [--once] [--wait-all --task A,B] [--consumer <名>] [--timeout 600]` |
 | 常驻 WS 通讯守护进程 | `devstack watchd [--workspace /acme/xxx] [--on-event <脚本>]` / `devstack watchd status [--json]` |
 | 一条命令看任务完整时间线（任务/进度/审计/留言/git/桥日志） | `devstack trace <任务ID> [--workspace /acme/xxx] [--dir .] [--log <文件>] [--json]` |
 | 生成标准化审查简报（自动拼主分支 `REVIEW.md` 红线） | `devstack audit-brief <任务ID> [--base main] [--since <sha>] [--ref HEAD] [--json]` |
@@ -105,46 +105,43 @@ devstack call --batch tasks.json [--parallel] [--concurrency 6] [--json]
 
 ---
 
-## 三、MCP 工具按意图速查表（共 19 个工具：17 派发 / 12 只读 / 4 执行端）
+## 三、MCP 工具按意图速查表（共 16 个工具：14 派发 / 10 只读 / 4 执行端）
 
 > 标 `[只读]` 的工具或 action 对 `view`/`audit` 令牌与 `batch` 开放；远程 HTTP 写操作未带签名时返回 `need_signature` + `ts` + `sign_payload`。
 
-### 1. 查待办、任务与项目记忆
+### 1. 查待办、任务管理与项目记忆
 | 意图 | MCP 工具名 | 必填参数 |
 | --- | --- | --- |
 | 同轮并发执行多个只读查询（最多 8 项） | `batch` `[只读]` | `calls` |
-| 查待办（`pending` `[只读]`）/列表（`list` `[只读]`）/详情（`get` `[只读]`）/限定本机工作区（`scope`） | `tasks` | `action`（`get` 另需 `id`） |
-| 复用常驻 WS 事件流短等新事件（远程 ≤30s，传 `cursor`+`skip`） | `wait_event` `[只读]` | 无（可选 `workspace`, `seconds`, `cursor`, `skip`） |
+| 查待办含进展摘要（`pending` `[只读]`）/列表（`list` `[只读]`）/详情（`get` `[只读]`）/改规格重签（`amend`）/取消（`cancel`）/限定本机工作区（`scope`） | `tasks` | `action`（`get`/`amend`/`cancel` 另需 `id`） |
 | 读取项目记忆、套件、静态检查与模块/调用链双地图（含规则老化轻提示） | `memory_context` `[只读]` | `workspace` |
 | 搜关键词或批量读多个文件/行段/函数/目录 | `peek` `[只读]` | `items` 或 `grep`（+ `workspace`） |
 | 派发签名命令任务（`run`）或分页读命令输出（`output` `[只读]`） | `command` | `action`（`run` 需 `assignee`, `title`, `verify`；`output` 需 `id`） |
 
-### 2. 派发、修改、取消与自记任务
+### 2. 打包派单、自记与持续脚本任务
 | 意图 | MCP 工具名 | 必填参数 |
 | --- | --- | --- |
-| 派发签名开发/调研任务（不改代码设 `auto_close: true`） | `dispatch_task` | `title`, `plan`, `acceptance`, `scope`, `verify` |
-| 改规格重签（`amend`）/取消（`cancel`）/关单（`close`）/重置分支（`reset_branch`） | `task_manage` | `action`（按动作填 `id` / `reason` / `merge_commit`） |
-| 派发方自记任务到面板（`upsert`，缺省）或收尾关闭（`done`） | `track` | `upsert` 需 `title` 或 `id`；`done` 需 `id` |
+| 派发签名开发/调研任务（支持 `items` 批量 1..10 单含组内 `#1`/`#<ref>` 依赖；不改代码设 `auto_close: true`） | `dispatch_task` | 单单需 `title`, `plan`, `acceptance`, `scope`, `verify`；批量传 `items` |
+| 派发方自记任务（`kind="self"`，默认）或登记持续脚本（`kind="script"`）到面板（`upsert`，缺省）或收尾关闭（`done`） | `track` | `upsert` 需 `title` 或 `id`（持续脚本可选 `host`、`expected_minutes`）；`done` 需 `id` |
 
 ### 3. 审查与安全合并
 | 意图 | MCP 工具名 | 必填参数 |
 | --- | --- | --- |
-| 生成标准审查简报（`brief` `[只读]`）/记审计结论（`record`）/发起独立审查（`spawn`） | `review` | `action`, `id`（`record` 另需 `verdict`, `head_sha`） |
-| 查可合任务（`ready: true`）/单或批量签发合并（`batch`） | `ship` | `id`、`batch` 或 `ready: true` |
+| 生成标准审查简报（`brief` `[只读]`，支持 `ids` 批量）/记审计结论（`record`，支持 `records` 批量与 `approved` 一步 `ship: true`）/发起独立审查（`spawn`） | `review` | `action`（按动作填 `id`/`ids`/`records`） |
+| 查可合任务（`ready: true`）/单或批量签发合并（`batch`）/合后关单（`merged`，可附 `docs`/`pitfalls`/`rules`） | `ship` | `id`、`batch`、`merged` 或 `ready: true` |
 
 ### 4. 沟通、决策、讨论与随记
 | 意图 | MCP 工具名 | 必填参数 |
 | --- | --- | --- |
 | 发签名留言（`post`）/读线程历史（`read` `[只读]`） | `message` | `action`（`post` 需 `text` + `task`/`thread`；`read` 需 `task`/`thread`） |
 | 建「待你定」（`ask`）/列待定（`decisions` `[只读]`）/发通知（`notify`） | `owner` | `action`（`ask` 需 `question`, `recommend`, `deadline`, `category`） |
-| 讨论记录增删改查归档 | `discussion`（`get`/`list` `[只读]`） | `action` |
-| 账号级随记/待办/笔记本/交接追加 | `note`（`get`/`board`/`list`/`books` `[只读]`） | `action` |
+| 讨论记录新建（`create`）/更新（`update`）/查详情（`get` `[只读]`）/列表（`list` `[只读]`）/归档（`archive`）/删除（`delete`） | `discussion` | `action` |
+| 账号级随记新建（`create`）/更新（`update`）/查详情（`get` `[只读]`）/看板（`board` `[只读]`）/列表（`list` `[只读]`）/本子列表（`books` `[只读]`）/建本子（`book_create`）/追加交接（`handoff_append`） | `note` | `action` |
 
-### 5. 定时任务与远程安全配置
+### 5. 远程热更新执行桥
 | 意图 | MCP 工具名 | 必填参数 |
 | --- | --- | --- |
-| 新建签名定时任务（`create`）/列表（`list` `[只读]`）/启停取消（`set`） | `schedule` | `action` |
-| 远程签名登记设备/派发方、配 Lark、热更新桥或配只读令牌 | `remote_config` | `action` |
+| 远程签名热更新全局执行端桥（源码缓存 `ref` / 预编译 `download_url`+`sha256` / `restart_only`；设备信任与定时走 CLI） | `upgrade_bridge` | 无（可选 `executor`, `ref`, `download_url`, `sha256`, `restart_only`, `wait`） |
 
 ### 6. 执行端专用 MCP 工具（`exec` 角色）
 | 工具名 | 用途 |

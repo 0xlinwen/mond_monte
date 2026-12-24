@@ -26,7 +26,7 @@ backlog → ready → in_progress → review ──→ done
 | `ready → in_progress` | `depends_on` 全部 `done`、执行端验签通过、租约空闲 |
 | `in_progress → blocked` | 必须写明阻塞原因与种类（`input` 等信息/拍板/改 scope；`failed` 两种方案均失败） |
 | `review → in_progress` | 返工：写入 `changes_requested` 审计意见（标原因标签），执行端续跑 |
-| `in_progress/review → done` | 通过收尾门禁与 `approved` 审计（或符合免审条件 `auto_close` / `command`） |
+| `in_progress/review → done` | 通过收尾门禁与 `approved` 审计（或符合免审类型 `auto` / `self` / `cmd` / `script`） |
 | `any → cancelled` | 必须写取消原因；存在未结束任务依赖它时由服务端与派发方双重拦截 |
 
 非法迁移直接拒绝；确需豁免审计合并（`devstack ship --skip-audit --reason "<结构化原因>"`）或处理主干基线既有失败（`basefail`）时，必须附结构化原因并写入 `rule.emit("C-007")` 留痕，其余门禁照常执行。
@@ -76,14 +76,15 @@ DevStack 采用「一套全量程序 + 两层配置开关」隔离不同项目�
 - **需签名动作**：任务定义（`v2`）、唤醒留言、`changes_requested` 审计、定时任务（`s1`）、全局偏好（`p1`）、设备信任指令及远程 `【合并任务】`/`【改文档】`/`【新建项目】`。
 - **信任名单**：存放于 `~/.config/devstack/trusted/`（`<名字>.pub.pem` + 可选权限配置）；名单为空拒绝任何敏感指令。防重放账本落在执行者沙箱不可写目录（普通指令 30 天、`【合并任务】` 15 分钟）。
 - **网页设备（`web-<名>`）**：面板「设置 → 本浏览器」生成 RSA-2048 公钥上传并发起登记，经确认写入信任名单生效（`perm=chat` 仅聊天，`perm=task` 可退回修改或发运维指令）。
-- **常驻派发线**：仅在配置 `DEVSTACK_DISPATCH_TOKEN` 的本机运行；只认信任名单内 `perm=task` 验签消息，程序硬拦截 `ship`、`task_manage(close|cancel|reset_branch)`、`command(run)`、`schedule`、`remote_config` 与受保护架构派单。
+- **常驻派发线**：仅在配置 `DEVSTACK_DISPATCH_TOKEN` 的本机运行；只认信任名单内 `perm=task` 验签消息，程序硬拦截 `ship`、`tasks(cancel)`、`command(run)`、`upgrade_bridge`、`review(record, ship=true)` 与受保护架构派单。
 
 ## 讨论、命令任务与定时记忆
 
 - **任务线程与话题线程**：任务线程挂在任务下，话题线程（`THR-`）用于讨论；运行中任务收到普通留言由只读讨论回答，仅 `interrupt=true` 打断续跑。
-- **命令任务（`command(action="run")`）**：不起模型、不建克隆，在白名单与超时保护下执行 `verify` 命令，输出（≤1MB）由 `command(action="output")` 分页读取。
-- **计划关口（`plan_first`）**：执行端先写 `.devstack-summary.json` `blocked: "方案待确认：..."`，确认唤醒后再动手。
-- **定时任务**：经 `schedule(action="create")` `s1` 签名创建，可选 `gate` 门禁命令（返回 0 静默跳过，非 0 才唤醒）。
+- **命令任务（`review="cmd"`，`command(action="run")`）**：不起模型、不建克隆，在白名单与超时保护下执行 `verify` 命令，输出（≤1MB）由 `command(action="output")` 分页读取。
+- **自记任务（`review="self"`，`track(action="upsert", kind="self")`）**：派发方自办工作进度记录，不推执行端 inbox、不走代码审计。
+- **持续脚本任务（`review="script"`，`track(action="upsert", kind="script")`）**：用于后台长期运行的采集/回测/监控脚本，新建默认进入 `in_progress`、不推执行端 inbox、不走代码审查；`expected_minutes=0`（默认）不触发 10 分钟静默红警，显式设正整数则作为心跳超时阈值；完成后经 `track(action="done")` 或面板抽屉快捷结单并可唤醒下游 `depends_on`。
+- **定时任务**：经 `devstack schedule create` `s1` 签名创建，可选 `gate` 门禁命令（返回 0 静默跳过，非 0 才唤醒）。
 - **记忆分工与过期过滤**：
   - `ARCHITECTURE.md` + `architecture.json`、`CONSTRAINTS.md`、`REVIEW.md`、`knowledge/ENVIRONMENTS.md`、`docs/adr/`；
   - `knowledge/PREFERENCES.md`（`## 给所有 AI` 进执行端，`## 只给派发方` 自动屏蔽）；
@@ -94,7 +95,7 @@ DevStack 采用「一套全量程序 + 两层配置开关」隔离不同项目�
 
 | 症状 | 处理方式 |
 | --- | --- |
-| 任务卡在 `in_progress` 或久无进度 | 跑 `devstack patrol` / `devstack wip` 查分支与心跳，必要时 `task_manage(action="amend")` |
+| 任务卡在 `in_progress` 或久无进度 | 跑 `devstack patrol` / `devstack wip` 查分支与心跳，必要时 `tasks(action="amend")` |
 | 合并冲突导致 `ship` 中止 | 纯执行端分支记 `changes_requested` 退回重合 `origin/main`；含派发方提交则由派发方合后重跑 `ship` |
 | `devstack arch check` 报死路径/死符号 | 对照真实文件与符号更新 `architecture.json` 与 `ARCHITECTURE.md` |
 | `devstack rules check .` 报错 | 按输出清理重复/重叠、密钥疑似项、死引用或模板私有泄漏 |

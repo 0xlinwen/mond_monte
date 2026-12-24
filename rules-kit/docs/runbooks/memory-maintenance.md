@@ -42,7 +42,7 @@ devstack pitfall due external [--days N] [--json]
 
 ## 三、按需创建定时巡检（经所有者授权）
 
-不再维护写死时间的定时模板文件；确需定期巡检时，先获所有者明确授权，再直接调 MCP `schedule(action="create")` 或 `devstack schedule create` 现建（`gate` 可指向 `devstack memory due` / `devstack pitfall due repo` / `devstack health due` / `devstack arch due`，全绿静默跳过）：
+不再维护写死时间的定时模板文件；确需定期巡检时，先获所有者明确授权，再直接用 CLI `devstack schedule create --file <schedule.json>` 现建（`gate` 可指向 `devstack memory due` / `devstack pitfall due repo` / `devstack health due` / `devstack arch due`，全绿静默跳过）：
 
 ```json
 {
@@ -60,7 +60,7 @@ devstack pitfall due external [--days N] [--json]
 }
 ```
 
-取消或暂停定时任务：`schedule(action="set", id="SCH-…", status="paused"|"cancelled")`。
+取消或暂停定时任务：`devstack schedule pause <SCH-…>` / `devstack schedule cancel <SCH-…>`（或在面板「定时」页签操作）。
 
 ## 四、本地快速巡检与报告
 
