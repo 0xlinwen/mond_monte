@@ -10,14 +10,14 @@ description: 派任务给执行端（MCP dispatch_task / command(action="run") �
 2. **规划拆任务**：大事先出 `plans/<名字>.md` + 同名竖排 `.svg`（必备：目标 / 参考 / 依赖与并行含「接口：」/ 步骤 / 已定的决定）；每步即一个任务（一条逻辑线上的一个行为变化，验收 ≤ 3 条），新模块/功能先查 2–3 个同类优秀项目写入「参考」节；涉及新建 CLI、API 或工具接口时，在规划「接口：」节先明确单一强类型声明或注册表来源（见 `architecture` Skill），避免后续多处手抄漂移。
 3. **中大型重构先锁验收**：重构或协议迁移先派前置小任务写端到端/差分验收测试并合入 `main`，后续实现任务 `depends_on` 依赖它并将该验收文件列入 `avoid` 锁死断言。
 4. **定范围与影响面**：按全仓 `git grep` 定 `scope`（含注册点、锁旧行为测试、受影响文档），点名但不改的文件进 `avoid`（与 `scope` 互斥）；改已有函数时在 `plan` 写一行「调用方：文件:函数（…）」并核对不变或同改。
-5. **同批并行派单**：按规划与接口约定，把互不依赖步骤一次全部派进 `ready`，有产物依赖的带 `depends_on` 一并派出（见派发方规则 11）。
+5. **同批并行派单与拍板即入队**：按规划与接口约定，用 `dispatch_task`（支持 `items` 批量数组含组内 `#1`/`#<ref>` 依赖）把互不依赖与带依赖步骤一次全派进 `ready`（见派发方规则 11）；新需求一经拍板即当场落规划或带 `depends_on`（指向当前在途前置单）提前入队，禁止仅留对话里等前波完结再派，防 `/compact` 丢失已定细节。
 6. **统一规格与「测试：N 档」**：通过 MCP `dispatch_task` 传参（不手写本地规格文件）；改代码任务 `verify` 首条跑 `knowledge/ENVIRONMENTS.md` 登记的静态检查与受影响测试，只读/调研任务设 `auto_close: true` 且 `verify` 用 `git diff --quiet HEAD`；`plan` 写明「已查过：在 `文件` `函数`（行号）…」或「未查：在 `目录` 找…」及「测试：N 档」：
    - **0 档（免测）**：纯文档、规划、偏好、配置值、只读核对（过现有静态/规则检查即可）；
    - **1 档（单测 / 实跑）**：单点改动跑受影响单测或实跑场景并记录结果；
    - **2 档（跨边界回归与异常路径）**：跨模块协议、接口字段、状态迁移或新增解析/校验逻辑，补齐无 mock 真实链条回归与非法输入/失败路径断言（`C-020` / `K-179`）；
    - **3 档（核心安全红线专项）**：涉及鉴权、验签、权限边界、沙箱或合并关口，保留独立边界用例。
-7. **盯进度与本机命令优先**：有本机 shell 挂 `devstack watch --alerts`，纯远程用 MCP `wait_event` 短等（≤30s，传 `cursor` + 已知陈旧项 `skip`，严禁用 `schedule` 定时轮询替代 WS）；查本机状态/日志优先 `command(action="run")`，超出白名单派只读免审任务，仅需签名/重启/私钥操作时通知所有者并附直接可执行命令。
-8. **派出后调整**：送审前改方向或范围先 `task_manage(action="amend")` 重签再 `message(action="post", interrupt=true)` 打断续跑；取消任务前先核对下游 `depends_on`（程序亦双重拦截）。
+7. **盯进度与本机命令优先**：有本机 shell 挂 `devstack watch --alerts`（并发多任务汇聚用 `--wait-all --task ...`），严禁用 `schedule` 定时轮询替代 WS；查本机状态/日志优先 `command(action="run")`，超出白名单派只读免审任务，仅需签名/重启/私钥操作时通知所有者并附直接可执行命令。
+8. **派出后调整**：送审前改方向或范围先 `tasks(action="amend")` 重签再 `message(action="post", interrupt=true)` 打断续跑；取消任务用 `tasks(action="cancel")` 并先核对下游 `depends_on`（程序亦双重拦截）。
 9. **收尾、审合与规划归档**：送审后按 `independent-review` 审；派发方自改同样须经独立审查再走 `devstack ship`，绝不自审自批。规划末步 `devstack plan tick` 归档时可按需附 `--audit-summary` 写入结项复盘（未附时输出非阻塞提示，口径见 `rules-kit/constraints.md` `C-016`）；归档后再 `track(action="done")` 关总控单。常驻派发线边界见 `PROTOCOL.md`「签名、信任名单与常驻派发线」。
 
 ## 派前自查判据

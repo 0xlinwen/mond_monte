@@ -20,10 +20,10 @@
 单点小修 ──→ 直接 MCP dispatch_task / command(action="run") 派单
 大块工作（多模块 / 代码文件达 .devstack.json large_code_files / 跨仓库）
   ──→ 先写 plans/<名字>.md（目标 / 参考 / 依赖与并行含接口 / 步骤 / 已定的决定）+ 同名竖排 plans/<名字>.svg（data-step="N"）
-  ──→ 互不依赖步骤同批全派（绑定 plan_step，有依赖填 depends_on）
-  ──→ 自办记 track(action="upsert")，需拍板用 owner(action="ask")
+  ──→ 互不依赖步骤同批全派（支持 dispatch_task items 批量含组内依赖，绑定 plan_step，有前置依赖填 depends_on）；新需求拍板即落规划或带 depends_on 提前入队，不留对话悬空
+  ──→ 自办记 track(action="upsert")，后台持续运行脚本记 track(action="upsert", kind="script", host=...) 挂「执行中」持续追踪，需拍板用 owner(action="ask")
 ```
-- 派前先走 **L0 → L1 → L2 分层按需读取**：先用 `memory_context`（L0 紧凑目录 + 最新交接 + 异常轻提示）定位，再按需 `memory_context(section="arch"|"rules"|"pitfalls", query=...)` 钻取 L1 切片，最后 `peek(items=[...])` 精准读源码；多个独立只读查询走 `batch`（`B-008`）；提规则/流程/架构/限制变动前先列「现在 / 改后」表与事前纠偏 4 问（`D-12`）。
+- 派前先走 **L0 → L1 → L2 分层按需读取**：先用 `memory_context`（L0 紧凑目录 + 最新交接 + 异常轻提示）定位，再按需 `memory_context(section="arch"|"rules"|"pitfalls", query=...)` 钻取 L1 切片，最后 `peek(items=[...])` 精准读源码；多个独立只读查询走 `batch`（`B-008`）；提规则/流程/架构/限制或对外能力变动前先列「现在 / 改后」表（显式包含「说明书 / 地图同步项」，不涉及亦须注明原因）与事前纠偏 4 问（`D-12`）。
 - 长会话压缩前用 `note(action="handoff_append", title="派发方交接 <ws>")` 写 4 段短交接（≤800 字：`当前基线` / `未决讨论与待拍板` / `已否决方案及原因` / `压缩后第一步`），新会话 L0 自动接回最新一节。
 
 ### 3. 执行与收尾门禁（`devstack bridge`）
@@ -36,12 +36,11 @@ devstack bridge 拉单并 RSA-2048 验签 → 建任务 worktree + 独立隔离�
 
 ### 4. 审查与安全合并
 ```text
-review(action="brief") 或 devstack audit-brief <任务ID>
-  ├─ low（仅文档/知识/配置）──→ 派发方核对范围后 review(action="record", verdict="approved")
+review(action="brief", id|ids=[...]) 或 devstack audit-brief <任务ID>
+  ├─ low（仅文档/知识/配置）──→ 派发方核对范围后 review(action="record", verdict="approved", ship=true)
   └─ medium / high（改 REVIEW.md 强制升 high）
        ──→ 独立审查（读主分支 REVIEW.md 红线 + 完整 diff，最多 2 轮，两轮未决交所有者）
-       ──→ review(action="record", verdict="approved", head_sha=<40位SHA>)
-  ──→ devstack ship 或 MCP ship 验签无冲突合入 main 并关单、勾选规划步骤
+       ──→ review(action="record", verdict="approved", head_sha=<40位SHA>, ship=true) 一步记审计并验签合入（或单独 devstack ship / MCP ship）
   ──→ devstack plan tick <规划>#<末步> [--audit-summary "<复盘结论>"] 归档（未附时输出 C-016 非阻塞提示）→ track(done) 关总控单
 ```
 

@@ -6,7 +6,7 @@ description: 远程派发接口（https://ws.lin-wen.com/mcp）的写工具返�
 # Skill: remote-sign
 
 ## 步骤
-1. **第一步（不带签名调用）**：需要两步签名的写工具/action 为 `dispatch_task`、`command(action="run")`、`task_manage(action="amend"|"reset_branch")`、`review(action="record"|"spawn")`、`message(action="post")`、`schedule(action="create")`、`remote_config`、`ship`；只读工具/action 一步返回。写工具返回 `need_signature`、`ts`（整数）、`sign_payload`（可读 JSON 或列表）、`summary` 与 `how`，此时尚未提交。
+1. **第一步（不带签名调用）**：需要两步签名的写工具/action 为 `dispatch_task`、`command(action="run")`、`tasks(action="amend")`、`review(action="record"|"spawn")`、`message(action="post")`、`upgrade_bridge`、`ship`；只读工具/action 一步返回。写工具返回 `need_signature`、`ts`（整数）、`sign_payload`（可读 JSON 或列表）、`summary` 与 `how`，此时尚未提交。
 2. **逐项核对 `sign_payload` 原文**：核对工作区、任务号、指派对象、标题、`scope`、验证命令、合并分支头（40 位 SHA）；任一项不符立即停手不签并报告所有者。
 3. **管道签名**（多段按顺序各签一次）：
    ```bash

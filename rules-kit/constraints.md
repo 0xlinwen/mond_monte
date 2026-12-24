@@ -45,4 +45,4 @@
 
 ## C-021 规则与约束变更须经正反实效验证（禁空头条款）
 - severity: hard
-- rule: 凡新增或修改约束条款、审查红线、检查点、门禁或白名单（含 `CONSTRAINTS.md`、`REVIEW.md`、`.devstack.json`、`rules-kit/` 或门禁实现），禁止仅改文字或包内单测即宣告生效；派单必填 `retest`，合并部署后须完成至少 **1 负 + 1 正** 实效核验（程序拦截类派真实负向探针确认拦截置 `blocked` 并留痕 + 正向放行，验完 `task_manage(action="cancel")` 清理不污染主干；纯文档类核对真实下发产物已注入并生效）。
+- rule: 凡新增或修改约束条款、审查红线、检查点、门禁或白名单（含 `CONSTRAINTS.md`、`REVIEW.md`、`.devstack.json`、`rules-kit/` 或门禁实现），禁止仅改文字或包内单测即宣告生效；派单必填 `retest`，合并部署后须完成至少 **1 负 + 1 正** 实效核验（程序拦截类派真实负向探针确认拦截置 `blocked` 并留痕 + 正向放行，验完 `tasks(action="cancel")` 清理不污染主干；纯文档类核对真实下发产物已注入并生效）。

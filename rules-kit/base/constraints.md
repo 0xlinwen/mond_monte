@@ -20,7 +20,7 @@
 
 ## B-005 地图按阶段生长、先查后改与文档同步
 - severity: hard
-- rule: 架构与目录地图按项目阶段演进：① 空白起步期（业务目录 < 3 且文件 < 10）不硬造空壳；② 成型期（目录 ≥ 3、文件 ≥ 10 或开始多任务拆分）主动构建第一版 `ARCHITECTURE.md`（或 `CONTEXT.md`）与 `architecture.json`（含 `modules`/`edges`/`flows` 及精确 `路径 符号` 入口）；③ 演进期动手前先查地图（`memory_context` / `devstack arch map` / `devstack arch flow` + `peek`）再读源码，凡改动导致代码与架构地图或项目文档不一致，须在同任务内同步改齐（不在 `scope` 的写进 `.devstack-summary.json` `anomalies`）并通过 `devstack arch check --strict`。
+- rule: 架构与目录地图按项目阶段演进：① 空白起步期（业务目录 < 3 且文件 < 10）不硬造空壳；② 成型期（目录 ≥ 3、文件 ≥ 10 或开始多任务拆分）主动构建第一版 `ARCHITECTURE.md`（或 `CONTEXT.md`）与 `architecture.json`（含 `modules`/`edges`/`flows` 及精确 `路径 符号` 入口）；③ 演进期动手前先查地图（`memory_context` / `devstack arch map` / `devstack arch flow` + `peek`）再读源码；凡新增或修改对外能力（任务类型、CLI/MCP 入口与关键枚举、API/配置项、主视图）或导致代码与架构地图/项目文档不一致，须在同任务内同步改齐说明书、协议与地图（不在 `scope` 的写进 `.devstack-summary.json` `anomalies`），并优先用契约单测锁住“代码声明 → 文档覆盖”正向一致性及通过 `devstack arch check --strict`。
 
 ## B-006 流程与可执行引用必须真实存在（禁幽灵命令与死链）
 - severity: hard
