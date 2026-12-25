@@ -1,8 +1,8 @@
 {
   "kit_repo": "0xlinwen/devstack-kits",
   "kit": "coding",
-  "kit_commit": "6330f785b2e167353e112437958acd2a470fb9b9",
-  "version": "2.3.1",
+  "kit_commit": "6daacb84cfdcb2525e1f57b700a7e90e22f35215",
+  "version": "2.4.0",
   "capabilities": {
     "code_branch_review": true,
     "require_verify": true,
@@ -24,5 +24,5 @@
       "P-"
     ]
   },
-  "synced_at": "2026-12-25T01:41:58Z"
+  "synced_at": "2026-12-25T03:37:30Z"
 }

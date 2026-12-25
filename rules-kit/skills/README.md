@@ -10,7 +10,7 @@
 | Skill | 入口绑定位置 | 何时用 |
 | --- | --- | --- |
 | [dispatch-and-watch](dispatch-and-watch/SKILL.md) | `AGENTS.md` 派发方规则 1 | 写规划（含 `plans/*.md` 必备 5 节）、查动态索引填 `context_files` 与跨包 `scope`、调 MCP `dispatch_task` 派单、`devstack watch` 盯进度及当单 `amend` 去重 |
-| [independent-review](independent-review/SKILL.md) | `AGENTS.md` 派发方规则 1 | 审送审任务：跑 `review(action="brief")` 取主分支红线与「新增函数全仓近似符号线索」，在独立 worktree 核对必查四项，复现后 `review(action="record")` 并走 `ship` 合并 |
+| [independent-review](independent-review/SKILL.md) | `AGENTS.md` 派发方规则 1 | 审送审任务：跑 `review(action="brief")` 取主分支红线与「新增函数全仓近似符号线索」，按 `low` / `medium`（派发方直审） / `high`（独立 worktree 子代理）三档分层核实后 `review(action="record")` 并走 `ship` 合并 |
 | [rewrite-and-parity](rewrite-and-parity/SKILL.md) | `rules-kit/constraints.md` `C-020` | 大模块重写、跨语言迁移或核心链路重构前：过 ROI 3 问、立五张旧源码能力基线表、守单一契约与异常矩阵、跑无 mock 真实链条与空库冷启动验收 |
 
 ## 专项操作单（1 份 Runbook）

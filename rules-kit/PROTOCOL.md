@@ -44,7 +44,7 @@ backlog → ready → in_progress → review ──→ done
   → 建单层沙箱任务 worktree + .devstack-brief.md（注入 context_files 签名、1 跳依赖签名与近似既有函数清单）
   → 执行器在 worktree 内实现、提交并写 .devstack-summary.json
   → 桥合最新 origin/main → 校验 scope/受保护路径/删测/架构与引用（B-005/B-006）→ 跑 verify 与 extra_checks → 推 dev/<任务号> → 置 review
-  → 派发方拉审查简报（含新增函数全仓近似符号线索）在独立 worktree 审查 + review(action="record", verdict="approved", head_sha) → ship 叠合验证合并关单
+  → 派发方拉审查简报（含新增函数全仓近似符号线索）按 low/medium/high 分层审查（medium 小补丁派发方直审，high 起独立 worktree 子代理）+ review(action="record", verdict="approved", head_sha, ship=true) 合并关单
 ```
 
 - 桥实时解析 NDJSON 遥测，按阶段上报开工分段、当前步骤与 `[用时]`。
@@ -61,7 +61,7 @@ DevStack 采用「一套全量程序 + 两层配置开关」隔离不同项目�
 | 护栏 / 策略 | 作用 |
 | --- | --- |
 | `scope` + `auto_scope` | 测试与文档目录自动放行，其余改动不得越出 `scope` |
-| `protected_paths` / `design_paths` | 规则、架构与关键路径须在 `scope` 明确点名（整仓通配不算） |
+| `protected_paths` / `design_paths` | 受保护路径须在 `scope` 明确点名（整仓通配不算）；仅改 `REVIEW.md`、`CONSTRAINTS.md` 或显式 `policy.design_paths` 需填 `design` 拍板单 |
 | `avoid` + 删测拦截 | 禁止触碰 `avoid` 文件，禁止未授权删除基线已有测试 |
 | `check_committed` | 收尾前拦截未提交改动，防空提交或误关单 |
 | `extra_checks` + `run_staticcheck` | 收尾自动执行本仓自定义检查点与静态检查 |
