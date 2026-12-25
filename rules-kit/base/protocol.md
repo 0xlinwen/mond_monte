@@ -1,6 +1,6 @@
 # 通用协作协议（base/protocol）
 
-- **唯一通信与状态中枢**：所有工作区、任务、审计、讨论、随记、定时计划与通知均由 `devstack server` 统一维护（标准信封 `{"id", "type", "data"}` → `{"id", "type": "result"|"error", "ok", "data"|"error"}`）。
+- **唯一通信与状态中枢**：所有工作区、任务、审计、线程、随记、控制指令、定时计划与通知均由 `devstack server` 统一维护（标准信封 `{"id", "type", "data"}` → `{"id", "type": "result"|"error", "ok", "data"|"error"}`）。
 - **每项目必配 GitHub 仓库**：无论软件开发、自动化脚本还是日常讨论/灵感库，均以 GitHub 仓库承载长期资产与版本历史。
 - **规则区与私有区隔离**：
   - `AGENTS.md` 与 `rules-kit/` 为模板托管只读区（`rules-kit/.kit.json` 记录绑定的模板与 commit），由 `devstack rules sync` 统一刷新。
