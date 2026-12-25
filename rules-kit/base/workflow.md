@@ -17,9 +17,9 @@
 
 ### 2. 规划与拆派任务（派发方）
 ```text
-单点小修 ──→ 直接 MCP dispatch_task / command(action="run") 派单
-大块工作（多模块 / 代码文件达 .devstack.json large_code_files / 跨仓库）
-  ──→ 先写 plans/<名字>.md（目标 / 参考 / 依赖与并行含接口 / 步骤 / 已定的决定）+ 同名竖排 plans/<名字>.svg（data-step="N"）
+单点小修 / 单批 2~3 并行小单 ──→ 直接 MCP dispatch_task（支持 items 批量）/ command(action="run") 派单
+多批次 / 多模块 / 跨仓库大块工作（真实源码文件 >= .devstack.json large_code_files，默认 12）
+  ──→ 先写 plans/<名字>.md（目标 / 参考 / 依赖与并行含接口 / 步骤 / 已定的决定；免手写 .svg，流程图由程序渲染）
   ──→ 互不依赖步骤同批全派（支持 dispatch_task items 批量含组内依赖，绑定 plan_step，有前置依赖填 depends_on）；新需求拍板即落规划或带 depends_on 提前入队，不留对话悬空
   ──→ 自办记 track(action="upsert")，后台持续运行脚本记 track(action="upsert", kind="script", host=...) 挂「执行中」持续追踪，需拍板用 owner(action="ask")
 ```
@@ -37,10 +37,11 @@ devstack bridge 拉单 → 建单层沙箱保护任务 worktree + .devstack-brie
 ### 4. 审查与安全合并
 ```text
 review(action="brief", id|ids=[...]) 或 devstack audit-brief <任务ID>
-  ├─ low（仅文档/知识/配置）──→ 派发方核对范围后 review(action="record", verdict="approved", ship=true)
-  └─ medium / high（改 REVIEW.md 强制升 high）
-       ──→ 独立审查（读主分支 REVIEW.md 红线 + 完整 diff，最多 2 轮，两轮未决交所有者）
-       ──→ review(action="record", verdict="approved", head_sha=<40位SHA>, ship=true) 一步记审计并合入（或单独 devstack ship / MCP ship）
+  ├─ low（纯文档/知识/配置/白名单测试/下游 rules sync）──→ 派发方核范围后 review(action="record", verdict="approved", head_sha=..., ship=true)
+  ├─ medium（普通代码 <150 行且 <=5 文件、assignee!=dispatcher 且桥 verify_result.ok==true）
+  │    ──→ 派发方直审完整 diff + peek 核近似符号线索（免审查子代理与第二 worktree）──→ review(action="record", ..., ship=true)
+  └─ high（鉴权/加密/OTP/密钥/OS 沙箱/合并锁门禁/REVIEW.md/protected_paths，或 >=150 行/>5 文件，或派发方本地自改）
+       ──→ 独立临时 git worktree 派审查子代理（核主分支 REVIEW.md 红线 + 全量调用方，最多 2 轮，两轮未决交所有者）──→ review(action="record", ..., ship=true)
   ──→ devstack plan tick <规划>#<末步> [--audit-summary "<复盘结论>"] 归档（未附时输出 C-016 非阻塞提示）→ track(done) 关总控单
 ```
 
@@ -51,7 +52,7 @@ review(action="brief", id|ids=[...]) 或 devstack audit-brief <任务ID>
 devstack rules promote <仓库路径> <规则ID> --to <套件名|base> --kit-repo 0xlinwen/devstack-kits
   → 自动查重、扫描密钥、分配新编号、向模板库提 PR，并自动标记源条目 status: retired
   → 合并后云端 repohost 60 秒内自动拉取镜像 → 其他项目 devstack rules sync 一键获取
-  ↓（coding 套件改规则/约束/门禁时按 rules-kit/constraints.md C-021 必填 retest 并做 1 负 + 1 正实效验证）
+  ↓（coding 套件按 rules-kit/constraints.md C-021 分层验证：纯文档/下游 rules sync 由 rules check 校验免 retest；改门禁/红线/检查点同单补 1 正 + 1 负自动化单测，跨节点沙箱/鉴权/运行态边界补线上 retest）
 ```
 - **规则防老化（写入硬预算 + 7 天数据驱动）**：每次 `devstack rules check` 自动校验同层/跨层重叠、模板防私有泄漏与套件体积/条目硬预算；当存在重叠、到期、超 7 天未复核踩坑、7 天僵尸/高噪音门禁或下游套件落后时，`memory_context` 与 `devstack patrol` 输出单行轻提示，由 `devstack rules report` 生成可勾选「淘汰 / 合并 / 豁免候选表」，经所有者确认后清理；下游仓可用 `devstack rules sync --pr <仓库路径>...` 在独立分支建 PR 升级。
 
