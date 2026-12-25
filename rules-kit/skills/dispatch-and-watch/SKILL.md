@@ -1,32 +1,42 @@
 ---
 name: dispatch-and-watch
-description: 派任务给执行端（MCP dispatch_task / command(action="run") 或 devstack call）、写规划、拆任务、盯进度时用：信息按需给准、按逻辑线拆、派完挂监视并处理卡住与留言。
+description: 派任务给执行端（MCP dispatch_task / command(action="run") 或 devstack call）、写规划、拆任务、盯进度时用：查动态索引给准 context_files 与 scope、按逻辑线拆、派完挂监视并处理卡住与当单去重。
 ---
 
 # Skill: dispatch-and-watch
 
 ## 步骤
 1. **信息按需给准**：执行端是全新会话，只给完成任务必需的信息（做什么、文件与函数位置、验证命令、安全红线、直接相关踩坑），其余给路径按需查阅；查位置同轮并发（`batch` / `peek(items=[...])`），不逐轮串行。
-2. **规划拆任务**：大事先出 `plans/<名字>.md` + 同名竖排 `.svg`（必备：目标 / 参考 / 依赖与并行含「接口：」/ 步骤 / 已定的决定）；每步即一个任务（一条逻辑线上的一个行为变化，验收 ≤ 3 条），新模块/功能先查 2–3 个同类优秀项目写入「参考」节；涉及新建 CLI、API 或工具接口时，在规划「接口：」节先明确单一强类型声明或注册表来源（见 `architecture` Skill），避免后续多处手抄漂移。
+2. **规划拆任务（`plans/<名字>.md` + 同名竖排 `.svg`）**：大块工作（口径见 `rules-kit/constraints.md` `C-016`）先出规划与竖排 SVG（`viewBox` 建议宽 400 竖排，节点加 `data-step="N"` 供面板动态着色，禁 `<use>` 与内联脚本）；每步即一个任务（一条逻辑线上的一个行为变化，验收 ≤ 3 条），新模块先查 2–3 个同类优秀项目写入「参考」节；新建 CLI、API 或工具接口时在「依赖与并行」的 `接口：` 行明确单一强类型声明或注册表来源（`C-020`），避免多处手抄。必备 5 节格式示例（状态取 `进行中` / `待开始` / `已搁置` / `已完成`）：
+   ```markdown
+   # 订单风控限额
+   状态：进行中
+   ## 目标
+   在下单入口拦截超限仓位并可视化展示当前限额。
+   ## 参考
+   - 示例开源风控引擎：借鉴规则表驱动校验，不借其分布式锁组件。
+   ## 依赖与并行
+   - 第 1、2 步互不依赖，同批并行派发。
+   - 接口：`RiskCheck(order) -> {allowed: bool, reason: string}`。
+   ## 步骤
+   - [ ] 1. 实现限额校验与单测；改：src/risk/limit.ts、src/risk/limit.test.ts；依赖：无；实测：超限订单 → 返回 allowed=false
+   - [ ] 2. 前端表单接入限额提示；改：src/ui/order-form.ts；依赖：无；实测：输入超限数量 → 显示阻断提示
+   ## 已定的决定
+   - 风控配置缺失时默认 fail-closed 拒绝下单。
+   ```
 3. **中大型重构先锁验收**：重构或协议迁移先派前置小任务写端到端/差分验收测试并合入 `main`，后续实现任务 `depends_on` 依赖它并将该验收文件列入 `avoid` 锁死断言。
-4. **定范围与影响面**：按全仓 `git grep` 定 `scope`（含注册点、锁旧行为测试、受影响文档），点名但不改的文件进 `avoid`（与 `scope` 互斥）；改已有函数时在 `plan` 写一行「调用方：文件:函数（…）」并核对不变或同改。
-5. **同批并行派单与拍板即入队**：按规划与接口约定，用 `dispatch_task`（支持 `items` 批量数组含组内 `#1`/`#<ref>` 依赖）把互不依赖与带依赖步骤一次全派进 `ready`（见派发方规则 11）；新需求一经拍板即当场落规划或带 `depends_on`（指向当前在途前置单）提前入队，禁止仅留对话里等前波完结再派，防 `/compact` 丢失已定细节。
-6. **统一规格与「测试：N 档」**：通过 MCP `dispatch_task` 传参（不手写本地规格文件）；改代码任务 `verify` 首条跑 `knowledge/ENVIRONMENTS.md` 登记的静态检查与受影响测试，只读/调研任务设 `auto_close: true` 且 `verify` 用 `git diff --quiet HEAD`；`plan` 写明「已查过：在 `文件` `函数`（行号）…」或「未查：在 `目录` 找…」及「测试：N 档」：
-   - **0 档（免测）**：纯文档、规划、偏好、配置值、只读核对（过现有静态/规则检查即可）；
-   - **1 档（单测 / 实跑）**：单点改动跑受影响单测或实跑场景并记录结果；
-   - **2 档（跨边界回归与异常路径）**：跨模块协议、接口字段、状态迁移或新增解析/校验逻辑，补齐无 mock 真实链条回归与非法输入/失败路径断言（`C-020` / `K-179`）；
-   - **3 档（核心安全红线专项）**：涉及鉴权、验签、权限边界、沙箱或合并关口，保留独立边界用例。
-7. **盯进度与本机命令优先**：有本机 shell 挂 `devstack watch --alerts`（并发多任务汇聚用 `--wait-all --task ...`），严禁用 `schedule` 定时轮询替代 WS；查本机状态/日志优先 `command(action="run")`，超出白名单派只读免审任务，仅需签名/重启/私钥操作时通知所有者并附直接可执行命令。
-8. **派出后调整**：送审前改方向或范围先 `tasks(action="amend")` 重签再 `message(action="post", interrupt=true)` 打断续跑；取消任务用 `tasks(action="cancel")` 并先核对下游 `depends_on`（程序亦双重拦截）。
-9. **收尾、审合与规划归档**：送审后按 `independent-review` 审；派发方自改同样须经独立审查再走 `devstack ship`，绝不自审自批。规划末步 `devstack plan tick` 归档时可按需附 `--audit-summary` 写入结项复盘（未附时输出非阻塞提示，口径见 `rules-kit/constraints.md` `C-016`）；归档后再 `track(action="done")` 关总控单。常驻派发线边界见 `PROTOCOL.md`「签名、信任名单与常驻派发线」。
+4. **定范围、查现成函数与影响面（`C-017`）**：定 `scope` 前先调 `memory_context(section="arch", query=...)` 看程序生成的模块依赖树与公共包已有函数，并用 `peek(symbols=...)` / `peek(grep=...)` 搜核心动作词查重：① 有现成公开函数可调时，把该文件路径填进只读参考字段 `context_files` 并在 `plan` 写明「直接调用 `<路径>` `<函数名>`」；② 其他业务包已有类似私有函数、需要抽出来共用时，当场把「公共包 + 原业务包 + 本次目标包」一起放进 `scope`（严禁只给单边窄 `scope`）；③ 修改已有函数时在 `plan` 写明「调用方：文件:函数」确保同步改齐；按全仓 `git grep` 纳入注册点、锁旧行为测试与受影响说明文档，点名但不改的文件进 `avoid`（与 `scope` 互斥）。
+5. **同批并行派单与拍板即入队**：按规划与接口约定，用 `dispatch_task`（支持 `items` 批量 1..10 单，组内可用 `ref` 命名并在 `depends_on` 用 `#1..#N` 或 `#<ref>` 引用）把互不依赖与带依赖步骤一次全派进 `ready`；新需求拍板即当场落规划或带 `depends_on` 提前入队，防会话压缩丢失细节。
+6. **统一规格、`dispatch_task` 参数与「测试：N 档」**：通过 MCP `dispatch_task` 传参（单任务核心参数：`workspace`、`assignee`、`title`、`plan`、`acceptance`、`scope`、`context_files`、`verify`；按需可选：`summary`、`depends_on`、`avoid`、`split_reason`、`retest`、`model`、`agent`、`design`、`review_level`、`secrets`、`plan_step`、`for_task`、`auto_close`；批量传 `items` 含 `ref`）。改代码任务 `verify` 首条跑 `knowledge/ENVIRONMENTS.md` 登记的静态检查与受影响测试，只读/调研任务设 `auto_close: true` 且 `verify` 用 `git diff --quiet HEAD`；触碰规则/红线/门禁必填 `retest`（`C-021`），触碰受保护设计路径填 `design`；`plan` 首条写「已查过：在 `文件` `函数`（行号）…」或「未查：在 `目录` 找…」及「测试：N 档」（0 档免测纯文档/只读；1 档单测/实跑；2 档跨边界无 mock 真实回归 + 异常路径断言 `C-020`/`K-179`；3 档鉴权/沙箱/合并关口核心安全红线专项）。
+7. **盯进度与本机命令优先**：有本机 shell 挂 `devstack watch --alerts`（并发多任务汇聚用 `--wait-all --task ...`），严禁用 `schedule` 定时轮询替代 WS；查本机状态/日志优先 `command(action="run")`，超出白名单派只读免审任务，仅高风险生产变更或宿主机重启通知所有者并附可执行命令。
+8. **派出后调整与当单合并去重**：送审前改方向或范围先 `tasks(action="amend")` 更新规格再 `message(action="post", interrupt=true)` 打断续跑；若执行端发现 `scope` 外已有同类实现置 `blocked` 请求扩范围，或送审阶段被审查员抓出多重实现，派发方当单调用 `tasks(action="amend")` 补上公共包 `scope`，让原执行会话当场抽共用改干净再合入 `main`，绝不先放行再留以后清理；取消任务用 `tasks(action="cancel")` 并先核对下游 `depends_on`。
+9. **收尾、审合与规划归档**：送审后按 `independent-review` 审；派发方自改同样须经独立审查再走 `devstack ship` / MCP `ship`，绝不自审自批。规划末步 `devstack plan tick <规划名>#<序号>` 归档时可按需附 `--audit-summary` 写入结项复盘（`C-016`）；归档后再 `track(action="done")` 关总控单。
 
 ## 派前自查判据
-- `plan` 首条有已核实的「已查过」或明确「未查」，范围由全仓 `git grep` 定出且与 `avoid` 不重叠。
-- 优先考虑不加新机制的最简修法；若同一前提上已打第二个补丁，停下重查前提。
-- 若依赖刚合并提交，在任务验证前确认目标分支包含该提交（`git merge-base --is-ancestor <sha> HEAD`）；依赖模板/桥更新时按版本门禁核对。
-- 新增或收紧任何限制（上限/阈值/超时/门禁）或跨模块设计前，先列「待你定」、「现在 / 改后」表与事前纠偏 4 问（骨架归位 / 反直觉纠偏 / 跨仓影响 / 防退化锁）交所有者确认（`D-12`）。
-- 长会话压缩前通过 `note(action="handoff_append", title="派发方交接 <ws>")` 写入 ≤800 字 4 段短交接（当前基线 / 未决讨论与待拍板 / 已否决方案及原因 / 压缩后第一步），确保新会话 L0 自动接回最新一节。
+- 已查 `memory_context(section="arch")` 与 `peek(symbols=...)`：可复用的只读路径已入 `context_files`，需抽共用的公共包已一并纳入 `scope`，与 `avoid` 不重叠。
+- 新增或收紧限制（上限/阈值/超时/门禁）或跨模块设计前，已列「现在 / 改后」表与事前纠偏 4 问交所有者确认（`D-12`）。
+- 长会话压缩前已用 `note(action="handoff_append", title="派发方交接 <ws>")` 写入 ≤800 字 4 段短交接。
 
 ## 失败处理
-- 点名文件漏在 `scope`/`avoid`：修正规格重派，不放宽执行端范围。
+- 点名文件漏在 `scope`/`avoid`/`context_files`：用 `tasks(action="amend")` 修正规格，不放宽边界或让执行端复制粘贴绕过。
 - 监视中断或久无动静（>5 分钟）：用 `tasks(action="pending")` / `devstack wip` 查回现场并跟进，不等 1 小时兜底。

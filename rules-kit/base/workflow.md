@@ -10,7 +10,7 @@
 ### 1. 开新项目与选套件
 ```text
 面板「＋ 新建 → 新建项目」选套件（coding / general / 自定义）
-  → 签名【新建项目】 → devstack repohost 建仓 + 同步 rules-kit/ 与 .kit.json + 建工作区
+  → 面板向导发 control.send(new_project) → devstack repohost 建仓 + 同步 rules-kit/ 与 .kit.json + 建工作区
   → 补齐项目私有起点文档（coding: ARCHITECTURE.md / CONSTRAINTS.md / REVIEW.md；general: CONTEXT.md / CONSTRAINTS.md）
 ```
 - 命令行初始化或切换套件：`devstack rules sync --kit <coding|general|自定义> --kit-repo 0xlinwen/devstack-kits <仓库路径>`（**私有文档永不覆盖**）。
@@ -23,14 +23,14 @@
   ──→ 互不依赖步骤同批全派（支持 dispatch_task items 批量含组内依赖，绑定 plan_step，有前置依赖填 depends_on）；新需求拍板即落规划或带 depends_on 提前入队，不留对话悬空
   ──→ 自办记 track(action="upsert")，后台持续运行脚本记 track(action="upsert", kind="script", host=...) 挂「执行中」持续追踪，需拍板用 owner(action="ask")
 ```
-- 派前先走 **L0 → L1 → L2 分层按需读取**：先用 `memory_context`（L0 紧凑目录 + 最新交接 + 异常轻提示）定位，再按需 `memory_context(section="arch"|"rules"|"pitfalls", query=...)` 钻取 L1 切片，最后 `peek(items=[...])` 精准读源码；多个独立只读查询走 `batch`（`B-008`）；提规则/流程/架构/限制或对外能力变动前先列「现在 / 改后」表（显式包含「说明书 / 地图同步项」，不涉及亦须注明原因）与事前纠偏 4 问（`D-12`）。
+- 派前先走 **L0 → L1 → L2 分层按需读取**：先用 `memory_context`（L0 紧凑目录 + 最新交接 + 异常轻提示）定位，再按需 `memory_context(section="arch"|"rules"|"pitfalls", query=...)` 钻取动态 AST 模块依赖树与共用函数索引，最后 `peek(symbols=[...])` / `peek(items=[...])` 精准核对源码；有现成公开函数可复用时将其路径填入 `dispatch_task` 的 `context_files`；多个独立只读查询走 `batch`（`B-008`）；提规则/流程/架构/限制或对外能力变动前先列「现在 / 改后」表（显式包含「说明文档同步项」，不涉及亦须注明原因）与事前纠偏 4 问（`D-12`）。
 - 长会话压缩前用 `note(action="handoff_append", title="派发方交接 <ws>")` 写 4 段短交接（≤800 字：`当前基线` / `未决讨论与待拍板` / `已否决方案及原因` / `压缩后第一步`），新会话 L0 自动接回最新一节。
 
 ### 3. 执行与收尾门禁（`devstack bridge`）
 ```text
-devstack bridge 拉单并 RSA-2048 验签 → 建任务 worktree + 独立隔离克隆 + .devstack-brief.md
+devstack bridge 拉单 → 建单层沙箱保护任务 worktree + .devstack-brief.md（自动注入 context_files 签名、1 跳依赖签名与近似既有函数清单）
   → 执行者只改 scope 文件、跑验证、提交并写 .devstack-summary.json
-  → 桥在 worktree 取回提交 → 合最新 origin/main → 校验 scope/删测/verify/extra_checks/地图与引用（B-005/B-006）→ 推分支置 review
+  → 桥合入最新 origin/main → 校验 scope/删测/verify/extra_checks/架构与可执行引用（B-005/B-006）→ 推分支置 review
 ```
 - 遇到越界、歧义、架构冲突或两种办法均失败 → 立刻置 `blocked` 并写清原因，不绕开硬做。
 
@@ -40,7 +40,7 @@ review(action="brief", id|ids=[...]) 或 devstack audit-brief <任务ID>
   ├─ low（仅文档/知识/配置）──→ 派发方核对范围后 review(action="record", verdict="approved", ship=true)
   └─ medium / high（改 REVIEW.md 强制升 high）
        ──→ 独立审查（读主分支 REVIEW.md 红线 + 完整 diff，最多 2 轮，两轮未决交所有者）
-       ──→ review(action="record", verdict="approved", head_sha=<40位SHA>, ship=true) 一步记审计并验签合入（或单独 devstack ship / MCP ship）
+       ──→ review(action="record", verdict="approved", head_sha=<40位SHA>, ship=true) 一步记审计并合入（或单独 devstack ship / MCP ship）
   ──→ devstack plan tick <规划>#<末步> [--audit-summary "<复盘结论>"] 归档（未附时输出 C-016 非阻塞提示）→ track(done) 关总控单
 ```
 
@@ -72,6 +72,6 @@ devstack rules new-kit <新套件名> --out <devstack-kits>/kits --extends base 
 4. **模板库规则与手册**（`rules-kit/`）
 5. **历史任务交接与旧代码注释**（仅作参考）
 
-## 三、项目地图与引用同步规范（`B-005` / `B-006`）
-- 新增/改名/删除业务模块、核心目录或跨模块调用链 → 同任务同步更新本仓 `ARCHITECTURE.md`（或 `CONTEXT.md`）+ `architecture.json`（含 `flows` 真实符号），并通过 `devstack arch check --strict`。
-- 新增/修改命令、脚本路径、约束或检查点 → 同任务同步文档引用并通过 `devstack rules check .` 确认零死链、零重叠、零私有泄漏。
+## 三、说明文档与可执行引用同步规范（`B-005` / `B-006`）
+- 模块归属、依赖树与调用链地图由程序实时 AST 动态派生，不在仓库手工维护静态地图 JSON；新增/调整顶层目录分工、部署拓扑或架构约束决定 → 同任务同步更新本仓 `ARCHITECTURE.md`（或 `CONTEXT.md`），并通过 `devstack arch check --strict`。
+- 新增/修改对外能力（CLI/MCP 入口、接口、配置项、主界面）、脚本路径、约束或检查点 → 同任务同步说明文档与引用并通过 `devstack rules check .` 确认零死链、零重叠、零私有泄漏。
